@@ -24,6 +24,8 @@ internal sealed class RequestReader
     private int _end;
     private int _frameBytes;
 
+    internal bool HasFollowingBytes => _end - _start > _frameBytes;
+
     internal int Count { get; private set; }
 
     /// <summary>Gets an argument slice valid until the next request is read.</summary>

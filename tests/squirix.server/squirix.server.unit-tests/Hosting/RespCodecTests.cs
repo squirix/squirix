@@ -195,6 +195,27 @@ public sealed class RespCodecTests
         _ = await Assert.That(buffer.WrittenMemory.Span.SequenceEqual(expected)).IsTrue();
     }
 
+    /// <summary>Buffered replies keep their bytes when the read buffer changes and a later reply grows the batch.</summary>
+    [Test]
+    public async Task PreservesBulkReplyAcrossBatchGrowth()
+    {
+        var source = new byte[] { 0, 255, 13, 10 };
+        var first = Response.Bulk(source);
+        using var batch = new ReplyBatch(in first, true);
+        first.AppendTo(batch, false);
+        Array.Fill<byte>(source, 1);
+
+        var later = new byte[8192];
+        later[0] = 7;
+        later[^1] = 11;
+        Response.Bulk(later).AppendTo(batch, false);
+        Response.Integer(2).AppendTo(batch, false);
+        byte[] expected = [.. "$4\r\n"u8, 0, 255, 13, 10, .. "\r\n$8192\r\n"u8, .. later, .. "\r\n:2\r\n"u8];
+        Array.Clear(later);
+
+        _ = await Assert.That(batch.WrittenMemory.Span.SequenceEqual(expected)).IsTrue();
+    }
+
     private sealed class ReadWindowStream : MemoryStream
     {
         internal ReadWindowStream()

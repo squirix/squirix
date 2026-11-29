@@ -116,14 +116,14 @@ internal sealed partial class Session
 
     private async ValueTask WriteReadyResponsesAsync(Stream stream, Response first, CancellationTokenSource reading, CancellationToken abort)
     {
-        using var batch = new ReplyBatch();
+        using var batch = new ReplyBatch(in first, _request.HasFollowingBytes);
         var response = first;
         var count = 0;
         while (true)
         {
             response.AppendTo(batch, _resp3);
             count++;
-            if (count == 16 || batch.WrittenCount >= 65536 || Volatile.Read(ref _closeRequested) != 0 || reading.IsCancellationRequested)
+            if (count == ReplyBatch.ReplyLimit || batch.WrittenCount >= ReplyBatch.FlushThreshold || Volatile.Read(ref _closeRequested) != 0 || reading.IsCancellationRequested)
                 break;
 
             try

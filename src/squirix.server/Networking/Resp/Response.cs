@@ -27,6 +27,14 @@ internal readonly record struct Response
         _number = number;
     }
 
+    internal int SizeHint => _kind switch
+    {
+        ResponseKind.Bulk => _data.Length + 15,
+        ResponseKind.Encoded => _data.Length,
+        ResponseKind.Null => 5,
+        _ => 23,
+    };
+
     internal static Response Bulk(ReadOnlyMemory<byte> value) => new(ResponseKind.Bulk, value);
 
     internal static Response Encoded(byte[] value) => new(ResponseKind.Encoded, value);
