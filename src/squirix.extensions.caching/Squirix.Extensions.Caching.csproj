@@ -7,7 +7,7 @@
         <Version>$(SquirixPackageVersion)</Version>
         <PackageId>squirix.extensions.caching</PackageId>
         <Authors>Squirix Team</Authors>
-        <Description>Squirix provider for Microsoft.Extensions.Caching.Distributed.IDistributedCache.</Description>
+        <Description>Use Squirix as the distributed cache for your .NET application. Register it with AddSquirixCache to store IDistributedCache entries on a Squirix server.</Description>
         <PackageTags>dotnet;distributed-cache;hybridcache;squirix</PackageTags>
         <PackageReleaseNotes>Squirix 0.2.0 adds a RESP cache endpoint and batches pipelined responses. Client connections use plain TCP by default. For TLS configuration and upgrade guidance, see https://github.com/squirix/squirix/blob/main/docs/release-notes/v0.2.0.md</PackageReleaseNotes>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
@@ -23,9 +23,9 @@
         <None Include="icon.png" Pack="true" PackagePath="/"/>
     </ItemGroup>
     <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-        <PackageReference Include="Microsoft.Extensions.Caching.Abstractions"/>
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions"/>
-        <PackageReference Include="Microsoft.Extensions.Options"/>
+        <PackageReference Include="Microsoft.Extensions.Caching.Abstractions" VersionOverride="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" VersionOverride="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.Options" VersionOverride="10.0.15"/>
     </ItemGroup>
     <Target Name="PinNativeClientDependencyForPack" AfterTargets="_GetProjectReferenceVersions">
         <!-- The adapter consumes the exact sibling client's internal bridge. -->

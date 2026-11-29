@@ -9,7 +9,7 @@
         <RootNamespace>Squirix.Server</RootNamespace>
         <PackageId>squirix.server</PackageId>
         <Authors>Squirix Team</Authors>
-        <Description>Server runtime for Squirix — consistent-hash routing, durable journal, snapshots, compaction, recovery, native TLS client and peer listeners, health endpoints, Prometheus metrics, and OpenTelemetry journal tracing.</Description>
+        <Description>Embed a Squirix distributed cache node in a .NET application. Nodes route cache keys using consistent hashing and support TLS for client and cluster traffic. Optional persistence uses a durable journal and snapshots for recovery. Health checks, Prometheus metrics, and OpenTelemetry journal traces help monitor nodes.</Description>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>
         <PackageTags>dotnet;cache;distributed-cache;csharp;tls;server;durability;journal;snapshot;opentelemetry</PackageTags>
