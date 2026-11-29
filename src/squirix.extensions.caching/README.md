@@ -2,6 +2,8 @@
 
 Use `squirix.extensions.caching` to store `IDistributedCache` values on a Squirix server. Use matching versions of the adapter, client, and server.
 
+The NuGet package includes separate assemblies for **.NET 10 (`net10.0`) and .NET 11 (`net11.0`)**. NuGet selects the assembly that matches your application's target framework.
+
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 
