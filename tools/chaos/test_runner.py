@@ -196,14 +196,66 @@ class ScheduleTests(unittest.TestCase):
             cluster.started = 0
             before = {"node": 1, "term": 5, "group": "n0"}
             after = {"node": 2, "term": 6, "group": "n0"}
-            def poll(predicate, seconds, description):
+            def poll(predicate, seconds, description, *, started_at):
                 self.assertFalse(predicate())
                 self.assertTrue(predicate())
+                return started_at + 1
             with patch.object(cluster, "leader", side_effect=[{**after, "term": 5}, after]) as leader, \
                     patch("run.wait_until", side_effect=poll), patch.object(cluster, "record") as record:
-                cluster.await_replacement({"kind": "pause", "nodes": [1, 0, 2], "leader_before": before})
+                cluster.await_replacement({"kind": "pause", "nodes": [1, 0, 2], "leader_before": before}, 0)
             self.assertEqual([call.kwargs["excluded"] for call in leader.call_args_list], [1, 1])
             record.assert_called_once_with("leader-replaced-before-resume", before=before, after=after)
+
+    def testReplacementDeadlineStartsBeforeStoppingLeader(self):
+        cases = ((20, 29.999, True), (20, 30, False), (20, 30.001, False), (30, None, False))
+        for stop_completed, observed, accepted in cases:
+            with self.subTest(stop_completed=stop_completed, observed=observed), tempfile.TemporaryDirectory() as directory:
+                cluster = Cluster(SimpleNamespace(output=Path(directory) / "run", replicas=3, seed=1, fault_seconds=15))
+                cluster.started = 100
+                before = {"node": 1, "term": 5, "group": "n0"}
+                after = {"node": 2, "term": 6, "group": "n0"}
+                step = {"kind": "graceful-stop", "nodes": [1, 0, 2], "leader_before": before}
+                cluster.plan = [step]
+                control = cluster.root / "control"
+                control.mkdir()
+                (control / "0.ready").touch()
+                now = 100
+
+                def stop(_step):
+                    nonlocal now
+                    now = 100 + stop_completed
+
+                def observe(**_options):
+                    nonlocal now
+                    self.assertIsNotNone(observed, "no poll may start if stopping consumed the entire deadline")
+                    now = 100 + observed
+                    return after
+
+                def record_event(event, **_details):
+                    nonlocal now
+                    if event == "leader-replaced-before-resume":
+                        now += 1
+
+                with patch.object(cluster, "start"), patch.object(cluster, "client_alive"), \
+                        patch.object(cluster, "target_leader", return_value=step), patch.object(cluster, "fault", side_effect=stop), \
+                        patch.object(cluster, "leader", side_effect=observe) as leader, \
+                        patch.object(cluster, "record", side_effect=record_event) as record, \
+                        patch.object(cluster, "heal", side_effect=RuntimeError("reached heal")) as heal, \
+                        patch("run.time.monotonic", side_effect=lambda: now), patch("run.time.sleep"):
+                    if accepted:
+                        with self.assertRaisesRegex(RuntimeError, "reached heal"):
+                            cluster.run()
+                        heal.assert_called_once_with(step)
+                        record.assert_any_call("leader-replaced-before-resume", before=before, after=after)
+                        timing = next(call.kwargs for call in record.call_args_list if call.args == ("replacement-observed",))
+                        self.assertAlmostEqual(timing["elapsed_ms"], observed * 1000)
+                    else:
+                        with self.assertRaisesRegex(TimeoutError, "higher-term leader"):
+                            cluster.run()
+                        heal.assert_not_called()
+                        self.assertNotIn("leader-replaced-before-resume", [call.args[0] for call in record.call_args_list])
+
+                self.assertEqual(leader.call_count, 0 if observed is None else 1)
 
     def testReplacementTimeoutRecordsSurvivorObservations(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -216,8 +268,9 @@ class ScheduleTests(unittest.TestCase):
             role = 'squirix_replication_role{node="n0",group="n0"} 3'
             metrics = role + '\n' + 'squirix_replication_term{group="n1"} 8'
 
-            def expire(predicate, seconds, description):
+            def expire(predicate, seconds, description, *, started_at):
                 self.assertEqual(seconds, 30)
+                self.assertEqual(started_at, 0)
                 for _ in range(6):
                     self.assertFalse(predicate())
                 raise TimeoutError(description)
@@ -227,7 +280,7 @@ class ScheduleTests(unittest.TestCase):
                     patch("run.wait_until", side_effect=expire), \
                     patch("run.time.monotonic", side_effect=range(13)):
                 with self.assertRaises(TimeoutError):
-                    cluster.await_replacement({"kind": "pause", "nodes": [1, 0, 2], "leader_before": before})
+                    cluster.await_replacement({"kind": "pause", "nodes": [1, 0, 2], "leader_before": before}, 0)
 
             self.assertEqual([call.args[0] for call in http.call_args_list], [0, 0, 2] * 6)
             evidence = cluster.events[-1]

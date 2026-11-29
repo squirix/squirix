@@ -138,7 +138,8 @@ Scheduled and manual runs execute the checker controls, the complete fault sched
 write refusal and recovery test on RF=3. Scheduled runs check out `develop` and also run `leader-exit`, where a separate
 container holds each node's network namespace across stops. Both triggers run `leader-dns-loss`, which withdraws the stopped
 leader's Docker network endpoint and DNS registration and verifies that every survivor remains attached.
-These two leader-exit scenarios keep each node's data on a private Docker volume and require a higher-term leader within 30 seconds.
+These two leader-exit scenarios keep each node's data on a private Docker volume and require the controller to observe a higher-term leader
+before 30 seconds have elapsed from the start of the stop or kill command. A poll that finishes at or after the deadline fails the check.
 In `leader-dns-loss`, after a `SIGKILL` the runner also waits for a client write and read through the SDK before restarting the killed leader.
 It records the elapsed time to that client check in `run.json`.
 The reported latency includes the stop command and diagnostic polling. Survivor logs identify transfer attempts in the retiring term.
