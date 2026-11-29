@@ -55,7 +55,7 @@ and copy artifacts to the host after cleanup. Windows/macOS shared folders (`9p`
 cluster allocation. Loop-backed disk I/O and uncached `libfaketime` clock-file reads otherwise cross the host file-sharing boundary,
 which can stall startup and make a healthy persisted RF=5 cluster miss the 90-second recovery deadline.
 
-The complete manual schedule exercises the following faults.
+The complete schedule exercises the following faults in scheduled and manual runs.
 
 | Fault | Mechanism |
 | --- | --- |
@@ -71,10 +71,11 @@ The complete manual schedule exercises the following faults.
 
 Each fault lasts at least ten seconds (default fifteen). A paced register workload starts before the fault and continues through
 recovery. Every step uses fresh keys, one per replica group, selected with the existing pure key-routing helper.
-At the end, the whole cluster restarts on its existing disks, and all earlier keys are read
-again through every node to detect lost acknowledgements and incomplete recovery.
-After each heal, the runner waits up to 90 seconds for every node's live endpoint; the final SDK reads retry transient RPC failures for
-up to one minute per key. These bounded recovery checks fail the run when exceeded. Controller failure signals the client to cancel
+After the last heal, the client finishes the register workload and saves its histories before the controller restarts the cluster on
+its existing disks. The client reads every workload key through every node and checks the histories for lost acknowledgements.
+It then verifies that new writes succeed using fresh keys, one per replica group.
+After each heal, the runner waits up to 90 seconds for live endpoints, and after the cluster restart it waits up to 90 seconds for readiness.
+The final SDK reads retry transient RPC failures for up to one minute per key. Controller failure signals the client to cancel
 outstanding calls and save the current history before cleanup.
 The runner records the actual fault order and victims, and fails if the client exits early or its report does not contain exactly
 one successful chaos test. Node logs and histories are retained on failure.
@@ -117,7 +118,8 @@ SQUIRIX_CHAOS_HISTORY=/absolute/path/0.history.json dotnet test \
 `run.json` records the seed, source revision, replica count, fault schedule and elapsed event times. Each
 `control/*.history.json` contains write outcomes and invocation/response timestamps, successful read observations,
 and failed read intervals. The workflow uploads logs and TRX for passing and failing runs. CA private keys and disk images
-are not uploaded. After cleanup, the local disk image files remain for investigation; no filesystem remains mounted.
+are not uploaded. Cleanup attempts to collect all logs, remove the containers and network, and unmount the filesystems even when one action fails.
+`run.json` records cleanup failures separately from scenario failures. Disk image files remain available after cleanup.
 
 ## Nightly graceful-stop measurements
 
@@ -133,18 +135,24 @@ Absolute latency limits apply only on a configured controlled machine.
 
 ## Results and acceptance status
 
-The scheduled workflow runs the checker controls and the paired leader-exit scenario on RF=3 and RF=5 from develop.
-Each node keeps its data on a private Docker volume. In `leader-exit`, a separate container holds the network namespace across stops. The
-additional `leader-dns-loss` run withdraws the stopped leader’s Docker network endpoint and DNS registration, verifies that every survivor
-remains attached, and requires a higher-term leader within the same 30-second deadline.
-The runner observes the first
-higher-term authority before healing. The reported latency includes the stop command and diagnostic polling. Survivor logs identify transfer attempts in the retiring term.
-The manual workflow runs the complete fault schedule. Both paths upload the register histories, checker results and node logs.
+Scheduled and manual runs execute the checker controls, the complete fault schedule on RF=3 and RF=5, and a dedicated disk-full
+write refusal and recovery test on RF=3. Scheduled runs check out `develop` and also run `leader-exit`, where a separate
+container holds each node's network namespace across stops. Both triggers run `leader-dns-loss`, which withdraws the stopped
+leader's Docker network endpoint and DNS registration and verifies that every survivor remains attached.
+These two leader-exit scenarios keep each node's data on a private Docker volume and require the controller to observe a higher-term leader
+before 30 seconds have elapsed from the start of the stop or kill command. A poll that finishes at or after the deadline fails the check.
+In `leader-dns-loss`, after a `SIGKILL` the runner also waits for a client write and read through the SDK before restarting the killed leader.
+It records the elapsed time to that client check in `run.json`.
+The reported latency includes the stop command and diagnostic polling. Survivor logs identify transfer attempts in the retiring term.
+After the process image builds, a failed scenario leaves the remaining scenarios eligible to run. Both triggers upload register histories,
+checker results and node logs.
 The checker job also exercises premature transfer emission, stale hints and source identity. Regular CI runs the full model suite.
 
-Both matrix jobs check out the exact commit validated by `checker-controls`. Filtered control runs fail if no test executes,
-including when all selected tests are skipped. Artifact paths remain bounded to their specific temporary directories even if setup fails.
-Both replica factors use a fresh seed unless the dispatch supplies one.
+The checker uses the commit recorded by GitHub for the run, and both matrix jobs check out that same commit.
+Filtered control runs fail if no test executes, including when all selected tests are skipped.
+The workflow derives each replica factor's seed from the run ID and replica count unless the dispatch supplies a seed.
+A rerun keeps the original commit and seed for each replica factor. Artifact names include the attempt number so reports from each attempt
+can be compared. Artifact paths remain bounded to their specific temporary directories even if setup fails.
 
 The checker/workload/artifact validation passed 39 tests, including both permutation-oracle cases and a 20,000-operation history.
 The ordinary failover suite passed all 70 tests with the complete checker; the protocol-model suite passed all 61 tests,

@@ -78,6 +78,7 @@ public sealed class ProcessChaosTests
         var control = Required("SQUIRIX_CHAOS_CONTROL");
         var endpoints = Required("SQUIRIX_CHAOS_ENDPOINTS").Split(';');
         var steps = int.Parse(Required("SQUIRIX_CHAOS_STEPS"), CultureInfo.InvariantCulture);
+        var probeStep = int.Parse(Required("SQUIRIX_CHAOS_PROBE_STEP"), CultureInfo.InvariantCulture);
         await using var writer = await ConnectAsync(endpoints, cancellationToken);
         await using var reader = await ConnectAsync(endpoints, cancellationToken);
         var writeCache = await writer.GetCacheAsync<long>("process-chaos", cancellationToken);
@@ -89,29 +90,37 @@ public sealed class ProcessChaosTests
             var keys = KeysForStep(endpoints.Length, step);
             var workload = new RegisterWorkload(writeCache, readCache, keys) { Pace = TimeSpan.FromMilliseconds(100) };
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var running = workload.RunUntilAsync(done.Task, 10, stop.Token);
-            histories.Add((workload.History, keys, prefix + ".history.json"));
             long recoveredAt;
-            var failed = false;
+            var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             try
             {
-                await WaitForProgressAsync(workload.History, running, control, cancellationToken);
-                await File.WriteAllTextAsync(prefix + ".ready", "ready", cancellationToken);
-                await WaitForFileAsync(prefix + ".done", cancellationToken);
-                recoveredAt = Stopwatch.GetTimestamp();
-                await WaitForRecoveredWritesAsync(workload.History, keys, recoveredAt, running, control, cancellationToken);
-            }
-            catch
-            {
-                failed = true;
-                await stop.CancelAsync();
-                throw;
+                var running = workload.RunUntilAsync(done.Task, 10, stop.Token);
+                histories.Add((workload.History, keys, prefix + ".history.json"));
+                var failed = false;
+                try
+                {
+                    await WaitForProgressAsync(workload.History, running, control, cancellationToken);
+                    await File.WriteAllTextAsync(prefix + ".ready", "ready", cancellationToken);
+                    var probeKey = step == probeStep ? KeysForStep(endpoints.Length, steps + 1)[0] : null;
+                    await WaitForFaultRecoveryAsync(prefix, writeCache, probeKey, cancellationToken);
+                    recoveredAt = Stopwatch.GetTimestamp();
+                    await WaitForRecoveredWritesAsync(workload.History, keys, recoveredAt, running, control, cancellationToken);
+                }
+                catch
+                {
+                    failed = true;
+                    await stop.CancelAsync();
+                    throw;
+                }
+                finally
+                {
+                    _ = done.TrySetResult();
+                    await FinishWorkloadAsync(running, failed && stop.IsCancellationRequested, (prefix + ".history.json", workload.History));
+                }
             }
             finally
             {
-                _ = done.TrySetResult();
-                await FinishWorkloadAsync(running, failed && stop.IsCancellationRequested, (prefix + ".history.json", workload.History));
+                stop.Dispose();
             }
 
             foreach (var key in keys)
@@ -121,14 +130,7 @@ public sealed class ProcessChaosTests
             _ = await Assert.That(workload.History.Check(cancellationToken)).IsEmpty().Because(prefix);
         }
 
-        // Every endpoint must recover, and old acknowledgements must survive the final whole-cluster restart.
-        foreach (var endpoint in endpoints)
-        {
-            await using var recovered = await ConnectAsync([endpoint], cancellationToken);
-            var cache = await recovered.GetCacheAsync<long>("process-chaos", cancellationToken);
-            foreach (var history in histories)
-                await VerifyHistoryAsync(cache, history, cancellationToken);
-        }
+        await VerifyRestartAsync(control, endpoints, histories, cancellationToken);
     }
 
     /// <summary>Replays a saved artifact without starting any server.</summary>
@@ -269,6 +271,43 @@ public sealed class ProcessChaosTests
         }
 
         _ = await Assert.That(history.Check(cancellationToken)).IsEmpty().Because(path);
+    }
+
+    private static async Task VerifyRestartAsync(
+        string control,
+        string[] endpoints,
+        List<(RegisterHistory History, string[] Keys, string Path)> histories,
+        CancellationToken cancellationToken)
+    {
+        await File.WriteAllTextAsync(Path.Join(control, "register-writers-stopped"), "stopped", cancellationToken);
+        await WaitForFileAsync(Path.Join(control, "cluster-restarted"), cancellationToken);
+        foreach (var endpoint in endpoints)
+        {
+            await using var recovered = await ConnectAsync([endpoint], cancellationToken);
+            var cache = await recovered.GetCacheAsync<long>("process-chaos", cancellationToken);
+            foreach (var history in histories)
+                await VerifyHistoryAsync(cache, history, cancellationToken);
+        }
+
+        await using var restarted = await ConnectAsync(endpoints, cancellationToken);
+        var restartedCache = await restarted.GetCacheAsync<long>("process-chaos", cancellationToken);
+        foreach (var key in KeysForStep(endpoints.Length, histories.Count))
+            await restartedCache.SetAsync(key, 1L, cancellationToken: cancellationToken);
+    }
+
+    private static async Task WaitForFaultRecoveryAsync(string prefix, ICache<long> cache, string? probeKey, CancellationToken cancellationToken)
+    {
+        if (probeKey != null)
+        {
+            await WaitForFileAsync(prefix + ".probe-start", cancellationToken);
+            const long expected = 1L;
+            var (read, _) = await FailoverSteps.RecoverAsync(cache, probeKey, expected, Stopwatch.GetTimestamp(), [], cancellationToken);
+            _ = await Assert.That(read.Found).IsTrue().Because("the client must read its write while the killed leader is still down");
+            _ = await Assert.That(read.Value).IsEqualTo(expected);
+            await File.WriteAllTextAsync(prefix + ".probe-done", "done", cancellationToken);
+        }
+
+        await WaitForFileAsync(prefix + ".done", cancellationToken);
     }
 
     private static async Task WaitForFileAsync(string path, CancellationToken cancellationToken)

@@ -20,11 +20,11 @@ jobs:
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
         steps:
-            - name: Checkout scheduled develop or selected manual ref
+            - name: Checkout the workflow commit
               id: checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                  ref: ${{ github.sha }}
                   persist-credentials: false
 
             - name: Setup .NET
@@ -67,7 +67,7 @@ jobs:
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
-                  name: chaos-checker-controls
+                  name: chaos-checker-controls-attempt-${{ github.run_attempt }}
                   retention-days: 30
                   if-no-files-found: warn
                   path: ${{ runner.temp }}/squirix-chaos-controls/**
@@ -96,13 +96,27 @@ jobs:
 
             - name: Initialize output directory and record seed
               shell: bash
+              env:
+                  CHAOS_REPLICAS: ${{ matrix.replicas }}
               run: |
                   echo "CHAOS_ROOT=$RUNNER_TEMP/squirix-chaos" >> "$GITHUB_ENV"
-                  seed=$(python3 -c 'import os,secrets; print(int(os.environ.get("SQUIRIX_FAULT_SEED") or secrets.randbits(31)))')
+                  seed=$(python3 - <<'PY'
+                  import hashlib
+                  import os
+
+                  override = os.environ.get("SQUIRIX_FAULT_SEED")
+                  if override:
+                      print(int(override))
+                  else:
+                      identity = f'{os.environ["GITHUB_RUN_ID"]}:{os.environ["CHAOS_REPLICAS"]}'
+                      print(int(hashlib.sha256(identity.encode()).hexdigest()[:8], 16) & 0x7fffffff)
+                  PY
+                  )
                   echo "SQUIRIX_FAULT_SEED=$seed" >> "$GITHUB_ENV"
-                  echo "RF=${{ matrix.replicas }}, seed=$seed" >> "$GITHUB_STEP_SUMMARY"
+                  echo "RF=$CHAOS_REPLICAS, seed=$seed" >> "$GITHUB_STEP_SUMMARY"
 
             - name: Build process image
+              id: build-image
               run: |
                   dotnet build tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release -r linux-x64
                   mkdir -p "$CHAOS_ROOT/bundle/client"
@@ -113,18 +127,25 @@ jobs:
                   docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$CHAOS_ROOT/bundle"
 
             - name: Verify disk-full write refusal and recovery
-              if: matrix.replicas == 3 && github.event_name == 'workflow_dispatch'
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
               run: |
                   python3 tools/chaos/run.py --replicas 3 --scenario disk-recovery \
                     --output "$CHAOS_ROOT/disk-recovery" --commit "$(git rev-parse HEAD)"
 
             - name: Run real-process nemeses
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
-                  python3 tools/chaos/run.py --replicas '${{ matrix.replicas }}' \
-                    --scenario '${{ github.event_name == 'schedule' && 'leader-exit' || 'chaos' }}' \
+                  python3 tools/chaos/run.py --replicas '${{ matrix.replicas }}' --scenario chaos \
                     --output "$CHAOS_ROOT/run" --commit "$(git rev-parse HEAD)"
 
+            - name: Verify leader exit with stable addressing
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' && github.event_name == 'schedule' }}
+              run: |
+                  python3 tools/chaos/run.py --replicas '${{ matrix.replicas }}' --scenario leader-exit \
+                    --output "$CHAOS_ROOT/leader-exit" --commit "$(git rev-parse HEAD)"
+
             - name: Verify leader exit with Docker DNS withdrawal
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
                   python3 tools/chaos/run.py --replicas '${{ matrix.replicas }}' --scenario leader-dns-loss \
                     --output "$CHAOS_ROOT/dns-loss" --commit "$(git rev-parse HEAD)"
@@ -133,13 +154,16 @@ jobs:
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
-                  name: process-chaos-rf${{ matrix.replicas }}-${{ env.SQUIRIX_FAULT_SEED }}
+                  name: process-chaos-rf${{ matrix.replicas }}-${{ env.SQUIRIX_FAULT_SEED }}-attempt-${{ github.run_attempt }}
                   retention-days: 30
                   if-no-files-found: error
                   path: |
                       ${{ runner.temp }}/squirix-chaos/dns-loss/run.json
                       ${{ runner.temp }}/squirix-chaos/dns-loss/*.log
                       ${{ runner.temp }}/squirix-chaos/dns-loss/control/**
+                      ${{ runner.temp }}/squirix-chaos/leader-exit/run.json
+                      ${{ runner.temp }}/squirix-chaos/leader-exit/*.log
+                      ${{ runner.temp }}/squirix-chaos/leader-exit/control/**
                       ${{ runner.temp }}/squirix-chaos/run/run.json
                       ${{ runner.temp }}/squirix-chaos/run/*.log
                       ${{ runner.temp }}/squirix-chaos/run/control/**

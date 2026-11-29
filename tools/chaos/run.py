@@ -55,12 +55,18 @@ def privileged(*args):
     return command(*(() if os.geteuid() == 0 else ("sudo", "-n")), *args)
 
 
-def wait_until(predicate, seconds, description):
-    deadline = time.monotonic() + seconds
-    while not predicate():
-        if time.monotonic() >= deadline:
-            raise TimeoutError(description)
-        time.sleep(0.2)
+def wait_until(predicate, seconds, description, *, started_at=None):
+    deadline = (time.monotonic() if started_at is None else started_at) + seconds
+    while time.monotonic() < deadline:
+        satisfied = predicate()
+        observed_at = time.monotonic()
+        remaining = deadline - observed_at
+        if remaining <= 0:
+            break
+        if satisfied:
+            return observed_at
+        time.sleep(min(0.2, remaining))
+    raise TimeoutError(description)
 
 
 class Cluster:
@@ -82,6 +88,9 @@ class Cluster:
             self.plan = [step for step in self.plan if step["kind"] in ("graceful-stop", "kill")]
         elif self.scenario == "disk-recovery":
             self.plan = [{"kind": "disk-full", "nodes": [1, 0, 2]}]
+        self.client_probe_step = -1
+        if self.scenario == "leader-dns-loss":
+            self.client_probe_step = next(index for index, step in enumerate(self.plan) if step["kind"] == "kill")
         self.signing_key = secrets.token_bytes(32)
         self.token = token_for(self.signing_key)
 
@@ -213,6 +222,7 @@ class Cluster:
                 "--mount", f"type=bind,src={control},dst=/control",
                 "-e", "DOTNET_PROCESSOR_COUNT=2", "-e", "SQUIRIX_CHAOS_CONTROL=/control",
                 "-e", f"SQUIRIX_CHAOS_STEPS={len(self.plan)}",
+                "-e", f"SQUIRIX_CHAOS_PROBE_STEP={self.client_probe_step}",
                 "-e", "SQUIRIX_CHAOS_TOKEN=" + self.token,
                 "-e", "SQUIRIX_CHAOS_ENDPOINTS=" + ";".join(f"https://{n}:5000" for n in self.nodes),
                 self.args.image, "dotnet", "/app/client/Squirix.E2ETests.dll",
@@ -280,7 +290,7 @@ class Cluster:
         nodes = [observed["node"]] + [node for node in planned["nodes"] if node != observed["node"]]
         return {**planned, "nodes": nodes, "leader_before": observed}
 
-    def await_replacement(self, step):
+    def await_replacement(self, step, fault_started_at):
         if step["kind"] not in ("graceful-stop", "kill", "pause"):
             return
         observed = None
@@ -295,12 +305,14 @@ class Cluster:
             return observed is not None and observed["term"] > step["leader_before"]["term"]
 
         try:
-            wait_until(replaced, 30, "The unavailable leader was not replaced by a higher-term leader")
+            observed_at = wait_until(replaced, 30, "No higher-term leader was observed within 30 seconds of fault start",
+                                     started_at=fault_started_at)
         except TimeoutError:
             self.record("leader-replacement-timeout", before=step["leader_before"],
                         polls=list(recent_polls))
             raise
         self.record("leader-replaced-before-resume", before=step["leader_before"], after=observed)
+        return observed_at
 
     def transfer_witnesses(self, step):
         before = step["leader_before"]
@@ -423,8 +435,8 @@ class Cluster:
                 return ready.exists()
             wait_until(prepared, 120, f"workload {index} did not become ready")
             step = self.target_leader(step)
-            fault_start = time.monotonic()
             self.record("fault-start", **step)
+            fault_start = time.monotonic()
             self.fault(step)
             active = time.monotonic()
             if self.scenario == "leader-dns-loss":
@@ -434,23 +446,31 @@ class Cluster:
                 if attached.intersection(self.nodes) != expected:
                     raise RuntimeError("Expected only the stopped leader to lose its Docker network endpoint")
                 self.record("leader-endpoint-withdrawn", node=step["nodes"][0])
-            self.await_replacement(step)
+            replacement_observed_at = self.await_replacement(step, fault_start)
             if step["kind"] in ("graceful-stop", "kill"):
-                elapsed = (time.monotonic() - fault_start) * 1000
+                elapsed = (replacement_observed_at - fault_start) * 1000
                 self.record("replacement-observed", kind=step["kind"], elapsed_ms=elapsed)
                 if self.leader_exit:
                     self.record("transfer-witnesses", kind=step["kind"], targets=self.transfer_witnesses(step))
+            if index == self.client_probe_step:
+                (self.root / "control" / f"{index}.probe-start").touch()
+                self.wait_for_control(f"{index}.probe-done")
+                self.record("client-recovered-before-heal", kind=step["kind"],
+                            elapsed_ms=(time.monotonic() - fault_start) * 1000)
             time.sleep(max(0, self.args.fault_seconds - (time.monotonic() - active)))
             self.heal(step)
-            if index == len(self.plan) - 1:
-                command("docker", "restart", *self.nodes)
-                self.record("full-cluster-restart")
             time.sleep(10)
             self.await_recovery()
             for name in self.nodes:
                 if command("docker", "inspect", "-f", "{{.State.Running}}", name).strip() != "true":
                     raise RuntimeError("Node did not recover: " + command("docker", "logs", name))
             (self.root / "control" / f"{index}.done").write_text("done", encoding="ascii")
+        self.wait_for_control("register-writers-stopped")
+        self.record("register-writers-stopped")
+        command("docker", "restart", *self.nodes)
+        self.record("full-cluster-restart")
+        self.await_ready()
+        (self.root / "control" / "cluster-restarted").write_text("restarted", encoding="ascii")
         self.finish_client()
 
     def wait_for_control(self, name):
@@ -523,24 +543,30 @@ class Cluster:
     def close(self):
         failures = []
         for name in reversed(self.created):
-            if not command("docker", "ps", "-aq", "--filter", f"name=^/{name}$").strip():
-                continue
-            (self.root / f"{name}.log").write_text(command("docker", "logs", "--timestamps", name, check=False),
-                                                 encoding="utf-8")
+            try:
+                if not command("docker", "ps", "-aq", "--filter", f"name=^/{name}$").strip():
+                    continue
+            except (CommandFailed, OSError) as error:
+                failures.append(f"inspect container {name}: {error}")
+            try:
+                output = command("docker", "logs", "--timestamps", name)
+                (self.root / f"{name}.log").write_text(output, encoding="utf-8")
+            except (CommandFailed, OSError) as error:
+                failures.append(f"collect logs for {name}: {error}")
             try:
                 command("docker", "rm", "-f", "-v", name)
-            except CommandFailed as error:
-                failures.append(str(error))
+            except (CommandFailed, OSError) as error:
+                failures.append(f"remove container {name}: {error}")
         if self.network_created:
             try:
                 command("docker", "network", "rm", self.name)
-            except CommandFailed as error:
-                failures.append(str(error))
+            except (CommandFailed, OSError) as error:
+                failures.append(f"remove network {self.name}: {error}")
         for data in reversed(self.mounted):
             try:
                 privileged("umount", data)
-            except CommandFailed as error:
-                failures.append(str(error))
+            except (CommandFailed, OSError) as error:
+                failures.append(f"unmount {data}: {error}")
         if failures:
             raise RuntimeError("Cleanup failed: " + "; ".join(failures))
 
@@ -573,14 +599,31 @@ def main():
     print(f"seed={args.seed} RF={args.replicas}", flush=True)
     signal.signal(signal.SIGTERM, interrupted)
     cluster = Cluster(args)
+    scenario_failure = None
     try:
         cluster.run()
-    except Exception as error:
-        cluster.record("failed", message=str(error), output=getattr(error, "stdout", None))
-        cluster.abort_client()
+    except (Exception, KeyboardInterrupt) as error:
+        scenario_failure = error
+        try:
+            cluster.record("failed", message=str(error), output=getattr(error, "stdout", None))
+        except OSError as report_error:
+            print(f"Could not record the scenario failure: {report_error}", file=sys.stderr)
+        try:
+            cluster.abort_client()
+        except (CommandFailed, OSError) as abort_error:
+            print(f"Could not flush the client history: {abort_error}", file=sys.stderr)
         raise
     finally:
-        cluster.close()
+        try:
+            cluster.close()
+        except RuntimeError as cleanup_error:
+            try:
+                cluster.record("cleanup-failed", message=str(cleanup_error))
+            except OSError as report_error:
+                print(f"Could not record the cleanup failure: {report_error}", file=sys.stderr)
+            if scenario_failure is None:
+                raise
+            print(str(cleanup_error), file=sys.stderr)
 
 
 def interrupted(signum, frame):
