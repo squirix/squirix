@@ -2,7 +2,8 @@ using System;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Transport.Binary;
 
 namespace Squirix.Server.TestKit.Hosting;
@@ -36,7 +37,7 @@ public static class TestConnectionAuthHooks
         public ValueTask<ClaimsPrincipal?> OnValidatedAsync(
             ClaimsPrincipal principal,
             IServiceProvider services,
-            BinaryConnection? connection,
+            IClientConnection? connection,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -55,7 +56,7 @@ public static class TestConnectionAuthHooks
             _onAuthorize = onAuthorize;
         }
 
-        public async ValueTask<FrameStatus> AuthorizeAsync(BinaryRequestContext request)
+        public async ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request)
         {
             await _onAuthorize(request.RequestAborted).ConfigureAwait(false);
             return FrameStatus.Ok;

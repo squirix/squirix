@@ -5,21 +5,24 @@ examples of configuration errors that stop startup.
 
 ## File discovery
 
-The bootstrap file name used by the current container/bootstrap flow is `Squirix.settings.json` or
-`squirix.settings.json`.
+Squirix discovers `appsettings.json` when starting a node or connecting the SDK with file-based configuration.
 
 Search order:
 
 - Current working directory
 - `AppContext.BaseDirectory`
 
-In Docker, mount settings read-only (for example `docker/node-a/Squirix.settings.json` → `/app/Squirix.settings.json`).
+In Docker, mount settings read-only (for example `docker/node-a/appsettings.json` → `/app/appsettings.json`).
 See [containerization.md](containerization.md) for dev and release image layouts.
 
 The standalone CLI and `SquirixServer.StartAsync()` load `Squirix:Cluster` through `Configurator`.
-The host also loads `Squirix:PrometheusMetrics` from the selected settings file. An explicit `--settings custom.json`
-selects those sections and `Squirix:CacheEviction` from that file. `MemoryPressure` and `Snapshot` use standard file discovery independently.
-Keep all sections in `Squirix.settings.json` in the working directory to apply them together.
+The host also loads `Squirix:Resp` and `Squirix:PrometheusMetrics` from the selected settings file.
+An explicit `--settings custom.json` selects the server settings from that file, including RESP, eviction,
+memory pressure, and snapshots.
+Keep all sections in `appsettings.json` in the working directory to apply them together.
+When upgrading an existing deployment, rename `Squirix.settings.json` to `appsettings.json` or move its `Squirix` object
+into your existing `appsettings.json`. Update Docker mounts and CLI arguments that name the old file.
+`appsettings.{Environment}.json` overrides logging settings. Node and SDK settings come from the selected base JSON file.
 `validate-config --settings custom.json --strict` validates optional sections in the named file.
 
 Relative settings and data paths are resolved against the process working directory, not the settings file directory.
@@ -27,6 +30,17 @@ Use paths without `.` or `..` segments, for example `config/node.json` and `data
 CLI listen, persistence, data-directory, replication, and metrics flags apply after loading settings.
 For an embedded node, pass a `SquirixServerOptions` instance to `SquirixServer.StartAsync`. To start from a
 named settings file, first load it with `Configurator.LoadAsync`, then apply any overrides to those options.
+
+## Background TTL cleanup
+
+`Squirix:Cluster:ExpirationSweepIntervalMilliseconds` controls background removal of expired keys.
+The default is `-1` (disabled). A positive integer enables a pass at that interval in milliseconds.
+For example, `"ExpirationSweepIntervalMilliseconds": 250` schedules four passes per second.
+Embedded hosts can set the same property on `SquirixServerOptions`. Restart the node to apply a change.
+
+Reads still enforce expiration when the worker is disabled. Expired keys that nobody accesses can continue to
+occupy memory and count toward capacity. With cleanup enabled, a local node removes due entries from its deadline
+index. In a replicated group the leader commits expiration tombstones. The interval controls how often a pass starts.
 
 ## Server logging
 
@@ -36,7 +50,25 @@ For example, set it to `Information` to also log informational messages.
 
 ## Remote client (`SquirixClientOptions`)
 
-Configure the client when calling `SquirixClient.ConnectAsync`:
+Add client endpoints to the consuming application's `appsettings.json`:
+
+```json
+{
+  "Squirix": {
+    "Client": {
+      "Endpoints": ["https://cache-a.example.internal:5001", "https://cache-b.example.internal:5001"]
+    }
+  }
+}
+```
+
+```csharp
+await using var client = await SquirixClient.ConnectAsync();
+```
+
+The SDK reads this file when connecting. Keep it in the working directory or copy it to the application output.
+Use `ConnectFromSettingsAsync` to add a bearer token provider or serializer to the file-based configuration.
+To supply all connection settings in code, use the URI or options callback overload of `SquirixClient.ConnectAsync`.
 
 | Member                   | Purpose                                                                                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -77,23 +109,30 @@ await using var client = await SquirixClient.ConnectAsync(
     cancellationToken);
 ```
 
-Client authentication uses `BearerTokenProvider` once per new physical TLS transport when the server requires JWT authentication.
+Client authentication uses `BearerTokenProvider` once per new physical connection when the server requires JWT authentication.
 RPCs then use the connection identity without bearer metadata. See [cache connection authentication](security/connection-authentication.md)
 for credential refresh, transport compatibility and migration from per-RPC authentication.
 
 <!-- markdownlint-disable-next-line MD033 -->
 <a id="memory-pressure-squirixsettingsjson"></a>
 
-## Memory pressure (`Squirix.settings.json`)
+## Memory pressure (`appsettings.json`)
 
-The optional `Squirix:MemoryPressure` section is merged when present (same file discovery as `Squirix:Cluster`).
-Environment variables listed below override merged file values. Memory pressure is **always active** at runtime.
-The node may reject **growing** writes under critical estimated memory usage. Those rejections occur before durable
-journal append. Cache calls return **`ResourceExhausted`** with stable pressure details (bounded payloads; field semantics are
-in the table below).
+Cache memory accounting is disabled by default. Enable it with `squirix-server run --memory-accounting` or
+set `SquirixServerOptions.MemoryAccountingEnabled` before starting an embedded node. An explicit host option takes
+precedence over `SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED`, which overrides `memoryAccountingEnabled` in the
+`Squirix:MemoryPressure` section in the selected settings file. Restart the node to apply the setting. Enable accounting on each node
+that should participate in memory pressure admission. The `--metrics` flag controls metrics collection independently.
+Use `squirix-server doctor --settings PATH --cache-eviction memory` to check the same file and eviction settings as
+`run`. Include `--memory-accounting` in both commands when enabling accounting from the command line.
+
+With accounting enabled, the node may reject **growing** writes under critical estimated memory usage before
+durable journal append. Cache calls return **`ResourceExhausted`** with pressure details. The binary transport
+applies its payload and concurrent extended-request buffer limits in both modes.
 
 | Field                              | Type  | Default                        | Validation                                                                                          |
 | ---------------------------------- | ----- | ------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `memoryAccountingEnabled`          | bool  | `false`                        | JSON boolean                                                                                        |
 | `MaxEstimatedCacheBytes`           | long? | `80%` of available process RAM | unset uses the RAM default; when set must be `> 0` and `<= 80%` of available process RAM at startup |
 | `HighPressureThresholdPercent`     | int   | `80`                           | `(0, 100]`                                                                                          |
 | `CriticalPressureThresholdPercent` | int   | `95`                           | `(0, 100]`, must be `>` `HighPressureThresholdPercent`                                              |
@@ -104,7 +143,9 @@ usually the pod memory limit). Legacy JSON fields such as `enabled` and `rejectW
 The pressure percentages are relative to `MaxEstimatedCacheBytes`, not to process RAM. With the defaults, high pressure
 starts at 64% of available process RAM (`80%` of the `80%` budget), and critical pressure at 76% (`95%` of that budget).
 Admission also checks the estimated size after a growing write: it may reject a write that would reach critical pressure
-even when current usage is below the threshold. This is an estimate for cache entries, not a hard cap on process memory.
+even when current usage is below the threshold. With key-count eviction, admission checks the incoming entry before the
+cache removes the eviction victim. An insertion can therefore be refused even if the two entries have the same size.
+The budget applies to estimated cache entries. Process memory also includes the runtime and other server components.
 
 The estimated bytes and the entry count cover every entry the node holds: the groups it leads, the copies it holds as a
 follower, and the entries recovered at start. `MaxEstimatedCacheBytes` bounds all of it, so a node that holds several
@@ -113,8 +154,8 @@ refused, and only when they grow memory. A follower always applies a committed e
 past the limit; removes and writes that shrink an entry always pass.
 
 A node at critical pressure also reports it to the leaders of the groups it follows, which refuse growing writes for those
-groups while the report is less than an election timeout old, because every copy of a group holds the same entries. This needs
-no setting. The refusal is the same `ResourceExhausted` and counts under `squirix_memory_rejections_total` with
+groups while the report is less than an election timeout old, because every copy of a group holds the same entries.
+With metrics collection enabled, these `ResourceExhausted` responses count under `squirix_memory_rejections_total` with
 `reason="replica_pressure"`; see [operational-runbook.md](operational-runbook.md#memory-pressure).
 
 The estimate of an entry includes the cache's own bookkeeping for it, the index of expiration deadlines too: an entry with
@@ -126,6 +167,7 @@ Example fragment:
 {
     "Squirix": {
         "MemoryPressure": {
+            "memoryAccountingEnabled": true,
             "maxEstimatedCacheBytes": 1073741824,
             "highPressureThresholdPercent": 80,
             "criticalPressureThresholdPercent": 95
@@ -143,7 +185,7 @@ standalone host and `SquirixServer.StartAsync()`.
 | -------------------------- | -------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `NodeId`                   | string   | loader fallback                        | Required, non-empty, maximum 128 characters; with `ReplicaCount` above 1 also at most 125 UTF-8 bytes (it names a replica group directory)                                            |
 | `ClusterId`                | string   | loader fallback                        | Required, non-empty, maximum 128 characters                                                                                                                                           |
-| `Uri`                      | URI      | loader fallback                        | Absolute `https` origin URI (max 2048); rejects `http://`; no credentials, path, query, or fragment                                                                                   |
+| `Uri`                      | URI      | loader fallback                        | Absolute `tcp` (with port) or `https` origin URI (max 2048); rejects `http://`; no credentials, path, query, or fragment                                                              |
 | `VirtualNodes`             | int      | `128`                                  | `> 0` and `<= 16384`                                                                                                                                                                  |
 | `ReplicaCount`             | int      | `1`                                    | `1..5`, at most the peer count; RF>1 needs persistence, cluster mTLS, and `ReplicationEnabled`; see the [topology stamp](#activated-topology-stamp-topologystamp)                     |
 | `ConfigurationGeneration`  | ulong    | `1`                                    | `> 0`; recorded in the [activated topology stamp](#activated-topology-stamp-topologystamp) on the first RF>1 start                                                                    |
@@ -160,9 +202,8 @@ CLI validation:
 
 - `squirix-server validate-config --settings PATH` validates `Squirix:Cluster` only.
 - `squirix-server validate-config --settings PATH --strict` also validates optional `MemoryPressure`, `Snapshot`, and
-  `PrometheusMetrics` sections when they are present. Host startup always resolves memory pressure (80% RAM default when
-  `MaxEstimatedCacheBytes` is unset) even when the JSON section is absent; `--strict` only checks the section if it
-  exists in the file.
+  `PrometheusMetrics` sections when they are present. Host startup also resolves `MaxEstimatedCacheBytes` for binary
+  transport buffer limits even with accounting disabled. The limit defaults to 80% of available process RAM.
 
 Example:
 
@@ -183,7 +224,8 @@ Example:
 }
 ```
 
-For local standalone hosts, `https://localhost:5001` is the default public TLS listen URL. In Docker Compose and other container
+For local standalone hosts, `tcp://localhost:5001` is the default public listen URL. Use `--tls` or an explicit `https://` origin to enable TLS.
+In Docker Compose and other container
 networks, set `Uri` and the local peer entry to the **service hostname** reachable by other nodes (for example
 `https://squirix-node-a:5000`), not `https://0.0.0.0:5000`. The local peer `Uri` must exactly match `Cluster.Uri`.
 
@@ -199,7 +241,7 @@ section in settings (mapped into the same options model).
 | -------------------------- | -------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ClusterId`                | string   | `cluster`                | Non-empty; validated with topology                                                                                                                                                    |
 | `NodeId`                   | string   | `node`                   | Non-empty; validated with topology                                                                                                                                                    |
-| `Uri`                      | `Uri`    | `https://localhost:5001` | Absolute HTTPS URI                                                                                                                                                                    |
+| `Uri`                      | `Uri`    | `tcp://localhost:5001`   | Absolute TCP or HTTPS URI                                                                                                                                                             |
 | `Peers`                    | peers    | empty (local added)      | `SquirixServerPeerOptions` `NodeId` / `Uri` topology rules                                                                                                                            |
 | `VirtualNodes`             | int      | `128`                    | `1..16384`                                                                                                                                                                            |
 | `ReplicaCount`             | int      | `1`                      | `1..5`, at most the peer count; RF>1 needs persistence, cluster mTLS, and `ReplicationEnabled`; see the [topology stamp](#activated-topology-stamp-topologystamp)                     |
@@ -380,14 +422,14 @@ When `WaitForRecovery` is `false`, replay runs in the background:
 Use non-blocking recovery only when load balancers honor `/health/ready` and callers tolerate delayed read availability
 during startup.
 
-## Node settings file (`Squirix.settings.json`)
+## Node settings file (`appsettings.json`)
 
 The following optional settings are available at startup.
 
-| Section | Loaded from `Squirix.settings.json`? | Notes |
+| Section | Loaded from `appsettings.json`? | Notes |
 | --- | --- | --- |
 | `CacheEviction` | Yes | Disabled by default. See [Cache eviction](#cache-eviction) for key-count and memory modes. |
-| `MemoryPressure` | Yes | Merged when present |
+| `MemoryPressure` | Yes | Configures optional cache memory accounting and pressure limits |
 | `Snapshot` | Yes | Merged when present |
 | `PrometheusMetrics` | Yes | Enables HTTP export when metrics collection is on. Disabled by default |
 | Persistence knobs (`PersistenceOptions`) | No | Host defaults when `--persist` / `UsePersistence()`; not a JSON section today |
@@ -395,21 +437,21 @@ The following optional settings are available at startup.
 | Journal group commit | Yes, as `Squirix:Cluster:Journal` | A property of `SquirixServerOptions`, see [Journal](#journal) |
 | Journal metrics exporter interval | No | Fixed at 5 seconds |
 
-`squirix-server validate-config --settings Squirix.settings.json --strict` validates optional `MemoryPressure`, `Snapshot`, and `PrometheusMetrics`
+`squirix-server validate-config --settings appsettings.json --strict` validates optional `MemoryPressure`, `Snapshot`, and `PrometheusMetrics`
 sections together with cluster settings. Validation checks `CacheEviction` in both standard and strict mode.
 
 ### Persistence (host defaults)
 
 When persistence is enabled (`UsePersistence()` / `--persist`), the node uses internal `PersistenceOptions` defaults.
 There is **no** `Squirix:Persistence` JSON merge in public hosting — putting a Persistence object in
-`Squirix.settings.json` has no effect. Data directory comes from `SquirixServerOptions.DataDirectory` / `--data-dir`
+`appsettings.json` has no effect. Data directory comes from `SquirixServerOptions.DataDirectory` / `--data-dir`
 (otherwise the host resolves a per-node default under local app data).
 
 | Field                         | Type   | Default in node host                                       | Validation                                                                                                                                 |
 | ----------------------------- | ------ | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `DataDir`                     | string | `%LocalAppData%/squirix/<cluster>/<node>` or temp fallback | Required, non-empty when persistence is enabled                                                                                            |
 | `JournalMaxSegmentMb`         | int    | `514` without replication, `64` with replication           | At least `514` without replication or `34` with replication, to fit the largest journal frame                                              |
-| Journal group commit wait     | span   | `0` (disabled)                                             | Set through `SquirixServerOptions.Journal`, see [Journal](#journal)                                                                        |
+| Journal group commit wait     | span   | `2 ms`                                                     | Set through `SquirixServerOptions.Journal`, see [Journal](#journal)                                                                        |
 | Journal group commit batch    | int    | `32`                                                       | Set through `SquirixServerOptions.Journal`, see [Journal](#journal)                                                                        |
 | `JournalMaxSegmentCount`      | int    | `32`                                                       | `> 0` (Pipelined journal segment count cap)                                                                                                |
 | `JournalMaxTotalBytesMb`      | int    | `2048`                                                     | At least `514` without replication or `34` with replication, to fit one full journal frame                                                 |
@@ -417,7 +459,7 @@ There is **no** `Squirix:Persistence` JSON merge in public hosting — putting a
 | `ReplicaLogCompactionEntries` | int    | `100000`                                                   | `> 0` (RF>1: entries in each served replica group log that trigger its compaction)                                                         |
 | `ReplicaLogRetentionMaxMb`    | int    | `1024`                                                     | `>= ReplicaLogCompactionMb` (RF>1: group log size of a led group past which followers not ready or behind stop holding it)                 |
 
-Additional host defaults (also not merged from `Squirix.settings.json`):
+Additional host defaults (also not merged from `appsettings.json`):
 
 - `JournalWriteBatch` — `16777216` (16 MiB); `> 0`; cap of the journal write-coalescing buffer, which starts small and grows on demand up to this cap (larger frames bypass coalescing)
 - `RetentionCleanupDegradedWrites` — `3`; `> 0`; consecutive retention-cleanup write failures before degraded readiness
@@ -444,24 +486,27 @@ Omitting `Squirix:CacheEviction` disables eviction. The same default applies to 
 | CacheEviction object | Behavior |
 | --- | --- |
 | `{"mode":"keyCount","maxKeys":10000}` | Keeps up to 10,000 entries per named cache per original replication group. The limit must be a positive 32-bit integer. |
-| `{"mode":"memory"}` | Starts reclaiming entries when estimated cache memory on the node reaches its configured high memory-pressure threshold (80% by default). |
+| `{"mode":"memory"}` | Starts reclaiming entries when estimated cache memory on the node reaches its high pressure threshold (80% by default). Requires memory accounting. |
 
 The standalone host accepts the same modes without a settings file:
 
 ```sh
 squirix-server run --cache-eviction keyCount --max-keys 10000
-squirix-server run --cache-eviction memory
+squirix-server run --cache-eviction memory --memory-accounting
 squirix-server run --cache-eviction disabled
 ```
 
-The flags also apply to `doctor`. Command-line values override the selected file for this process.
+The eviction flags also apply to `doctor`. Command-line values override file settings for this process.
 With an existing `keyCount` configuration, `--max-keys` alone changes the limit.
 With no file and no eviction flags, eviction is disabled.
 
-Memory eviction runs in the background. Admission can still reject writes at critical pressure.
+Key-count eviction works independently of memory accounting. The server rejects memory eviction at startup if accounting
+is disabled. Memory eviction runs in the background while admission can still reject writes at critical pressure.
 In a replicated cluster, a node evicts from groups it leads and followers apply the committed removals.
 Use the same mode and key limit on all nodes so that a leadership change preserves the policy.
 Upgrade every replica to a version supporting capacity eviction before enabling `keyCount`; older servers cannot read its compound eviction records.
+For persistent single-copy caches, the journal stores the put and its eviction in one frame. Use a server version that
+supports those [journal frames](journal-binary-format.md) when reopening the data directory.
 
 ### Snapshot
 
@@ -494,8 +539,8 @@ Journal group commit is configured through `SquirixServerOptions.Journal` (`Squi
 `Squirix:Cluster:Journal` settings object; every key is optional and keeps the default listed below. Group commit lets
 concurrent RF=1 durable mutations share a node journal flush. A durability wait can add up to `GroupCommitMaxWait`
 before the flush starts; the flush itself takes additional time.
-It is off by default and requires persistence (`PersistenceEnabled`, `UsePersistence()` or `--persist`). Changes apply on
-the next host start.
+Persistent nodes always use group commit for the local journal. Omitting the wait selects a 2 ms window.
+With an explicit zero, the journal flushes already waiting writes together as soon as it can. Changes apply on the next host start.
 
 ```json
 {
@@ -511,10 +556,10 @@ the next host start.
 }
 ```
 
-| Field                 | Type     | Default    | Validation                                                                                         |
-| --------------------- | -------- | ---------- | -------------------------------------------------------------------------------------------------- |
-| `GroupCommitMaxWait`  | TimeSpan | `00:00:00` | `0` (group commit off) or `1..100` whole milliseconds; a positive value needs `PersistenceEnabled` |
-| `GroupCommitMaxBatch` | int      | `32`       | `1..4096`; used only when `GroupCommitMaxWait` is greater than zero                                |
+| Field                 | Type     | Default        | Validation                                                |
+| --------------------- | -------- | -------------- | --------------------------------------------------------- |
+| `GroupCommitMaxWait`  | TimeSpan | `00:00:00.002` | `0..100` whole milliseconds. Zero adds no batching delay. |
+| `GroupCommitMaxBatch` | int      | `32`           | `1..4096`; reaching the batch threshold triggers a flush  |
 
 `TimeSpan` values are strings in `[d.]hh:mm:ss[.fffffff]` form; a number is rejected and the error names the field.
 A bare `"5"` is read as five days and rejected by the range check. With RF>1, this setting affects the node cache journal,
@@ -613,7 +658,7 @@ never queued. Forwarded owner calls are never queued on the owner (see above). A
 
 When persistence and metrics collection are enabled, the journal segment count and size gauges are refreshed from disk
 every 5 seconds. The interval
-is fixed and not loaded from `Squirix.settings.json`.
+is fixed and not loaded from `appsettings.json`.
 
 <!-- markdownlint-disable-next-line MD033 -->
 <a id="prometheus-metrics-squirixsettingsjson"></a>
@@ -689,14 +734,15 @@ the same auth pipeline used by in-process overrides. Docker images set
 
 | Variable                                             | Purpose                                                                                                                                                                                                            |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `SQUIRIX_TLS_CERTIFICATE_PATH`                       | PFX certificate for the client and management TLS listeners.                                                                                                                                                       |
+| `SQUIRIX_TLS_CERTIFICATE_PATH`                       | PFX certificate for the client, management, and optional [RESP](resp.md) TLS listeners.                                                                                                                            |
 | `SQUIRIX_TLS_CERTIFICATE_PASSWORD`                   | Optional PFX password.                                                                                                                                                                                             |
-| `SQUIRIX_MANAGEMENT_URI`                             | HTTPS management origin. Defaults to loopback with a certificate-matching host where available. See [listener defaults](server-mode.md).                                                                           |
+| `SQUIRIX_MANAGEMENT_URI`                             | Explicit HTTPS management origin. The default uses loopback HTTP for TCP and HTTPS for TLS. See [listener defaults](server-mode.md).                                                                               |
 | `SQUIRIX_JWT_AUTHORITY`                              | JWT authority for bearer authentication. Requires `SQUIRIX_JWT_AUDIENCE`.                                                                                                                                          |
 | `SQUIRIX_JWT_AUDIENCE`                               | JWT audience validation value. Required whenever JWT authentication is enabled.                                                                                                                                    |
 | `SQUIRIX_JWT_ISSUER`                                 | JWT issuer. Required when using `SQUIRIX_JWT_SIGNING_KEY` without authority.                                                                                                                                       |
 | `SQUIRIX_JWT_SIGNING_KEY`                            | Symmetric JWT signing key: base64 of at least 32 bytes. Requires `SQUIRIX_JWT_AUDIENCE`.                                                                                                                           |
 | `SQUIRIX_JWT_ALLOW_HTTP_METADATA`                    | Allows non-HTTPS authority metadata for JWT in dev/test.                                                                                                                                                           |
+| `SQUIRIX_MEMORY_PRESSURE_ACCOUNTING_ENABLED`         | Overrides `MemoryPressure.memoryAccountingEnabled`. Accepts `true`, `false`, `1`, or `0`.                                                                                                                          |
 | `SQUIRIX_MEMORY_PRESSURE_MAX_ESTIMATED_CACHE_BYTES`  | Overrides `MemoryPressure.MaxEstimatedCacheBytes` (must be positive and within the 80% RAM cap at startup).                                                                                                        |
 | `SQUIRIX_MEMORY_PRESSURE_HIGH_THRESHOLD_PERCENT`     | Overrides `MemoryPressure.HighPressureThresholdPercent`.                                                                                                                                                           |
 | `SQUIRIX_MEMORY_PRESSURE_CRITICAL_THRESHOLD_PERCENT` | Overrides `MemoryPressure.CriticalPressureThresholdPercent`.                                                                                                                                                       |
@@ -734,7 +780,7 @@ JWT authentication is enabled by `SQUIRIX_JWT_AUTHORITY` or a valid `SQUIRIX_JWT
 Setting only `SQUIRIX_JWT_AUDIENCE` does not protect cache routes on a loopback listener. Symmetric mode also requires
 an issuer and audience; authority mode requires an audience. Token lifetime validation allows two minutes of clock skew.
 
-- Operational routes (`/health`, `/metrics`) are served on the **primary HTTPS listener** only.
+- Operational routes (`/health`, `/metrics`) are served on the separate management listener.
 - When remote cluster peers are configured (`Peers[]` contains at least one node other than the local `NodeId`),
   internode mTLS is required at startup. Peer binary traffic uses the dedicated internal TLS listener
   (`SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT`) with required peer client certificates. Each node certificate CN must match
@@ -750,7 +796,7 @@ an issuer and audience; authority mode requires an audience. Token lifetime vali
   [security/jwt-signing-keys.md](security/jwt-signing-keys.md). Internode forwarding does not use JWT when mTLS is
   enforced.
 
-## Sample `Squirix.settings.json`
+## Sample `appsettings.json`
 
 ```json
 {
@@ -784,7 +830,6 @@ hosting ignores:
 - `Backpressure MaxQueueWait cannot exceed 00:01:00.`
 - `Journal GroupCommitMaxBatch must be between 1 and 4096.`
 - `Journal GroupCommitMaxWait must be zero or between 1 and 100 whole milliseconds (for example "00:00:00.005").`
-- `Journal GroupCommitMaxWait greater than zero requires persistence. Set PersistenceEnabled.`
 - `Persistence DataDir is required.`
 - `ReplicaCount greater than 1 requires the replication opt-in. Enable Squirix:Cluster:ReplicationEnabled (or pass --enable-replication).`
 - `AutomaticFailoverEnabled requires ReplicaCount of at least 3: groups of one or two replicas never elect a leader.`

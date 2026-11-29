@@ -26,6 +26,7 @@ public class JournalDecidedEntryContentionBenchmarks
     private const int OperationsPerInvoke = 500;
     private const string SmallCache = "small";
     private static readonly TimeSpan ContenderPause = TimeSpan.FromMilliseconds(10);
+    private readonly string[] _independentKeys = new string[128];
     private JournalLoggingCacheDecorator<string>? _decorator;
     private JournalBenchmarkHost? _host;
     private string _largeValue = string.Empty;
@@ -42,6 +43,20 @@ public class JournalDecidedEntryContentionBenchmarks
         _decorator = null;
     }
 
+    /// <summary>Commits one concurrent wave of independent keys through the file-backed journal.</summary>
+    /// <returns>A task that completes after every durable write is acknowledged.</returns>
+    [Benchmark(OperationsPerInvoke = 128)]
+    public Task ConcurrentIndependentSetsAsync()
+    {
+        var decorator = ThrowHelper.Required(_decorator, "Benchmark decorator was not initialized.");
+        var entry = ThrowHelper.Required(_smallEntry, "Benchmark entry was not initialized.");
+        var writes = new Task[_independentKeys.Length];
+        for (var index = 0; index < writes.Length; index++)
+            writes[index] = decorator.SetEntryAsync("op", SmallCache, _independentKeys[index], entry, null, CancellationToken.None).AsTask();
+
+        return Task.WhenAll(writes);
+    }
+
     /// <summary>Runs small sets with nothing else contending for the mutation gate.</summary>
     /// <returns>A task that completes when all sets finish.</returns>
     [Benchmark(Baseline = true, OperationsPerInvoke = OperationsPerInvoke)]
@@ -50,7 +65,7 @@ public class JournalDecidedEntryContentionBenchmarks
     /// <summary>Runs small sets while a 1 MiB entry is touched in a loop on another key.</summary>
     /// <returns>A task that completes when all sets finish.</returns>
     [Benchmark(OperationsPerInvoke = OperationsPerInvoke)]
-    public Task SetWithTouch1MiBAsync() => SetWhileAsync(static (decorator, ct) => decorator.TouchAsync("op", LargeCache, "key", TimeSpan.FromMinutes(10), ct));
+    public Task SetWithTouch1MiBAsync() => SetWhileAsync(static (decorator, ct) => decorator.TouchAsync("op", LargeCache, "key", TimeSpan.FromMinutes(10), null, ct));
 
     /// <summary>Runs small sets while a 1 MiB entry is replaced by an update in a loop on another key.</summary>
     /// <returns>A task that completes when all sets finish.</returns>
@@ -58,7 +73,7 @@ public class JournalDecidedEntryContentionBenchmarks
     public Task SetWithUpdate1MiBAsync()
     {
         var value = _largeValue;
-        return SetWhileAsync((decorator, ct) => decorator.UpdateAsync("op", LargeCache, "key", value, ct));
+        return SetWhileAsync((decorator, ct) => decorator.UpdateAsync("op", LargeCache, "key", value, null, ct));
     }
 
     /// <summary>Creates the group-commit journal, the executor and the decorator over a stub cache.</summary>
@@ -66,6 +81,9 @@ public class JournalDecidedEntryContentionBenchmarks
     [GlobalSetup]
     public async Task SetupAsync()
     {
+        for (var index = 0; index < _independentKeys.Length; index++)
+            _independentKeys[index] = $"key-{index}";
+
         var options = new PersistenceOptions
         {
             JournalGroupCommitMaxWait = TimeSpan.FromMilliseconds(1),
@@ -109,7 +127,7 @@ public class JournalDecidedEntryContentionBenchmarks
         try
         {
             for (var i = 0; i < OperationsPerInvoke; i++)
-                await decorator.SetEntryAsync("op", SmallCache, "key", entry, CancellationToken.None).ConfigureAwait(false);
+                await decorator.SetEntryAsync("op", SmallCache, "key", entry, null, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {

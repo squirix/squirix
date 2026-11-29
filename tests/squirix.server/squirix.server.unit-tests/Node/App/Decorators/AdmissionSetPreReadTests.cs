@@ -3,7 +3,6 @@ using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Rocks;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.LocalCache;
@@ -16,6 +15,9 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Mocks;
+using TUnit.Mocks.Arguments;
+using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.Node.App.Decorators;
 
@@ -41,7 +43,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     {
         var harness = new Harness(this, 0, null, null);
 
-        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, Large, cancellationToken);
+        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, Large, null, cancellationToken);
 
         _ = await Assert.That(harness.Reads.Value).IsEqualTo(0);
         _ = await Assert.That(harness.Sets.Value).IsEqualTo(1);
@@ -54,7 +56,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     {
         var harness = new Harness(this, 0, static (_, _) => false, null);
 
-        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, Large, cancellationToken);
+        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, Large, null, cancellationToken);
 
         _ = await Assert.That(harness.Reads.Value).IsEqualTo(0);
         _ = await Assert.That(harness.Sets.Value).IsEqualTo(1);
@@ -67,7 +69,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     {
         var harness = new Harness(this, NearLimitBytes, null, null);
 
-        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, SlightlyLarger, cancellationToken);
+        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, SlightlyLarger, null, cancellationToken);
 
         _ = await Assert.That(harness.Reads.Value).IsEqualTo(1);
         _ = await Assert.That(harness.Sets.Value).IsEqualTo(1);
@@ -81,7 +83,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
         var harness = new Harness(this, NearLimitBytes, null, null);
         var larger = new NodeCacheEntry<string> { Value = new string('x', 3000), Version = 2 };
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(harness.Cache.SetEntryAsync(OperationId, CacheName, Key, larger, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(harness.Cache.SetEntryAsync(OperationId, CacheName, Key, larger, null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(harness.Reads.Value).IsEqualTo(1);
         _ = await Assert.That(harness.Sets.Value).IsEqualTo(0);
@@ -94,7 +96,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     {
         var harness = new Harness(this, CriticalBytes, null, null);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(harness.Cache.SetEntryAsync(OperationId, CacheName, Key, SlightlyLarger, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(harness.Cache.SetEntryAsync(OperationId, CacheName, Key, SlightlyLarger, null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(harness.Reads.Value).IsEqualTo(1);
         _ = await Assert.That(harness.Sets.Value).IsEqualTo(0);
@@ -107,7 +109,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     {
         var harness = new Harness(this, 0, static (_, _) => true, null);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(harness.Cache.SetEntryAsync(OperationId, CacheName, Key, SlightlyLarger, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(harness.Cache.SetEntryAsync(OperationId, CacheName, Key, SlightlyLarger, null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(harness.Reads.Value).IsEqualTo(1);
         _ = await Assert.That(harness.Sets.Value).IsEqualTo(0);
@@ -121,7 +123,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
         var harness = new Harness(this, 0, static (_, _) => true, null);
         var small = new NodeCacheEntry<string> { Value = "s", Version = 2 };
 
-        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, small, cancellationToken);
+        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, small, null, cancellationToken);
 
         _ = await Assert.That(harness.Reads.Value).IsEqualTo(1);
         _ = await Assert.That(harness.Sets.Value).IsEqualTo(1);
@@ -134,7 +136,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
     {
         var harness = new Harness(this, CriticalBytes, null, static (_, _, operationId) => string.Equals(operationId, OperationId, StringComparison.Ordinal));
 
-        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, SlightlyLarger, cancellationToken);
+        await harness.Cache.SetEntryAsync(OperationId, CacheName, Key, SlightlyLarger, null, cancellationToken);
 
         _ = await Assert.That(harness.Reads.Value).IsEqualTo(1);
         _ = await Assert.That(harness.Sets.Value).IsEqualTo(1);
@@ -148,20 +150,20 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
             Func<string, string, bool>? hasMemberPressure,
             Func<string, string, string, bool>? hasRecordedOutcome)
         {
-            var inner = new ILogicalNamespacedCacheCreateExpectations<string>();
-            _ = inner.Setups.SetEntryAsync(OperationId, CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
-                .Callback((_, _, _, _, _) =>
+            var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
+            _ = inner.SetEntryAsync(OperationId, CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+                .ReturnsAsync((_, _, _, _, _) =>
                 {
                     Sets.Value++;
                     return ValueTask.CompletedTask;
                 });
-            var accounting = new IMemoryUsageAccountingCreateExpectations();
-            _ = accounting.Setups.ReadEstimatedBytes().ReturnValue(currentBytes);
-            _ = accounting.Setups.RecordAdmissionRejection();
+            var accounting = IMemoryUsageAccounting.Mock(MockBehavior.Strict);
+            _ = accounting.ReadEstimatedBytes().Returns(currentBytes);
+            _ = accounting.RecordAdmissionRejection();
             var options = new PressureOptions { MaxEstimatedCacheBytes = LimitBytes, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
-            var gate = new PressureGate(new StateEvaluator(options), accounting.Instance(), "node-a", owner._testMeter);
+            var gate = new PressureGate(new StateEvaluator(options), accounting.Object, "node-a", owner._testMeter);
             Cache = new MemoryAdmissionCacheDecorator<string>(
-                inner.Instance(),
+                inner.Object,
                 gate,
                 new CacheEntrySizeEstimator<string>(),
                 hasRecordedOutcome,

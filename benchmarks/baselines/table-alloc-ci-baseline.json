@@ -1,0 +1,12 @@
+{
+  "title": "Physical cache table allocation guard",
+  "tolerance": 0,
+  "bytesPerOperation": {
+    "PhysicalCacheTableBenchmarks.InsertThroughGrowth": 54,
+    "PhysicalCacheTableBenchmarks.RemoveAndRefill": 61,
+    "PhysicalCacheTableBenchmarks.ReplaceOneAtATime": 0,
+    "PhysicalCacheTableBenchmarks.OverwriteDuringGrowth": 1,
+    "PhysicalCacheTableBenchmarks.OverwriteAfterGrowth": 1
+  },
+  "measurement": "Per-benchmark maximum of four successful Allocation Guard runs on Ubuntu / .NET 10 with a 0% tolerance."
+}

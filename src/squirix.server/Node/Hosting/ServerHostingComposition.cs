@@ -5,7 +5,7 @@ using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
@@ -15,6 +15,8 @@ using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
+using Squirix.Server.Networking.Resp;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Endpoint;
 using Squirix.Server.Node.MemoryPressure;
@@ -100,8 +102,7 @@ internal static class ServerHostingComposition
     /// <remarks>
     /// The repair service stays registered on every node, including RF=1 and foundation-only hosts: the idle
     /// service parks on its queue read without burning a thread.
-    /// Every host that is not network-replication-activated, with or without persistence, also gets the local expiry sweep, since
-    /// its local clock decides expiry.
+    /// When background expiry is enabled, local-clock hosts remove due entries and activated hosts commit expiry tombstones.
     /// </remarks>
     /// <param name="services">Node component registrations.</param>
     /// <param name="cluster">Cluster topology configuration.</param>
@@ -115,18 +116,21 @@ internal static class ServerHostingComposition
         _ = services.AddSquirixClusterReplication(cluster, args.FoundationOnly);
 
         // Activated hosts expire entries through committed records and the replica sweep; every other host expires by its local clock.
-        if (feature != FeatureState.Activated)
+        if (feature != FeatureState.Activated && args.ExpirationSweepInterval is { } interval)
         {
-            _ = services.RunService(static sp => new LocalExpirationSweepService(
+            _ = services.RunService(sp => new LocalExpirationSweepService(
                 sp.Require<ILocalCacheExpiredKeys>(),
                 sp.Require<TimeProvider>(),
-                sp.Require<IServerLoggerFactory>().CreateLogger<LocalExpirationSweepService>()));
+                sp.Require<IServerLoggerFactory>().CreateLogger<LocalExpirationSweepService>())
+            {
+                Interval = interval,
+            });
         }
 
         if (args.Eviction?.EvictOnMemoryPressure == true)
         {
             _ = services.RunService(sp => new MemoryEvictionService(
-                sp.Require<PhysicalCache<object?>>(),
+                sp.Require<PhysicalCache<StoredValue>>(),
                 sp.Require<IMemoryPressureStateEvaluator>(),
                 sp.Require<OwnerLocalCache>().Value,
                 feature.NetworkReplicationEnabled ? sp.Require<ReplicaGroupCommitters>() : null,
@@ -143,7 +147,7 @@ internal static class ServerHostingComposition
             sp.Find<ReplicaGroupRegistry>(),
             sp.Find<IReplicaMembership>(),
             sp.Find<ReplicaTransferReceiver>(),
-            sp.Require<ICriticalMemoryPressureReader>()));
+            sp.Find<ICriticalMemoryPressureReader>()));
         _ = services.Own(static sp => new ReplicaRpcGateway(sp.Require<IServerClientPool>()));
         _ = services.Own<IReplicaRpcGateway>(static sp => sp.Require<ReplicaRpcGateway>());
         _ = services.Own<IReplicaVoteGateway>(static sp => sp.Require<ReplicaRpcGateway>());
@@ -160,30 +164,45 @@ internal static class ServerHostingComposition
         var replicated = FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled;
         var persistence = args.PersistenceOptions == null ? null : PersistenceOptionsResolver.Resolve(cluster, args.PersistenceOptions, replicated);
         var persistenceEnabled = persistence != null;
-        var uri = cluster.Uri;
+        var pressure = args.MemoryPressureOptions ?? OptionsResolver.Resolve(
+            await PressureBootstrap.LoadAsync(cancellationToken, args.SettingsFilePath).ConfigureAwait(false), GcMemoryBudgetProvider.Instance);
+        if (args.MemoryAccountingEnabled is { } enabled)
+            pressure = pressure with { MemoryAccountingEnabled = enabled };
+        PressureBootstrap.ValidateEviction(args.Eviction, pressure.MemoryAccountingEnabled);
+
         var (mtlsOptions, mtlsMaterial) = ResolveClusterTransportSecurity(cluster, args, persistenceEnabled);
 
         _ = await services.AddSquirixValidatedOptionsAsync(
             cluster,
             new ValidatedOptionsArgs
             {
+                SettingsFilePath = args.SettingsFilePath,
                 BackpressureOptions = args.BackpressureOptions,
                 PersistenceOptions = persistence,
-                MemoryPressureOptions = args.MemoryPressureOptions,
+                MemoryPressureOptions = pressure,
                 PrometheusMetricsOptions = args.PrometheusMetricsOptions,
                 MtlsOptions = mtlsOptions,
                 Certificate = mtlsMaterial,
             },
             cancellationToken).ConfigureAwait(false);
 
-        RegisterRuntimeServices(services, args);
+        RegisterRuntimeServices(services, args, pressure.MemoryAccountingEnabled, pressure.MemoryAccountingEnabled && !persistenceEnabled && !replicated ? pressure.CriticalBytes : null);
         AddSquirixClusterStack(services, cluster, args);
         RegisterPersistenceAndReplication(services, cluster, persistence, mtlsOptions, args);
 
-        _ = services.AddSquirixCachePipeline(persistenceEnabled, args.MetricsEnabled);
+        RegisterCacheEndpoints(services, cluster, args, persistenceEnabled, pressure.MemoryAccountingEnabled && (persistenceEnabled || replicated));
+    }
+
+    private static void RegisterCacheEndpoints(NodeServices services, TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled, bool admitBeforeCommit)
+    {
+        // A cluster owner can receive RESP operations through a peer while its own RESP listener is disabled.
+        var orderedReadCacheName = (args.RespUri != null || cluster.Peers.Count > 1) ? CacheCommands.CacheName : null;
+        _ = services.AddSquirixCachePipeline(persistenceEnabled, args.MetricsEnabled, admitBeforeCommit, orderedReadCacheName);
         _ = services.AddSquirixNodeEndpointServices(persistenceEnabled);
         var authEnabled = services.AddSquirixSecurityServices(args.SecurityOptions);
-        ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(uri, authEnabled);
+        ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(cluster.Uri, authEnabled);
+        if (args.RespUri is { } respUri)
+            ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(respUri, authEnabled);
         _ = services.AddSquirixFrameworkServices();
         _ = services.Own(static sp => new LargeCacheRequests(
             sp.Require<FeatureState>().NetworkReplicationEnabled,
@@ -193,11 +212,12 @@ internal static class ServerHostingComposition
             cluster,
             FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled,
             args.ManagementUri,
-            args.ServerCertificate));
+            args.ServerCertificate,
+            args.RespUri));
         _ = services.RunService(static sp => sp.Require<NativeClientService>());
     }
 
-    private static void RegisterRuntimeServices(NodeServices services, CompositionArgs args)
+    private static void RegisterRuntimeServices(NodeServices services, CompositionArgs args, bool memoryAccountingEnabled, long? localWriteLimit)
     {
         if (args.MetricsEnabled)
         {
@@ -207,7 +227,7 @@ internal static class ServerHostingComposition
 
         if (args.Eviction != null)
             _ = services.Use(args.Eviction);
-        _ = services.AddSquirixRuntimeServices(args.MetricsEnabled);
+        _ = services.AddSquirixRuntimeServices(args.MetricsEnabled, memoryAccountingEnabled, localWriteLimit);
     }
 
     /// <summary>Freezes the activated topology on first start and refuses later identity changes.</summary>
@@ -339,14 +359,14 @@ internal static class ServerHostingComposition
         _ = services.AddPersistenceServices(persistence, args.WaitForRecovery, args.MetricsEnabled);
 
         if (cluster.ReplicaCount > 1 && !args.FoundationOnly)
-            ReplicaGroups.Register(services, cluster, persistence, mtlsOptions);
+            ReplicaGroups.Register(services, cluster, persistence, mtlsOptions, args.ExpirationSweepInterval);
     }
 
     private static (MtlsOptions Options, MtlsCertificate Material) ResolveClusterTransportSecurity(TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled)
     {
         var uri = cluster.Uri;
-        if (!uri.IsAbsoluteUri || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Squirix transport requires HTTPS. Plaintext HTTP is not supported.");
+        if (!uri.IsAbsoluteUri || uri.Scheme is not ("https" or "tcp"))
+            throw new InvalidOperationException("Squirix transport requires a TCP or HTTPS endpoint.");
         var requiresInterNodeMtls = MtlsTopology.RequiresInterNodeMtls(cluster);
         var mtlsOptions = args.MtlsOptions ?? MtlsOptionsResolver.ResolveFromEnvironment();
 
@@ -375,11 +395,12 @@ internal static class ServerHostingComposition
         /// <param name="cluster">Cluster topology configuration.</param>
         /// <param name="persistence">Resolved persistence options.</param>
         /// <param name="mtlsOptions">Cluster mTLS options resolved for this node.</param>
+        /// <param name="sweepInterval">The optional interval between leader expiry passes.</param>
         /// <remarks>
         /// One group per owner whose replica group includes this node (its own group among them); other groups are not opened.
         /// The logs open in <see cref="OpenStorageAsync" />, so any replication RPC fails closed until its log is ready.
         /// </remarks>
-        internal static void Register(NodeServices services, TopologyOptions cluster, PersistenceOptions persistence, MtlsOptions mtlsOptions)
+        internal static void Register(NodeServices services, TopologyOptions cluster, PersistenceOptions persistence, MtlsOptions mtlsOptions, TimeSpan? sweepInterval)
         {
             var activation = new ReplicaGroupActivation([.. TopologyFingerprint.CreateFromTopology(cluster, mtlsOptions).Bytes]);
             _ = services.Use(activation);
@@ -422,7 +443,18 @@ internal static class ServerHostingComposition
                 (sp.Require<ReplicaGroupAppliers>(), sp.Require<ReplicaGroupRegistry>()),
                 sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaLogCompactionService>(),
                 sp.Require<TimeProvider>()));
-            AddReplicaExpirationSweep(services);
+
+            if (sweepInterval is { } interval)
+            {
+                _ = services.RunService(sp => new ReplicaExpirationSweepService(
+                    sp.Require<ReplicaGroupCommitters>(),
+                    sp.Require<ILocalCacheExpiredKeys>(),
+                    sp.Require<INodeLocator>(),
+                    sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaExpirationSweepService>())
+                {
+                    Interval = interval,
+                });
+            }
 
             // Network replication is activated here; automatic failover adds the election drivers, which run for groups of three or more.
             if (cluster.AutomaticFailoverEnabled)
@@ -447,14 +479,6 @@ internal static class ServerHostingComposition
                 HostStopping = sp.Require<INodeLifetime>().ApplicationStopping,
             };
         });
-
-        /// <summary>Registers the sweep that expires the keys of the led groups no read touches, through committed tombstones.</summary>
-        /// <param name="services">Node component registrations.</param>
-        private static void AddReplicaExpirationSweep(NodeServices services) => _ = services.RunService(static sp => new ReplicaExpirationSweepService(
-            sp.Require<ReplicaGroupCommitters>(),
-            sp.Require<ILocalCacheExpiredKeys>(),
-            sp.Require<INodeLocator>(),
-            sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaExpirationSweepService>()));
 
         /// <summary>Registers the appliers of every served group, which the committers of the led groups and the apply loops of the others drive.</summary>
         /// <param name="services">Node component registrations.</param>
@@ -492,7 +516,7 @@ internal static class ServerHostingComposition
         private static ReplicaGroupCommitter CreateCommitter(IServiceProvider sp, ImmutableArray<byte> fingerprint, string groupId, ReplicaGroupState? election)
         {
             var topology = sp.Require<TopologyOptions>();
-            var physical = sp.Require<PhysicalCache<object?>>();
+            var physical = sp.Require<PhysicalCache<StoredValue>>();
             return new ReplicaGroupCommitter(
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<IReplicaGroupLocator>(),
@@ -502,7 +526,9 @@ internal static class ServerHostingComposition
                 new ReplicaTopologyStamp(fingerprint.AsMemory(), topology.ConfigurationGeneration),
                 sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupCommitter>())
             {
+                TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
                 SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,
+                ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
                 Recovery = sp.Require<IJournalCoordinator>(),
                 Applier = sp.Require<ReplicaGroupAppliers>().For(groupId),
                 Clock = sp.Require<TimeProvider>(),

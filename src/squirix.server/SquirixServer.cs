@@ -23,8 +23,11 @@ public sealed class SquirixServer : IAsyncDisposable
         _handle = handle;
     }
 
-    /// <summary>Gets the bound HTTPS address of the management listener.</summary>
+    /// <summary>Gets the bound HTTP or HTTPS address of the management listener.</summary>
     public Uri ManagementUri => _handle.ManagementUri;
+
+    /// <summary>Gets the bound RESP address, or <see langword="null" /> when the listener is disabled.</summary>
+    public Uri? RespUri => _handle.RespUri;
 
     /// <summary>Gets the signal raised when the host receives a shutdown request.</summary>
     public CancellationToken ApplicationStopping => _handle.ApplicationStopping;
@@ -49,7 +52,10 @@ public sealed class SquirixServer : IAsyncDisposable
 
         var services = new NodeServices();
         var environment = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? "Production";
-        var configuration = new ServerLoggingSettings(Path.Join(AppContext.BaseDirectory, "appsettings.defaults.json"), Directory.GetCurrentDirectory(), environment);
+        var settingsFilePath = options.SettingsFilePath;
+        var settingsDirectory = settingsFilePath == null ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(settingsFilePath)!;
+        var configuration = new ServerLoggingSettings(
+            Path.Join(AppContext.BaseDirectory, "appsettings.defaults.json"), settingsDirectory, environment, settingsFilePath);
         try
         {
 #pragma warning disable RS0030 // The standalone composition root supplies the console writer to its injected logging factory.
@@ -102,6 +108,7 @@ public sealed class SquirixServer : IAsyncDisposable
         }
 
         internal Uri ManagementUri => _app.Services.Require<NativeClientService>().ManagementUri!;
+        internal Uri? RespUri => _app.Services.Require<NativeClientService>().RespUri;
 
         internal CancellationToken ApplicationStopping => _app.Services.Require<INodeLifetime>().ApplicationStopping;
 

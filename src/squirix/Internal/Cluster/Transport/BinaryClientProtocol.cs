@@ -20,7 +20,7 @@ namespace Squirix.Internal.Cluster.Transport;
 
 internal static class BinaryClientProtocol
 {
-    internal static async Task<(TcpClient Socket, SslStream Tls, bool Replay, bool Extended)> ConnectAsync(
+    internal static async Task<(TcpClient Socket, Stream Stream, bool Replay, bool Extended)> ConnectAsync(
         Uri endpoint, Func<CancellationToken, ValueTask<string>>? provider, SslClientAuthenticationOptions? tlsOptions, CancellationToken token)
     {
         try
@@ -63,11 +63,16 @@ internal static class BinaryClientProtocol
         return mutation.OperationId;
     }
 
-    internal static BinaryClientRequest PrepareRequest(BinaryOperation operation, WireMessage request, bool supportsMutationReplay, bool supportsExtendedFrames = true)
+    internal static BinaryClientRequest PrepareRequest(BinaryOperation operation, WireMessage request, bool supportsMutationReplay, bool supportsExtendedFrames = true, byte[]? capture = null)
     {
-        // The send worker can still serialize an earlier attempt after a retry starts.
+        var captured = Capture(operation, request, supportsMutationReplay);
+        return captured.Measure(supportsExtendedFrames, capture, capture);
+    }
+
+    internal static BinaryClientRequest Capture(BinaryOperation operation, WireMessage request, bool supportsMutationReplay)
+    {
+        // Freeze call-specific trace and mutation identity before handing the immutable request to the writer.
         var mutationOperationId = PrepareMutationIdentity(request, supportsMutationReplay);
-        var original = request;
         var control = Unsafe.BitCast<BinaryOperation, int>(operation) << 16;
         if (Activity.Current is { IdFormat: ActivityIdFormat.W3C } activity)
         {
@@ -77,15 +82,7 @@ internal static class BinaryClientProtocol
             control |= Frames.TracedRequest;
         }
 
-        var bodySize = request.CalculateSize(mutationOperationId);
-        var frameLimit = supportsExtendedFrames ? Frames.MaxExtendedBodyBytes : Frames.MaxRequestBytes;
-        if (bodySize > frameLimit)
-            throw RequestTooLarge();
-
-        var valueSize = bodySize <= Frames.MaxRequestBytes ? 0 : CacheWritePayload.Length(original);
-        return valueSize is { } size
-            ? new BinaryClientRequest(control, request, bodySize, mutationOperationId, size)
-            : throw RequestTooLarge();
+        return new BinaryClientRequest(control, request, -1, mutationOperationId, 0, false);
     }
 
     internal static bool IsOutcomeUnconfirmed(SquirixTransportException? failure) =>
@@ -103,10 +100,11 @@ internal static class BinaryClientProtocol
             : new BinaryClientReply(null, ReadFailure(status, body));
     }
 
-    internal static BinaryClientReply ReadBlockingReply(Stream stream, IWireParser? parser, int status, int size, byte[] scratch)
+    internal static BinaryClientReply ReadBlockingReply(Stream stream, IWireParser? parser, int status, int size, byte[] scratch, ReadOnlySpan<byte> prefix = default)
     {
         if (parser == null)
         {
+            size -= prefix.Length;
             while (size != 0)
             {
                 var length = Math.Min(size, scratch.Length);
@@ -119,17 +117,25 @@ internal static class BinaryClientProtocol
 
         if (size > scratch.Length && HasOwnedDistributedPayload(parser, status))
         {
-            stream.ReadExactly(scratch.AsSpan(0, 1));
-            var found = DecodeDistributedFlag(scratch[0]);
+            if (prefix.IsEmpty)
+            {
+                stream.ReadExactly(scratch.AsSpan(0, 1));
+                prefix = scratch.AsSpan(0, 1);
+            }
+
+            var found = DecodeDistributedFlag(prefix[0]);
             var payload = GC.AllocateUninitializedArray<byte>(size - 1);
-            stream.ReadExactly(payload);
+            var bufferedPayload = prefix[1..];
+            bufferedPayload.CopyTo(payload);
+            stream.ReadExactly(payload.AsSpan(bufferedPayload.Length));
             return new BinaryClientReply(GetDistributedAsyncResponse.FromOwnedPayload(found, payload), null);
         }
 
         var body = size <= scratch.Length ? scratch : ArrayPool<byte>.Shared.Rent(size);
         try
         {
-            stream.ReadExactly(body.AsSpan(0, size));
+            prefix.CopyTo(body);
+            stream.ReadExactly(body.AsSpan(prefix.Length, size - prefix.Length));
             return ParseReply(parser, status, body.AsSpan(0, size));
         }
         finally
@@ -139,28 +145,53 @@ internal static class BinaryClientProtocol
         }
     }
 
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    internal static async ValueTask<BinaryClientReply> ReadLargeLookupReplyAsync(Stream stream, IWireParser parser, int size, byte[] scratch, CancellationToken cancellationToken)
+    internal static async ValueTask<BinaryClientReply> ReadPartialReplyAsync(Stream stream, IWireParser parser, int status, int size, byte[] scratch, ReadOnlyMemory<byte> prefix, CancellationToken cancellationToken)
     {
-        await stream.ReadExactlyAsync(scratch.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
-        var flags = scratch[0];
+        if (CanReadLargeLookupReply(parser, status))
+            return await ReadLargeLookupReplyAsync(stream, parser, size, scratch, cancellationToken, prefix).ConfigureAwait(false);
+
+        var body = ArrayPool<byte>.Shared.Rent(size);
+        try
+        {
+            prefix.CopyTo(body);
+            await stream.ReadExactlyAsync(body.AsMemory(prefix.Length, size - prefix.Length), cancellationToken).ConfigureAwait(false);
+            return ParseReply(parser, status, body.AsSpan(0, size));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(body);
+        }
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    internal static async ValueTask<BinaryClientReply> ReadLargeLookupReplyAsync(Stream stream, IWireParser parser, int size, byte[] scratch, CancellationToken cancellationToken, ReadOnlyMemory<byte> prefix = default)
+    {
+        if (prefix.IsEmpty)
+        {
+            await stream.ReadExactlyAsync(scratch.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+            prefix = scratch.AsMemory(0, 1);
+        }
+
+        var flags = prefix.Span[0];
         var distributed = ReferenceEquals(parser, GetDistributedAsyncResponse.Parser);
-        if (distributed || GetValueAsyncResponse.HasBinaryPayload(flags))
+        if (distributed || GetValueAsyncResponse.HasRawPayload(flags))
         {
             var found = distributed && DecodeDistributedFlag(flags);
             var payload = GC.AllocateUninitializedArray<byte>(size - 1);
-            await stream.ReadExactlyAsync(payload, cancellationToken).ConfigureAwait(false);
+            var received = prefix[1..];
+            received.CopyTo(payload);
+            await stream.ReadExactlyAsync(payload.AsMemory(received.Length), cancellationToken).ConfigureAwait(false);
             WireMessage response = distributed
                 ? GetDistributedAsyncResponse.FromOwnedPayload(found, payload)
-                : GetValueAsyncResponse.FromOwnedBinary(flags, payload);
+                : GetValueAsyncResponse.FromOwnedRawPayload(flags, payload);
             return new BinaryClientReply(response, null);
         }
 
         var body = ArrayPool<byte>.Shared.Rent(size);
         try
         {
-            body[0] = flags;
-            await stream.ReadExactlyAsync(body.AsMemory(1, size - 1), cancellationToken).ConfigureAwait(false);
+            prefix.CopyTo(body);
+            await stream.ReadExactlyAsync(body.AsMemory(prefix.Length, size - prefix.Length), cancellationToken).ConfigureAwait(false);
             return ParseReply(parser, 0, body.AsSpan(0, size));
         }
         finally
@@ -172,23 +203,29 @@ internal static class BinaryClientProtocol
     internal static bool CanReadLargeLookupReply(IWireParser parser, int status) =>
         status == 0 && (ReferenceEquals(parser, GetDistributedAsyncResponse.Parser) || ReferenceEquals(parser, GetValueAsyncResponse.Parser));
 
-    private static async Task<(TcpClient Socket, SslStream Tls, bool Replay, bool Extended)> ConnectAsync(
+    private static async Task<(TcpClient Socket, Stream Stream, bool Replay, bool Extended)> ConnectAsync(
         Uri endpoint, Func<CancellationToken, ValueTask<string>>? provider, SslClientAuthenticationOptions? tlsOptions, bool extended, CancellationToken token)
     {
         var socket = new TcpClient { NoDelay = true };
-        SslStream? tls = null;
+        Stream? stream = null;
         try
         {
             await socket.ConnectAsync(endpoint.IdnHost, endpoint.Port, token).ConfigureAwait(false);
-            tls = new SslStream(socket.GetStream());
-            await tls.AuthenticateAsClientAsync(CreateTlsOptions(endpoint, tlsOptions), token).ConfigureAwait(false);
-            var supportsMutationReplay = await NegotiateAsync(tls, provider, extended, token).ConfigureAwait(false);
-            return (socket, tls, supportsMutationReplay, extended);
+            stream = socket.GetStream();
+            if (string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
+            {
+                var tls = new SslStream(stream);
+                stream = tls;
+                await tls.AuthenticateAsClientAsync(CreateTlsOptions(endpoint, tlsOptions), token).ConfigureAwait(false);
+            }
+
+            var supportsMutationReplay = await NegotiateAsync(stream, provider, extended, token).ConfigureAwait(false);
+            return (socket, stream, supportsMutationReplay, extended);
         }
         catch
         {
-            if (tls != null)
-                await tls.DisposeAsync().ConfigureAwait(false);
+            if (stream != null)
+                await stream.DisposeAsync().ConfigureAwait(false);
             socket.Dispose();
             throw;
         }
@@ -207,9 +244,6 @@ internal static class BinaryClientProtocol
 
         return new SquirixTransportException(new CallStatus(code, error.Detail));
     }
-
-    private static SquirixTransportException RequestTooLarge() =>
-        new(new CallStatus(CacheTransportStatusCode.ResourceExhausted, "Binary cache request is too large.", PayloadTooLarge: true));
 
     private static bool HasOwnedDistributedPayload(IWireParser parser, int status) =>
         status == 0 && ReferenceEquals(parser, GetDistributedAsyncResponse.Parser);
@@ -239,7 +273,7 @@ internal static class BinaryClientProtocol
         _ => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, "The endpoint does not speak the Squirix cache protocol.")),
     };
 
-    private static async Task<bool> NegotiateAsync(SslStream tls, Func<CancellationToken, ValueTask<string>>? provider, bool extended, CancellationToken token)
+    private static async Task<bool> NegotiateAsync(Stream tls, Func<CancellationToken, ValueTask<string>>? provider, bool extended, CancellationToken token)
     {
         var preface = ArrayPool<byte>.Shared.Rent(Frames.PrefaceBytes);
         try

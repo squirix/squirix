@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Runtime.Invocation;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
@@ -39,12 +40,13 @@ internal sealed class OwnerRouter
 {
     private readonly TimeSpan _attemptBudget;
     private readonly TimeProvider _clock;
-    private readonly IRemoteInvocationState _invocationState;
+    private readonly IRemoteInvocationState? _invocationState;
     private readonly TimeSpan _leaderWait;
     private readonly INodeOwnershipResolver _ownershipResolver;
     private readonly IReplicaGroupLocator _replicaGroups;
     private readonly RingAgreement _ringAgreement;
     private readonly IGroupLeaderTable _table;
+    private readonly string? _soleOwner;
 
     /// <summary>Initializes a new instance of the <see cref="OwnerRouter" /> class.</summary>
     /// <param name="ownershipResolver">Resolves the ring owner of a key, which names its replica group.</param>
@@ -58,7 +60,7 @@ internal sealed class OwnerRouter
     /// <param name="replicaGroups">Resolves the replica set of a group; a leader hint naming a node outside it is ignored.</param>
     internal OwnerRouter(
         INodeOwnershipResolver ownershipResolver,
-        IRemoteInvocationState invocationState,
+        IRemoteInvocationState? invocationState,
         RingAgreement ringAgreement,
         IGroupLeaderTable table,
         TimeSpan leaderWait,
@@ -66,7 +68,6 @@ internal sealed class OwnerRouter
         IReplicaGroupLocator replicaGroups)
     {
         ArgumentNullException.ThrowIfNull(ownershipResolver);
-        ArgumentNullException.ThrowIfNull(invocationState);
         ArgumentNullException.ThrowIfNull(ringAgreement);
         ArgumentNullException.ThrowIfNull(table);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(leaderWait, TimeSpan.Zero);
@@ -77,6 +78,7 @@ internal sealed class OwnerRouter
         _invocationState = invocationState;
         _ringAgreement = ringAgreement;
         _table = table;
+        _soleOwner = (table as StaticLeaderTable)?.SoleOwner;
         _leaderWait = leaderWait;
         _attemptBudget = leaderWait + ElectionTimerOptions.LeaderRefusalMargin > RpcAttemptTimeout.PerAttempt
             ? leaderWait + ElectionTimerOptions.LeaderRefusalMargin
@@ -85,7 +87,11 @@ internal sealed class OwnerRouter
         _replicaGroups = replicaGroups;
     }
 
+    internal bool HasSoleOwner => _soleOwner != null;
+
     internal IRoutedKeyContext? KeyContext { get; init; }
+
+    internal void EnsureNotFenced() => _ringAgreement.EnsureNotFenced();
 
     /// <summary>Runs a single-key call on this node or forwards it to the leader of the key's group.</summary>
     /// <typeparam name="TState">The state the call delegates read.</typeparam>
@@ -96,6 +102,7 @@ internal sealed class OwnerRouter
     /// <param name="forward">Forwards the call to the node it names: one logical attempt, which the call policy may retry on a transport failure.</param>
     /// <param name="local">Runs the call on this node.</param>
     /// <param name="cancellationToken">The call cancellation token.</param>
+    /// <param name="context">The inbound deadline and request metadata.</param>
     /// <returns>The response of the attempt that answered.</returns>
     /// <remarks>An invalid cache name or key runs on this node, so the canonical validation error is raised as for any local call.</remarks>
     /// <exception cref="ServerCallException">
@@ -104,14 +111,16 @@ internal sealed class OwnerRouter
     /// the key's group, or the refusal of the group view when a node that leads it gets no authority within the wait; or <see cref="FrameStatus.Unavailable" /> when no leader is known within the wait, the route went stale again after the
     /// single reroute, or a forward could not connect to its target, or its target had no leader, and no reroute was left.
     /// </exception>
-    internal Task<TResponse> ExecuteAsync<TState, TResponse>(
+    internal ValueTask<TResponse> ExecuteAsync<TState, TResponse>(
         string cacheName,
         string key,
         TState state,
-        Func<TState, string, CancellationToken, Task<TResponse>> forward,
-        Func<TState, CancellationToken, Task<TResponse>> local,
-        CancellationToken cancellationToken)
+        Func<TState, string, ServerDeadlineBudget?, CancellationToken, Task<TResponse>> forward,
+        Func<TState, CancellationToken, ValueTask<TResponse>> local,
+        CancellationToken cancellationToken,
+        (ServerDeadlineBudget? Budget, ICacheRequestContext? Request) context = default)
     {
+        var (deadlineBudget, request) = context;
         ArgumentNullException.ThrowIfNull(forward);
         ArgumentNullException.ThrowIfNull(local);
         _ringAgreement.EnsureNotFenced();
@@ -120,22 +129,25 @@ internal sealed class OwnerRouter
 
         if (!CacheKeyValidator.TryValidate(key, out var error))
         {
-            KeyContext?.RecordRoute(canonicalName, key, error, null);
+            (request ?? KeyContext)?.RecordRoute(canonicalName, key, error, null);
             return local(state, cancellationToken);
         }
 
-        var groupId = _ownershipResolver.GetOwner(canonicalName, key);
-        KeyContext?.RecordRoute(canonicalName, key, null, groupId);
+        var groupId = _soleOwner ?? _ownershipResolver.GetOwner(canonicalName, key);
+        (request ?? KeyContext)?.RecordRoute(canonicalName, key, null, groupId);
+        if (_soleOwner != null)
+            return local(state, cancellationToken);
+
         var route = ResolveNow(groupId);
 
         // An internal call is itself the single hop: it runs here or is refused. Elected right before it, this node may still wait for its own
         // authority. A static table never refutes a route, so a reroute could only repeat the refused attempt: one attempt, its refusal relayed.
-        return (Internal: _invocationState.IsInternalOwnerInvocation, Static: _table is StaticLeaderTable) switch
+        return (Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
         {
-            (true, false) when !IsSelf(in route) && AwaitsAuthority(groupId) => AwaitAuthorityAsync(groupId, route, StartCall(), state, local, cancellationToken),
+            (true, false) when !IsSelf(in route) && AwaitsAuthority(groupId) => AwaitAuthorityAsync(groupId, route, StartCall(deadlineBudget), state, local, cancellationToken),
             (true, _) when !IsSelf(in route) => throw RefuseInternal(groupId, in route),
-            (true, _) or (_, true) => AttemptAsync(in route, state, forward, local, cancellationToken),
-            _ => RouteAsync(groupId, route, StartCall(), state, forward, local, cancellationToken),
+            (true, _) or (_, true) => AttemptAsync(in route, state, forward, local, deadlineBudget, cancellationToken),
+            _ => RouteAsync(groupId, route, StartCall(deadlineBudget), state, forward, local, cancellationToken),
         };
     }
 
@@ -152,12 +164,13 @@ internal sealed class OwnerRouter
         ServerOpContract.NoLeaderAuthorityDetail,
         StringComparison.Ordinal);
 
-    private Task<TResponse> AttemptAsync<TState, TResponse>(
+    private ValueTask<TResponse> AttemptAsync<TState, TResponse>(
         in LeaderRoute route,
         TState state,
-        Func<TState, string, CancellationToken, Task<TResponse>> forward,
-        Func<TState, CancellationToken, Task<TResponse>> local,
-        CancellationToken cancellationToken) => IsSelf(in route) ? local(state, cancellationToken) : forward(state, route.NodeId, cancellationToken);
+        Func<TState, string, ServerDeadlineBudget?, CancellationToken, Task<TResponse>> forward,
+        Func<TState, CancellationToken, ValueTask<TResponse>> local,
+        ServerDeadlineBudget? deadlineBudget,
+        CancellationToken cancellationToken) => IsSelf(in route) ? local(state, cancellationToken) : new ValueTask<TResponse>(forward(state, route.NodeId, deadlineBudget, cancellationToken));
 
     /// <summary>Tells whether this node leads a group without authority yet and has seen no higher term, so it may still get the authority.</summary>
     /// <param name="groupId">The group.</param>
@@ -184,12 +197,12 @@ internal sealed class OwnerRouter
     /// sees a higher term. Any other node refuses at once.
     /// </remarks>
     /// <exception cref="ServerCallException">The refusal of <see cref="RefuseInternal" /> when this node does not get authority within the wait.</exception>
-    private async Task<TResponse> AwaitAuthorityAsync<TState, TResponse>(
+    private async ValueTask<TResponse> AwaitAuthorityAsync<TState, TResponse>(
         string groupId,
         LeaderRoute route,
         ServerDeadlineBudget call,
         TState state,
-        Func<TState, CancellationToken, Task<TResponse>> local,
+        Func<TState, CancellationToken, ValueTask<TResponse>> local,
         CancellationToken cancellationToken)
     {
         return await _table.WaitForAuthorityAsync(groupId, LeaderWait(in call), cancellationToken).ConfigureAwait(false)
@@ -295,9 +308,10 @@ internal sealed class OwnerRouter
         return leader ? route : throw ServerOpContract.NoLeaderAuthority();
     }
 
-    /// <summary>Starts the attempt budget of a call: the ambient budget, which the caller deadline or the forward of the entry node set, capped at one attempt.</summary>
+    /// <summary>Starts the attempt budget of a call: the inbound budget, which the caller deadline or the forward of the entry node set, capped at one attempt.</summary>
+    /// <param name="deadlineBudget">The original request budget.</param>
     /// <returns>The budget, counted from the arrival of the call; without a deadline, a new one that starts now.</returns>
-    private ServerDeadlineBudget StartCall() => ServerRpcDeadlineContext.CurrentBudget?.CappedAt(_attemptBudget) ??
+    private ServerDeadlineBudget StartCall(ServerDeadlineBudget? deadlineBudget) => deadlineBudget?.CappedAt(_attemptBudget) ??
                                                new ServerDeadlineBudget(_clock, _attemptBudget, _clock.GetTimestamp());
 
     /// <summary>Bounds a wait for a leader, or for this node's own authority, by the leader wait and the time left in the attempt budget of the call.</summary>
@@ -405,13 +419,13 @@ internal sealed class OwnerRouter
     /// The budget, created at the first stale or unreachable answer, allows one reroute, so at most two logical attempts run: a third is
     /// refused. The forward runs under the attempt budget of the call, so it carries that budget as its deadline. A member the fallback reached that serves the call is learned as the leader of the group.
     /// </remarks>
-    private async Task<TResponse> RouteAsync<TState, TResponse>(
+    private async ValueTask<TResponse> RouteAsync<TState, TResponse>(
         string groupId,
         LeaderRoute known,
         ServerDeadlineBudget call,
         TState state,
-        Func<TState, string, CancellationToken, Task<TResponse>> forward,
-        Func<TState, CancellationToken, Task<TResponse>> local,
+        Func<TState, string, ServerDeadlineBudget?, CancellationToken, Task<TResponse>> forward,
+        Func<TState, CancellationToken, ValueTask<TResponse>> local,
         CancellationToken cancellationToken)
     {
         var route = string.IsNullOrEmpty(known.NodeId) ? await ResolveAsync(groupId, call, cancellationToken).ConfigureAwait(false) : known;
@@ -422,9 +436,7 @@ internal sealed class OwnerRouter
         {
             try
             {
-                TResponse response;
-                using (IsSelf(in route) ? null : ServerRpcDeadlineContext.Push(in call))
-                    response = await AttemptAsync(in route, state, forward, local, cancellationToken).ConfigureAwait(false);
+                var response = await AttemptAsync(in route, state, forward, local, call, cancellationToken).ConfigureAwait(false);
 
                 if (fellBack)
                     _table.Learn(groupId, in route);

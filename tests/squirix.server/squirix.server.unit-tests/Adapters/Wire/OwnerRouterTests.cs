@@ -3,11 +3,11 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Rocks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App.Decorators;
@@ -19,6 +19,9 @@ using Squirix.Transport.Binary;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Mocks;
+using TUnit.Mocks.Arguments;
+using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.Adapters.Wire;
 
@@ -95,19 +98,65 @@ public sealed class OwnerRouterTests
         _ = await Assert.That(string.Join(',', calls.Targets)).IsEqualTo(Remote);
     }
 
-    /// <summary>A node fenced by a ring mismatch refuses with the ring-fenced marker before it resolves any owner.</summary>
+    /// <summary>Only a ring consisting of this peer skips owner resolution; either route records the chosen group.</summary>
+    /// <param name="singlePeer">Whether this node is the only configured peer.</param>
     [Test]
-    public async Task FencedRouterRefusesBeforeResolvingOwner()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task StaticTopologyRoutesToExpectedPeer(bool singlePeer)
+    {
+        var self = new ServerPeer { NodeId = Self, Uri = new Uri("https://localhost:6001") };
+        var remote = new ServerPeer { NodeId = Remote, Uri = new Uri("https://localhost:6002") };
+        var topology = new TopologyOptions(singlePeer ? [self] : [self, remote]) { NodeId = Self };
+        var ownership = INodeOwnershipResolver.Mock(MockBehavior.Strict);
+        if (!singlePeer)
+        {
+            _ = ownership.SelfNodeId.Returns(Self);
+            _ = ownership.GetOwner("cache", "key").Returns(Remote);
+        }
+
+        await using var provider = new NodeProvider(new NodeServices().AddSquirixClusterLocator(topology));
+        var context = new CacheRequestContext { Path = "/cache/Get" };
+        var router = new OwnerRouter(
+            ownership.Object,
+            CreateInvocationState(false),
+            RingAgreements.Create(),
+            provider.Require<IGroupLeaderTable>(),
+            OwnerRouters.LeaderWait,
+            TimeProvider.System,
+            OwnerRouters.Locator(Self))
+        {
+            KeyContext = context,
+        };
+        var calls = new RouterCalls();
+
+        var result = await calls.RunAsync(router, "cache", "key");
+
+        _ = await Assert.That(result).IsEqualTo(singlePeer ? RouterCalls.Local : Remote);
+        _ = await Assert.That(context.FindGroup("cache", "key")).IsEqualTo(singlePeer ? Self : Remote);
+        if (!singlePeer)
+        {
+            ownership.SelfNodeId.WasCalled(Times.Once);
+            ownership.GetOwner("cache", "key").WasCalled(Times.Once);
+        }
+    }
+
+    /// <summary>A node fenced by a ring mismatch refuses with the ring-fenced marker before it resolves any owner.</summary>
+    /// <param name="soleNode">Whether this node is the only peer.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FencedRouterRefusesBeforeResolvingOwner(bool soleNode)
     {
         var agreement = RingAgreements.Create();
         agreement.ReportOutboundMismatch(Remote);
 
         // The resolver has no setups: resolving an owner would fail the test with a different exception.
         var router = new OwnerRouter(
-            new INodeOwnershipResolverCreateExpectations().Instance(),
+            INodeOwnershipResolver.Mock(MockBehavior.Strict).Object,
             CreateInvocationState(false),
             agreement,
-            new StaticLeaderTable(Self),
+            new StaticLeaderTable(Self, soleNode),
             OwnerRouters.LeaderWait,
             TimeProvider.System,
             OwnerRouters.Locator(Self));
@@ -130,11 +179,11 @@ public sealed class OwnerRouterTests
     [Arguments("cache", "")]
     public async Task InvalidNameOrKeyRunsLocally(string cacheName, string key)
     {
-        var ownership = new INodeOwnershipResolverCreateExpectations();
-        _ = ownership.Setups.SelfNodeId.Gets().ReturnValue(Self);
+        var ownership = INodeOwnershipResolver.Mock(MockBehavior.Strict);
+        _ = ownership.SelfNodeId.Returns(Self);
         var calls = new RouterCalls();
 
-        _ = await calls.RunAsync(OwnerRouters.Static(ownership.Instance(), CreateInvocationState(true), Self), cacheName, key);
+        _ = await calls.RunAsync(OwnerRouters.Static(ownership.Object, CreateInvocationState(true), Self), cacheName, key);
 
         _ = await Assert.That(string.Join(',', calls.Targets)).IsEqualTo(RouterCalls.Local);
     }
@@ -144,12 +193,12 @@ public sealed class OwnerRouterTests
     [Test]
     public async Task RoutedGroupUsesCurrentAuthority(CancellationToken cancellationToken)
     {
-        var request = new BinaryRequestAccessor { Current = new BinaryRequestContext { Path = "/cache/Get" } };
-        var ownership = new INodeOwnershipResolverCreateExpectations();
-        _ = ownership.Setups.SelfNodeId.Gets().ReturnValue(Self);
-        _ = ownership.Setups.GetOwner("c", "k").ReturnValue(Self);
+        var request = new CacheRequestContext { Path = "/cache/Get" };
+        var ownership = INodeOwnershipResolver.Mock(MockBehavior.Strict);
+        _ = ownership.SelfNodeId.Returns(Self);
+        _ = ownership.GetOwner("c", "k").Returns(Self);
         var router = new OwnerRouter(
-            ownership.Instance(),
+            ownership.Object,
             CreateInvocationState(false),
             RingAgreements.Create(),
             new StaticLeaderTable(Self),
@@ -161,25 +210,25 @@ public sealed class OwnerRouterTests
         };
 
         var view = new StrongBox<GroupLeaderView>(new GroupLeaderView(true, true, false, 1, 1, new LeaderRoute(Self, 1)));
-        var leaders = new IGroupLeaderTableCreateExpectations();
-        _ = leaders.Setups.Read(Self).Callback(_ => view.Value).ExpectedCallCount(2);
-        var inner = new ILogicalNamespacedCacheCreateExpectations<string>();
-        _ = inner.Setups.GetValueAsync("c", "k", cancellationToken)
-                 .ReturnValue(ValueTask.FromResult(new NodeCacheValueResult<string>(false, null)));
+        var leaders = IGroupLeaderTable.Mock(MockBehavior.Strict);
+        _ = leaders.Read(Self).Returns(_ => view.Value);
+        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetValueAsync("c", "k", cancellationToken)
+                 .ReturnsAsync(ValueTask.FromResult(new NodeCacheValueResult<string>(false, null)));
         var guard = new OwnershipGuardCacheDecorator<string>(
             Self,
-            new INodeLocatorCreateExpectations().Instance(),
-            leaders.Instance(),
+            INodeLocator.Mock(MockBehavior.Strict).Object,
+            leaders.Object,
             true,
-            inner.Instance(),
+            inner.Object,
             request);
 
         _ = await router.ExecuteAsync(
             "c",
             "k",
             guard,
-            static (_, _, _) => throw new InvalidOperationException("The request must stay local."),
-            static (cache, token) => cache.GetValueAsync("c", "k", token).AsTask(),
+            static (_, _, _, _) => throw new InvalidOperationException("The request must stay local."),
+            static (cache, token) => cache.GetValueAsync("c", "k", null, token),
             cancellationToken);
 
         view.Value = new GroupLeaderView(true, false, false, 2, 2, new LeaderRoute(Remote, 2));
@@ -190,29 +239,30 @@ public sealed class OwnerRouterTests
             cancellationToken);
         _ = await Assert.That(failure.FindTrailer("squirix-leader-node-id")).IsEqualTo(Remote);
         _ = await Assert.That(failure.FindTrailer("squirix-leader-term")).IsEqualTo("2");
-        inner.Verify();
-        leaders.Verify();
-        ownership.Verify();
+        inner.GetValueAsync("c", "k", cancellationToken).WasCalled(Times.Once);
+        leaders.Read(Self).WasCalled(Times.Exactly(2));
+        ownership.SelfNodeId.WasCalled(Times.Once);
+        ownership.GetOwner("c", "k").WasCalled(Times.Once);
 
         static async Task ReadAsync(OwnershipGuardCacheDecorator<string> cache, CancellationToken token)
         {
-            _ = await cache.GetValueAsync("c", "k", token);
+            _ = await cache.GetValueAsync("c", "k", null, token);
         }
     }
 
     private static IRemoteInvocationState CreateInvocationState(bool internalCall)
     {
-        var expectations = new IRemoteInvocationStateCreateExpectations();
-        _ = expectations.Setups.IsInternalOwnerInvocation.Gets().ReturnValue(internalCall);
-        return expectations.Instance();
+        var expectations = IRemoteInvocationState.Mock(MockBehavior.Strict);
+        _ = expectations.IsInternalOwnerInvocation.Returns(internalCall);
+        return expectations.Object;
     }
 
     private static OwnerRouter CreateRouter(string owner, bool internalCall)
     {
-        var ownership = new INodeOwnershipResolverCreateExpectations();
-        _ = ownership.Setups.SelfNodeId.Gets().ReturnValue(Self);
-        _ = ownership.Setups.GetOwner(Arg.Any<string>(), Arg.Any<string>()).ReturnValue(owner);
-        return OwnerRouters.Static(ownership.Instance(), CreateInvocationState(internalCall), Self);
+        var ownership = INodeOwnershipResolver.Mock(MockBehavior.Strict);
+        _ = ownership.SelfNodeId.Returns(Self);
+        _ = ownership.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(owner);
+        return OwnerRouters.Static(ownership.Object, CreateInvocationState(internalCall), Self);
     }
 
     /// <summary>Records where the router ran each attempt: the forward target, or <see cref="Local" /> for the local path.</summary>
@@ -234,9 +284,9 @@ public sealed class OwnerRouterTests
             cacheName,
             key,
             this,
-            static (calls, target, _) => calls.RecordAsync(target, calls._forwardFailure),
-            static (calls, _) => calls.RecordAsync(Local, null),
-            CancellationToken.None);
+            static (calls, target, _, _) => calls.RecordAsync(target, calls._forwardFailure),
+            static (calls, _) => new ValueTask<string>(calls.RecordAsync(Local, null)),
+            CancellationToken.None).AsTask();
 
         private Task<string> RecordAsync(string target, Exception? failure)
         {

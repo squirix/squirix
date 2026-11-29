@@ -5,7 +5,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
-using Rocks;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -21,6 +21,9 @@ using Squirix.Transport.Wire.Cache;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Mocks;
+using TUnit.Mocks.Arguments;
+using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.Adapters.Wire;
 
@@ -100,6 +103,34 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
         _ = await Assert.That((ownerFailure.StatusCode, ownerFailure.Message)).IsEqualTo((FrameStatus.Internal, "owner failed"));
     }
 
+    /// <summary>A forwarded RESP write distinguishes a transport failure from a definite refusal.</summary>
+    /// <param name="failureKind">Where the forward failed.</param>
+    /// <param name="expectedDetail">The stable outcome detail sent back to the caller.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments("connect", ServerOpContract.OwnerUnreachableDetail)]
+    [Arguments("refusal", ServerOpContract.NoWriteMajorityDetail)]
+    [Arguments("reply", ServerOpContract.CommitOutcomeUnknownDetail)]
+    public async Task ReportsForwardedRespWriteOutcome(string failureKind, string expectedDetail, CancellationToken cancellationToken)
+    {
+        var invoker = new CapturingCallInvoker(failure: () => failureKind switch
+        {
+            "connect" => new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"),
+            "refusal" => ServerOpContract.NoWriteMajority(),
+            "reply" => new ServerCallException(FrameStatus.DataLoss, "Malformed peer response."),
+            _ => throw new InvalidOperationException("Unknown test failure kind."),
+        });
+        var forwarder = CreateForwarder(invoker);
+        var context = new CacheRequestContext { Path = "/resp/set", ReportUnknownMutationOutcome = true };
+        var write = forwarder.SetEntryAsync(Owner, new SetEntryAsyncRequest { CacheName = "resp", Key = "k" }, cancellationToken, context: context);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(write, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(error.Error.Detail).IsEqualTo(expectedDetail);
+        if (string.Equals(failureKind, "reply", StringComparison.Ordinal))
+            _ = await Assert.That(invoker.Requests.Count).IsEqualTo(1);
+    }
+
     /// <summary>A forward whose attempt was canceled, as by its per-attempt timeout, reaches the caller as a timeout and never as unreachable.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -146,12 +177,10 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
         var forwarder = CreateForwarder(pool, CreatePolicy(ForwardingCallPolicyDefaults.TimeoutPerAttempt, clock));
 
         ServerCallException failure;
-        using (ServerRpcDeadlineContext.Push(clock.GetUtcNow().UtcDateTime + ElectionTimerOptions.LeaderRefusalMargin, clock))
-        {
-            var forward = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken);
-            await dialStarted.Task.WaitAsync(cancellationToken);
-            failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        }
+        var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ElectionTimerOptions.LeaderRefusalMargin, clock);
+        var forward = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken, false, budget);
+        await dialStarted.Task.WaitAsync(cancellationToken);
+        failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
         _ = await Assert.That(failure.StatusCode).IsNotEqualTo(FrameStatus.DeadlineExceeded);
@@ -286,17 +315,17 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
 
     private static IBackpressureGate CreateGate()
     {
-        var expectations = new IBackpressureGateCreateExpectations();
-        _ = expectations.Setups.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
-                        .ReturnValue(ValueTask.FromResult((Decision.Accepted(), Lease.Empty)));
-        return expectations.Instance();
+        var expectations = IBackpressureGate.Mock(MockBehavior.Strict);
+        _ = expectations.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                        .ReturnsAsync(ValueTask.FromResult((Decision.Accepted(), Lease.Empty)));
+        return expectations.Object;
     }
 
     private static IBackpressureClientIdResolver CreateClientIdResolver()
     {
-        var expectations = new IBackpressureClientIdResolverCreateExpectations();
-        _ = expectations.Setups.Resolve().ReturnValue("jwt:client");
-        return expectations.Instance();
+        var expectations = IBackpressureClientIdResolver.Mock(MockBehavior.Strict);
+        _ = expectations.Resolve().Returns("jwt:client");
+        return expectations.Object;
     }
 
     /// <summary>Creates a forwarder over a real pool whose owner policy is <paramref name="policy" />.</summary>
@@ -305,10 +334,10 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     /// <returns>The forwarder.</returns>
     private static OwnerRpcForwarder CreateForwarder(ServerClientPool pool, ServerCallPolicy policy)
     {
-        var routed = new IServerClientPoolCreateExpectations();
-        _ = routed.Setups.ForNode(Arg.Any<string>()).ReturnValue(pool.ForNode(Owner));
-        _ = routed.Setups.PolicyFor(Arg.Any<string>()).ReturnValue(policy);
-        return new OwnerRpcForwarder(routed.Instance(), CreateGate(), CreateClientIdResolver(), RingAgreements.Create());
+        var routed = IServerClientPool.Mock(MockBehavior.Strict);
+        _ = routed.ForNode(Arg.Any<string>()).Returns(pool.ForNode(Owner));
+        _ = routed.PolicyFor(Arg.Any<string>()).Returns(policy);
+        return new OwnerRpcForwarder(routed.Object, CreateGate(), CreateClientIdResolver(), RingAgreements.Create());
     }
 
     /// <summary>Creates a forwarder whose call policy makes up to three attempts without backoff.</summary>
@@ -317,10 +346,10 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     private OwnerRpcForwarder CreateForwarder(CapturingCallInvoker invoker)
     {
         var policy = CreatePolicy(TimeSpan.FromSeconds(30), TimeProvider.System);
-        var pool = new IServerClientPoolCreateExpectations();
-        _ = pool.Setups.ForNode(Arg.Any<string>()).ReturnValue(invoker);
-        _ = pool.Setups.PolicyFor(Arg.Any<string>()).ReturnValue(policy);
-        return new OwnerRpcForwarder(pool.Instance(), CreateGate(), CreateClientIdResolver(), RingAgreements.Create());
+        var pool = IServerClientPool.Mock(MockBehavior.Strict);
+        _ = pool.ForNode(Arg.Any<string>()).Returns(invoker);
+        _ = pool.PolicyFor(Arg.Any<string>()).Returns(policy);
+        return new OwnerRpcForwarder(pool.Object, CreateGate(), CreateClientIdResolver(), RingAgreements.Create());
     }
 
     private ServerCallPolicy CreatePolicy(TimeSpan perAttempt, TimeProvider clock, int attempts = 3) => new(

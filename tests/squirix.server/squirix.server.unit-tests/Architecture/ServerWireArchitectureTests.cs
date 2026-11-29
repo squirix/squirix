@@ -1,5 +1,8 @@
 using System;
+using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
 using Squirix.Server.Attributes;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire.Cache;
@@ -13,6 +16,30 @@ namespace Squirix.Server.UnitTests.Architecture;
 [Immutable]
 public sealed class ServerWireArchitectureTests : ServerUnitTestBase
 {
+    private const string Networking = "Squirix.Server.Networking";
+
+    private static readonly string[] Targets = [Networking, Networking + ".Binary", Networking + ".Resp", Networking + ".Management", Networking + ".Peer"];
+
+    /// <summary>Each protocol and the TCP listener are composed independently by the host.</summary>
+    /// <param name="from">The network namespace under test.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(Networking)]
+    [Arguments(Networking + ".Binary")]
+    [Arguments(Networking + ".Resp")]
+    [Arguments(Networking + ".Management")]
+    [Arguments(Networking + ".Peer")]
+    public async Task NetworkingNamespacesRemainIndependent(string from, CancellationToken cancellationToken)
+    {
+        var config = await File.ReadAllTextAsync(Path.Join(RepositoryPaths.FindRepositoryRoot(), "src", "squirix.server", "config.nsdepcop"), cancellationToken);
+        var policy = new XmlDocument();
+        policy.LoadXml(config);
+        foreach (var to in Targets)
+            await NamespacePolicy.AssertEdgeAsync(policy, from, to, !string.Equals(from, to, StringComparison.Ordinal));
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Adapters.Requests", from, true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.Hosting", from, false);
+    }
+
     /// <summary>Ensures both packages compile the shared cache wire encoding from the same source.</summary>
     [Test]
     public async Task ProjectsShareCacheWireEncoding()

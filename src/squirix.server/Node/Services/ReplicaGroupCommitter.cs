@@ -6,6 +6,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -36,10 +37,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     internal const string CommitBudgetRefusalReason = "replica_commit_budget";
     internal const int MaxInFlight = 2;
     private const string PendingApplyRefusalReason = "replica_apply_pending";
-    private static readonly TimeSpan DefaultCommitBudget = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan DefaultShutdownBudget = TimeSpan.FromSeconds(30);
 
-    private readonly Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<object?>>> _expiration;
+    private readonly Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>>> _expiration;
     private readonly IReplicaGroupLocator _locator;
     private readonly Lazy<ReplicaVerificationProbe> _probe;
     private ReplicaCommitCoordinator? _coordinator;
@@ -48,7 +47,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     private ReplicaMemberPressure? _memberPressure;
     private ReplicaGroupCommitPipeline? _pipeline;
     private volatile bool _recovered;
-    private (Type Type, ulong Appended)? _reportedAppendFault;
     private (Type Type, ulong AppliedIndex)? _reportedApplyFault;
     private volatile bool _retiring;
 
@@ -67,7 +65,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         ReplicaGroupRegistry registry,
         IReplicaGroupLocator locator,
         IReplicaRpcGateway gateway,
-        ILogicalNamespacedCache<object?> local,
+        ILogicalNamespacedCache<StoredValue> local,
         (string GroupId, string SelfId) identity,
         in ReplicaTopologyStamp topology,
         IServerLogger<ReplicaGroupCommitter> log)
@@ -89,12 +87,10 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         _probe = new Lazy<ReplicaVerificationProbe>(
             () => new ReplicaVerificationProbe(registry, locator, gateway, identity, Topology.Fingerprint, Topology.Generation, Log),
             LazyThreadSafetyMode.ExecutionAndPublication);
-        CommitBudget = DefaultCommitBudget;
-        ShutdownBudget = DefaultShutdownBudget;
 
         // Created on first use, after the init-only budgets are set. One run of the expiry serves every caller of the key, so it takes no
         // caller token: the commit budget bounds the wait before the append, and the commit itself is budget-bounded.
-        _expiration = new Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<object?>>>(CreateExpiration, LazyThreadSafetyMode.ExecutionAndPublication);
+        _expiration = new Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>>>(CreateExpiration, LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
     /// <summary>Gets or initializes the applier of the led group, which this committer drives for as long as it leads the group.</summary>
@@ -138,7 +134,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
             field = value;
         }
-    }
+    } = TimeSpan.FromSeconds(5);
 
     /// <summary>Gets or initializes the longest wait of a compaction step for the followers and the commit gate; 10 seconds unless set.</summary>
     /// <remarks>A step that runs out of it is skipped until the next pass; the compaction itself, once it holds the gate, is never bounded by it.</remarks>
@@ -171,7 +167,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
     /// <summary>Gets the expiry of the owned group: one run per key decides it on the leader clock and commits the tombstone of an expired entry.</summary>
     /// <remarks>Disposed first by <see cref="DisposeAsync" />, so it refuses expiries once this committer is disposing.</remarks>
-    internal ReplicaExpirationCoordinator<NodeCacheEntry<object?>> Expiration => _expiration.Value;
+    internal ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>> Expiration => _expiration.Value;
 
     /// <summary>Gets the writes that wait for a commit batch, and the leadership of the batch former.</summary>
     internal ReplicaCommitQueue Combiner { get; } = new();
@@ -198,9 +194,11 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     internal bool IsStarted { get; private set; }
 
     /// <summary>Gets the local cache pipeline used for prepare reads and memory applies.</summary>
-    internal ILogicalNamespacedCache<object?> Local { get; }
+    internal ILogicalNamespacedCache<StoredValue> Local { get; }
 
     internal Func<CacheKey, CacheKey?>? SelectCapacityVictim { get; init; }
+
+    internal ReplacementAdmission<StoredValue>? ReplacementAdmission { get; init; }
 
     /// <summary>Gets the record of the appends to the owned group log; it outlives the pipelines, which are recreated after a failed append.</summary>
     internal ReplicaLocalAppends LocalAppends { get; } = new();
@@ -208,8 +206,11 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the logger for lifecycle failures.</summary>
     internal IServerLogger Log { get; }
 
-    /// <summary>Gets the memory pressure the members of the group reported in their replies; it outlives the pipelines, which are recreated.</summary>
-    internal ReplicaMemberPressure MemberPressure => Volatile.Read(ref _memberPressure) ?? CreateMemberPressure();
+    /// <summary>Gets the reported member pressure for the lifetime of this committer when memory admission is enabled.</summary>
+    internal ReplicaMemberPressure? MemberPressure => TrackMemberPressure ? Volatile.Read(ref _memberPressure) ?? CreateMemberPressure() : null;
+
+    /// <summary>Initializes a value indicating whether append replies are tracked for memory admission.</summary>
+    internal bool TrackMemberPressure { private get; init; } = true;
 
     /// <summary>Gets or initializes the metrics the committer reports its refusals to; <see langword="null" /> reports none.</summary>
     internal ReplicationMetrics? Metrics { get; init; }
@@ -238,7 +239,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
             field = value;
         }
-    }
+    } = TimeSpan.FromSeconds(30);
 
     /// <summary>Initializes the time source of the shutdown budget that bounds the dispose drain.</summary>
     internal required TimeProvider ShutdownTimeProvider { private get; init; }
@@ -329,7 +330,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         Volatile.Write(ref _pipeline, null);
         _factory = null;
         _reportedApplyFault = null;
-        _reportedAppendFault = null;
+        LocalAppends.ResetFaultReport();
         DropStartedState();
     }
 
@@ -409,18 +410,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// append and is not reported. The same fault repeats on every write, so it is logged again only when its type changes or after an
     /// append that succeeded.
     /// </remarks>
-    internal void ReportLocalAppendFault(Exception error, ulong failedBefore)
-    {
-        var progress = LocalAppends.Snapshot();
-        if (progress.Failed == failedBefore)
-            return;
-
-        var fault = (error.GetType(), progress.Appended);
-        if (_reportedAppendFault != fault)
-            ReplicaCommitLog.ReplicaLocalAppendFailed(Log, error, GroupId);
-
-        _reportedAppendFault = fault;
-    }
+    internal void ReportLocalAppendFault(Exception error, ulong failedBefore) => LocalAppends.ReportFault(error, failedBefore, Log, GroupId);
 
     /// <summary>Fences the retiring tenure under the commit gate. Normal disposal drains committed entries.</summary>
     /// <param name="term">The term the election driver retired.</param>
@@ -581,7 +571,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         return Interlocked.CompareExchange(ref _memberPressure, created, null) ?? created;
     }
 
-    private ReplicaExpirationCoordinator<NodeCacheEntry<object?>> CreateExpiration() => new(this.CommitExpiryChunkAsync)
+    private ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>> CreateExpiration() => new(this.CommitExpiryChunkAsync)
     {
         MaxBatchKeys = ReplicaGroupCommitterCommits.MaxExpiriesPerCommit,
         ShutdownBudget = ShutdownBudget,

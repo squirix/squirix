@@ -6,7 +6,6 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
-using Squirix.Server.Runtime;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
@@ -21,47 +20,57 @@ internal sealed class DurableMutationExecutor
     private readonly IJournalCoordinator _journal;
     private readonly KeyedAsyncLock<CacheKey> _keyLocks = new();
     private readonly IServerLogger<DurableMutationExecutor> _logger;
+    private readonly bool _serializeNamespace;
 
-    internal DurableMutationExecutor(IJournalCoordinator journal, IServerLogger<DurableMutationExecutor> logger)
+    internal DurableMutationExecutor(IJournalCoordinator journal, IServerLogger<DurableMutationExecutor> logger, bool serializeNamespace = false)
     {
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(logger);
         _journal = journal;
         _logger = logger;
+        _serializeNamespace = serializeNamespace;
     }
 
-    /// <summary>Gets the number of keys currently held or awaited by keyed mutations.</summary>
+    /// <summary>Gets the number of keys currently held or awaited by keyed cache operations.</summary>
     internal int HeldKeyCount => _keyLocks.Count;
+
+    internal async ValueTask<TResult> ReadUnderMutationLockAsync<TState, TResult>(
+        CacheKey key,
+        TState state,
+        Func<TState, CacheKey, CancellationToken, ValueTask<TResult>> read,
+        CancellationToken cancellationToken)
+    {
+        // A read must not observe the old deadline crossing while a replacement waits for its durable flush.
+        using var lease = await _keyLocks.LockAsync(MutationLockKey(key), cancellationToken).ConfigureAwait(false);
+        return await read(state, key, cancellationToken).ConfigureAwait(false);
+    }
 
     internal ValueTask<TResult> ExecuteAsync<TState, TResult>(
         CacheKey conflictKey,
         Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
         DurableMutationPipeline<TState, TResult> pipeline,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool replicaApply = false,
+        object? scope = null)
     {
         ArgumentNullException.ThrowIfNull(precondition);
         ArgumentNullException.ThrowIfNull(pipeline.AppendJournal);
         ArgumentNullException.ThrowIfNull(pipeline.ApplyMemory);
 
-        // Every mutation holds its key lock and an in-flight apply slot from prepare to apply, with group commit on or off. The pre-apply
-        // durability wait never runs under the global mutation gate, so distinct keys share a flush and no other mutation can be applied between
-        // this one's journal frame and its memory apply. The path waits for the journal startup itself, so this entry point needs no state machine.
-        return ExecuteKeyedAsync(conflictKey, precondition, pipeline, cancellationToken);
+        // A bounded durable put can write two keys. Keep its capacity decision stable until apply by serializing writes in its namespace.
+        // The pre-apply durability wait still runs outside the global mutation gate and unrelated namespaces can share a flush.
+        return ExecuteKeyedAsync(MutationLockKey(conflictKey), precondition, pipeline, replicaApply, scope, cancellationToken);
     }
 
-    /// <summary>
-    /// Determines whether the wait for the cache journal flush before the memory apply is skipped: only for a replicated apply, whose durable
-    /// source is the replica group log and not the cache journal. The leader applier marks every such apply, with or without an RPC scope,
-    /// so a re-applied committed entry never waits for its own flush; any other write still does.
-    /// </summary>
-    /// <returns><see langword="true" /> when the cache journal is not the durable source of the running write.</returns>
-    private static bool SkipsCacheJournalDurabilityWait() => ReplicaApplyContext.IsActive;
+    private CacheKey MutationLockKey(CacheKey key) => _serializeNamespace ? key with { Key = string.Empty } : key;
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<TResult> ExecuteKeyedAsync<TState, TResult>(
         CacheKey conflictKey,
         Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
         DurableMutationPipeline<TState, TResult> pipeline,
+        bool replicaApply,
+        object? scope,
         CancellationToken cancellationToken)
     {
         await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
@@ -71,7 +80,7 @@ internal sealed class DurableMutationExecutor
         using var keyLease = await _keyLocks.LockAsync(conflictKey, cancellationToken).ConfigureAwait(false);
         while (true)
         {
-            var state = new KeyedExecutionState();
+            var state = new KeyedExecutionState { LogScope = scope };
             var plan = await PrepareUnderBarrierAsync(state, precondition, pipeline, cancellationToken).ConfigureAwait(false);
 
             if (plan.IsCutPending)
@@ -91,7 +100,8 @@ internal sealed class DurableMutationExecutor
             {
                 // The frame is on the ring: from here only a journal failure or shutdown may stop the apply, never the caller. Memory is applied
                 // only once the frame is covered by a completed flush, so a reader never sees a value a crash or a flush failure could lose.
-                if (!SkipsCacheJournalDurabilityWait())
+                // Replicated applies are already durable in the group log.
+                if (!replicaApply)
                     await _journal.AwaitDurabilityCommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                 // The apply slot stays held across the wait above, so a snapshot cut waits for this write and covers it.
@@ -110,7 +120,7 @@ internal sealed class DurableMutationExecutor
             catch (Exception ex) when (!state.MemoryApplyStarted)
             {
                 // Shutdown or the failure latch ended the durability wait or the gate re-acquire: the outcome is unknown, not failed.
-                throw ReportCommitOutcomeUnknown(ex);
+                throw ReportCommitOutcomeUnknown(ex, state.LogScope);
             }
             finally
             {
@@ -125,11 +135,12 @@ internal sealed class DurableMutationExecutor
     /// Unavailable with COMMIT_OUTCOME_UNKNOWN) for the caller.
     /// </summary>
     /// <param name="cause">Shutdown or journal failure that ended the wait.</param>
+    /// <param name="scope">Explicit request log correlation context.</param>
     /// <returns>The exception to throw instead of <paramref name="cause" />.</returns>
     /// <remarks>The frame may be durable while this process never applied it, and a restart replays it, so the caller must not see a definite failure.</remarks>
-    private SquirixException ReportCommitOutcomeUnknown(Exception cause)
+    private SquirixException ReportCommitOutcomeUnknown(Exception cause, object? scope)
     {
-        StorageLog.DurableMutationOutcomeUnknown(_logger, cause);
+        StorageLog.DurableMutationOutcomeUnknown(_logger, cause, scope);
         return ServerOpContract.CommitOutcomeUnknown();
     }
 
@@ -151,7 +162,7 @@ internal sealed class DurableMutationExecutor
         KeyedExecutionState state,
         Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
         DurableMutationPipeline<TState, TResult> pipeline,
-        CancellationToken cancellationToken) => _journal.ExecuteUnderSnapshotBarrierAsync(
+        CancellationToken cancellationToken) => _journal.ExecuteAppendBarrierAsync(
         new KeyedPrepareWithPipelineState<TState, TResult>(this, state, precondition, pipeline.State, pipeline.AppendJournal),
         static (s, ownership, ct) => s.Mutator.PrepareKeyedPlanCoreAsync(s.ExecutionState, s.Precondition, s.State, s.AppendJournal, ownership, ct),
         cancellationToken);
@@ -160,8 +171,8 @@ internal sealed class DurableMutationExecutor
         KeyedExecutionState state,
         Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
         TState mutationState,
-        Func<TState, AsyncLockOwnership, CancellationToken, ValueTask> appendJournal,
-        AsyncLockOwnership ownership,
+        Func<TState, JournalAppendContext, CancellationToken, ValueTask> appendJournal,
+        JournalAppendContext ownership,
         CancellationToken cancellationToken)
     {
         // Admission is decided first, under the gate: a pending snapshot cut refuses new writers so it can drain the admitted ones.
@@ -196,7 +207,7 @@ internal sealed class DurableMutationExecutor
             // The frame is on the ring, but shutdown or the failure latch closed the journal, so its memory apply never runs in this process:
             // release the apply slot exactly once, as for a failed append, yet report the outcome as unknown, not failed.
             RollbackKeyedBarrierState(state);
-            throw ReportCommitOutcomeUnknown(ex.InnerException ?? ex);
+            throw ReportCommitOutcomeUnknown(ex.InnerException ?? ex, state.LogScope);
         }
         catch
         {
@@ -283,7 +294,7 @@ internal sealed class DurableMutationExecutor
             KeyedExecutionState executionState,
             Func<TState, CancellationToken, ValueTask<DurableMutationCondition<TResult>>> precondition,
             TState state,
-            Func<TState, AsyncLockOwnership, CancellationToken, ValueTask> appendJournal)
+            Func<TState, JournalAppendContext, CancellationToken, ValueTask> appendJournal)
         {
             Mutator = mutator;
             ExecutionState = executionState;
@@ -292,7 +303,7 @@ internal sealed class DurableMutationExecutor
             AppendJournal = appendJournal;
         }
 
-        internal Func<TState, AsyncLockOwnership, CancellationToken, ValueTask> AppendJournal { get; }
+        internal Func<TState, JournalAppendContext, CancellationToken, ValueTask> AppendJournal { get; }
 
         internal KeyedExecutionState ExecutionState { get; }
 
@@ -305,6 +316,8 @@ internal sealed class DurableMutationExecutor
 
     private sealed class KeyedExecutionState
     {
+        internal object? LogScope { get; init; }
+
         /// <summary>Gets or sets a value indicating whether the memory apply began, so its own failures are not reported as commit-unknown.</summary>
         internal bool MemoryApplyStarted { get; set; }
 

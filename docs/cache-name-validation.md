@@ -55,7 +55,7 @@ Current transport note:
 
 ## Upgrade Notes
 
-- **0.x** preview releases may tighten validation without a deprecation period.
+- Validation rules may change without a deprecation period in **0.x** releases.
 - When replaying the journal or loading a snapshot, recovery maps an empty namespace to `default` and preserves
   non-empty namespaces. Entries with a legacy name can therefore recover even if new API calls reject that name.
 - The name rules do not change the on-disk format.

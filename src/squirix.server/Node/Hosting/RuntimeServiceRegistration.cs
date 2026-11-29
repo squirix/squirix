@@ -1,8 +1,7 @@
 using System;
 using System.Diagnostics.Metrics;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
-using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
@@ -14,7 +13,6 @@ using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Runtime.Invocation;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Snapshot;
 
@@ -24,50 +22,30 @@ internal static class RuntimeServiceRegistration
 {
     extension(NodeServices services)
     {
-        internal NodeServices AddSquirixRuntimeServices(bool metricsEnabled)
+        internal NodeServices AddSquirixRuntimeServices(bool metricsEnabled, bool memoryAccountingEnabled, long? localWriteLimit)
         {
-            _ = services.AddRequestContextServices();
             _ = services.Own<IBackpressureClientIdResolver>(static sp => sp.Require<AdmissionOptions>().HasPerClientLimits
-                ? new BinaryClientIdResolver(sp.Require<BinaryRequestAccessor>())
+                ? new BinaryClientIdResolver()
                 : SharedClientIdResolver.Instance);
             _ = services.Own<IBackpressureGate>(static sp => new AdmissionGate(
                 sp.Require<AdmissionOptions>(),
                 sp.Require<BackpressureMetrics>(),
                 sp.Require<TimeProvider>()));
-            _ = services.Own<IMemoryPressureStateEvaluator>(static sp => new StateEvaluator(sp.Require<PressureOptions>()));
-            _ = services.Own(static sp => new MemoryUsageAccounting(sp.Require<ILocalCacheStats>()));
-            _ = services.Own<IMemoryUsageAccounting>(static sp => sp.Require<MemoryUsageAccounting>());
             _ = services.AddObservabilityServices();
-            _ = services.Own(static sp => new PressureGate(
-                sp.Require<IMemoryPressureStateEvaluator>(),
-                sp.Require<IMemoryUsageAccounting>(),
-                sp.Require<TopologyOptions>().NodeId,
-                sp.Find<Meter>()));
-            _ = services.Own<ICriticalMemoryPressureReader>(static sp => new CriticalMemoryPressureReader(
-                sp.Require<IMemoryPressureStateEvaluator>(),
-                sp.Require<IMemoryUsageAccounting>()));
-            _ = services.AddLocalCacheServices();
+            if (memoryAccountingEnabled)
+                _ = services.AddMemoryAccountingServices();
+            _ = services.AddLocalCacheServices(memoryAccountingEnabled, localWriteLimit);
 
             if (metricsEnabled)
-                _ = services.AddMetricsHostedServices();
-            _ = services.Own<ILocalCacheRecovery<object?>>(static sp => sp.Require<PhysicalCache<object?>>());
-            _ = services.Own<ILocalCacheSnapshotReader<object?>>(static sp => sp.Require<PhysicalCache<object?>>());
-            _ = services.Own<ISnapshotEntryCapture>(static sp => new LocalCacheSnapshotCapture<object?>(
-                sp.Require<ILocalCacheSnapshotReader<object?>>(),
+                _ = services.AddMetricsHostedServices(memoryAccountingEnabled);
+            _ = services.Own<ILocalCacheRecovery<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
+            _ = services.Own<ILocalCacheSnapshotReader<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
+            _ = services.Own<ISnapshotEntryCapture>(static sp => new LocalCacheSnapshotCapture(
+                sp.Require<ILocalCacheSnapshotReader<StoredValue>>(),
                 sp.Require<CacheExpiryAuthority>()));
 
             _ = services.AddRequestRoutingServices();
 
-            return services;
-        }
-
-        private NodeServices AddRequestContextServices()
-        {
-            _ = services.Own(static _ => new RemoteInvocationContextAccessor());
-            _ = services.Own<IRemoteInvocationScopeFactory>(static sp => sp.Require<RemoteInvocationContextAccessor>());
-            _ = services.Own<IRemoteInvocationState>(static sp => sp.Require<RemoteInvocationContextAccessor>());
-            _ = services.Own(static _ => new BinaryRequestAccessor());
-            _ = services.Own<IRoutedKeyContext>(static sp => sp.Require<BinaryRequestAccessor>());
             return services;
         }
 
@@ -80,22 +58,44 @@ internal static class RuntimeServiceRegistration
                 sp.Require<IBackpressureClientIdResolver>(),
                 sp.Require<RingAgreement>(),
                 sp.Require<FeatureState>().NetworkReplicationEnabled));
-            _ = services.Own(static sp => new RoutedCacheOperations<object?>(
-                sp.Require<IInboundEndpointCacheOperations<object?>>(),
+            _ = services.Own(static sp => new RoutedCacheOperations<StoredValue>(
+                sp.Require<IInboundEndpointCacheOperations<StoredValue>>(),
                 sp.Require<OwnerRouter>(),
                 sp.Require<OwnerRpcForwarder>(),
                 sp.Require<FeatureState>().NetworkReplicationEnabled,
                 sp.Require<TimeProvider>(),
                 sp.Require<IDistributedCacheAccess>(),
                 sp.Find<IJournalCoordinator>()));
-            _ = services.Own(static sp => sp.Require<IInboundEndpointCacheOperations<object?>>().ForCache(ServerCacheNames.DefaultNamespace));
+            _ = services.Own(static sp => sp.Require<IInboundEndpointCacheOperations<StoredValue>>().ForCache(ServerCacheNames.DefaultNamespace));
 
             return services;
         }
 
-        private NodeServices AddMetricsHostedServices()
+        private NodeServices AddMemoryAccountingServices()
+        {
+            _ = services.Own<IMemoryPressureStateEvaluator>(static sp => new StateEvaluator(sp.Require<PressureOptions>()));
+            _ = services.Own(static sp => new MemoryUsageAccounting(sp.Require<ILocalCacheStats>()));
+            _ = services.Own<IMemoryUsageAccounting>(static sp => sp.Require<MemoryUsageAccounting>());
+            _ = services.Own(static sp => new PressureGate(
+                sp.Require<IMemoryPressureStateEvaluator>(),
+                sp.Require<IMemoryUsageAccounting>(),
+                sp.Require<TopologyOptions>().NodeId,
+                sp.Find<Meter>()));
+            _ = services.Own(static sp => new ReplacementAdmission<StoredValue>(
+                sp.Require<PressureGate>(),
+                sp.Require<ICacheEntrySizeEstimator<StoredValue>>()));
+            _ = services.Own<ICriticalMemoryPressureReader>(static sp => new CriticalMemoryPressureReader(
+                sp.Require<IMemoryPressureStateEvaluator>(),
+                sp.Require<IMemoryUsageAccounting>()));
+            return services;
+        }
+
+        private NodeServices AddMetricsHostedServices(bool memoryAccountingEnabled)
         {
             _ = services.RunService(static sp => new ItemsGaugeReporterService(sp.Require<ILocalCacheStats>(), sp.Require<Meter>()));
+            if (!memoryAccountingEnabled)
+                return services;
+
             _ = services.Own(static sp => new MemoryPressureMetrics(sp.Require<Meter>()));
             _ = services.RunService(static sp => new MemoryPressureMetricsService(
                 sp.Require<TopologyOptions>(),
@@ -105,10 +105,11 @@ internal static class RuntimeServiceRegistration
             return services;
         }
 
-        private NodeServices AddLocalCacheServices()
+        private NodeServices AddLocalCacheServices(bool memoryAccountingEnabled, long? localWriteLimit)
         {
             services.UseDefault(new EvictionOptions());
-            _ = services.Own<ICacheEntrySizeEstimator<object?>>(static sp => CacheEntrySizeEstimator<object?>.ForEviction(new ObjectCacheEntrySizeEstimator(), sp.Require<EvictionOptions>()));
+            if (memoryAccountingEnabled)
+                _ = services.Own<ICacheEntrySizeEstimator<StoredValue>>(static sp => CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), sp.Require<EvictionOptions>()));
 
             // Default server clock. Tests may register a fake TimeProvider that overrides this, so cache
             // expiration can be advanced deterministically instead of relying on real-time delays.
@@ -118,18 +119,19 @@ internal static class RuntimeServiceRegistration
             // source of truth: on network-replication-activated hosts only committed records remove an entry, so the leader decides expiry;
             // RF=1 and foundation-only hosts keep the local clock.
             _ = services.Own(static sp => sp.Require<FeatureState>().NetworkReplicationEnabled ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock);
-            _ = services.Own(static sp => new PhysicalCache<object?>(
+            _ = services.Own(sp => new PhysicalCache<StoredValue>(
                 sp.Require<TimeProvider>(),
-                sp.Require<ICacheEntrySizeEstimator<object?>>(),
+                sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),
                 sp.Require<EvictionOptions>(),
                 sp.Require<CacheExpiryAuthority>(),
-                (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null));
-            _ = services.Own<ILocalCache<object?>>(static sp => sp.Require<PhysicalCache<object?>>());
-            _ = services.Own<ILocalCacheReadOperations<object?>>(static sp => sp.Require<PhysicalCache<object?>>());
-            _ = services.Own<ILocalCacheMutationOperations<object?>>(static sp => sp.Require<PhysicalCache<object?>>());
-            _ = services.Own<ILocalCacheStats>(static sp => sp.Require<PhysicalCache<object?>>());
-            _ = services.Own<ILocalCacheRawReader<object?>>(static sp => sp.Require<PhysicalCache<object?>>().RawReader);
-            _ = services.Own<ILocalCacheExpiredKeys>(static sp => sp.Require<PhysicalCache<object?>>().ExpiredKeys);
+                (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null,
+                localWriteLimit));
+            _ = services.Own<ILocalCache<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
+            _ = services.Own<ILocalCacheReadOperations<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
+            _ = services.Own<ILocalCacheMutationOperations<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
+            _ = services.Own<ILocalCacheStats>(static sp => sp.Require<PhysicalCache<StoredValue>>());
+            _ = services.Own<ILocalCacheRawReader<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>().RawReader);
+            _ = services.Own<ILocalCacheExpiredKeys>(static sp => sp.Require<PhysicalCache<StoredValue>>().ExpiredKeys);
             return services;
         }
 
@@ -158,24 +160,10 @@ internal static class RuntimeServiceRegistration
     /// <returns>The router; it waits for a leader at most as long as the election options allow.</returns>
     private static OwnerRouter CreateOwnerRouter(IServiceProvider sp) => new(
         sp.Require<INodeOwnershipResolver>(),
-        sp.Require<IRemoteInvocationState>(),
+        null,
         sp.Require<RingAgreement>(),
         sp.Require<IGroupLeaderTable>(),
         (sp.Find<ElectionTimerOptions>() ?? new ElectionTimerOptions()).LeaderWaitTimeout,
         sp.Require<TimeProvider>(),
-        sp.Require<IReplicaGroupLocator>())
-    {
-        KeyContext = sp.Require<IRoutedKeyContext>(),
-    };
-
-    /// <summary>DI-backed accessor for <see cref="RemoteInvocationContext" /> async-local state.</summary>
-    [Immutable]
-    private sealed class RemoteInvocationContextAccessor : IRemoteInvocationScopeFactory, IRemoteInvocationState
-    {
-        /// <inheritdoc />
-        public bool IsInternalOwnerInvocation => RemoteInvocationContext.IsInternalOwnerInvocation;
-
-        /// <inheritdoc />
-        public RemoteInvocationScope EnterRemoteInvocation(bool isInternalOwnerInvocation) => RemoteInvocationContext.EnterRemoteInvocation(isInternalOwnerInvocation);
-    }
+        sp.Require<IReplicaGroupLocator>());
 }

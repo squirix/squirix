@@ -5,7 +5,6 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Rocks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -21,6 +20,9 @@ using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
+using TUnit.Mocks;
+using TUnit.Mocks.Arguments;
+using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -51,7 +53,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     internal required List<(GroupMemberState First, GroupMemberState Second)> BarrierStates { get; init; }
 
     /// <summary>Gets the cache of the node.</summary>
-    internal required PhysicalCache<object?> Cache { get; init; }
+    internal required PhysicalCache<StoredValue> Cache { get; init; }
 
     /// <summary>Gets the clock of the receiver and of the cache.</summary>
     internal required FakeTimeProvider Clock { get; init; }
@@ -99,7 +101,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     /// <param name="expiresUtcTicks">The absolute deadline in ticks; zero for none.</param>
     /// <returns>The entry.</returns>
     internal static ReplicaStateEntry Entry(string key, string value, long expiresUtcTicks) =>
-        new(CacheName, Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(new NodeCacheEntry<object?>(value)), expiresUtcTicks);
+        new(CacheName, Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(new NodeCacheEntry<StoredValue>(StoredValue.FromText(value))), expiresUtcTicks);
 
     /// <summary>Builds the header of a transfer.</summary>
     /// <param name="transferId">The transfer identifier.</param>
@@ -118,8 +120,8 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         TempDirectory dir,
         CancellationToken cancellationToken,
         ReplicaTransferOptions? options = null,
-        ICacheEntrySizeEstimator<object?>? estimator = null,
-        Func<ILogicalNamespacedCache<object?>, ILogicalNamespacedCache<object?>>? decorateSinkCache = null)
+        ICacheEntrySizeEstimator<StoredValue>? estimator = null,
+        Func<ILogicalNamespacedCache<StoredValue>, ILogicalNamespacedCache<StoredValue>>? decorateSinkCache = null)
     {
         if (!File.Exists(GroupStoragePaths.GetMetadataPath(dir, GroupId)))
             await TransferFixtures.SeedBehindAsync(dir, cancellationToken);
@@ -128,21 +130,21 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         var logOptions = new FollowerLogOptions { TimeProvider = clock, ShutdownTimeProvider = TimeProvider.System };
         var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, TransferFixtures.Fingerprint, 1UL, NullLoggerFactory.Instance, logOptions) { ElectionClock = clock };
         await registry.OpenAsync(cancellationToken);
-        var physical = new PhysicalCache<object?>(clock, estimator ?? new CacheEntrySizeEstimator<object?>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new PhysicalCache<StoredValue>(clock, estimator ?? new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var meter = new Meter("state-harness");
-        var local = new ClientCache<object?>(physical, physical);
+        var local = new ClientCache<StoredValue>(physical, physical);
         var events = new EventRecordingLogger();
         var appliers = new ReplicaGroupAppliers(registry, local, "n1", events, new ReplicationMetrics(meter));
         var committers = new ReplicaGroupCommitters([], "n9", Locator(), clock);
         var barriers = new List<(GroupMemberState First, GroupMemberState Second)>();
         var pressure = new JournalPressure();
         var journal = Journal(dir, barriers, pressure);
-        var snapshots = new ISnapshotReadinessStatusCreateExpectations();
-        _ = snapshots.Setups.HasFatalFailure.Gets().Callback(() => pressure.SnapshotFailed);
-        var sink = new ReplicaStateSink(appliers, committers, decorateSinkCache?.Invoke(local) ?? local, new ReplicaGroupEntries(physical, Locator()), journal, snapshots.Instance());
+        var snapshots = ISnapshotReadinessStatus.Mock(MockBehavior.Strict);
+        _ = snapshots.HasFatalFailure.Returns(() => pressure.SnapshotFailed);
+        var sink = new ReplicaStateSink(appliers, committers, decorateSinkCache?.Invoke(local) ?? local, new ReplicaGroupEntries(physical, Locator()), journal, snapshots.Object);
         var receiver = new ReplicaTransferReceiver(
             registry,
-            RocksDoubles.CreateReplicaMembers(),
+            TestDoubles.CreateReplicaMembers(),
             sink,
             options ?? new ReplicaTransferOptions(),
             clock,
@@ -214,7 +216,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     internal void Seed(CancellationToken cancellationToken, params string[] keys)
     {
         for (var i = 0; i < keys.Length; i++)
-            Cache.Set(new CacheKey(CacheName, keys[i]), new NodeCacheEntry<object?>("old"), cancellationToken);
+            Cache.Set(new CacheKey(CacheName, keys[i]), new NodeCacheEntry<StoredValue>(StoredValue.FromText("old")), cancellationToken);
     }
 
     /// <summary>Sends one batch of entries.</summary>
@@ -251,18 +253,18 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
 
     private static IJournalCoordinator Journal(string dir, List<(GroupMemberState First, GroupMemberState Second)> barriers, JournalPressure pressure)
     {
-        var journal = new IJournalCoordinatorCreateExpectations();
-        _ = journal.Setups.AtHighWater.Gets().Callback(() => pressure.AtHighWater);
-        _ = journal.Setups.WaitForStartupAsync(Arg.Any<CancellationToken>()).Callback(static _ => ValueTask.CompletedTask);
-        _ = journal.Setups.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).Callback(token => RecordBarrierAsync(dir, barriers, token));
-        return journal.Instance();
+        var journal = IJournalCoordinator.Mock(MockBehavior.Strict);
+        _ = journal.AtHighWater.Returns(() => pressure.AtHighWater);
+        _ = journal.WaitForStartupAsync(Arg.Any<CancellationToken>()).ReturnsAsync(static _ => ValueTask.CompletedTask);
+        _ = journal.AwaitDurabilityCommitAsync(Arg.Any<CancellationToken>()).ReturnsAsync(token => RecordBarrierAsync(dir, barriers, token));
+        return journal.Object;
     }
 
     private static INodeLocator Locator()
     {
-        var locator = new INodeLocatorCreateExpectations();
-        _ = locator.Setups.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Callback(static (_, key) => key.StartsWith("other", StringComparison.Ordinal) ? "other" : GroupId);
-        return locator.Instance();
+        var locator = INodeLocator.Mock(MockBehavior.Strict);
+        _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(static (_, key) => key.StartsWith("other", StringComparison.Ordinal) ? "other" : GroupId);
+        return locator.Object;
     }
 
     private static async ValueTask RecordBarrierAsync(string dir, List<(GroupMemberState First, GroupMemberState Second)> barriers, CancellationToken cancellationToken)

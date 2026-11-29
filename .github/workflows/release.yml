@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       packageVersion:
-        description: "Package version to validate, for example 0.2.0-preview.1"
+        description: "Package version to validate, for example 0.2.0"
         required: true
         type: string
       includeIntegrationTests:
@@ -186,7 +186,7 @@ jobs:
           echo "Requesting draft release notes for ${prev_tag}...${new_tag}"
           notes="out/release-notes-${version}.md"
           mkdir -p out
-          if ! python3 tools/ci/request_release_notes.py \
+          if ! dotnet run --file tools/ci/request-release-notes.cs -- \
             --notes-repo squirix/release-notes \
             --project "${REPO#*/}" \
             --source-repo "${REPO}" \
@@ -197,7 +197,7 @@ jobs:
             --workflow generate.yml \
             --client-run "${{ github.run_id }}-${{ github.run_attempt }}" \
             --output "${notes}"; then
-            echo "::warning::request_release_notes.py failed; writing minimal fallback." >&2
+            echo "::warning::request-release-notes.cs failed; writing minimal fallback." >&2
             printf '## Summary\n\nTODO: describe what shipped and why in 1-3 sentences.\n' > "${notes}"
           fi
           if [ ! -s "${notes}" ]; then

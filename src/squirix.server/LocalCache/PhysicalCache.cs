@@ -1,13 +1,12 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
-using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.LocalCache;
@@ -20,64 +19,65 @@ namespace Squirix.Server.LocalCache;
 /// candidates under the scope's own gate. Raw reads and snapshot enumeration do not affect policy order.
 /// Each namespace and original owner has its own index. Committed-record caches only apply removals selected by the leader.
 /// </remarks>
-[Immutable]
-internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotReader<T>
+[ThreadSafe]
+internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotReader<T>
 {
-    private readonly EvictionOptions _eviction;
     private readonly DeadlineIndex _deadlines;
+    private readonly CacheEviction<T> _eviction;
     private readonly CacheExpiryAuthority _expiry;
-    private readonly Footprint _footprint;
+    private readonly Footprint? _footprint;
     private readonly Lock _lock = new();
-    private readonly Dictionary<(string Namespace, string Group), EvictionScope>? _scopes;
-    private readonly Func<CacheKey, string>? _groupForKey;
-    private readonly Store _store = new();
+    private readonly SlotStore<T> _store = new();
     private readonly TimeProvider _timeProvider;
 
     /// <summary>Initializes a new instance of the <see cref="PhysicalCache{T}" /> class.</summary>
     /// <param name="timeProvider">The node clock.</param>
-    /// <param name="estimator">Estimates the bytes of an entry; the cache records the estimate of every entry it stores.</param>
+    /// <param name="estimator">Estimates the bytes of each stored entry, or <see langword="null" /> to disable memory accounting.</param>
     /// <param name="eviction">The eviction options; unbounded LRU when <see langword="null" />.</param>
     /// <param name="expiry">
     /// Who decides expiry. <see cref="CacheExpiryAuthority.LocalClock" /> treats an entry past its deadline as absent;
     /// <see cref="CacheExpiryAuthority.CommittedRecords" /> keeps it present until a committed record removes it.
     /// </param>
     /// <param name="groupForKey">Original replication owner of a key for bounded caches.</param>
+    /// <param name="criticalMemoryThresholdBytes">The first critical byte count for RAM-only write admission, or <see langword="null" /> when an outer layer decides admission.</param>
     internal PhysicalCache(
         TimeProvider timeProvider,
-        ICacheEntrySizeEstimator<T> estimator,
+        ICacheEntrySizeEstimator<T>? estimator,
         EvictionOptions? eviction = null,
         CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock,
-        Func<CacheKey, string>? groupForKey = null)
+        Func<CacheKey, string>? groupForKey = null,
+        long? criticalMemoryThresholdBytes = null)
     {
-        ArgumentNullException.ThrowIfNull(estimator);
         _timeProvider = timeProvider;
-        _eviction = eviction ?? new EvictionOptions { Policy = EvictionPolicyType.Lru };
-        _footprint = new Footprint(CacheEntrySizeEstimator<T>.ForEviction(estimator, _eviction));
-        _groupForKey = groupForKey;
-        if (_eviction.Enabled)
-        {
-            if (_eviction.Capacity <= 0 || (_eviction.EvictOnMemoryPressure && (_eviction.Capacity != null || _eviction.Policy != EvictionPolicyType.Lru)))
-                throw new ArgumentOutOfRangeException(nameof(eviction));
-            _scopes = [];
-        }
-
+        var options = eviction ?? new EvictionOptions { Policy = EvictionPolicyType.Lru };
+        if (estimator != null)
+            _footprint = new Footprint(CacheEntrySizeEstimator<T>.ForEviction(estimator, options), criticalMemoryThresholdBytes);
+        _eviction = new CacheEviction<T>(options, expiry, groupForKey, _store);
         _expiry = expiry;
         _deadlines = new DeadlineIndex(this);
-        RawReader = new PhysicalCacheRawReader(this);
-        DistributedAccess = new DistributedAccessOperations(this);
+        Reader = new PhysicalCacheReader(this);
     }
 
-    /// <summary>What a read without the cache lock found.</summary>
-    private enum ReadOutcome
+    /// <summary>Specifies how a write is admitted and whether its eviction is already decided.</summary>
+    internal enum WriteKind
     {
-        /// <summary>The key holds no entry.</summary>
-        Absent = 0,
+        /// <summary>Inserts or updates an entry.</summary>
+        Set = 0,
 
-        /// <summary>The key holds an entry.</summary>
-        Present = 1,
+        /// <summary>Inserts only when the entry is absent.</summary>
+        TryAdd = 1,
 
-        /// <summary>A writer got in the way; read again under the cache lock.</summary>
-        Unsure = 2,
+        /// <summary>Restores a journal or snapshot entry without write admission checks.</summary>
+        Recovery = 2,
+
+        /// <summary>Updates only when the entry is live.</summary>
+        TryReplace = 3,
+
+        /// <summary>Inserts or updates using the eviction decision in the journal.</summary>
+        JournaledSet = 4,
+
+        /// <summary>Inserts only when absent, using the eviction decision in the journal.</summary>
+        JournaledTryAdd = 5,
     }
 
     int ILocalCacheStats.EntryCount
@@ -89,14 +89,16 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
         }
     }
 
-    long ILocalCacheStats.EstimatedBytes => _footprint.Read();
+    long ILocalCacheStats.EstimatedBytes => _footprint?.Read() ?? 0;
 
     /// <summary>Gets the keys past their deadline that no committed record removed yet, read from the deadline index.</summary>
     internal ILocalCacheExpiredKeys ExpiredKeys => _deadlines;
 
-    internal ILocalCacheRawReader<T> RawReader { get; }
+    internal ILocalCacheRawReader<T> RawReader => Reader;
 
-    internal bool HasCapacity => _eviction.Capacity != null;
+    internal bool HasCapacity => _eviction.HasCapacity;
+
+    internal PhysicalCacheReader Reader { get; }
 
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -117,7 +119,7 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
+            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
                 continue;
 
             yield return (key, read.ToEntry());
@@ -130,7 +132,7 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
     public NodeCacheEntry<T>? GetEntry(CacheKey key, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return TryRead(key, true, out var read) ? read.ToEntry() : null;
+        return Reader.TryRead(key, true, out var read) ? read.ToEntry() : null;
     }
 
     async IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken)
@@ -145,7 +147,7 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
+            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
                 continue;
 
             yield return key;
@@ -158,18 +160,18 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
     public NodeCacheValueResult<T> GetValue(CacheKey key, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return TryRead(key, true, out var read) ? new NodeCacheValueResult<T>(true, read.Value) : new NodeCacheValueResult<T>(false, default);
+        return Reader.TryRead(key, true, out var read) ? new NodeCacheValueResult<T>(true, read.Value) : new NodeCacheValueResult<T>(false, default);
     }
 
     NodeCacheValueRead<T> ILocalCacheReadOperations<T>.GetValueWithDeadline(CacheKey key, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return TryRead(key, true, out var read) ? new NodeCacheValueRead<T>(true, read.Value, read.ExpiresUtc) : default;
+        return Reader.TryRead(key, true, out var read) ? new NodeCacheValueRead<T>(true, read.Value, read.ExpiresUtc) : default;
     }
 
     public ValueTask InsertRecoveryAsync(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null)
     {
-        Set(key, entry, cancellationToken, encodedLength);
+        _ = Upsert(key, entry, encodedLength, WriteKind.Recovery, cancellationToken);
         return ValueTask.CompletedTask;
     }
 
@@ -185,18 +187,20 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
         cancellationToken.ThrowIfCancellationRequested();
         lock (_lock)
         {
+            _store.AdvanceGrowthLocked();
             if (!TryGetLiveLocked(key, false, out var node))
                 return false;
 
-            var hadDeadline = node.ExpiresUtc != null;
-            if (hadDeadline)
+            var previous = node.ExpiresUtc;
+            if (previous != null)
             {
-                _footprint.ResizeForDeadline(key, node, null);
+                _footprint?.ResizeForDeadline(key, in node, null);
                 node.WriteExpiresUtc(null);
+                _deadlines.MovedLocked(in node, previous);
             }
 
-            BoundedNode.RecordAccess(node);
-            return hadDeadline;
+            node.RecordAccess();
+            return previous != null;
         }
     }
 
@@ -207,79 +211,169 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
             return ValueTask.FromResult(RemoveLocked(key));
     }
 
-    public void Set(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var (normalized, bytes) = PrepareInsert(key, entry, encodedLength);
-        lock (_lock)
-            _ = UpsertLocked(key, normalized, bytes, false);
-    }
+    public void Set(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
+        _ = Upsert(key, entry, encodedLength, WriteKind.Set, cancellationToken);
 
     public bool Touch(CacheKey key, TimeSpan expiration, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_lock)
         {
+            _store.AdvanceGrowthLocked();
             if (!TryGetLiveLocked(key, false, out var node))
                 return false;
 
             var expiresUtc = UtcNow.SaturatedAdd(expiration);
-            if (node.ExpiresUtc == null)
-                _footprint.ResizeForDeadline(key, node, expiresUtc);
-
             var previous = node.ExpiresUtc;
+            if (previous == null)
+                _footprint?.ResizeForDeadline(key, in node, expiresUtc);
+
             node.WriteExpiresUtc(expiresUtc);
-            _deadlines.MovedLocked(node, previous);
-            BoundedNode.RecordAccess(node);
+            _deadlines.MovedLocked(in node, previous);
+            node.RecordAccess();
             return true;
         }
     }
 
-    public bool TryAdd(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var (normalized, bytes) = PrepareInsert(key, entry, encodedLength);
-        lock (_lock)
-            return UpsertLocked(key, normalized, bytes, true);
-    }
+    public bool TryAdd(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
+        Upsert(key, entry, encodedLength, WriteKind.TryAdd, cancellationToken);
+
+    bool ILocalCacheMutationOperations<T>.TryReplace(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken) =>
+        Upsert(key, entry, null, WriteKind.TryReplace, cancellationToken);
 
     public bool Update(CacheKey key, T? value, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var measuredValue = _footprint.MeasureValue(value);
+        var measuredValue = _footprint?.MeasureValue(value) ?? 0;
         lock (_lock)
         {
+            _store.AdvanceGrowthLocked();
             if (!TryGetLiveLocked(key, false, out var node))
                 return false;
 
-            _footprint.Resize(node, _footprint.Estimate(key, new NodeCacheEntry<T>(value, node.Version, node.ExpiresUtc, tags: node.Tags), measuredValue));
-            node.WriteValue(value);
-            BoundedNode.RecordAccess(node);
+            var bytes = _footprint?.Estimate(key, new NodeCacheEntry<T>(value, node.Version, node.ExpiresUtc, tags: node.Tags), measuredValue) ?? 0;
+            _footprint?.CheckAdmission(bytes, in node);
+            node.WriteValue(key, value);
+            _footprint?.Resize(in node, bytes);
+            node.RecordAccess();
             return true;
         }
     }
 
-    /// <summary>Returns the key to evict for an insertion under the leader's serialized commit gate.</summary>
-    /// <param name="key">The key being inserted.</param>
-    /// <returns>The victim, or null if this write needs no eviction.</returns>
+    /// <summary>Checks whether an observed live entry already covers the owner's current sliding deadline.</summary>
+    /// <param name="entry">The immutable entry observed by the read path.</param>
+    /// <returns>Whether the access can return without renewing an unexpired entry.</returns>
+    internal bool CanReadWithoutRenewal(NodeCacheEntry<T> entry)
+    {
+        var (_, renewTo, expired) = DistributedCacheAccess.Decide(entry, UtcNow);
+        return !expired && renewTo == null;
+    }
+
+    /// <summary>Observes and renews an adapter value under the same lock as local writes and removals.</summary>
+    /// <param name="key">The adapter key.</param>
+    /// <param name="refresh">Whether to omit the value from the result.</param>
+    /// <param name="cancellationToken">Cancellation token before taking the cache lock.</param>
+    /// <returns>The observed payload when requested and present.</returns>
+    internal ReadOnlyMemory<byte>? AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_lock)
+        {
+            if (!TryGetLiveLocked(key, false, out var node))
+                return null;
+
+            var (payload, renewTo, expired) = DistributedCacheAccess.Decide(new NodeCacheEntry<T>(node.Value, expiresUtc: node.ExpiresUtc), UtcNow);
+            if (expired)
+            {
+                _ = RemoveLocked(key);
+                return null;
+            }
+
+            if (renewTo is { } deadline)
+            {
+                _store.AdvanceGrowthLocked();
+                var previous = node.ExpiresUtc;
+                node.WriteExpiresUtc(deadline);
+                _deadlines.MovedLocked(in node, previous);
+            }
+
+            node.RecordAccess();
+            return refresh ? null : payload;
+        }
+    }
+
     internal CacheKey? SelectCapacityVictim(CacheKey key)
     {
         lock (_lock)
-        {
-            if (!HasCapacity || _scopes == null || _store.TryGetLocked(key, out _) ||
-                !_scopes.TryGetValue(BoundedNode.ScopeOf(this, key), out var scope) || scope.Count < _eviction.Capacity)
-                return null;
-
-            return scope.Victim()?.Key ?? key;
-        }
+            return _eviction.SelectCapacityVictimLocked(key);
     }
 
     internal CacheKey? SelectPressureVictim(string group)
     {
         lock (_lock)
-            return _eviction.EvictOnMemoryPressure && _scopes!.TryGetValue((string.Empty, group), out var scope)
-                ? scope.Victim()?.Key
-                : null;
+            return _eviction.SelectPressureVictimLocked(group);
+    }
+
+    internal bool Upsert(
+        CacheKey key,
+        NodeCacheEntry<T> entry,
+        int? encodedLength,
+        WriteKind writeKind,
+        CancellationToken cancellationToken,
+        CacheKey? victim = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var normalized = WritePreparation.Prepare(entry, _timeProvider);
+        var bytes = _footprint?.EstimateInsert(key, normalized, encodedLength);
+        var insertOnly = writeKind is WriteKind.TryAdd or WriteKind.JournaledTryAdd;
+        var capacityDecided = writeKind >= WriteKind.JournaledSet;
+        lock (_lock)
+        {
+            _store.AdvanceGrowthLocked();
+            var hash = key.GetHashCode();
+            _ = _store.TryGetLocked(key, hash, out var node);
+            if (WritePreparation.ConditionFailed(this, writeKind, in node))
+                return false;
+
+            if (writeKind != WriteKind.Recovery)
+                _footprint?.CheckAdmission(bytes.GetValueOrDefault(), in node, insertOnly);
+
+            if (insertOnly && node.Exists)
+            {
+                _store.RemoveLocked(in node);
+                UntrackLocked(in node);
+                node = default;
+            }
+
+            if (!node.Exists)
+            {
+                if (_eviction.Enabled)
+                {
+                    node = _eviction.Add(key, hash, normalized, bytes, out var displaced, capacityDecided, victim);
+                    if (displaced.Exists)
+                        UntrackLocked(in displaced);
+                }
+                else
+                {
+                    node = _store.AddLocked(key, hash, normalized, null, bytes);
+                }
+
+                if (!node.Exists)
+                    return true;
+
+                _footprint?.Add(bytes.GetValueOrDefault());
+                _deadlines.RecordLocked(in node);
+
+                return true;
+            }
+
+            var previous = node.ExpiresUtc;
+            node.Write(key, normalized.Value, normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            _footprint?.Resize(in node, bytes.GetValueOrDefault());
+            _deadlines.MovedLocked(in node, previous);
+            node.RecordAccess();
+            return writeKind == WriteKind.TryReplace;
+        }
     }
 
     /// <summary>Tells whether this node treats an entry as gone because its deadline passed on the node clock.</summary>
@@ -287,680 +381,222 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
     /// <returns><see langword="false" /> under <see cref="CacheExpiryAuthority.CommittedRecords" />, where only a committed record removes an entry.</returns>
     private bool IsExpired(DateTime? expiresUtc) => _expiry == CacheExpiryAuthority.LocalClock && expiresUtc is { } expires && expires <= UtcNow;
 
-    /// <summary>Resolves the deadline of an entry about to be stored and estimates its bytes, before the cache lock is taken.</summary>
-    /// <param name="key">The key the entry is stored under.</param>
-    /// <param name="candidate">The entry to store.</param>
-    /// <param name="knownEncodedLength">
-    /// The journal-encoded length of <paramref name="candidate" />, or <see langword="null" /> to measure. It is used only for an entry without a relative
-    /// expiration: resolving a relative expiration adds a deadline the length may not cover, so that entry is measured.
-    /// </param>
-    /// <returns>The entry to store and its estimated bytes; the estimator throws before the cache is touched.</returns>
-    private (NodeCacheEntry<T> Entry, long Bytes) PrepareInsert(CacheKey key, NodeCacheEntry<T> candidate, int? knownEncodedLength)
-    {
-        if (candidate.RawValue is DistributedCacheWrite write)
-            candidate = write.Materialize<T>(UtcNow);
-
-        if (candidate is not { Version: > 0, Expiration: null })
-        {
-            var version = candidate.Version > 0 ? candidate.Version : 1;
-            var expires = candidate.ExpiresUtc;
-            if (candidate.Expiration is { } expiration)
-            {
-                var relativeDeadline = UtcNow.SaturatedAdd(expiration);
-                if (expires == null || relativeDeadline < expires)
-                    expires = relativeDeadline;
-            }
-
-            candidate = new NodeCacheEntry<T>(candidate.RawValue, version, expires, candidate.Expiration, candidate.Tags);
-        }
-
-        var bytes = knownEncodedLength is { } length && candidate.Expiration == null ? _footprint.Estimate(key, candidate, length) : _footprint.Estimate(key, candidate);
-        return (candidate, bytes);
-    }
-
     private bool RemoveLocked(CacheKey key)
     {
-        if (!_store.RemoveLocked(key, out var node))
+        _store.AdvanceGrowthLocked();
+        var link = _store.FindLinkLocked(key, key.GetHashCode(), 0, out var node);
+        if (!node.Exists)
             return false;
 
         var expired = IsExpired(node.ExpiresUtc);
-        UntrackLocked(node);
+        _store.UnlinkLocked(link, in node);
+        UntrackLocked(in node);
         return !expired;
     }
 
-    private bool TryGetLiveLocked(CacheKey key, bool touchOrder, [NotNullWhen(true)] out Node? node)
-    {
-        if (!_store.TryGetLocked(key, out node))
-            return false;
-
-        if (IsExpired(node.ExpiresUtc))
-        {
-            _store.RemoveLocked(node);
-            UntrackLocked(node);
-            node = null;
-            return false;
-        }
-
-        if (touchOrder)
-            BoundedNode.RecordAccess(node);
-
-        return true;
-    }
-
-    /// <summary>Reads the entry of a key, without the cache lock unless a writer gets in the way or the read must change the cache.</summary>
-    /// <param name="key">The key to read.</param>
-    /// <param name="live">
-    /// <see langword="true" /> to read only a live entry, which counts as an access for the eviction policy and removes an entry past its deadline;
-    /// <see langword="false" /> to read the stored entry, past its deadline or not, without changing the cache.
-    /// </param>
-    /// <param name="read">The fields of the entry.</param>
-    /// <returns><see langword="true" /> when the key holds an entry to return.</returns>
-    /// <remarks>Policy tracking uses the observed node. Reinserting the same key creates a different node.</remarks>
-    private bool TryRead(CacheKey key, bool live, out EntryRead read)
-    {
-        var outcome = _store.Read(key, out read, out var observed);
-        if (outcome == ReadOutcome.Absent)
-            return false;
-
-        if (outcome == ReadOutcome.Present && !(live && IsExpired(read.ExpiresUtc)))
-        {
-            if (live && _scopes != null)
-                BoundedNode.RecordAccess(observed!);
-            return true;
-        }
-
-        lock (_lock)
-        {
-            if (live ? TryGetLiveLocked(key, true, out var node) : _store.TryGetLocked(key, out node))
-            {
-                read = node.ReadLocked();
-                return true;
-            }
-        }
-
-        read = default;
-        return false;
-    }
+    private bool TryGetLiveLocked(CacheKey key, bool touchOrder, out CacheSlot<T> node) =>
+        _store.TryGetLocked(key, out node) && Reader.CheckLiveLocked(ref node, touchOrder);
 
     /// <summary>Releases an entry that left the store: its recorded bytes leave the total, it leaves the eviction order, and it drops its value and tags.</summary>
     /// <param name="node">The entry already removed from the store.</param>
-    private void UntrackLocked(Node node)
+    private void UntrackLocked(in CacheSlot<T> node)
     {
-        _footprint.Release(node);
+        _footprint?.Release(in node);
 
-        // A reader that found the node before it left the store sees it removed. A stale item of the deadline index may keep the node
-        // reachable until its old deadline: do not let it keep the value alive.
+        if (node.Policy is { } bounded)
+            _eviction.Remove(in node, bounded);
+
         node.MarkRemoved();
-        if (node is BoundedNode bounded)
-        {
-            bounded.Scope.Remove(bounded);
-            if (bounded.Scope.Count == 0 && _scopes != null)
-                _ = _scopes.Remove(BoundedNode.ScopeOf(this, node.Key));
-        }
+        _deadlines.CompactLocked();
     }
 
-    private bool UpsertLocked(CacheKey key, NodeCacheEntry<T> normalized, long bytes, bool insertOnly)
+    [Immutable]
+    internal sealed class PhysicalCacheReader : ILocalCacheRawReader<T>
     {
-        _ = _store.TryGetLocked(key, out var node);
-        if (node != null && insertOnly && IsExpired(node.ExpiresUtc))
+        private readonly PhysicalCache<T> _owner;
+
+        internal PhysicalCacheReader(PhysicalCache<T> owner)
         {
-            _store.RemoveLocked(node);
-            UntrackLocked(node);
-            node = null;
+            _owner = owner;
         }
 
-        if (node == null)
+        public NodeCacheEntry<T>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken)
         {
-            node = _scopes == null
-                ? new Node(key, normalized.RawValue, normalized.ExpiresUtc, normalized.Version, normalized.Tags)
-                : BoundedNode.Create(this, key, normalized);
-            if (node == null)
-                return true;
+            cancellationToken.ThrowIfCancellationRequested();
+            return TryRead(key, false, out var read) ? read.ToEntry() : null;
+        }
 
-            _store.AddLocked(node);
-            _footprint.Resize(node, bytes);
-            _deadlines.RecordLocked(node);
+        /// <summary>Reads the entry of a key, without the cache lock unless a writer gets in the way or the read must change the cache.</summary>
+        /// <param name="key">The key to read.</param>
+        /// <param name="live">
+        /// <see langword="true" /> to read only a live entry, which counts as an access for the eviction policy and removes an entry past its deadline;
+        /// <see langword="false" /> to read the stored entry, past its deadline or not, without changing the cache.
+        /// </param>
+        /// <param name="read">The fields of the entry.</param>
+        /// <returns><see langword="true" /> when the key holds an entry to return.</returns>
+        /// <remarks>Policy tracking uses the observed node. Reinserting the same key creates a different node.</remarks>
+        internal bool TryRead(CacheKey key, bool live, out CacheEntryRead<T> read) =>
+            TryRead(new CacheLookupKey(key.Namespace, key.Key), key.GetHashCode(), live, out read);
+
+        internal bool TryRead(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read)
+        {
+            var outcome = _owner._store.Read(in key, hash, out read, out var observed);
+            if (outcome == CacheReadOutcome.Absent)
+                return false;
+
+            if (outcome != CacheReadOutcome.Present || (live && _owner.IsExpired(read.ExpiresUtc)))
+                return TryReadWithLock(in key, hash, live, out read);
+
+            if (live && _owner._eviction.Enabled)
+                observed.RecordAccess();
+            return true;
+        }
+
+        internal NodeCacheValueResult<T> GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var lookup = new CacheLookupKey(cacheName, default, key.Bytes.Span);
+            return TryRead(in lookup, key.Hash, true, out var read) ? new NodeCacheValueResult<T>(true, read.Value) : default;
+        }
+
+        internal bool CheckLiveLocked(ref CacheSlot<T> node, bool touchOrder)
+        {
+            if (_owner.IsExpired(node.ExpiresUtc))
+            {
+                _owner._store.RemoveLocked(in node);
+                _owner.UntrackLocked(in node);
+                node = default;
+                return false;
+            }
+
+            if (touchOrder)
+                node.RecordAccess();
 
             return true;
         }
 
-        if (insertOnly)
-            return false;
+        private bool TryReadWithLock(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read)
+        {
+            lock (_owner._lock)
+            {
+                if (_owner._store.TryGetLocked(in key, hash, out var node) && (!live || CheckLiveLocked(ref node, true)))
+                {
+                    read = node.ReadLocked();
+                    return true;
+                }
+            }
 
-        _footprint.Resize(node, bytes);
-        var previous = node.ExpiresUtc;
-        node.Write(normalized.RawValue, normalized.Version, normalized.ExpiresUtc, normalized.Tags);
-        _deadlines.MovedLocked(node, previous);
-        BoundedNode.RecordAccess(node);
-        return false;
+            read = default;
+            return false;
+        }
     }
 
-    /// <summary>The fields of an entry as one read saw them.</summary>
-    /// <param name="Value">The cached value.</param>
-    /// <param name="Version">The version.</param>
-    /// <param name="ExpiresUtc">The deadline, or <see langword="null" /> for none.</param>
-    /// <param name="Tags">The tags.</param>
-    [Immutable]
-    private readonly record struct EntryRead(T? Value, long Version, DateTime? ExpiresUtc, FrozenDictionary<string, string>? Tags)
+    private static class WritePreparation
     {
-        /// <summary>Builds the entry a read returns.</summary>
-        /// <returns>A new entry with these fields.</returns>
-        internal NodeCacheEntry<T> ToEntry() => new(Value, Version, ExpiresUtc, tags: Tags);
+        internal static bool ConditionFailed(PhysicalCache<T> cache, WriteKind kind, in CacheSlot<T> candidate) => kind switch
+        {
+            WriteKind.TryAdd or WriteKind.JournaledTryAdd => candidate.Exists && !cache.IsExpired(candidate.ExpiresUtc),
+            WriteKind.TryReplace => !candidate.Exists || cache.IsExpired(candidate.ExpiresUtc),
+            _ => false,
+        };
+
+        internal static NodeCacheEntry<T> Prepare(NodeCacheEntry<T> entry, TimeProvider clock)
+        {
+            if (entry.PendingWrite is { } write)
+                entry = write.Materialize<T>(clock.GetUtcNow().UtcDateTime);
+
+            return entry is { Version: > 0, Expiration: null }
+                ? entry
+                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags);
+        }
+
+        private static DateTime? ResolveDeadline(NodeCacheEntry<T> entry, TimeProvider clock)
+        {
+            if (entry.Expiration is not { } ttl)
+                return entry.ExpiresUtc;
+            var relative = clock.GetUtcNow().UtcDateTime.SaturatedAdd(ttl);
+            return entry.ExpiresUtc is { } absolute && absolute <= relative ? absolute : relative;
+        }
     }
 
     /// <summary>The recorded bytes of the stored entries and their running total.</summary>
     /// <remarks>
     /// <see cref="Resize" /> and <see cref="Release" /> run only under the cache lock, so the total always equals the sum of
-    /// <see cref="Node.Bytes" /> over the stored entries; <see cref="Read" /> needs no lock. Update measures its value before the lock and
+    /// <see cref="CacheSlot{T}.Bytes" /> over the stored entries; <see cref="Read" /> needs no lock. Update measures its value before the lock and
     /// combines the measurement with the entry metadata under it. Deadline changes reuse the stored estimate when only the deadline share changes.
     /// </remarks>
     [ThreadSafe]
     private sealed class Footprint
     {
+        private readonly long? _criticalMemoryThresholdBytes;
         private readonly ICacheEntrySizeEstimator<T> _estimator;
         private long _total;
 
-        internal Footprint(ICacheEntrySizeEstimator<T> estimator)
+        internal Footprint(ICacheEntrySizeEstimator<T> estimator, long? criticalMemoryThresholdBytes)
         {
             _estimator = estimator;
+            _criticalMemoryThresholdBytes = criticalMemoryThresholdBytes;
         }
-
-        internal long Estimate(CacheKey key, NodeCacheEntry<T> entry) => _estimator.EstimateBytes(key, entry, false);
-
-        internal long Estimate(CacheKey key, NodeCacheEntry<T> entry, int knownEncodedLength) => _estimator.EstimateBytesForEncodedLength(key, entry, knownEncodedLength);
 
         internal long Estimate(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) => _estimator.EstimateBytesForMeasuredValue(key, entry, measuredValue);
 
         internal long MeasureValue(T? value) => _estimator.MeasureValue(value);
 
+        /// <summary>Estimates an entry before the cache lock is taken.</summary>
+        /// <param name="key">The key the entry is stored under.</param>
+        /// <param name="entry">The prepared entry to store.</param>
+        /// <param name="knownEncodedLength">
+        /// The journal-encoded length of <paramref name="entry" />, or <see langword="null" /> to measure. It is used only for an entry without a relative
+        /// expiration: resolving a relative expiration adds a deadline the length may not cover, so that entry is measured.
+        /// </param>
+        /// <returns>The estimated bytes.</returns>
+        internal long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength) =>
+            knownEncodedLength is { } length && entry.Expiration == null
+                ? _estimator.EstimateBytesForEncodedLength(key, entry, length)
+                : _estimator.EstimateBytes(key, entry, false);
+
         internal long Read() => Volatile.Read(ref _total);
 
-        internal void Release(Node node) => Resize(node, 0);
-
-        internal void ResizeForDeadline(CacheKey key, Node node, DateTime? expiresUtc)
+        internal void CheckAdmission(long bytes, in CacheSlot<T> node, bool isTryAdd = false)
         {
-            if (_estimator is CacheEntrySizeEstimator<T> ||
-                (_estimator is ObjectCacheEntrySizeEstimator && !MemoryAdmissionPayloadClassifier.IsUnknownTypedPayloadEstimate(node.Value)))
-            {
-                const int deadlineBytes = CacheEntryDeadlineSize.IndexBytes;
-                Resize(node, node.Bytes + (expiresUtc != null ? deadlineBytes : -deadlineBytes));
+            if (_criticalMemoryThresholdBytes is not { } threshold)
                 return;
-            }
 
-            Resize(node, Estimate(key, new NodeCacheEntry<T>(node.Value, node.Version, expiresUtc, tags: node.Tags)));
+            var growth = bytes - (node.Exists ? node.Bytes : 0);
+            if (growth <= 0)
+                return;
+
+            var wasCritical = _total >= threshold;
+            if (wasCritical || growth >= threshold - _total)
+                throw new ResourceExhaustedException(wasCritical, isTryAdd);
         }
 
-        internal void Resize(Node node, long bytes)
+        internal void Release(in CacheSlot<T> node) => Add(-node.Bytes);
+
+        internal void Add(long bytes) => Volatile.Write(ref _total, _total + bytes);
+
+        internal void ResizeForDeadline(CacheKey key, in CacheSlot<T> node, DateTime? expiresUtc)
         {
-            Volatile.Write(ref _total, _total - node.Bytes + bytes);
+            long bytes;
+            if (_estimator is CacheEntrySizeEstimator<T>)
+            {
+                var deadlineGrowth = expiresUtc != null ? CacheEntryDeadlineSize.IndexBytes : -CacheEntryDeadlineSize.IndexBytes;
+                bytes = node.Bytes + deadlineGrowth;
+            }
+            else
+            {
+                bytes = _estimator.EstimateBytes(key, new NodeCacheEntry<T>(node.Value, node.Version, expiresUtc, tags: node.Tags), false);
+            }
+
+            CheckAdmission(bytes, in node);
+            Resize(in node, bytes);
+        }
+
+        internal void Resize(in CacheSlot<T> node, long bytes)
+        {
+            var previous = node.Bytes;
             node.Bytes = bytes;
-        }
-    }
-
-    /// <summary>
-    /// A single live entry plus its eviction-order bookkeeping. Merging value and order state
-    /// into one object per key - instead of a value in one structure and metadata in another -
-    /// is what removes the divergence race: there's nothing left to fall out of sync.
-    /// </summary>
-    /// <remarks>
-    /// <para>What a read returns - value, version, deadline and tags - and whether the node left the store are guarded by a sequence lock. A writer,
-    /// always under the cache lock, makes <see cref="_sequence" /> odd, changes the fields in place with release writes, which keep the odd sequence
-    /// before them, and makes it even again with a release write, which keeps them before it. <see cref="Read" /> reads the sequence, the fields
-    /// and the sequence again, each with an acquire read so none of them moves past the next, and keeps the fields only when both reads saw the
-    /// same even number: no write overlapped them, so they are the fields of one write.</para>
-    /// <para>A node never changes key. A removed node is marked removed, its value and tags dropped, in the same write, and is never stored again; a
-    /// key stored again gets a new node. The rest is writer-only bookkeeping, changed under the cache lock.</para>
-    /// </remarks>
-    private class Node
-    {
-        /// <summary>
-        /// The bits <see cref="_expires" /> holds for no deadline: no <see cref="DateTime" /> has them, since its ticks would exceed
-        /// <see cref="DateTime.MaxValue" />.
-        /// </summary>
-        private const long NoDeadline = -1;
-
-        private long _expires;
-        private Node? _next;
-        private bool _removed;
-        private int _sequence;
-        private FrozenDictionary<string, string>? _tags;
-        private T? _value;
-        private long _version;
-
-        /// <summary>Initializes a new instance of the <see cref="Node" /> class.</summary>
-        /// <param name="key">The key the entry is stored under.</param>
-        /// <param name="value">The cached value.</param>
-        /// <param name="expiresUtc">The expiration time.</param>
-        /// <param name="version">The version.</param>
-        /// <param name="tags">The tags.</param>
-        internal Node(CacheKey key, T? value, DateTime? expiresUtc, long version, FrozenDictionary<string, string>? tags)
-        {
-            Key = key;
-            Hash = key.GetHashCode();
-            _value = value;
-            _expires = Encode(expiresUtc);
-            _version = version;
-            _tags = tags;
-        }
-
-        /// <summary>Gets or sets the estimated bytes recorded for this entry; zero once it left the store.</summary>
-        internal long Bytes { get; set; }
-
-        /// <summary>Gets the deadline; read under the cache lock.</summary>
-        internal DateTime? ExpiresUtc => Decode(_expires);
-
-        /// <summary>Gets the hash code of <see cref="Key" />.</summary>
-        internal int Hash { get; }
-
-        /// <summary>Gets a value indicating whether the node is in the store; read under the cache lock.</summary>
-        /// <remarks>A node enters the store when it is built and leaves it once, through <see cref="MarkRemoved" />, so this needs no lookup.</remarks>
-        internal bool IsStored => !_removed;
-
-        /// <summary>Gets or sets the deadline, in UTC ticks, of the one canonical item the deadline index holds for this entry; <see cref="long.MaxValue" /> when it holds none.</summary>
-        internal long IndexedTicks { get; set; } = long.MaxValue;
-
-        /// <summary>Gets or sets the generation of the canonical item: another item of this entry with the same deadline is stale unless it carries this generation.</summary>
-        internal int IndexedGeneration { get; set; }
-
-        /// <summary>Gets the key the entry is stored under.</summary>
-        internal CacheKey Key { get; }
-
-        /// <summary>Gets the link to the next node of the same bucket of the <see cref="Store" />.</summary>
-        internal ref Node? Next => ref _next;
-
-        /// <summary>Gets the tags; read under the cache lock.</summary>
-        internal FrozenDictionary<string, string>? Tags => _tags;
-
-        /// <summary>Gets the value; read under the cache lock.</summary>
-        internal T? Value => _value;
-
-        /// <summary>Gets the version; read under the cache lock.</summary>
-        internal long Version => _version;
-
-        /// <summary>Marks the node removed from the store and drops its value and tags; call under the cache lock.</summary>
-        internal void MarkRemoved()
-        {
-            var odd = BeginWrite();
-            StoreValue(default);
-            Volatile.Write(ref _tags, null);
-            Volatile.Write(ref _removed, true);
-            EndWrite(odd);
-        }
-
-        /// <summary>Reads the fields under the cache lock.</summary>
-        /// <returns>The fields.</returns>
-        internal EntryRead ReadLocked() => new(_value, _version, ExpiresUtc, _tags);
-
-        /// <summary>Reads the fields without the cache lock, retrying while a write overlaps the read.</summary>
-        /// <param name="read">The fields of one write when the outcome is <see cref="ReadOutcome.Present" />.</param>
-        /// <returns>
-        /// <see cref="ReadOutcome.Present" /> for a stored node, <see cref="ReadOutcome.Absent" /> for a removed one, or <see cref="ReadOutcome.Unsure" />
-        /// when writes kept overlapping the read and the caller must read under the cache lock.
-        /// </returns>
-        internal ReadOutcome Read(out EntryRead read)
-        {
-            var spinner = default(SpinWait);
-            bool removed;
-            while (!TryReadOnce(out read, out removed))
-            {
-                if (spinner.NextSpinWillYield)
-                    return ReadOutcome.Unsure;
-
-                spinner.SpinOnce();
-            }
-
-            return removed ? ReadOutcome.Absent : ReadOutcome.Present;
-        }
-
-        /// <summary>Replaces what a read returns in one write; call under the cache lock.</summary>
-        /// <param name="value">The cached value.</param>
-        /// <param name="version">The version.</param>
-        /// <param name="expiresUtc">The deadline, or <see langword="null" /> for none.</param>
-        /// <param name="tags">The tags.</param>
-        internal void Write(T? value, long version, DateTime? expiresUtc, FrozenDictionary<string, string>? tags)
-        {
-            var odd = BeginWrite();
-            StoreValue(value);
-            Volatile.Write(ref _version, version);
-            Volatile.Write(ref _expires, Encode(expiresUtc));
-            Volatile.Write(ref _tags, tags);
-            EndWrite(odd);
-        }
-
-        /// <summary>Replaces the deadline; call under the cache lock.</summary>
-        /// <param name="expiresUtc">The deadline, or <see langword="null" /> for none.</param>
-        internal void WriteExpiresUtc(DateTime? expiresUtc)
-        {
-            var odd = BeginWrite();
-            Volatile.Write(ref _expires, Encode(expiresUtc));
-            EndWrite(odd);
-        }
-
-        /// <summary>Replaces the value; call under the cache lock.</summary>
-        /// <param name="value">The cached value.</param>
-        internal void WriteValue(T? value)
-        {
-            var odd = BeginWrite();
-            StoreValue(value);
-            EndWrite(odd);
-        }
-
-        private static DateTime? Decode(long expires) => expires == NoDeadline ? null : Unsafe.BitCast<long, DateTime>(expires);
-
-        private static long Encode(DateTime? expiresUtc) => expiresUtc is { } deadline ? Unsafe.BitCast<DateTime, long>(deadline) : NoDeadline;
-
-        /// <summary>Makes the sequence odd.</summary>
-        /// <returns>The odd sequence.</returns>
-        /// <remarks>
-        /// A reader that sees a field write must then see the odd sequence. Every field write that follows is a release write, which keeps this write
-        /// before it; a value-type value is written plainly, so a full fence keeps it after this write.
-        /// </remarks>
-        private int BeginWrite()
-        {
-            var odd = _sequence + 1;
-            Volatile.Write(ref _sequence, odd);
-            if (typeof(T).IsValueType)
-                Interlocked.MemoryBarrier();
-
-            return odd;
-        }
-
-        /// <summary>Makes the sequence even; the release write keeps every field write before it.</summary>
-        /// <param name="odd">The odd sequence <see cref="BeginWrite" /> returned.</param>
-        private void EndWrite(int odd) => Volatile.Write(ref _sequence, odd + 1);
-
-        /// <summary>Reads the fields once: the sequence, the fields and the sequence again.</summary>
-        /// <param name="read">The fields of one write, or the default when the read failed or the node was removed.</param>
-        /// <param name="removed">Whether the node left the store.</param>
-        /// <returns><see langword="false" /> when a write overlapped the read.</returns>
-        /// <remarks>Each read is an acquire read, so none moves past the next; a value-type value is read plainly and fenced before the second sequence read.</remarks>
-        private bool TryReadOnce(out EntryRead read, out bool removed)
-        {
-            read = default;
-            var sequence = Volatile.Read(ref _sequence);
-            removed = Volatile.Read(ref _removed);
-            if ((sequence & 1) != 0)
-                return false;
-
-            var value = ReadValue();
-            var version = Volatile.Read(ref _version);
-            var expires = Volatile.Read(ref _expires);
-            var tags = Volatile.Read(ref _tags);
-            if (typeof(T).IsValueType)
-                Interlocked.MemoryBarrier();
-
-            if (Volatile.Read(ref _sequence) != sequence)
-                return false;
-
-            if (!removed)
-                read = new EntryRead(value, version, Decode(expires), tags);
-
-            return true;
-        }
-
-        /// <summary>Writes the value with a release write when it is a reference; a value type is written plainly and fenced by <see cref="BeginWrite" />.</summary>
-        /// <param name="value">The value.</param>
-        private void StoreValue(T? value)
-        {
-            if (typeof(T).IsValueType)
-            {
-                _value = value;
-                return;
-            }
-
-            Volatile.Write(ref Unsafe.As<T?, object?>(ref _value), Unsafe.As<T?, object?>(ref value));
-        }
-
-        /// <summary>Reads the value with an acquire read when it is a reference; a value type is read plainly and fenced by <see cref="TryReadOnce" />.</summary>
-        /// <returns>The value.</returns>
-        private T? ReadValue()
-        {
-            if (typeof(T).IsValueType)
-                return _value;
-
-            var value = Volatile.Read(ref Unsafe.As<T?, object?>(ref _value));
-            return Unsafe.As<object?, T?>(ref value);
-        }
-    }
-
-    /// <summary>The nodes by key: a chained hash table that writers change under the cache lock and readers search without it.</summary>
-    /// <remarks>
-    /// <para><see cref="AddLocked" /> links a fully built node at the head of its bucket with a release write. <see cref="RemoveLocked(Node)" /> points the
-    /// link before a node past it and leaves the link of the removed node as it was, so a reader standing on the removed node still reaches the rest
-    /// of the bucket. A search without the lock therefore finds every node stored for the whole search, and any node it finds was stored at some point
-    /// during the search.</para>
-    /// <para>Growing relinks every stored node into a bucket array twice as large, which may lead a reader on the old array to a bucket of the new one
-    /// and miss its key. Growing keeps <see cref="_resizes" /> odd while it relinks, so a search that missed while the count was odd or changed reports
-    /// <see cref="ReadOutcome.Unsure" />. A hit needs no such check: there is at most one node per key. Links move only to nodes relinked before, so a
-    /// reader never walks a cycle.</para>
-    /// <para>An insert-only write that replaces an entry past its deadline removes the old node and adds a new one in one lock hold, so a non-live
-    /// read that found the removed node and missed the added one reports the key absent.</para>
-    /// </remarks>
-    [ThreadSafe]
-    private sealed class Store
-    {
-        private const int InitialBucketCount = 16;
-
-        /// <summary>
-        /// The multiplier of Fibonacci hashing, 2^32 divided by the golden ratio (0x9E3779B9) as a signed number, which spreads the hash bits into the
-        /// top bits a bucket index takes.
-        /// </summary>
-        private const int FibonacciMultiplier = -0x61C88647;
-
-        private const int HashBits = 32;
-
-        /// <summary>The share of buckets kept free, as a right shift of the bucket count: a quarter, so the store grows at three nodes per four buckets.</summary>
-        private const int FreeBucketShift = 2;
-
-        private Node?[] _buckets = new Node?[InitialBucketCount];
-        private int _resizes;
-
-        /// <summary>Gets the number of stored nodes; read under the cache lock.</summary>
-        internal int Count { get; private set; }
-
-        /// <summary>Gets an enumerator over the stored nodes; use under the cache lock.</summary>
-        /// <returns>The enumerator.</returns>
-        internal Enumerator GetEnumerator() => new(_buckets);
-
-        /// <summary>Links a node whose key is not stored; call under the cache lock.</summary>
-        /// <param name="node">The node.</param>
-        internal void AddLocked(Node node)
-        {
-            if (Count >= GrowThreshold(_buckets.Length))
-                Grow();
-
-            ref var head = ref _buckets[IndexOf(node.Hash, _buckets.Length)];
-            node.Next = head;
-            Volatile.Write(ref head, node);
-            Count++;
-        }
-
-        /// <summary>Copies the stored keys; call under the cache lock.</summary>
-        /// <returns>The keys.</returns>
-        internal CacheKey[] CopyKeysLocked()
-        {
-            if (Count == 0)
-                return [];
-
-            var keys = new CacheKey[Count];
-            var index = 0;
-            var nodes = GetEnumerator();
-            while (nodes.MoveNext())
-                keys[index++] = nodes.Current.Key;
-
-            return keys;
-        }
-
-        /// <summary>Reads the stored entry of a key without the cache lock.</summary>
-        /// <param name="key">The key to read.</param>
-        /// <param name="read">The fields of the entry when the outcome is <see cref="ReadOutcome.Present" />.</param>
-        /// <param name="node">The node observed by the lookup.</param>
-        /// <returns>Whether the key holds an entry, or <see cref="ReadOutcome.Unsure" /> when a writer got in the way and the caller must read under the lock.</returns>
-        internal ReadOutcome Read(CacheKey key, out EntryRead read, out Node? node)
-        {
-            var outcome = Find(key, out node);
-            if (node != null)
-                return node.Read(out read);
-
-            read = default;
-            return outcome;
-        }
-
-        /// <summary>Unlinks the node of a key; call under the cache lock.</summary>
-        /// <param name="key">The key.</param>
-        /// <param name="node">The node unlinked.</param>
-        /// <returns><see langword="true" /> when the key was stored.</returns>
-        internal bool RemoveLocked(CacheKey key, [NotNullWhen(true)] out Node? node)
-        {
-            var hash = key.GetHashCode();
-            ref var link = ref _buckets[IndexOf(hash, _buckets.Length)];
-            while ((node = link) != null)
-            {
-                if (node.Hash == hash && node.Key.Equals(key))
-                {
-                    Volatile.Write(ref link, node.Next);
-                    Count--;
-                    return true;
-                }
-
-                link = ref node.Next;
-            }
-
-            return false;
-        }
-
-        /// <summary>Unlinks a stored node; call under the cache lock.</summary>
-        /// <param name="node">The node, found in the store under the same lock hold.</param>
-        /// <exception cref="InvalidOperationException">Thrown when the node is not stored.</exception>
-        internal void RemoveLocked(Node node)
-        {
-            ref var link = ref _buckets[IndexOf(node.Hash, _buckets.Length)];
-            while (link is { } current)
-            {
-                if (ReferenceEquals(current, node))
-                {
-                    Volatile.Write(ref link, node.Next);
-                    Count--;
-                    return;
-                }
-
-                link = ref current.Next;
-            }
-
-            throw new InvalidOperationException("The node is not stored.");
-        }
-
-        /// <summary>Finds the node of a key; call under the cache lock.</summary>
-        /// <param name="key">The key.</param>
-        /// <param name="node">The node found.</param>
-        /// <returns><see langword="true" /> when the key is stored.</returns>
-        internal bool TryGetLocked(CacheKey key, [NotNullWhen(true)] out Node? node)
-        {
-            var hash = key.GetHashCode();
-            for (node = _buckets[IndexOf(hash, _buckets.Length)]; node != null; node = node.Next)
-            {
-                if (node.Hash == hash && node.Key.Equals(key))
-                    return true;
-            }
-
-            return false;
-        }
-
-        /// <summary>Gets the node count at which the store grows: chains stay short, which keeps lookups under the lock cheap.</summary>
-        /// <param name="bucketCount">The number of buckets.</param>
-        /// <returns>Three quarters of <paramref name="bucketCount" />.</returns>
-        private static int GrowThreshold(int bucketCount) => bucketCount - (bucketCount >> FreeBucketShift);
-
-        /// <summary>Gets the bucket of a hash: the top bits of its Fibonacci hash, as many as the power of two <paramref name="bucketCount" /> takes.</summary>
-        /// <param name="hash">The hash code.</param>
-        /// <param name="bucketCount">The number of buckets, a power of two.</param>
-        /// <returns>The bucket index.</returns>
-        private static int IndexOf(int hash, int bucketCount) => unchecked(hash * FibonacciMultiplier) >>> (HashBits - BitOperations.TrailingZeroCount(bucketCount));
-
-        /// <summary>Searches for the node of a key without the cache lock.</summary>
-        /// <param name="key">The key.</param>
-        /// <param name="node">The node found, or <see langword="null" />.</param>
-        /// <returns>
-        /// <see cref="ReadOutcome.Present" /> when found, <see cref="ReadOutcome.Absent" /> when not, or <see cref="ReadOutcome.Unsure" /> when the
-        /// store grew during a search that missed.
-        /// </returns>
-        private ReadOutcome Find(CacheKey key, out Node? node)
-        {
-            var hash = key.GetHashCode();
-            var resizes = Volatile.Read(ref _resizes);
-            var buckets = Volatile.Read(ref _buckets);
-            for (node = Volatile.Read(ref buckets[IndexOf(hash, buckets.Length)]); node != null; node = Volatile.Read(ref node.Next))
-            {
-                if (node.Hash == hash && node.Key.Equals(key))
-                    return ReadOutcome.Present;
-            }
-
-            return (resizes & 1) == 0 && Volatile.Read(ref _resizes) == resizes ? ReadOutcome.Absent : ReadOutcome.Unsure;
-        }
-
-        /// <summary>Relinks every node into twice as many buckets; call under the cache lock.</summary>
-        private void Grow()
-        {
-            var buckets = _buckets;
-            var grown = new Node?[buckets.Length * 2];
-
-            // Odd while relinking; the full fence keeps every relinking write after the odd count.
-            var resizing = Interlocked.Increment(ref _resizes);
-            foreach (var head in buckets)
-            {
-                var node = head;
-                while (node != null)
-                {
-                    var next = node.Next;
-                    ref var slot = ref grown[IndexOf(node.Hash, grown.Length)];
-                    Volatile.Write(ref node.Next, slot);
-                    slot = node;
-                    node = next;
-                }
-            }
-
-            Volatile.Write(ref _buckets, grown);
-            Volatile.Write(ref _resizes, resizing + 1);
-        }
-
-        /// <summary>Walks the stored nodes bucket by bucket; use under the cache lock.</summary>
-        internal sealed class Enumerator
-        {
-            private readonly Node?[] _buckets;
-            private int _bucket;
-            private Node? _current;
-
-            internal Enumerator(Node?[] buckets)
-            {
-                _buckets = buckets;
-                _bucket = -1;
-            }
-
-            /// <summary>Gets the current node.</summary>
-            internal Node Current => _current!;
-
-            /// <summary>Moves to the next node.</summary>
-            /// <returns><see langword="false" /> when every node was visited.</returns>
-            internal bool MoveNext()
-            {
-                if (_current?.Next is { } next)
-                {
-                    _current = next;
-                    return true;
-                }
-
-                while (++_bucket < _buckets.Length)
-                {
-                    if (_buckets[_bucket] is not { } head)
-                        continue;
-
-                    _current = head;
-                    return true;
-                }
-
-                _current = null;
-                return false;
-            }
+            Add(bytes - previous);
         }
     }
 
@@ -968,18 +604,22 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
     /// <remarks>
     /// Under <see cref="CacheExpiryAuthority.CommittedRecords" /> an entry past its deadline stays until a committed record removes it, so the
     /// index only lists it. Under <see cref="CacheExpiryAuthority.LocalClock" /> the local expiry sweep removes it. The heap is lazy: the item of
-    /// an entry, canonical when its generation equals <see cref="Node.IndexedGeneration" />, is pushed when the entry is stored and when its deadline appears
+    /// an entry, canonical when its generation equals <see cref="CacheSlot{T}.IndexedGeneration" />, is pushed when the entry is stored and when its deadline appears
     /// or moves before that, never when it moves later. When an item reaches the top, it is dropped when its entry left the store, was replaced or
     /// has another canonical item; it is dropped when the entry lost its deadline; it is put back with the later deadline of its entry; otherwise
-    /// the entry is due. The heap is rebuilt from the store once it holds <c language="csharp">2 * store.Count + 1024</c> items. Every member but <see cref="ListExpired" /> and <see cref="RemoveExpired" /> runs under the cache lock.
+    /// the entry is due. An oversized heap is drained incrementally into a new heap on writes and removals. Both heaps remain ordered by their original priorities.
+    /// Every member but <see cref="ListExpired" /> and <see cref="RemoveExpired" /> runs under the cache lock.
     /// </remarks>
     [ThreadSafe]
     private sealed class DeadlineIndex : ILocalCacheExpiredKeys
     {
         private const int RemoveBatchSize = 1024;
 
-        private readonly PriorityQueue<Deadline, long> _heap = new();
+        private const int CompactionBatchSize = 8;
+
         private readonly PhysicalCache<T> _owner;
+        private PriorityQueue<Deadline, long> _heap = new();
+        private PriorityQueue<Deadline, long>? _draining;
 
         internal DeadlineIndex(PhysicalCache<T> owner)
         {
@@ -1002,7 +642,7 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
                 return [];
 
             lock (_owner._lock)
-                return ListDueLocked(_heap, nowUtc.Ticks, max, include);
+                return ListDueLocked(nowUtc.Ticks, max, include);
         }
 
         /// <inheritdoc />
@@ -1030,94 +670,107 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
         /// <summary>Records the deadline just set on a stored entry only when it appeared or moved earlier: a later deadline needs no new item.</summary>
         /// <param name="node">The entry, carrying its new deadline.</param>
         /// <param name="previous">The deadline the entry had before, or <see langword="null" /> for none.</param>
-        internal void MovedLocked(Node node, DateTime? previous)
+        internal void MovedLocked(in CacheSlot<T> node, DateTime? previous)
         {
             var expiresUtc = node.ExpiresUtc;
             if (previous == expiresUtc)
                 return;
 
-            if (expiresUtc is { } moved && moved.Ticks < node.IndexedTicks)
-                RecordLocked(node);
+            // Until a deadline diverges, the previous entry deadline is also the date in the heap.
+            var saved = _owner._store.DeferredDeadline(node.Slot);
+            var scheduled = saved ?? previous?.Ticks;
+            if (expiresUtc is { } moved && (scheduled == null || moved.Ticks < scheduled))
+                RecordLocked(in node);
+            else if (saved == null && scheduled != null)
+                _owner._store.SetDeferredDeadline(node.Slot, scheduled);
         }
 
-        /// <summary>Records the deadline just set on an entry, rebuilding the heap once stale items outnumber the entries.</summary>
-        /// <param name="node">The entry; one without a deadline is not recorded.</param>
-        internal void RecordLocked(Node node)
+        /// <summary>Records the current deadline and advances compaction under the cache lock.</summary>
+        /// <param name="node">The stored entry.</param>
+        internal void RecordLocked(in CacheSlot<T> node)
         {
             if (node.ExpiresUtc is not { } deadline)
                 return;
+            Index(in node, deadline.Ticks);
+            CompactLocked();
+        }
 
-            var store = _owner._store;
-            if (_heap.Count < (2 * store.Count) + 1024)
+        /// <summary>Reclaims an oversized deadline heap a bounded number of records at a time under the write lock.</summary>
+        internal void CompactLocked()
+        {
+            if (_heap.Capacity == 0 && _draining == null)
+                return;
+
+            var live = _owner._store.Count;
+            if (live == 0)
             {
-                Index(node, deadline.Ticks);
+                _draining = null;
+                _heap = new PriorityQueue<Deadline, long>();
                 return;
             }
 
-            // The rebuild reads the current deadline of every entry, this one included.
-            _heap.Clear();
-            _heap.EnqueueRange(CurrentDeadlines());
+            var source = _draining;
+            if (source == null)
+            {
+                if (_heap.Capacity <= (2L * live) + RemoveBatchSize)
+                    return;
+                source = _heap;
+                _heap = new PriorityQueue<Deadline, long>();
+                _draining = source;
+            }
+
+            for (var i = 0; i < CompactionBatchSize && source.TryDequeue(out var item, out var priority); i++)
+            {
+                var slot = _owner._store.ResolveSlotLocked(item.Slot, item.Identity);
+                if (slot.Exists && slot.IndexedGeneration == item.Generation)
+                    _heap.Enqueue(item, priority);
+            }
+
+            if (source.Count == 0)
+                _draining = null;
         }
 
-        /// <summary>Pops the top item when it is due.</summary>
-        /// <param name="heap">The heap.</param>
-        /// <param name="nowTicks">The current time, in UTC ticks.</param>
-        /// <param name="item">The item popped.</param>
-        /// <param name="priority">The priority it had.</param>
-        /// <returns><see langword="false" /> when the heap is empty or its top is not due.</returns>
-        private static bool TryPopDue(PriorityQueue<Deadline, long> heap, long nowTicks, out Deadline item, out long priority)
+        private bool TryPopDue(long nowTicks, out Deadline item, out long priority)
         {
+            var heap = _heap;
+            if (_draining is { } source && source.TryPeek(out _, out var oldPriority) &&
+                (!heap.TryPeek(out _, out var newPriority) || oldPriority < newPriority))
+                heap = source;
+
             if (!heap.TryPeek(out item, out priority) || priority > nowTicks)
                 return false;
-
             _ = heap.Dequeue();
+            if (heap.Count == 0 && heap == _draining)
+                _draining = null;
             return true;
-        }
-
-        private IEnumerable<(Deadline Element, long Priority)> CurrentDeadlines()
-        {
-            var nodes = _owner._store.GetEnumerator();
-            while (nodes.MoveNext())
-            {
-                var stored = nodes.Current;
-                stored.IndexedGeneration++;
-                if (stored.ExpiresUtc is { } expires)
-                {
-                    stored.IndexedTicks = expires.Ticks;
-                    yield return (new Deadline(stored, expires.Ticks, stored.IndexedGeneration), expires.Ticks);
-                }
-                else
-                {
-                    stored.IndexedTicks = long.MaxValue;
-                }
-            }
         }
 
         /// <summary>Pushes the canonical item of an entry, which makes every other item of the entry stale.</summary>
         /// <param name="node">The entry.</param>
         /// <param name="ticks">The deadline of the item, in UTC ticks.</param>
-        private void Index(Node node, long ticks)
+        private void Index(in CacheSlot<T> node, long ticks)
         {
-            node.IndexedTicks = ticks;
+            _owner._store.SetDeferredDeadline(node.Slot, null);
             node.IndexedGeneration++;
-            _heap.Enqueue(new Deadline(node, ticks, node.IndexedGeneration), ticks);
+            _heap.Enqueue(new Deadline(node.Identity, ticks, node.Slot, node.IndexedGeneration), ticks);
         }
 
         /// <summary>Tells what a popped item stands for, putting it back when its entry has a later deadline.</summary>
         /// <param name="item">The item popped.</param>
+        /// <param name="node">The current occupant when the item is due.</param>
         /// <returns>
         /// <see langword="true" /> when the item names a stored entry with the deadline it recorded; <see langword="false" /> when it was dropped as
         /// stale or put back with the later deadline of its entry.
         /// </returns>
-        private bool TryResolve(in Deadline item)
+        private bool TryResolve(in Deadline item, out CacheSlot<T> node)
         {
-            var node = item.Node;
-            if (!node.IsStored || node.IndexedGeneration != item.Generation)
+            node = _owner._store.ResolveSlotLocked(item.Slot, item.Identity);
+            if (!node.Exists || node.IndexedGeneration != item.Generation)
                 return false;
 
             if (node.ExpiresUtc is not { } expires)
             {
-                node.IndexedTicks = long.MaxValue;
+                _owner._store.SetDeferredDeadline(node.Slot, null);
                 node.IndexedGeneration++;
                 return false;
             }
@@ -1125,7 +778,7 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
             if (expires.Ticks <= item.Ticks)
                 return true;
 
-            Index(node, expires.Ticks);
+            Index(in node, expires.Ticks);
             return false;
         }
 
@@ -1137,14 +790,14 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
         {
             var examined = 0;
             var removed = 0;
-            while (examined < max && TryPopDue(_heap, nowTicks, out var item, out _))
+            while (examined < max && TryPopDue(nowTicks, out var item, out _))
             {
                 examined++;
-                if (!TryResolve(in item))
+                if (!TryResolve(in item, out var node))
                     continue;
 
-                _owner._store.RemoveLocked(item.Node);
-                _owner.UntrackLocked(item.Node);
+                _owner._store.RemoveLocked(in node);
+                _owner.UntrackLocked(in node);
                 removed++;
             }
 
@@ -1152,22 +805,21 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
         }
 
         /// <summary>Lists the due keys the caller includes and pushes every due item that is still current back, as <see cref="ListExpired" /> tells.</summary>
-        /// <param name="heap">The heap.</param>
         /// <param name="nowTicks">The current time, in UTC ticks.</param>
         /// <param name="max">The most keys to list.</param>
         /// <param name="include">Tells whether the caller can expire a key.</param>
         /// <returns>The keys listed.</returns>
-        private List<CacheKey> ListDueLocked(PriorityQueue<Deadline, long> heap, long nowTicks, int max, Func<CacheKey, bool> include)
+        private List<CacheKey> ListDueLocked(long nowTicks, int max, Func<CacheKey, bool> include)
         {
             var budget = Math.Min(max, int.MaxValue / 4) * 4;
             var listed = new List<CacheKey>();
             List<(Deadline Item, long Priority)>? due = null;
-            for (var popped = 0; popped < budget && listed.Count < max && TryPopDue(heap, nowTicks, out var item, out var priority); popped++)
+            for (var popped = 0; popped < budget && listed.Count < max && TryPopDue(nowTicks, out var item, out var priority); popped++)
             {
-                if (!TryResolve(in item))
+                if (!TryResolve(in item, out var node))
                     continue;
 
-                var key = item.Node.Key;
+                var key = node.Key;
                 var included = include(key);
                 if (included)
                     listed.Add(key);
@@ -1176,37 +828,24 @@ internal sealed partial class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnap
                 (due ??= []).Add((item, included ? priority : nowTicks));
             }
 
-            if (due == null)
-                return listed;
-
-            foreach (var (item, priority) in due)
-                heap.Enqueue(item, priority);
-
+            if (due != null)
+                Requeue(due);
             return listed;
         }
 
+        private void Requeue(List<(Deadline Item, long Priority)> due)
+        {
+            foreach (var (item, priority) in CollectionsMarshal.AsSpan(due))
+                _heap.Enqueue(item, priority);
+        }
+
         /// <summary>An item of the heap: the entry a deadline was recorded for, and the deadline then.</summary>
-        /// <param name="Node">The entry, which holds its key; a later entry under the same key makes the item stale.</param>
+        /// <param name="Identity">Identity allocated once per insertion across all pages in this store.</param>
         /// <param name="Ticks">The deadline recorded, in UTC ticks; a later deadline on the entry moves the item.</param>
-        /// <param name="Generation">The generation of the entry when the item was pushed; the item is stale unless it equals <see cref="Node.IndexedGeneration" />.</param>
+        /// <param name="Slot">Logical slot number. A stale deadline must not keep its former page alive.</param>
+        /// <param name="Generation">The generation of the entry when the item was pushed; the item is stale unless it equals <see cref="CacheSlot{T}.IndexedGeneration" />.</param>
         [Immutable]
-        private readonly record struct Deadline(Node Node, long Ticks, int Generation);
-    }
-
-    [Immutable]
-    private sealed class PhysicalCacheRawReader : ILocalCacheRawReader<T>
-    {
-        private readonly PhysicalCache<T> _owner;
-
-        internal PhysicalCacheRawReader(PhysicalCache<T> owner)
-        {
-            _owner = owner;
-        }
-
-        public NodeCacheEntry<T>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return _owner.TryRead(key, false, out var read) ? read.ToEntry() : null;
-        }
+        [StructLayout(LayoutKind.Auto)]
+        private readonly record struct Deadline(long Identity, long Ticks, int Slot, int Generation);
     }
 }

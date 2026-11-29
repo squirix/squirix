@@ -7,10 +7,10 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Networking;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.UnitTests.Support;
@@ -161,7 +161,7 @@ public sealed class MtlsSocketHandshakeTests : ServerUnitTestBase
                     ApplicationProtocols = [PeerFrames.Protocol],
                     RemoteCertificateValidationCallback = (_, cert, _, _) => cert is X509Certificate2 peer && host.ValidateInboundClient(peer),
                 };
-                var listener = new NativeTlsListener(host._listener, options, static (_, _, _, _) => Task.CompletedTask, NullLogger.Instance, 4);
+                var listener = new TcpListenerHost(host._listener, options, static (_, _, _, _) => Task.CompletedTask, NullLogger.Instance, 4);
                 host._running = listener.RunAsync(host._stop.Token, host._stop.Token);
                 return host;
             }

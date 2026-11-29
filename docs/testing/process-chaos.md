@@ -46,7 +46,7 @@ a non-vacuous normal write/read history passes. The additional recovery/apply pa
 
 ## Process configuration and faults
 
-`tools/chaos/run.py` starts the built host in separate Linux Docker containers. For disk and clock faults each node has a private 256 MiB ext4 filesystem,
+`tools/chaos/run.cs` starts the built host in separate Linux Docker containers. For disk and clock faults each node has a private 256 MiB ext4 filesystem,
 backed by a loop-mounted image and retained across process/container restarts. Cluster mTLS and external HTTPS use a generated
 test CA. Cache access uses an ephemeral cluster-specific JWT key. The runner never publishes ports. The client uses only the exported SDK.
 
@@ -55,7 +55,7 @@ and copy artifacts to the host after cleanup. Windows/macOS shared folders (`9p`
 cluster allocation. Loop-backed disk I/O and uncached `libfaketime` clock-file reads otherwise cross the host file-sharing boundary,
 which can stall startup and make a healthy persisted RF=5 cluster miss the 90-second recovery deadline.
 
-The complete manual schedule exercises the following faults.
+The complete schedule exercises the following faults in scheduled and manual runs.
 
 | Fault | Mechanism |
 | --- | --- |
@@ -71,10 +71,11 @@ The complete manual schedule exercises the following faults.
 
 Each fault lasts at least ten seconds (default fifteen). A paced register workload starts before the fault and continues through
 recovery. Every step uses fresh keys, one per replica group, selected with the existing pure key-routing helper.
-At the end, the whole cluster restarts on its existing disks, and all earlier keys are read
-again through every node to detect lost acknowledgements and incomplete recovery.
-After each heal, the runner waits up to 90 seconds for every node's live endpoint; the final SDK reads retry transient RPC failures for
-up to one minute per key. These bounded recovery checks fail the run when exceeded. Controller failure signals the client to cancel
+After the last heal, the client finishes the register workload and saves its histories before the controller restarts the cluster on
+its existing disks. The client reads every workload key through every node and checks the histories for lost acknowledgements.
+It then verifies that new writes succeed using fresh keys, one per replica group.
+After each heal, the runner waits up to 90 seconds for live endpoints, and after the cluster restart it waits up to 90 seconds for readiness.
+The final SDK reads retry transient RPC failures for up to one minute per key. Controller failure signals the client to cancel
 outstanding calls and save the current history before cleanup.
 The runner records the actual fault order and victims, and fails if the client exits early or its report does not contain exactly
 one successful chaos test. Node logs and histories are retained on failure.
@@ -87,7 +88,8 @@ resuming under load, but does not prescribe the exact instruction or lease-bound
 
 ## Running and reproducing
 
-Use a disposable Linux runner with Docker, Python 3, OpenSSL, e2fsprogs and passwordless `sudo` for mounting the test filesystems.
+Use a disposable Linux runner with Docker, the .NET SDK pinned in [global.json](../../global.json), OpenSSL, e2fsprogs and passwordless `sudo`
+for mounting the test filesystems.
 The node containers need `NET_ADMIN` only for their own network namespaces. The normal CI runner does not use nested Docker.
 
 ```sh
@@ -98,7 +100,7 @@ cp -a tests/squirix.e2e.tests/bin/Release/net10.0/linux-x64/. "$bundle/client/"
 dotnet publish src/squirix.server.host/Squirix.Server.Host.csproj -c Release -r linux-x64 --self-contained false -o "$bundle/server"
 cp tools/chaos/start.sh "$bundle/start.sh"
 docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$bundle"
-SQUIRIX_FAULT_SEED=1478 python3 tools/chaos/run.py --replicas 3 --output /tmp/chaos-rf3-1478 --commit "$(git rev-parse HEAD)"
+SQUIRIX_FAULT_SEED=1478 dotnet run --file tools/chaos/run.cs -- --replicas 3 --output /tmp/chaos-rf3-1478 --commit "$(git rev-parse HEAD)"
 ```
 
 The output directory must not already exist. Repeat with `--replicas 5` and a new output directory.
@@ -117,7 +119,8 @@ SQUIRIX_CHAOS_HISTORY=/absolute/path/0.history.json dotnet test \
 `run.json` records the seed, source revision, replica count, fault schedule and elapsed event times. Each
 `control/*.history.json` contains write outcomes and invocation/response timestamps, successful read observations,
 and failed read intervals. The workflow uploads logs and TRX for passing and failing runs. CA private keys and disk images
-are not uploaded. After cleanup, the local disk image files remain for investigation; no filesystem remains mounted.
+are not uploaded. Cleanup attempts to collect all logs, remove the containers and network, and unmount the filesystems even when one action fails.
+`run.json` records cleanup failures separately from scenario failures. Disk image files remain available after cleanup.
 
 ## Nightly graceful-stop measurements
 
@@ -133,23 +136,29 @@ Absolute latency limits apply only on a configured controlled machine.
 
 ## Results and acceptance status
 
-The scheduled workflow runs the checker controls and the paired leader-exit scenario on RF=3 and RF=5 from develop.
-Each node keeps its data on a private Docker volume. In `leader-exit`, a separate container holds the network namespace across stops. The
-additional `leader-dns-loss` run withdraws the stopped leader’s Docker network endpoint and DNS registration, verifies that every survivor
-remains attached, and requires a higher-term leader within the same 30-second deadline.
-The runner observes the first
-higher-term authority before healing. The reported latency includes the stop command and diagnostic polling. Survivor logs identify transfer attempts in the retiring term.
-The manual workflow runs the complete fault schedule. Both paths upload the register histories, checker results and node logs.
+Scheduled and manual runs execute the checker controls, the complete fault schedule on RF=3 and RF=5, and a dedicated disk-full
+write refusal and recovery test on RF=3. Scheduled runs check out `develop` and also run `leader-exit`, where a separate
+container holds each node's network namespace across stops. Both triggers run `leader-dns-loss`, which withdraws the stopped
+leader's Docker network endpoint and DNS registration and verifies that every survivor remains attached.
+These two leader-exit scenarios keep each node's data on a private Docker volume and require the controller to observe a higher-term leader
+before 30 seconds have elapsed from the start of the stop or kill command. A poll that finishes at or after the deadline fails the check.
+In `leader-dns-loss`, after a `SIGKILL` the runner also waits for a client write and read through the SDK before restarting the killed leader.
+It records the elapsed time to that client check in `run.json`.
+The reported latency includes the stop command and diagnostic polling. Survivor logs identify transfer attempts in the retiring term.
+After the process image builds, a failed scenario leaves the remaining scenarios eligible to run. Both triggers upload register histories,
+checker results and node logs.
 The checker job also exercises premature transfer emission, stale hints and source identity. Regular CI runs the full model suite.
 
-Both matrix jobs check out the exact commit validated by `checker-controls`. Filtered control runs fail if no test executes,
-including when all selected tests are skipped. Artifact paths remain bounded to their specific temporary directories even if setup fails.
-Both replica factors use a fresh seed unless the dispatch supplies one.
+The checker uses the commit recorded by GitHub for the run, and both matrix jobs check out that same commit.
+Filtered control runs fail if no test executes, including when all selected tests are skipped.
+The workflow derives each replica factor's seed from the run ID and replica count unless the dispatch supplies a seed.
+A rerun keeps the original commit and seed for each replica factor. Artifact names include the attempt number so reports from each attempt
+can be compared. Artifact paths remain bounded to their specific temporary directories even if setup fails.
 
 The checker/workload/artifact validation passed 39 tests, including both permutation-oracle cases and a 20,000-operation history.
 The ordinary failover suite passed all 70 tests with the complete checker; the protocol-model suite passed all 61 tests,
 including 14 client-history controls (five negative modes, five safe counterparts, the recovery/apply pair, a healthy history and enum coverage).
-The scheduler, metric-parser, diagnostic and failure-cleanup controls passed fourteen Python tests. These are local implementation checks, not nightly cluster results.
+The scheduler, metric-parser, diagnostic and failure-cleanup controls passed fourteen local implementation checks.
 
 Local Linux-container validation on 2026-11-02 used seed `1478`, the working tree based on develop
 `2710f51fa0751acdbdf68d34889a681bf596aea7`, .NET 10.0.14, and image

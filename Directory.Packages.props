@@ -2,7 +2,7 @@
     <PropertyGroup Label="CentralPackageManagement">
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
         <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-        <TUnitVersion>1.87.12</TUnitVersion>
+        <TUnitVersion>1.88.0</TUnitVersion>
     </PropertyGroup>
     <!-- Solution-wide Roslyn analyzers (see Directory.Build.props / GlobalAnalyzers). -->
     <ItemGroup Label="Analyzers">
@@ -13,16 +13,13 @@
         <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="11.0.100"/>
         <PackageVersion Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.12.1"/>
-        <PackageVersion Include="Rocks" Version="10.3.4" Condition="'$(TargetFramework)' == 'net10.0'"/>
-        <PackageVersion Include="Rocks" Version="11.0.0" Condition="'$(TargetFramework)' == 'net11.0'"/>
         <PackageVersion Include="Roslynator.Analyzers" Version="5.0.1"/>
         <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.37.0.15768"/>
-        <PackageVersion Include="StyleCop.Analyzers" Version="1.4.26-beta"/>
+        <PackageVersion Include="StyleCop.Analyzers" Version="1.4.47-beta"/>
         <PackageVersion Include="ZeroAlloc.Analyzers" Version="1.13.2"/>
         <PackageVersion Include="NsDepCop" Version="3.3.0"/>
         <PackageVersion Include="squirix.analyzers" Version="0.1.18"/>
     </ItemGroup>
-    <!-- Library-specific analyzers (see Directory.Build.props / TestAnalyzers): none remain. -->
     <ItemGroup Label="MicrosoftExtensions">
         <PackageVersion Include="Microsoft.Extensions.Caching.Abstractions" Version="11.0.0"/>
         <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="11.0.1"/>
@@ -38,9 +35,11 @@
         <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0"/>
         <PackageVersion Include="Microsoft.Testing.Extensions.HangDump" Version="2.5.3"/>
         <PackageVersion Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3"/>
+        <PackageVersion Include="StackExchange.Redis" Version="3.4.35"/>
         <PackageVersion Include="TUnit" Version="$(TUnitVersion)"/>
         <PackageVersion Include="TUnit.Assertions" Version="$(TUnitVersion)"/>
         <PackageVersion Include="TUnit.Core" Version="$(TUnitVersion)"/>
+        <PackageVersion Include="TUnit.Mocks" Version="$(TUnitVersion)"/>
     </ItemGroup>
     <ItemGroup Label="Benchmarks">
         <PackageVersion Include="BenchmarkDotNet" Version="0.15.8"/>

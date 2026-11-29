@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IdentityModel.Tokens.Jwt;
 using System.IO;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -99,7 +100,7 @@ internal sealed class ServerProcess : IAsyncDisposable
         }
 
         var uri = port.Uri;
-        var settingsPath = Path.Join(directory.FullName, "Squirix.settings.json");
+        var settingsPath = Path.Join(directory.FullName, "appsettings.json");
         var settings = $$$$"""{"Squirix":{"Cluster":{"ClusterId":"process-smoke","NodeId":"node-a","Uri":"{{{{uri}}}}","PersistenceEnabled":false,"Peers":[{"NodeId":"node-a","Uri":"{{{{uri}}}}"}]}}}""";
         ProcessPortReservation? management = null;
         Process? process = null;
@@ -193,6 +194,7 @@ internal sealed class ServerProcess : IAsyncDisposable
         }
 
         start.Environment["SQUIRIX_TEST_ROOT"] = workingDirectory;
+        start.Environment["SQUIRIX_RESP_PORT"] = "0";
         start.Environment["DOTNET_PROCESSOR_COUNT"] = "2";
         start.Environment["Logging__LogLevel__Default"] = "Warning";
         return start;
@@ -228,9 +230,10 @@ internal sealed class ServerProcess : IAsyncDisposable
                 if (response.IsSuccessStatusCode)
                     return;
             }
-            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConnectionError)
+            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConnectionError ||
+                (ex.HttpRequestError == HttpRequestError.SecureConnectionError && ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset }))
             {
-                // Connection refusal is expected until the child binds its listener.
+                // Startup can refuse a connection or reset it during the TLS handshake.
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(50), TimeProvider.System, timeout.Token).ConfigureAwait(false);

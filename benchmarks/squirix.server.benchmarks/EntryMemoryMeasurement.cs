@@ -23,43 +23,48 @@ internal static class EntryMemoryMeasurement
     private static ReadOnlySpan<bool> DeadlineModes => [false, true];
 
     /// <summary>Runs a warmup round and a measured round per deadline mode and prints a Markdown table.</summary>
-    /// <param name="args">Options: --entries the number of entries per round.</param>
+    /// <param name="args">Options: --entries sets the population; --max-retained-percent caps post-removal storage relative to the populated heap.</param>
     internal static void Run(string[] args)
     {
-        var entries = MeasurementArgs.Parse(args).GetInt("--entries", DefaultEntries);
+        var options = MeasurementArgs.Parse(args);
+        var entries = options.GetInt("--entries", DefaultEntries);
+        var limit = options.GetInt("--max-retained-percent", 0);
         MeasurementOutput.Line($"Entry memory measurement: entries={entries.ToString(CultureInfo.InvariantCulture)}");
         var rows = new List<string>();
         foreach (var withDeadline in DeadlineModes)
         {
             _ = Measure(entries, withDeadline);
-            rows.Add(Measure(entries, withDeadline));
+            rows.Add(Measure(entries, withDeadline, limit));
         }
 
         MeasurementOutput.Table(
             "Managed heap per stored entry (bytes)",
-            "| deadline | heap growth | estimate |",
+            "| deadline | heap growth | estimate | retained after 90% removal (bytes/original entry) |",
             rows);
     }
 
     /// <summary>Reads the managed heap size after a full blocking collection, so it counts only live objects.</summary>
     /// <returns>The heap size in bytes.</returns>
-    private static long HeapAfterFullCollection() =>
+    internal static long HeapAfterFullCollection() =>
 #pragma warning disable S1215 // The measurement is the live heap, which only a full collection isolates from garbage.
         GC.GetTotalMemory(true);
 #pragma warning restore S1215
 
-    private static string Measure(int entries, bool withDeadline)
+    private static string Measure(int entries, bool withDeadline, int limit = 0)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(entries);
+        ArgumentOutOfRangeException.ThrowIfNegative(limit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 100);
         var keys = new CacheKey[entries];
         for (var i = 0; i < entries; i++)
             keys[i] = CacheKey.Default("k" + i.ToString("D7", CultureInfo.InvariantCulture));
 
-        object value = "v";
+        var value = StoredValue.FromText("v");
         var before = HeapAfterFullCollection();
-        var cache = new PhysicalCache<object?>(TimeProvider.System, new CacheEntrySizeEstimator<object?>());
+        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         for (var i = 0; i < entries; i++)
         {
-            var entry = withDeadline ? new NodeCacheEntry<object?>(value, 1, null, Ttl) : new NodeCacheEntry<object?>(value);
+            var entry = withDeadline ? new NodeCacheEntry<StoredValue>(value, 1, null, Ttl) : new NodeCacheEntry<StoredValue>(value);
             cache.Set(keys[i], entry, CancellationToken.None);
         }
 
@@ -67,8 +72,17 @@ internal static class EntryMemoryMeasurement
         var growth = (HeapAfterFullCollection() - before) / entryCount;
         ILocalCacheStats stats = cache;
         var estimate = stats.EstimatedBytes / entryCount;
+        var remaining = entries / 10;
+        for (var i = remaining; i < entries; i++)
+            cache.Remove(keys[i], CancellationToken.None);
+        if (stats.EntryCount != remaining)
+            throw new InvalidOperationException("Removal did not leave the expected number of entries.");
+
+        var retained = (HeapAfterFullCollection() - before) / entryCount;
+        if (limit > 0 && (growth <= 0 || retained > growth * limit / 100))
+            throw new InvalidOperationException($"Retained {retained:F2} of {growth:F2} bytes per original entry (TTL={withDeadline}, limit={limit}%).");
         GC.KeepAlive(cache);
         GC.KeepAlive(keys);
-        return $"| {(withDeadline ? "yes" : "no")} | {MeasurementOutput.Fixed2(growth)} | {MeasurementOutput.Fixed2(estimate)} |";
+        return $"| {(withDeadline ? "yes" : "no")} | {MeasurementOutput.Fixed2(growth)} | {MeasurementOutput.Fixed2(estimate)} | {MeasurementOutput.Fixed2(retained)} |";
     }
 }

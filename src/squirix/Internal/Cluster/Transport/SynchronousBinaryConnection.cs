@@ -22,7 +22,7 @@ internal sealed class SynchronousBinaryConnection : IDisposable
     private const string ConnectionClosedMessage = "The binary cache connection closed.";
 
     private readonly TcpClient _socket;
-    private readonly SslStream _tls;
+    private readonly Stream _stream;
     private readonly SemaphoreSlim _slots = new(128);
     private readonly BlockingCollection<Request> _outgoing = new(new ConcurrentQueue<Request>(), 128);
     private readonly ConcurrentDictionary<int, Pending> _pending = [];
@@ -34,10 +34,10 @@ internal sealed class SynchronousBinaryConnection : IDisposable
     private int _closed;
     private int _users = 3;
 
-    private SynchronousBinaryConnection(TcpClient socket, SslStream tls, bool supportsMutationReplay, bool supportsExtendedFrames)
+    private SynchronousBinaryConnection(TcpClient socket, Stream stream, bool supportsMutationReplay, bool supportsExtendedFrames)
     {
         _socket = socket;
-        _tls = tls;
+        _stream = stream;
         _supportsMutationReplay = supportsMutationReplay;
         _supportsExtendedFrames = supportsExtendedFrames;
     }
@@ -218,16 +218,11 @@ internal sealed class SynchronousBinaryConnection : IDisposable
     private void ReadLoop()
     {
         var buffer = ArrayPool<byte>.Shared.Rent(Frames.MaxBatchBytes);
+        var ready = new ReadyReply[Frames.MaxBatch];
+        var count = 0;
         try
         {
-            while (IsAvailable)
-            {
-                var (id, size, status) = ReadReplyHeader(buffer);
-                _ = _pending.TryGetValue(id, out var completion);
-                var result = BinaryClientProtocol.ReadBlockingReply(_tls, completion?.Parser, status, size, buffer);
-                if (completion != null && _pending.TryRemove(id, out _))
-                    completion.Complete(in result);
-            }
+            ReadReplies(buffer, ready, ref count);
         }
         catch (Exception error) when (error is IOException or ObjectDisposedException or SocketException or InvalidDataException)
         {
@@ -235,22 +230,73 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         }
         finally
         {
+            ReadyReply.Publish(ready, ref count);
             ArrayPool<byte>.Shared.Return(buffer);
-            FinishLoop();
+            Dispose();
+            ReleaseUser();
         }
     }
 
-    private (int Id, int Size, int Status) ReadReplyHeader(byte[] buffer)
+    private void ReadReplies(byte[] buffer, ReadyReply[] ready, ref int count)
     {
-        _tls.ReadExactly(buffer.AsSpan(0, Frames.ReplyBytes));
-        var reply = Frames.ReadReply(buffer);
-        if (reply.Size == Frames.ExtendedSize)
+        while (IsAvailable)
         {
-            _tls.ReadExactly(buffer.AsSpan(0, Frames.ExtendedReplyBytes));
-            reply.Size = Frames.ReadExtendedSize(buffer);
+            var read = _stream.Read(buffer);
+            if (read == 0)
+                break;
+
+            var bytes = buffer.AsSpan(0, read);
+            while (!bytes.IsEmpty)
+                ReadOneReply(ref bytes, buffer, ready, ref count);
+
+            ReadyReply.Publish(ready, ref count);
+        }
+    }
+
+    private void ReadOneReply(ref Span<byte> bytes, byte[] buffer, ReadyReply[] ready, ref int count)
+    {
+        var header = TakeHeader(ref bytes, buffer, Frames.ReplyBytes, ready, ref count);
+        var (id, size, status) = Frames.ReadReply(header);
+        if (size == Frames.ExtendedSize)
+            size = Frames.ReadExtendedSize(TakeHeader(ref bytes, buffer, Frames.ExtendedReplyBytes, ready, ref count));
+
+        _ = _pending.TryGetValue(id, out var pending);
+        BinaryClientReply result = default;
+        if (size <= bytes.Length)
+        {
+            if (pending != null)
+                result = BinaryClientProtocol.ParseReply(pending.Parser, status, bytes[..size]);
+            bytes = bytes[size..];
+        }
+        else
+        {
+            ReadyReply.Publish(ready, ref count);
+            result = BinaryClientProtocol.ReadBlockingReply(_stream, pending?.Parser, status, size, buffer, bytes);
+            bytes = default;
         }
 
-        return reply;
+        if (pending != null && _pending.TryRemove(id, out _))
+            ready[count++] = new ReadyReply(pending, result);
+        if (count == ready.Length)
+            ReadyReply.Publish(ready, ref count);
+    }
+
+    private Span<byte> TakeHeader(ref Span<byte> bytes, byte[] buffer, int size, ReadyReply[] ready, ref int count)
+    {
+        if (bytes.Length >= size)
+        {
+            var header = bytes[..size];
+            bytes = bytes[size..];
+            return header;
+        }
+
+        // A partial header must never hold up the replies from this read.
+        ReadyReply.Publish(ready, ref count);
+        var available = bytes.Length;
+        bytes.CopyTo(buffer);
+        bytes = default;
+        _stream.ReadExactly(buffer.AsSpan(available, size - available));
+        return buffer.AsSpan(0, size);
     }
 
     private void SendLoop()
@@ -276,15 +322,10 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
-            FinishLoop();
+            ArrayPool<byte>.Shared.Return(buffer, true);
+            Dispose();
+            ReleaseUser();
         }
-    }
-
-    private void FinishLoop()
-    {
-        Dispose();
-        ReleaseUser();
     }
 
     [SuppressMessage("Usage", "MA0045", Justification = "The last blocking transport user owns synchronous cleanup.")]
@@ -293,7 +334,7 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         if (Interlocked.Decrement(ref _users) != 0)
             return;
 
-        _tls.Dispose();
+        _stream.Dispose();
         _slots.Dispose();
         _outgoing.Dispose();
     }
@@ -316,31 +357,11 @@ internal sealed class SynchronousBinaryConnection : IDisposable
             return;
         }
 
-        if (request.Frame.Size > Frames.MaxRequestBytes)
-        {
-            using var message = new WireSegments();
-            var header = message.GetSpan(request.Frame.HeaderBytes);
-            request.Frame.WriteHeader(header, request.Id);
-            WriteTimeout(header, request.Deadline, TimeProvider.System.GetUtcNow());
-            message.Advance(request.Frame.HeaderBytes);
-            request.Frame.Message.WriteTo(message, request.Frame.MutationOperationId);
-            foreach (var chunk in message.Chunks())
-                _tls.Write(chunk.Span);
-
-            return;
-        }
-
-        var large = ArrayPool<byte>.Shared.Rent(length);
-        try
-        {
-            request.Frame.WriteTo(large, request.Id);
-            WriteTimeout(large, request.Deadline, TimeProvider.System.GetUtcNow());
-            _tls.Write(large.AsSpan(0, length));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(large);
-        }
+        using var message = new WireSegments(buffer);
+        var header = request.Frame.WriteTo(message, request.Id);
+        WriteTimeout(header.Span, request.Deadline, TimeProvider.System.GetUtcNow());
+        foreach (var chunk in message.Chunks())
+            _stream.Write(chunk.Span);
     }
 
     private void FlushBatch(Span<byte> bytes, ReadOnlySpan<BufferedFrame> frames)
@@ -353,7 +374,7 @@ internal sealed class SynchronousBinaryConnection : IDisposable
         foreach (ref readonly var frame in frames)
             WriteTimeout(bytes[frame.Offset..], frame.Deadline, now);
 
-        _tls.Write(bytes);
+        _stream.Write(bytes);
     }
 
     [Immutable]
@@ -362,6 +383,21 @@ internal sealed class SynchronousBinaryConnection : IDisposable
 
     [Immutable]
     private readonly record struct Request(int Id, BinaryClientRequest Frame, DateTimeOffset Deadline);
+
+    private readonly record struct ReadyReply(Pending Call, BinaryClientReply Reply)
+    {
+        internal static void Publish(ReadyReply[] ready, ref int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var item = ready[i];
+                item.Call.Complete(item.Reply);
+                ready[i] = default;
+            }
+
+            count = 0;
+        }
+    }
 
     private sealed class Pending
     {

@@ -5,9 +5,11 @@ using System.Security.Claims;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
 using Squirix.Server.Composition;
+using Squirix.Server.Networking.Management;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
@@ -180,14 +182,14 @@ public sealed class MetricsAuthOrLoopbackFilterTests
         public ValueTask<ClaimsPrincipal?> OnValidatedAsync(
             ClaimsPrincipal principal,
             IServiceProvider services,
-            BinaryConnection? connection,
+            IClientConnection? connection,
             CancellationToken cancellationToken) => ValueTask.FromResult<ClaimsPrincipal?>(principal);
     }
 
     private sealed class UnauthenticatedObserver : IConnectionTokenObserver
     {
         public ValueTask<ClaimsPrincipal?>
-            OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, BinaryConnection? connection, CancellationToken cancellationToken) =>
+            OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken) =>
             ValueTask.FromResult<ClaimsPrincipal?>(new ClaimsPrincipal(new ClaimsIdentity()));
     }
 }

@@ -27,6 +27,8 @@ internal sealed class NodeHostStartOptions
     /// <summary>Gets a value indicating whether the closed replication service is mapped for transport/identity tests only.</summary>
     internal bool FoundationOnly { get; init; }
 
+    internal TimeSpan? ExpirationSweepInterval { get; init; }
+
     internal PressureOptions? MemoryPressureOptions { get; init; }
 
     internal MtlsOptions? MtlsOptions { get; init; }
@@ -36,6 +38,7 @@ internal sealed class NodeHostStartOptions
     internal PersistenceOptions? PersistenceOptions { get; init; }
 
     internal Uri? ManagementUri { get; init; }
+    internal RespOptions? Resp { get; init; }
 
     internal bool MetricsEnabled { get; init; }
 

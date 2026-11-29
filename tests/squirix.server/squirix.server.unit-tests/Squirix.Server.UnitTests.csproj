@@ -5,7 +5,13 @@
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     </PropertyGroup>
 
+    <PropertyGroup Condition="'$(PublishAot)' == 'true' And ('$(TargetFramework)' == 'net10.0' Or '$(TargetFramework)' == 'net11.0')">
+        <!-- Avoid quadratic Native AOT method body folding: https://github.com/dotnet/runtime/issues/135942 -->
+        <IlcFoldIdenticalMethodBodies>false</IlcFoldIdenticalMethodBodies>
+    </PropertyGroup>
+
     <ItemGroup>
+        <PackageReference Include="TUnit.Mocks" PrivateAssets="all"/>
         <Compile Include="..\..\shared\GoldenSnapshotAssert.cs" Link="Shared\GoldenSnapshotAssert.cs"/>
         <PackageReference Include="System.IdentityModel.Tokens.Jwt"/>
         <PackageReference Include="JetBrains.Annotations" PrivateAssets="all"/>

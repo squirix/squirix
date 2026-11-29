@@ -42,6 +42,9 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public ulong ConfigurationGeneration { get; set; } = 1;
 
+    /// <summary>Gets or sets the interval in milliseconds between background expiry passes. The default of -1 disables the worker.</summary>
+    public int ExpirationSweepIntervalMilliseconds { get; set; } = -1;
+
     /// <summary>Gets or sets an optional persistence data directory override.</summary>
     public string? DataDirectory { get; set; }
 
@@ -63,11 +66,19 @@ public sealed class SquirixServerOptions
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
     public SquirixServerJournalOptions Journal { get; set; } = new();
 
+    /// <summary>Gets or sets the settings for the RESP listener.</summary>
+    [JsonIgnore]
+    public RespOptions Resp { get; set; } = new();
+
     /// <summary>Gets or sets the local node identifier.</summary>
     public string NodeId { get; set; } = "node";
 
     /// <summary>Gets or sets the configured cluster peers. When empty, the local node is added automatically at runtime.</summary>
     public IReadOnlyList<SquirixServerPeerOptions> Peers { get; set; } = Array.Empty<SquirixServerPeerOptions>();
+
+    /// <summary>Gets or sets the memory accounting override. <see langword="null" /> uses startup configuration, which defaults to disabled.</summary>
+    [JsonIgnore]
+    public bool? MemoryAccountingEnabled { get; set; }
 
     /// <summary>Gets or sets a value indicating whether this host collects Squirix metrics. Defaults to disabled.</summary>
     [JsonIgnore]
@@ -114,8 +125,8 @@ public sealed class SquirixServerOptions
     /// </summary>
     public bool ReplicationEnabled { get; set; }
 
-    /// <summary>Gets or sets the TLS origin used by binary cache clients.</summary>
-    public Uri Uri { get; set; } = new("https://localhost:5001");
+    /// <summary>Gets or sets the binary cache endpoint. Use tcp for plain TCP or https for TLS.</summary>
+    public Uri Uri { get; set; } = new("tcp://localhost:5001");
 
     /// <summary>Gets or sets the number of consistent-hash virtual nodes.</summary>
     public int VirtualNodes { get; set; } = 128;
@@ -124,6 +135,8 @@ public sealed class SquirixServerOptions
     public bool WaitForRecovery { get; set; } = true;
 
     internal EvictionOptions? Eviction { get; set; }
+
+    internal string? SettingsFilePath { get; set; }
 
     /// <summary>Validates the current configuration without throwing.</summary>
     /// <param name="errors">Validation errors when the method returns <see langword="false" />.</param>
@@ -200,7 +213,7 @@ public sealed class SquirixServerOptions
             return false;
         }
 
-        var sectionFailure = ValidateSections(options);
+        var sectionFailure = ValidateSections(options) ?? (options.Resp == null ? "Resp cannot be null." : options.Resp.Validate());
         if (sectionFailure != null)
         {
             errors = [sectionFailure];
@@ -220,6 +233,9 @@ public sealed class SquirixServerOptions
 
     private static string? ValidateSections(SquirixServerOptions options)
     {
+        if (options.ExpirationSweepIntervalMilliseconds is 0 or < -1)
+            return "ExpirationSweepIntervalMilliseconds must be -1 or a positive interval in milliseconds.";
+
         if (options.Backpressure == null)
             return "Backpressure cannot be null.";
 
@@ -232,12 +248,12 @@ public sealed class SquirixServerOptions
             return ex.Message;
         }
 
-        return ValidateJournal(options.Journal, options.PersistenceEnabled) ??
+        return ValidateJournal(options.Journal) ??
                ForwardingCallPolicyDefaults.ValidateConnectTimeout(options.ForwardConnectTimeout) ??
                PrometheusEndpointOptionsValidator.ValidatePath(options.PrometheusMetricsEnabled, options.PrometheusMetricsPath);
     }
 
-    private static string? ValidateJournal(SquirixServerJournalOptions? journal, bool persistenceEnabled)
+    private static string? ValidateJournal(SquirixServerJournalOptions? journal)
     {
         if (journal == null)
             return "Journal cannot be null.";
@@ -251,9 +267,7 @@ public sealed class SquirixServerOptions
             return ex.Message;
         }
 
-        return journal.GroupCommitMaxWait > TimeSpan.Zero && !persistenceEnabled
-            ? "Journal GroupCommitMaxWait greater than zero requires persistence. Set PersistenceEnabled."
-            : null;
+        return null;
     }
 
     private static void Validate(SquirixServerOptions options)

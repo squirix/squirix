@@ -76,7 +76,7 @@ internal static class ReplicaGroupCommitterStarts
             // followers that hold it; the entry commits like a recovered tail.
             var term = tenure?.TermFor(in status, committer.GroupId)
                        ?? (StaticLeaderTerm.TryResolve(in status, out var staticTerm) ? staticTerm : throw StaticTermExceeded(committer.GroupId, status.CurrentTerm));
-            var factory = new ReplicaMutationFactory(committer.Local, committer.GroupId, term, committer.Clock, committer.Log, committer.SelectCapacityVictim);
+            var factory = committer.CreateMutationFactory(term);
             if (tenure != null)
             {
                 read = await tenure.AppendNoopAsync(log, read, factory, committer.Probe.SelfId, cancellationToken).ConfigureAwait(false);
@@ -98,9 +98,8 @@ internal static class ReplicaGroupCommitterStarts
             ReplicaReadinessProbe.MarkLeaderReady(eligibility, leaderIndex, in status, committer.Topology.Fingerprint, committer.Topology.Generation);
             var answersNeeded = tenure is { Authorized: false } ? eligibility.AnswersForMajority(leaderIndex) : int.MaxValue;
             var results = eligibility.CanCountInWriteQuorum(leaderIndex)
-                ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members, header, status, new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded), cancellationToken).ConfigureAwait(false)
+                ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members), header, status, new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded), committer.Election, cancellationToken).ConfigureAwait(false)
                 : [];
-            ReplicaReadinessProbe.RecordContacts(committer.Election, results, term);
 
             // The coordinator pins the tail in the log's idempotency state, which durable truncation releases pins from.
             var lagging = new ReplicaLaggingFollowers(committer.GroupId, eligibility, committer.Probe.Repairs, committer.Log);
@@ -168,23 +167,11 @@ internal static class ReplicaGroupCommitterStarts
         /// <remarks>
         /// The commit budget bounds one request, and the shutdown budget bounds waiting for one that ignores its cancellation on dispose. An
         /// elected leader posts every reply to the election state, and queues a follower out of the write quorum for repair once it answers.
-        /// Every leader, static or elected, records the memory pressure flag of every reply.
+        /// Leaders with memory admission enabled also record each reply's memory pressure flag.
         /// </remarks>
         private ReplicaFollowerSender[] CreateSenders(string[] members, int leaderIndex, in FollowerLogStatus status, in ReplicaRpcHeader header, ReplicaReadIndexRound? rounds)
         {
-            var pressure = committer.MemberPressure;
-            Action<int, FollowerLogAppendResult> replies = (slot, reply) => pressure.Observe(slot, reply.MemoryPressure);
-            if (committer.Election is { } election)
-            {
-                var answering = new ReplicaAnsweringFollowers(committer.Registry.EligibilityFor(committer.GroupId), committer.Probe.Repairs, election.Clock, election.Options.ElectionTimeout);
-                replies = (slot, reply) =>
-                {
-                    pressure.Observe(slot, reply.MemoryPressure);
-                    election.RecordFollowerReply(slot, in reply);
-                    answering.Observe(slot, in reply);
-                };
-            }
-
+            var replies = committer.CreateReplyObserver(committer.MemberPressure);
             var log = committer.Log;
             return ReplicaFollowerSenders.Create(
                 rounds?.Observing(committer.Gateway, members) ?? committer.Gateway,
@@ -194,6 +181,37 @@ internal static class ReplicaGroupCommitterStarts
                 in header,
                 new ReplicaFollowerSenders.SenderTiming(committer.CommitBudget, committer.ShutdownBudget, committer.BudgetTimeProvider) { Replies = replies },
                 budget => ReplicaFollowerLog.ReplicaFollowerSenderLeakedOnShutdown(log, budget));
+        }
+
+        private ReplicaMutationFactory CreateMutationFactory(ulong term) =>
+            new(committer.Local, committer.GroupId, term, committer.Clock, committer.Log, committer.SelectCapacityVictim)
+            {
+                ReplacementAdmission = committer.ReplacementAdmission,
+                HasMemberPressure = committer.ReplacementAdmission == null ? null : committer.HasMemberPressure,
+            };
+
+        private Action<int, FollowerLogAppendResult>? CreateReplyObserver(ReplicaMemberPressure? pressure)
+        {
+            if (committer.Election is not { } election)
+                return pressure == null ? null : ObservePressure(pressure);
+
+            var answering = new ReplicaAnsweringFollowers(committer.Registry.EligibilityFor(committer.GroupId), committer.Probe.Repairs, election.Clock, election.Options.ElectionTimeout);
+            return ObserveElection(election, answering, pressure);
+
+            static Action<int, FollowerLogAppendResult> ObservePressure(ReplicaMemberPressure tracker)
+            {
+                return (slot, reply) => tracker.Observe(slot, reply.MemoryPressure);
+            }
+
+            static Action<int, FollowerLogAppendResult> ObserveElection(ReplicaGroupState state, ReplicaAnsweringFollowers answeringFollowers, ReplicaMemberPressure? tracker)
+            {
+                return (slot, reply) =>
+                {
+                    tracker?.Observe(slot, reply.MemoryPressure);
+                    state.RecordFollowerReply(slot, in reply);
+                    answeringFollowers.Observe(slot, in reply);
+                };
+            }
         }
     }
 

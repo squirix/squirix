@@ -17,6 +17,34 @@ env:
     MSBuildEnableWorkloadResolver: false
 
 jobs:
+    resp-pipelines:
+        name: RESP pipelines (Ubuntu / Net10.0)
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                    persist-credentials: false
+            -   uses: ./.github/actions/setup-sdk
+                with:
+                    net10-runtime: "true"
+            -   name: Measure RESP commands
+                env:
+                    SQUIRIX_E2E_BENCHMARK_IN_PROCESS: "1"
+                run: |
+                    dotnet run --project benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj -c Release -- \
+                      --filter '*RespPipelineBenchmarks.*' --warmupCount 3 --iterationCount 8 \
+                      --exporters json --artifacts BenchmarkDotNet.Artifacts/resp
+                    dotnet run --file tools/ci/check-benchmark-smoke.cs -- BenchmarkDotNet.Artifacts/resp \
+                      '*RespPipelineBenchmarks.SingleAsync' '*RespPipelineBenchmarks.PipelineAsync'
+            -   uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+                if: always()
+                with:
+                    name: resp-pipeline-performance
+                    path: BenchmarkDotNet.Artifacts/resp/results/
+                    if-no-files-found: error
+
     performance-guard:
         name: Nightly Performance Guard (Ubuntu / Net10.0)
         runs-on: ubuntu-latest
@@ -45,7 +73,7 @@ jobs:
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
             -   name: Test Performance Guard
-                run: python3 -m unittest discover -s tools/ci -p test_performance_guard.py -v
+                run: dotnet run --file tools/ci/test-performance-guard.cs --
 
             -   name: Check Disabled Request Scope Allocations
                 run: |
@@ -53,8 +81,14 @@ jobs:
                       --treenode-filter '/*/*/ServerLoggerFactoryTests/DisabledRequestScopeAllocatesNothing' \
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
+            -   name: Check grouped journal segment writes
+                run: |
+                    dotnet test --project tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj -c Release --no-build \
+                      --treenode-filter '/*/*/DurableMutationWriteAckStallTests/QueuedFramesShareSegmentWrites' \
+                      --minimum-expected-tests 1 --zero-tests-policy strict
+
             -   name: Compare Hot Paths With Pinned Sources
-                run: python3 tools/ci/run-performance-guard.py benchmarks/performance-ci-baseline.json "${{ runner.temp }}/performance-guard"
+                run: dotnet run --file tools/ci/run-performance-guard.cs -- benchmarks/baselines/performance-ci-baseline.json "${{ runner.temp }}/performance-guard"
 
             -   name: Upload Performance Comparison
                 if: always()
@@ -68,6 +102,69 @@ jobs:
                         ${{ runner.temp }}/performance-guard/run.json
                         ${{ runner.temp }}/performance-guard/summary.md
                     if-no-files-found: warn
+
+    pinned-performance:
+        name: ${{ matrix.name }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - name: Concurrent durable journal writes
+                      manifest: journal-batching-baseline
+                      artifact: journal-performance
+                    - name: Pipelined SDK cache fill
+                      manifest: pipelined-fill-baseline
+                      artifact: pipelined-fill-performance
+        runs-on: ubuntu-latest
+        timeout-minutes: 120
+        steps:
+            -   name: Set Git Options
+                run: |
+                    git config --global core.autocrlf false
+                    git config --global core.eol lf
+
+            -   name: Checkout
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                    persist-credentials: false
+                    fetch-depth: 0
+
+            -   name: Setup .NET
+                uses: ./.github/actions/setup-sdk
+                with:
+                    net10-runtime: "true"
+
+            -   name: Restore NuGet Package Cache
+                uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+                with:
+                    path: ~/.nuget/packages
+                    key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
+
+            -   name: Ensure dev HTTPS certificate
+                if: matrix.manifest == 'pipelined-fill-baseline'
+                run: bash tools/ci/ensure-dev-https-cert.sh
+
+            -   name: Compare with the pinned implementation
+                env:
+                    MANIFEST: benchmarks/baselines/${{ matrix.manifest }}.json
+                run: |
+                    ref=$(jq -er '.baselineCommit' "$MANIFEST")
+                    git cat-file -e "$ref^{commit}" || git fetch --no-tags origin "$ref"
+                    dotnet run --file tools/ci/run-performance-guard.cs -- "$MANIFEST" "$RUNNER_TEMP/performance-guard"
+
+            -   name: Upload Performance Comparison
+                if: always()
+                uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+                with:
+                    name: ${{ matrix.artifact }}
+                    retention-days: 7
+                    path: |
+                        ${{ runner.temp }}/performance-guard/reports/**/results/**
+                        ${{ runner.temp }}/performance-guard/logs/**
+                        ${{ runner.temp }}/performance-guard/run.json
+                        ${{ runner.temp }}/performance-guard/summary.md
+                    if-no-files-found: error
 
     graceful-failover:
         runs-on: ubuntu-latest
@@ -102,7 +199,7 @@ jobs:
                     test -s "$SQUIRIX_EVIDENCE_DIR/failover-leader-stop-series.json"
                     test -s "$SQUIRIX_EVIDENCE_DIR/failover-leader-stop-series-rf5.json"
                   done
-                  python3 tools/ci/report-leader-transfer.py "$RUNNER_TEMP/failover-evidence" > "$RUNNER_TEMP/failover-evidence/summary.md"
+                  dotnet run --file tools/ci/report-leader-transfer.cs -- "$RUNNER_TEMP/failover-evidence" > "$RUNNER_TEMP/failover-evidence/summary.md"
                   cat "$RUNNER_TEMP/failover-evidence/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
             - name: Upload recovery samples

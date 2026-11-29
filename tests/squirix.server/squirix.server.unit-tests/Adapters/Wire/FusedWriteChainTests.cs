@@ -54,7 +54,7 @@ public sealed class FusedWriteChainTests : IsolatedStorageTestBase
         _ = await harness.Adapter.Mutations.SetEntryAsync(FusedWriteHarness.Set(FusedWriteHarness.OpId(1), "a", ttl: TimeSpan.FromSeconds(1)), CancellationToken.None);
         journal.Writer.Flush.Arm();
 
-        var remove = harness.Adapter.Mutations.RemoveAsync(FusedWriteHarness.Remove(FusedWriteHarness.OpId(2)), CancellationToken.None);
+        var remove = harness.Adapter.Mutations.RemoveAsync(FusedWriteHarness.Remove(FusedWriteHarness.OpId(2)), CancellationToken.None).AsTask();
         await journal.Writer.Flush.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
         harness.Clock.Advance(TimeSpan.FromSeconds(2));
         journal.Writer.Flush.Release();
@@ -73,12 +73,12 @@ public sealed class FusedWriteChainTests : IsolatedStorageTestBase
         base.DisposeManaged();
     }
 
-    private MemoryAdmissionCacheDecorator<object?> CreateChain(JournalLoggingCacheDecorator<object?> journal)
+    private MemoryAdmissionCacheDecorator<StoredValue> CreateChain(JournalLoggingCacheDecorator<StoredValue> journal)
     {
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
-        var estimator = new CacheEntrySizeEstimator<object?>();
-        var accounting = new MemoryUsageAccounting(new PhysicalCache<object?>(TimeProvider.System, estimator));
+        var estimator = new CacheEntrySizeEstimator<StoredValue>();
+        var accounting = new MemoryUsageAccounting(new PhysicalCache<StoredValue>(TimeProvider.System, estimator));
         var gate = new PressureGate(new StateEvaluator(options), accounting, "node-a", _testMeter);
-        return new MemoryAdmissionCacheDecorator<object?>(new JournalPayloadPrepareCacheDecorator<object?>(journal), gate, estimator);
+        return new MemoryAdmissionCacheDecorator<StoredValue>(new JournalPayloadPrepareCacheDecorator<StoredValue>(journal), gate, estimator);
     }
 }

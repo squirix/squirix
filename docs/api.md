@@ -1,8 +1,8 @@
-# API reference (v0.1 preview)
+# API reference
 
-The Squirix client SDK uses a binary TLS transport for cache operations. HTTP endpoints serve health and metrics.
+The Squirix client SDK uses a binary protocol over TCP with optional TLS for cache operations. HTTP endpoints serve health and metrics.
 
-Preview.11 also provides an [`IDistributedCache` adapter](distributed-cache.md) for ASP.NET Core and HybridCache.
+The [`IDistributedCache` adapter](distributed-cache.md) for ASP.NET Core and HybridCache is available on NuGet starting with `0.2.0-preview.1`.
 
 ## Client SDK
 
@@ -159,7 +159,7 @@ Cache values carry an explicit kind so an empty binary value and a present null 
 | `double_value` | `double` |
 | `bool_value` | `bool` |
 | `json_utf8` | JSON values such as objects, arrays, `decimal`, and numbers of a JSON element |
-| `binary_value` | opaque bytes, including an empty byte array (preview.11) |
+| `binary_value` | opaque bytes, including an empty byte array (since `0.1.0-preview.11`) |
 
 `json_utf8` holds exactly one JSON value as UTF-8: no byte order mark, valid UTF-8, no comments, no trailing commas, nesting
 of at most 64 levels. The server checks it and refuses anything else with `InvalidArgument` before any durable effect, then

@@ -9,12 +9,12 @@
         <AssemblyName>Squirix.Server.Host</AssemblyName>
         <RootNamespace>Squirix.Server.Host</RootNamespace>
         <PackageId>squirix.server.tool</PackageId>
-        <Description>Standalone squirix-server CLI and process host for local evaluation and deployment of Squirix.Server nodes. Early preview.</Description>
+        <Description>Standalone squirix-server CLI and process host for deploying Squirix.Server nodes.</Description>
         <Authors>Squirix Team</Authors>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>
         <PackageTags>dotnet;cache;distributed-cache;tool;cli;server</PackageTags>
-        <PackageReleaseNotes>Squirix 0.2.0-preview.1 uses the native server and updates the client packages. See https://github.com/squirix/squirix/blob/main/docs/release-notes/v0.2.0-preview.1.md</PackageReleaseNotes>
+        <PackageReleaseNotes>Squirix 0.2.0 adds a RESP cache endpoint and batches pipelined responses. Client connections use plain TCP by default. For TLS configuration and upgrade guidance, see https://github.com/squirix/squirix/blob/main/docs/release-notes/v0.2.0.md</PackageReleaseNotes>
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <PackageIcon>icon.png</PackageIcon>
@@ -30,7 +30,7 @@
     <ItemGroup>
         <None Include="README.md" Pack="true" PackagePath="/"/>
         <None Include="icon.png" Pack="true" PackagePath="/"/>
-        <None Include="Squirix.settings.default.json" CopyToOutputDirectory="PreserveNewest"/>
+        <None Include="appsettings.example.json" CopyToOutputDirectory="PreserveNewest"/>
         <None Include="appsettings.defaults.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
     </ItemGroup>
     <ItemGroup>
@@ -38,23 +38,5 @@
         <Compile Include="..\squirix.server\Attributes\ImmutableAttribute.cs" Link="Attributes\ImmutableAttribute.cs"/>
     </ItemGroup>
 
-    <Target Name="GenerateHostBuildMetadata" BeforeTargets="BeforeCompile;CoreCompile">
-        <PropertyGroup>
-            <HostBuildMetadataFile>$(IntermediateOutputPath)BuildMetadata.g.cs</HostBuildMetadataFile>
-            <HostBuildMetadataSource>// &lt;auto-generated /&gt;
-namespace Squirix.Server.Host%3B
-
-internal static class BuildMetadata
-{
-    internal const string InformationalVersion = "$(PackageVersion)"%3B
-}
-            </HostBuildMetadataSource>
-        </PropertyGroup>
-        <WriteLinesToFile File="$(HostBuildMetadataFile)" Lines="$(HostBuildMetadataSource)"
-                          Overwrite="true" WriteOnlyWhenDifferent="true"/>
-        <ItemGroup>
-            <Compile Include="$(HostBuildMetadataFile)"/>
-            <FileWrites Include="$(HostBuildMetadataFile)"/>
-        </ItemGroup>
-    </Target>
+    <Import Project="..\shared\BuildMetadata.targets"/>
 </Project>

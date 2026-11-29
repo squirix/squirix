@@ -112,8 +112,10 @@ elects a replacement.
   read or written.", or the stale-owner refusal naming the leader this node knows.
 - **Heartbeats and step-down.** A leader sends an empty append to every idle follower each heartbeat interval. It steps
   down once fewer than a majority, itself included, answered within one election timeout, and at once on a higher term
-  in any reply. A new leader gets one timeout of grace. A follower that answered the probes of the start counts as
-  answered, and a leader without authority whose promotion held its driver for a heartbeat interval or more, such as a
+  in any reply. A new leader gets one timeout of grace. A valid answer to a start or periodic verification probe counts
+  at the time the answer is received. A log mismatch can refresh contact, while the replica still needs to verify the
+  log before it can count toward a write quorum. A reply to a request from a previous tenure does not refresh contact.
+  A leader without authority whose promotion held its driver for a heartbeat interval or more, such as a
   start that waited for followers that gave no answer, gets the grace again once the promotion returns. Authority is
   revoked before the leader retires its pipeline. A leader that got no authority within 30 seconds of its first promotion
   attempt steps down the same way, and its node does not campaign for the election timeout plus the largest jitter plus
@@ -169,9 +171,10 @@ elects a replacement.
 - **Repair.** A follower out of the write quorum that answers a heartbeat or an append from its log is queued for repair
   at once, at most once per election timeout, instead of waiting for the readiness retry.
 - **Memory pressure.** Every copy of a group holds the same entries, so the group holds only what its smallest member can
-  hold. A follower sets `memory_pressure` in the reply to an append, a heartbeat, or a catch-up request while its own node is
+  hold. Enable `--memory-accounting` on every member to enforce memory pressure throughout the group. An enabled follower sets
+  `memory_pressure` in the reply to an append, a heartbeat, or a catch-up request while its own node is
   at critical memory pressure; a node that does not send the field reads as not pressured, so the field needs no cluster
-  version bump. Each leader, static or elected, keeps the time of the last flagged reply per member slot in the state of its
+  version bump. Each enabled leader, static or elected, keeps the time of the last flagged reply per member slot in the state of its
   committer, which outlives the pipelines it replaces. A reply without the flag clears the slot, and a flag lapses after one
   election timeout, so a member that stopped replying cannot block the group for good. A fresh flag counts whether or not the
   member is in the write quorum. While one is fresh, the leader refuses writes that grow memory with `RESOURCE_EXHAUSTED`
@@ -184,7 +187,8 @@ elects a replacement.
 - **Status.** While a driver runs, the replica status reports a node as leader only with authority, its majority contact
   from the quorum check (leader) or a recent leader contact (follower), and the highest term it saw.
 
-Default timing: election timeout 1 s, jitter up to 1 s, heartbeat interval 100 ms, vote RPC timeout 250 ms. On
+Default timing: election timeout 1 s, jitter up to 1 s, heartbeat interval 100 ms, vote RPC timeout 250 ms once connected. A cold election connection has a
+separate 3 s bound for TCP and TLS together, with the 500 ms TCP dial limit still in effect. On
 three-node starts with nodes about 0.4 s apart, a 500 ms timeout deposed a provisional owner and elected a needless second
 term in half of the runs, and 1 s in none. A failover takes the election timeout plus the jitter to detect the stopped
 leader, then one election round, which a follower that is gone does not prolong once the others decided it; nor does
@@ -275,6 +279,13 @@ Documented explorer bounds for M8-01 full profile:
   what an entry of an earlier term needs to be lost to a later leader: written alone in term 1, overwritten on another
   member in term 2, carried to a majority in term 3, and missing on the leader of term 4. Resends and one-step elections
   are outside the other profiles, whose leaders send each entry once, when it is appended.
+- Quorum contact (#1877) uses a separate projection of a leader's tenure, with RF=3 or RF=5, terms 2 and 3, four
+  logical ticks, and a two-tick window for grace and each replica's contact. Already-decided elections enter the
+  projection as tenure changes. Probe replies carry the request term and reply term separately. Contact and permission
+  to count toward a write quorum are tracked independently. An RF=5 breadth-first search starts with two log-mismatch
+  replies in flight and two silent followers. It explores the order of replies, loss and clock ticks within a 50,000-state
+  budget, and finds a schedule where dropping valid contacts deposes a leader that should remain in office. The other
+  explorer profiles keep their original state and timing assumptions.
 - Per sub-profile BFS cap: **`MaxStates = 50_000`** (symmetric reduction on). Hitting the cap without a safety violation
   is within these documented bounds: `summary.json` reports `fixedPointReached=false` and the CLI exits **4** (distinct
   from exit **0** = fixed point with no violation). It is residual risk inside the finite envelope, not a
@@ -306,13 +317,16 @@ Additional negative modes (local term inflation, commit-across-gap) are optional
 
 ### Model rules and product tests
 
-The product and the model are tied in three ways:
+Product tests, conformance traces and a pinned model version tie the product to the model.
 
 - The tables below name the product tests for each model rule; a deliberate break of the rule in the product shows that the
   named test fails.
 - `ProtocolModelConformanceTests` runs real product components (vote and read rounds, replication, recovered log tail)
   through `ConformanceTestKit`, records what the product did (leader, votes, acknowledgements, commit index, served reads)
   and asks the model whether an honest run of the protocol can reach the same trace. A trace the model rejects fails the test.
+- `QuorumContactConformanceTests` feeds the production readiness probes two same-term log mismatches in an RF=5 group.
+  It compares write eligibility and election-driver outcomes with the contact projection while those replies are fresh
+  and after they expire.
 - `ProtocolVersionMatchesModelManifest` pins the model version, so a change of the model rules fails a product test until
   the product side is reviewed.
 
@@ -484,7 +498,7 @@ Forbidden dependency edges (product architecture):
 - Cluster → Storage only via the allowed `Cluster.Replication` → `Storage.Replication` edge (no reverse edge).
 - `Cluster.Replication` must not depend on adapters, hosting, `Node.App`, cluster transport, `LocalCache`, `Errors`,
   `Utils`, or `Runtime.Invocation`.
-- `Adapters.Endpoint` must not own `Cluster.Replication`.
+- `Networking`, `Adapters.Requests` and `Adapters.Authentication` must not own `Cluster.Replication`.
 - `Node.App` must not bypass into `Storage.Replication`.
 - Product must not reference `Squirix.ProtocolModel`.
 
@@ -772,8 +786,9 @@ its deadline until a committed record removes it; RF=1 and foundation-only hosts
   reports the miss. Concurrent reads of one key share one commit. A read whose Expire record cannot commit (no write
   majority, a pending apply, the commit budget, or an unknown outcome) is refused with `Unavailable` and the detail
   `replica_expiration_pending`; nothing was read, and a retry may succeed. It is never reported as `COMMIT_OUTCOME_UNKNOWN`.
-- A background sweep on the leader expires, every 10 seconds, up to 1024 owned keys that no read touched; a pass stops
-  at its first failure, logs it once, and the next pass retries. Keys of groups the node only follows are left to their
+- When enabled by `ExpirationSweepIntervalMilliseconds` (default `-1`, disabled), the leader sweeps up to 1024 untouched expired keys per pass.
+  If a group fails to commit an expiration, the worker logs the failure, continues with other groups and retries on the next pass.
+  Keys of groups the node only follows are left to their
   leader. The sweep reads the due keys from a deadline index of the local cache. It does not copy the stored keys, so a pass
   costs in proportion to the expired keys, not to all keys.
 - A follower never expires an entry on its own: it keeps the entry until it applies the Expire record or a conditional

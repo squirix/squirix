@@ -4,7 +4,6 @@ using System.Diagnostics.Metrics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Rocks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
@@ -19,6 +18,9 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Mocks;
+using TUnit.Mocks.Arguments;
+using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.Node.Services;
 
@@ -75,8 +77,8 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     public async Task SnapshotPublishesWhileMemoryIsCritical(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var cache = new PhysicalCache<object?>(TimeProvider.System, new CacheEntrySizeEstimator<object?>());
-        cache.Set(CacheKey.Default("k"), new NodeCacheEntry<object?>("v"), cancellationToken);
+        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        cache.Set(CacheKey.Default("k"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);
         var pressure = new CriticalMemoryPressureReader(new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1 }), new MemoryUsageAccounting(cache));
         var snapshots = CreateCoordinator(journal, cache);
         await journal.Journal.AppendPutUnderGateAsync(CacheKey.Default("k"), JournalEntryPayloadKit.EncodePut("v"), cancellationToken);
@@ -94,18 +96,18 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     public async Task CaptureBuffersAreEmptyAfterPublish(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        List<(CacheKey Key, NodeCacheEntry<object?> Entry)>? items = null;
-        var capture = new ISnapshotEntryCaptureCreateExpectations();
-        _ = capture.Setups.CaptureEntriesAsync(Arg.Any<List<(CacheKey Key, NodeCacheEntry<object?> Entry)>>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
-                   .Callback((buffer, _, _) =>
+        List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>? items = null;
+        var capture = ISnapshotEntryCapture.Mock(MockBehavior.Strict);
+        _ = capture.CaptureEntriesAsync(Arg.Any<List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+                   .ReturnsAsync((buffer, _, _) =>
                     {
-                        buffer.Add((CacheKey.Default("k"), new NodeCacheEntry<object?>("v")));
+                        buffer.Add((CacheKey.Default("k"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"))));
                         items = buffer;
                         return ValueTask.CompletedTask;
                     });
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
         var deps = new CoordinatorDependencies(
-            capture.Instance(),
+            capture.Object,
             StoreFactory.CreateWriter(journal.Journal.Options),
             journal.Ledger,
             "n",
@@ -160,13 +162,13 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         journal.Writer.Flush.Arm();
     }
 
-    private static Coordinator CreateCoordinator(StallableJournal journal, PhysicalCache<object?>? existingCache = null)
+    private static Coordinator CreateCoordinator(StallableJournal journal, PhysicalCache<StoredValue>? existingCache = null)
     {
         var persistence = journal.Journal.Options;
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
-        var cache = existingCache ?? new PhysicalCache<object?>(TimeProvider.System, new CacheEntrySizeEstimator<object?>());
+        var cache = existingCache ?? new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var deps = new CoordinatorDependencies(
-            new LocalCacheSnapshotCapture<object?>(cache),
+            new LocalCacheSnapshotCapture(cache),
             StoreFactory.CreateWriter(persistence),
             journal.Ledger,
             "n",

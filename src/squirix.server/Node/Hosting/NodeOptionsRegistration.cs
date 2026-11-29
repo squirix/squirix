@@ -26,12 +26,10 @@ internal static class NodeOptionsRegistration
         AddValidatedInstance<TopologyOptions, ConfigValidator>(services, cluster);
         AddValidatedMtlsOptions(services, args);
         AddValidatedInstance<AdmissionOptions, AdmissionOptionsValidator>(services, args.BackpressureOptions ?? new AdmissionOptions());
-        var unresolvedMemoryPressure = await PressureBootstrap.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var memoryPressure = args.MemoryPressureOptions ?? OptionsResolver.Resolve(unresolvedMemoryPressure, GcMemoryBudgetProvider.Instance);
-        AddValidatedInstance<PressureOptions, PressureOptionsValidator>(services, memoryPressure);
+        AddValidatedInstance<PressureOptions, PressureOptionsValidator>(services, args.MemoryPressureOptions);
 
         if (args.PersistenceOptions != null)
-            await AddValidatedPersistenceOptionsAsync(services, args.PersistenceOptions, cancellationToken).ConfigureAwait(false);
+            await AddValidatedPersistenceOptionsAsync(services, args.PersistenceOptions, args.SettingsFilePath, cancellationToken).ConfigureAwait(false);
 
         var prometheusMetrics = args.PrometheusMetricsOptions ?? await PrometheusMetricsBootstrap.LoadAsync(cancellationToken).ConfigureAwait(false);
         AddValidatedInstance<PrometheusMetricsEndpointOptions, PrometheusEndpointOptionsValidator>(services, prometheusMetrics);
@@ -66,10 +64,11 @@ internal static class NodeOptionsRegistration
     private static async Task AddValidatedPersistenceOptionsAsync(
         NodeServices services,
         PersistenceOptions persistence,
+        string? settingsFilePath,
         CancellationToken cancellationToken)
     {
         AddValidatedInstance<PersistenceOptions, PersistenceOptionsValidator>(services, persistence);
-        var snapshot = await UnifiedSettings.LoadSnapshotOptionsAsync(cancellationToken).ConfigureAwait(false);
+        var snapshot = await UnifiedSettings.LoadSnapshotOptionsAsync(settingsFilePath, cancellationToken).ConfigureAwait(false);
         AddValidatedInstance<TriggerOptions, TriggerOptionsValidator>(services, snapshot);
     }
 

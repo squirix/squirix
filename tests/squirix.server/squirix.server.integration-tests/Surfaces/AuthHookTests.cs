@@ -5,7 +5,8 @@ using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
@@ -116,7 +117,7 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
             _ = services.AddSingleton(probe);
             _ = services.AddScoped(static provider => new EventScope(provider.GetRequiredService<HookProbe>()));
             _ = services.AddScoped<IConnectionTokenObserver>(static provider => new ScopedEvents(provider.GetRequiredService<HookProbe>(), provider.GetRequiredService<EventScope>()));
-            _ = services.AddScoped<IBinaryAuthorizationHook>(static provider => new RequestClaims(provider.GetRequiredService<HookProbe>(), provider.GetRequiredService<BinaryRequestAccessor>()));
+            _ = services.AddScoped<IBinaryAuthorizationHook>(static provider => new RequestClaims(provider.GetRequiredService<HookProbe>()));
             _ = services.AddSingleton(static provider => new BinaryCallObserver(new ClaimProbeInterceptor(provider.GetRequiredService<HookProbe>()).Observe));
         },
     };
@@ -205,7 +206,7 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
         }
 
         /// <inheritdoc />
-        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, BinaryConnection? connection, CancellationToken cancellationToken)
+        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             _scope.MarkValidated();
@@ -226,15 +227,13 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
     private sealed class RequestClaims : IBinaryAuthorizationHook
     {
         private readonly HookProbe _probe;
-        private readonly BinaryRequestAccessor _accessor;
 
-        internal RequestClaims(HookProbe probe, BinaryRequestAccessor accessor)
+        internal RequestClaims(HookProbe probe)
         {
             _probe = probe;
-            _accessor = accessor;
         }
 
-        public ValueTask<FrameStatus> AuthorizeAsync(BinaryRequestContext request)
+        public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request)
         {
             _probe.RecordTransforms();
             if (_probe.TakeTransformFailure())
@@ -242,7 +241,7 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
 
             var principal = request.User!;
             var connection = request.Connection;
-            if (!ReferenceEquals(request, _accessor.Current) || request.Path is not ['/', ..] ||
+            if (request.Path is not ['/', ..] ||
                 connection?.RemoteEndPoint is not { Port: > 0 } remote ||
                 !IPAddress.IsLoopback(remote.Address.IsIPv4MappedToIPv6 ? remote.Address.MapToIPv4() : remote.Address) ||
                 connection.LocalEndPoint is not { Port: > 0 })
@@ -274,7 +273,7 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
             _probe = probe;
         }
 
-        internal void Observe(BinaryRequestContext context)
+        internal void Observe(CacheRequestContext context)
         {
             _probe.RecordRpcEntries();
             var principal = context.User!;

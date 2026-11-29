@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Rocks;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
@@ -19,6 +18,9 @@ using Squirix.Transport.Wire.Mappers;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Mocks;
+using TUnit.Mocks.Arguments;
+using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.Adapters.Wire;
 
@@ -179,9 +181,9 @@ public sealed class OwnerRouterRerouteTests
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Self, new LeaderRoute(First, 2));
         var attempts = new Attempts(StaleOwner(Second, 3)) { OnAttempt = () => clock.Advance(TimeSpan.FromSeconds(2)) };
-        using var deadline = ServerRpcDeadlineContext.Push(clock.GetUtcNow().UtcDateTime.AddSeconds(1), clock);
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddSeconds(1), clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table, false, clock)), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.LeaderChangedDetail);
         _ = await Assert.That(string.Join(',', attempts.Targets)).IsEqualTo(First);
@@ -199,9 +201,9 @@ public sealed class OwnerRouterRerouteTests
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var table = new FakeLeaderTable(Self, default);
         var attempts = new Attempts();
-        using var deadline = ServerRpcDeadlineContext.Push(clock.GetUtcNow().UtcDateTime.AddMilliseconds(deadlineMilliseconds), clock);
+        var deadline = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime.AddMilliseconds(deadlineMilliseconds), clock);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table, false, clock)), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempts.RunAsync(CreateRouter(table, false, clock), deadline), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.NoLeaderAuthorityDetail);
         _ = await Assert.That(table.Waits.Count == 1 && table.Waits[0] == TimeSpan.FromMilliseconds(waitMilliseconds)).IsTrue();
@@ -337,12 +339,12 @@ public sealed class OwnerRouterRerouteTests
     /// <returns>The router.</returns>
     internal static OwnerRouter CreateRouter(IGroupLeaderTable table, bool internalCall, TimeProvider clock)
     {
-        var ownership = new INodeOwnershipResolverCreateExpectations();
-        _ = ownership.Setups.SelfNodeId.Gets().ReturnValue(Self);
-        _ = ownership.Setups.GetOwner(Arg.Any<string>(), Arg.Any<string>()).ReturnValue(Group);
-        var invocation = new IRemoteInvocationStateCreateExpectations();
-        _ = invocation.Setups.IsInternalOwnerInvocation.Gets().ReturnValue(internalCall);
-        return new OwnerRouter(ownership.Instance(), invocation.Instance(), RingAgreements.Create(), table, LeaderWait, clock, OwnerRouters.Locator(Self, First, Second, Other, Group));
+        var ownership = INodeOwnershipResolver.Mock(MockBehavior.Strict);
+        _ = ownership.SelfNodeId.Returns(Self);
+        _ = ownership.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(Group);
+        var invocation = IRemoteInvocationState.Mock(MockBehavior.Strict);
+        _ = invocation.IsInternalOwnerInvocation.Returns(internalCall);
+        return new OwnerRouter(ownership.Object, invocation.Object, RingAgreements.Create(), table, LeaderWait, clock, OwnerRouters.Locator(Self, First, Second, Other, Group));
     }
 
     private static ServerCallException StaleOwner(string? leader, ulong term) =>
@@ -368,20 +370,21 @@ public sealed class OwnerRouterRerouteTests
 
         internal List<string> Targets { get; } = [];
 
-        internal Task<string> RunAsync(OwnerRouter router) => RunUntilCanceledAsync(router, CancellationToken.None);
+        internal Task<string> RunAsync(OwnerRouter router, ServerDeadlineBudget? deadline = null) => RunUntilCanceledAsync(router, CancellationToken.None, deadline);
 
-        internal Task<string> RunUntilCanceledAsync(OwnerRouter router, CancellationToken cancellationToken) => router.ExecuteAsync(
+        internal Task<string> RunUntilCanceledAsync(OwnerRouter router, CancellationToken cancellationToken, ServerDeadlineBudget? deadline = null) => router.ExecuteAsync(
             "cache",
             "key",
-            this,
-            static (attempts, target, _) => attempts.RecordAsync(target),
-            static (attempts, _) => attempts.RecordAsync(Local),
-            cancellationToken);
+            (Attempts: this, Deadline: deadline),
+            static (s, target, budget, _) => s.Attempts.RecordAsync(target, budget),
+            static (s, _) => new ValueTask<string>(s.Attempts.RecordAsync(Local, s.Deadline)),
+            cancellationToken,
+            (deadline, null)).AsTask();
 
-        private Task<string> RecordAsync(string target)
+        private Task<string> RecordAsync(string target, ServerDeadlineBudget? budget)
         {
             Targets.Add(target);
-            Remaining.Add(ServerRpcDeadlineContext.CurrentBudget?.Remaining);
+            Remaining.Add(budget?.Remaining);
             OnAttempt?.Invoke();
             return _failures.TryDequeue(out var failure) ? Task.FromException<string>(failure) : Task.FromResult(target);
         }

@@ -1,5 +1,5 @@
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
 using Squirix.Transport.Binary;
 using TUnit.Assertions;

@@ -11,9 +11,9 @@ Contents:
 - `docker/docker-compose.yml`: three-node RF=3 HA example (sources image)
 - `docker/docker-compose.release.yml`: three-node RF=3 example (release image, local package drop; secrets via `.env`)
 - `docker/.env.example`: template for release compose (copy to `.env` for local testing only)
-- `docker/node-a/Squirix.settings.json`
-- `docker/node-b/Squirix.settings.json`
-- `docker/node-c/Squirix.settings.json`
+- `docker/node-a/appsettings.json`
+- `docker/node-b/appsettings.json`
+- `docker/node-c/appsettings.json`
 
 ## Build (from sources)
 
@@ -37,15 +37,14 @@ docker build -f docker/Dockerfile.release -t squirix-server:release .
 ```
 
 Verify a not-yet-published tool package locally. Packing from source requires the SDK selected by
-[`global.json`](../global.json). The version below matches the current `SquirixPackageVersion`; if you change that
-property, update the build argument to the same version:
+[`global.json`](../global.json). Read the package version from the project and pass it to Docker:
 
 ```bash
 dotnet clean src/squirix.server.host/Squirix.Server.Host.csproj -c Release
 dotnet pack src/squirix.server.host/Squirix.Server.Host.csproj -c Release -p:SquirixPackAllFrameworks=true -o docker/nuget-packages
 docker build -f docker/Dockerfile.release -t squirix-server:local \
   --build-arg LOCAL_PACKAGES=true \
-  --build-arg SQUIRIX_VERSION=0.2.0-preview.1 .
+  --build-arg SQUIRIX_VERSION="$(dotnet msbuild src/squirix.server.host/Squirix.Server.Host.csproj -getProperty:SquirixPackageVersion)" .
 ```
 
 Or use the release compose file (expects packed `.nupkg` files in `docker/nuget-packages/`). Its build arguments pin
@@ -109,6 +108,7 @@ docker run --rm \
 
 Port **5000** carries the binary cache protocol over TLS. Port **5002** serves management HTTP/1.1 over TLS.
 For local management access with `docker run`, add `-p 127.0.0.1:5002:5002` to the command.
+To expose RESP on a Squirix container, see [RESP Docker settings](resp.md#docker).
 
 Endpoints (three-node RF=3 `docker compose` example):
 
@@ -116,7 +116,7 @@ Endpoints (three-node RF=3 `docker compose` example):
 - Node B HTTPS: `https://localhost:5002`
 - Node C HTTPS: `https://localhost:5003`
 - Management HTTPS on the host uses `https://localhost:5201`, `https://localhost:5202` and `https://localhost:5203` respectively.
-- The container binds client traffic on port **5000** from the mounted `Squirix.settings.json` and management traffic on **5002**.
+- The container binds client traffic on port **5000** from the mounted `appsettings.json` and management traffic on **5002**.
 
 Mounted settings use **Docker DNS hostnames** for cluster traffic (`https://squirix-node-a:5000`,
 `https://squirix-node-b:5000`, `https://squirix-node-c:5000`). Host applications use the **published** ports
@@ -161,6 +161,9 @@ Check health from the host.
 ```bash
 curl -k https://localhost:5201/health
 ```
+
+To enable estimated cache memory accounting in a container, add `--memory-accounting` to its Compose `command`.
+Enable it on every node that should enforce memory pressure limits. See [memory pressure settings](configuration.md#memory-pressure-squirixsettingsjson).
 
 To enable the scrape, set `Squirix:PrometheusMetrics:enabled` to `true` in the mounted node settings and add
 `--metrics` to that node's Compose `command` before starting it.

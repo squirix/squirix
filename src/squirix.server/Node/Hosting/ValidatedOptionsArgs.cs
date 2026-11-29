@@ -12,11 +12,13 @@ namespace Squirix.Server.Node.Hosting;
 [Immutable]
 internal sealed class ValidatedOptionsArgs
 {
+    internal string? SettingsFilePath { get; init; }
+
     internal AdmissionOptions? BackpressureOptions { get; init; }
 
     internal required MtlsCertificate Certificate { get; init; }
 
-    internal PressureOptions? MemoryPressureOptions { get; init; }
+    internal required PressureOptions MemoryPressureOptions { get; init; }
 
     internal required MtlsOptions MtlsOptions { get; init; }
 

@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
@@ -136,7 +135,7 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     public async Task SettingsRoundTripFailoverSwitches(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-failover-settings-roundtrip");
-        var path = Path.Join(dir, "Squirix.settings.json");
+        var path = Path.Join(dir, "appsettings.json");
         const string json =
             "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
             "\"AutomaticFailoverEnabled\":true,\"QuorumReadsEnabled\":true," +
@@ -158,7 +157,7 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     public async Task SettingsRoundTripReplicaCountGeneration(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-rf-settings-roundtrip");
-        var path = Path.Join(dir, "Squirix.settings.json");
+        var path = Path.Join(dir, "appsettings.json");
         const string json =
             "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":1,\"ConfigurationGeneration\":7,\"Peers\":[{\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\"},{\"NodeId\":\"n2\",\"Uri\":\"https://localhost:6002\"},{\"NodeId\":\"n3\",\"Uri\":\"https://localhost:6003\"}]}}}";
         await File.WriteAllTextAsync(path, json, cancellationToken);
@@ -197,18 +196,16 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     {
         await using var cluster = CreateCluster([new ClusterNode("n1", GetNextHttpUri())]);
         var host = await cluster.StartNodeAsync("n1", new IntegrationStartOptions { UsePersistence = true, ExtraScope = "rf1-no-group-wal" }, cancellationToken);
-        var cache = host.GetCache<object?>("default");
-        await cache.SetEntryAsync("rf1-operation", "default", "key", new NodeCacheEntry<object?> { Value = "persisted", Version = 1 }, cancellationToken);
-        _ = await Assert.That(ReadText((await cache.GetValueAsync("default", "key", cancellationToken)).Value)).IsEqualTo("persisted");
+        var cache = host.GetCache<StoredValue>("default");
+        await cache.SetEntryAsync("rf1-operation", "default", "key", new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("persisted"), Version = 1 }, cancellationToken);
+        _ = await Assert.That(StoredValueProbe.Text((await cache.GetValueAsync("default", "key", cancellationToken)).Value)).IsEqualTo("persisted");
         AssertNoGroupLog(host);
         await cluster.StopNodeAsync("n1");
 
         var restarted = await cluster.StartNodeAsync("n1", new IntegrationStartOptions { UsePersistence = true, ExtraScope = "rf1-no-group-wal", CleanTestDir = false }, cancellationToken);
-        _ = await Assert.That(ReadText((await restarted.GetCache<object?>("default").GetValueAsync("default", "key", cancellationToken)).Value)).IsEqualTo("persisted");
+        _ = await Assert.That(StoredValueProbe.Text((await restarted.GetCache<StoredValue>("default").GetValueAsync("default", "key", cancellationToken)).Value)).IsEqualTo("persisted");
         AssertNoGroupLog(restarted);
     }
-
-    private static string? ReadText(object? value) => value is JsonElement json ? json.GetString() : value as string;
 
     private static void AssertNoGroupLog(ITestNodeHost host)
     {

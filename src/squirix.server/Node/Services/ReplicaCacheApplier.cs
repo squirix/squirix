@@ -31,20 +31,31 @@ internal static class ReplicaCacheApplier
     /// The absolute deadline pinned in <see cref="ReplicaLogRecord.ExpiresUtcTicks" /> is authoritative for an upserted entry, so
     /// applying the same record again, at any time, writes the same deadline.
     /// </remarks>
-    internal static Task ApplyAsync(ILogicalNamespacedCache<object?> cache, in ReplicaLogRecord record, CancellationToken cancellationToken)
+    internal static Task ApplyAsync(ILogicalNamespacedCache<StoredValue> cache, in ReplicaLogRecord record, CancellationToken cancellationToken)
     {
         var effect = Resolve(in record, out var entry, out var encodedLength);
-        return ExecuteAsync(cache, record, effect, entry, encodedLength, cancellationToken);
+        return ExecuteAsync(cache, record, effect, entry, encodedLength, false, cancellationToken);
     }
 
     /// <summary>Encodes an entry for the mutation payload of an upserting record.</summary>
+    /// <typeparam name="T">The entry value type.</typeparam>
     /// <param name="entry">The entry the record writes; its deadline travels in the record, not in the entry.</param>
     /// <returns>The durable entry encoding, which keeps the version and the tags.</returns>
-    internal static byte[] EncodeEntry(NodeCacheEntry<object?> entry)
+    internal static byte[] EncodeEntry<T>(NodeCacheEntry<T> entry)
     {
         var prepared = JournalEntryPayload.PrepareEncode(entry);
         return JournalEntryPayload.EncodeOwned(in prepared);
     }
+
+    internal static ValueTask SetReplicaEntryAsync(ILogicalNamespacedCache<StoredValue> cache, string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, int? encodedLength, CancellationToken cancellationToken) =>
+        cache is IReplicaCacheMutations<StoredValue> replica
+            ? replica.SetEntryAsync(operationId, cacheName, key, entry, encodedLength, (true, null), cancellationToken)
+            : cache.SetEntryAsync(operationId, cacheName, key, entry, encodedLength, cancellationToken);
+
+    internal static ValueTask<bool> RemoveReplicaAsync(ILogicalNamespacedCache<StoredValue> cache, string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
+        cache is IReplicaCacheMutations<StoredValue> replica
+            ? replica.RemoveAsync(operationId, cacheName, key, true, cancellationToken)
+            : cache.RemoveAsync(operationId, cacheName, key, cancellationToken);
 
     /// <summary>Executes the effect of a record that <see cref="Resolve" /> accepted.</summary>
     /// <param name="cache">Local cache pipeline.</param>
@@ -52,16 +63,18 @@ internal static class ReplicaCacheApplier
     /// <param name="effect">The effect the resolution returned.</param>
     /// <param name="entry">The decoded entry the resolution returned for an upsert.</param>
     /// <param name="encodedLength">The journal-encoded length of <paramref name="entry" /> the resolution returned, or <see langword="null" /> to measure it.</param>
+    /// <param name="replicaApply">Whether the record is already durable in the group log.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when the effect is applied.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The effect is not supported.</exception>
     /// <exception cref="ArgumentNullException">An upsert has no entry.</exception>
     internal static async Task ExecuteAsync(
-        ILogicalNamespacedCache<object?> cache,
+        ILogicalNamespacedCache<StoredValue> cache,
         ReplicaLogRecord record,
         ReplicaEffectKind effect,
-        NodeCacheEntry<object?>? entry,
+        NodeCacheEntry<StoredValue>? entry,
         int? encodedLength,
+        bool replicaApply,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(cache);
@@ -72,21 +85,31 @@ internal static class ReplicaCacheApplier
                 var key = Encoding.UTF8.GetString(record.KeyPayload.Span);
                 if (record.EvictedKey is { } victim)
                 {
-                    _ = await cache.RemoveAsync(record.OperationId, record.CacheName, victim, cancellationToken).ConfigureAwait(false);
+                    _ = await RemoveAsync(victim).ConfigureAwait(false);
                     if (string.Equals(key, victim, StringComparison.Ordinal))
                         break;
                 }
 
-                await cache.SetEntryAsync(record.OperationId, record.CacheName, key, entry, encodedLength, cancellationToken).ConfigureAwait(false);
+                if (replicaApply)
+                    await SetReplicaEntryAsync(cache, record.OperationId, record.CacheName, key, entry, encodedLength, cancellationToken).ConfigureAwait(false);
+                else
+                    await cache.SetEntryAsync(record.OperationId, record.CacheName, key, entry, encodedLength, cancellationToken).ConfigureAwait(false);
                 break;
             case ReplicaEffectKind.Delete:
                 // The result reflects the local liveness of the key, not the committed outcome.
-                _ = await cache.RemoveAsync(record.OperationId, record.CacheName, Encoding.UTF8.GetString(record.KeyPayload.Span), cancellationToken).ConfigureAwait(false);
+                _ = await RemoveAsync(Encoding.UTF8.GetString(record.KeyPayload.Span)).ConfigureAwait(false);
                 break;
             case ReplicaEffectKind.Unchanged or ReplicaEffectKind.NoCacheEffect:
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(record), effect, "Unsupported replica effect.");
+        }
+
+        ValueTask<bool> RemoveAsync(string key)
+        {
+            return replicaApply
+                ? RemoveReplicaAsync(cache, record.OperationId, record.CacheName, key, cancellationToken)
+                : cache.RemoveAsync(record.OperationId, record.CacheName, key, cancellationToken);
         }
     }
 
@@ -96,7 +119,7 @@ internal static class ReplicaCacheApplier
     /// <param name="encodedLength">The journal-encoded length of <paramref name="entry" />, or <see langword="null" /> when it is not known.</param>
     /// <returns>The effect applying the record has.</returns>
     /// <exception cref="InvalidDataException">The record is inconsistent, out of range, or its entry does not decode.</exception>
-    internal static ReplicaEffectKind Resolve(in ReplicaLogRecord record, out NodeCacheEntry<object?>? entry, out int? encodedLength)
+    internal static ReplicaEffectKind Resolve(in ReplicaLogRecord record, out NodeCacheEntry<StoredValue>? entry, out int? encodedLength)
     {
         var effect = ResolveShape(in record);
         entry = null;
@@ -141,8 +164,8 @@ internal static class ReplicaCacheApplier
         return range ? ResolveMutationKind(in record, applied, previous) : throw Inconsistent(in record, "the deadline is out of range", applied);
     }
 
-    private static NodeCacheEntry<object?> DecodeEntry(in ReplicaLogRecord record, out int? encodedLength) =>
-        JournalEntryPayload.TryDecodeWithDeadline(record.MutationPayload.Span, record.ExpiresUtcTicks, out var entry, out encodedLength) && entry != null
+    private static NodeCacheEntry<StoredValue> DecodeEntry(in ReplicaLogRecord record, out int? encodedLength) =>
+        JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(record.MutationPayload.Span, record.ExpiresUtcTicks, out var entry, out encodedLength) && entry != null
             ? entry
             : throw Inconsistent(in record, "the entry payload is undecodable", true);
 

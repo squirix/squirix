@@ -50,7 +50,7 @@ public class TracingDecoratorBenchmarks
     public async Task GetValueAsync()
     {
         for (var i = 0; i < OperationsPerInvoke; i++)
-            _ = await _cache.GetValueAsync(CacheName, KeyName, CancellationToken.None).ConfigureAwait(false);
+            _ = await _cache.GetValueAsync(CacheName, KeyName, null, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Tracer that reports tracing as disabled, like a production node without a listener.</summary>
@@ -120,9 +120,11 @@ public class TracingDecoratorBenchmarks
 
         public long UsedBytes => 0;
 
-        public ValueTask AppendPutAsync(AsyncLockOwnership ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) => CompleteAsync();
+        public ValueTask AppendPutAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, CancellationToken cancellationToken) => CompleteAsync();
 
-        public ValueTask AppendRemoveAsync(AsyncLockOwnership ownership, CacheKey key, CancellationToken cancellationToken) => CompleteAsync();
+        public ValueTask AppendPutWithEvictionAsync(JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> entryBytes, string evictedKey, CancellationToken cancellationToken) => CompleteAsync();
+
+        public ValueTask AppendRemoveAsync(JournalAppendContext ownership, CacheKey key, CancellationToken cancellationToken) => CompleteAsync();
 
         public ValueTask AwaitDurabilityCommitAsync(CancellationToken cancellationToken) => CompleteAsync();
 

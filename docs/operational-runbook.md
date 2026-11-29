@@ -9,8 +9,7 @@ Related documents:
 - [configuration.md#memory-pressure-squirixsettingsjson](configuration.md#memory-pressure-squirixsettingsjson)
 - [storage-maintenance.md](storage-maintenance.md)
 
-squirix **0.x** releases (from **0.1.0** until **1.0.0**) are preview releases. Treat every upgrade as potentially
-breaking unless the target release explicitly documents otherwise.
+Treat upgrades between Squirix **0.x** releases as potentially breaking unless the target release documents compatibility.
 
 ## First response
 
@@ -25,7 +24,7 @@ When a node behaves unexpectedly:
 Before changing cluster topology in containers, validate settings:
 
 ```bash
-squirix-server validate-config --settings Squirix.settings.json --strict
+squirix-server validate-config --settings appsettings.json --strict
 ```
 
 See [containerization.md](containerization.md) for Docker Compose examples (`Cluster.Uri` must match the local peer
@@ -102,8 +101,8 @@ Ring mismatch signals:
 
 ## Memory pressure
 
-Use `/health/ready/details` (`memoryPressure`) and the `Squirix` meter instruments documented in
-[configuration.md#memory-pressure-squirixsettingsjson](configuration.md#memory-pressure-squirixsettingsjson).
+With [memory accounting enabled](configuration.md#memory-pressure-squirixsettingsjson), inspect
+`/health/ready/details` (`memoryPressure`). When metrics collection is also enabled, inspect the `Squirix` meter instruments.
 Growing writes rejected under critical memory pressure fail before journal append.
 The estimated bytes and entry count cover every copy the node holds, follower copies and recovered entries included, and
 `MaxEstimatedCacheBytes` bounds all of it. Raise it when the replication factor grows: a node with several copies admits

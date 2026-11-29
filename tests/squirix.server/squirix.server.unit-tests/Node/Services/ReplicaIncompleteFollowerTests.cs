@@ -42,7 +42,7 @@ public sealed class ReplicaIncompleteFollowerTests : ServerUnitTestBase
         if (string.Equals(kind, "append", StringComparison.Ordinal))
             state.RecordFollowerReply(1, new FollowerLogAppendResult(false, RefusalCodes.Incomplete, 0UL, 0UL));
         else
-            ReplicaReadinessProbe.RecordContacts(state, [default, new ReplicaProbeResult(ReplicaProbeKind.Incomplete, 0), default], 2UL);
+            ReplicaReadinessProbe.RecordReply(state, 1, 2UL, new FollowerLogAppendResult(false, RefusalCodes.Incomplete, 0UL, 0UL));
 
         _ = await Assert.That(unseeded).IsFalse();
         _ = await Assert.That(state.HasQuorumContact(0, Options.ElectionTimeout)).IsTrue();
@@ -77,7 +77,7 @@ public sealed class ReplicaIncompleteFollowerTests : ServerUnitTestBase
         gateway.Set("n2", FollowerMode.Incomplete);
         await using var committer = CreateCommitter(registry, gateway);
 
-        await committer.CommitSetAsync(NewOperationId(), "cache", "k1", new NodeCacheEntry<object?> { Value = "v1", Version = 1 }, cancellationToken);
+        await committer.CommitSetAsync(NewOperationId(), "cache", "k1", new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), Version = 1 }, cancellationToken);
 
         var eligibility = registry.EligibilityFor("n1");
         _ = await Assert.That((eligibility.StateFor(1), eligibility.CanCountInWriteQuorum(1), eligibility.CanCountInWriteQuorum(2))).IsEqualTo((ReplicaParticipantState.CatchingUp, false, true));

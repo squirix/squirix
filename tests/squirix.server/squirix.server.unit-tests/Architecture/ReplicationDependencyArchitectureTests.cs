@@ -4,14 +4,12 @@ using System.IO;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using Squirix.Server.Attributes;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
-using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Architecture;
@@ -32,23 +30,23 @@ public sealed class ReplicationDependencyArchitectureTests : ServerUnitTestBase
         var policy = new XmlDocument();
         policy.LoadXml(config);
 
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster", "Squirix.Server.Storage.Journaling", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Transport", "Squirix.Server.Storage.Replication", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Storage.Journaling", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication.Child", "Squirix.Server.Storage.Replication.Child", false);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Storage.Replication", false);
-        await AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication", "Squirix.Server.Node.Services", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication.Child", "Squirix.Server.Adapters.Wire", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication", "Squirix.Server.Cluster.Replication", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Adapters.Wire", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Node.Hosting", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Node.App", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Cluster.Transport", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.LocalCache", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.Storage.Replication", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.Cluster.Replication", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Node.App.Helpers", "Squirix.Server.Cluster.Replication.Child", true);
-        await AssertEdgeAsync(policy, "Squirix.Server.Node.App.Decorators", "Squirix.Server.Storage.Replication.Child", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster", "Squirix.Server.Storage.Journaling", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Transport", "Squirix.Server.Storage.Replication", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Storage.Journaling", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication.Child", "Squirix.Server.Storage.Replication.Child", false);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Storage.Replication", false);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication", "Squirix.Server.Node.Services", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication.Child", "Squirix.Server.Adapters.Wire", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Storage.Replication", "Squirix.Server.Cluster.Replication", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Adapters.Wire", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Node.Hosting", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Node.App", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Cluster.Transport", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.LocalCache", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.Storage.Replication", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.Cluster.Replication", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App.Helpers", "Squirix.Server.Cluster.Replication.Child", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App.Decorators", "Squirix.Server.Storage.Replication.Child", true);
     }
 
     /// <summary>Replication sources must not declare writable static fields.</summary>
@@ -87,31 +85,5 @@ public sealed class ReplicationDependencyArchitectureTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(violations).IsEmpty().Because(string.Join(Environment.NewLine, violations));
-    }
-
-    private static async Task AssertEdgeAsync(XmlDocument policy, string from, string to, bool expectedDisallowed)
-    {
-        var disallowed = false;
-        foreach (XmlNode node in policy.GetElementsByTagName("Disallowed"))
-        {
-            if (node is not XmlElement edge || !NamespaceMatches(edge.GetAttribute("From"), from) || !NamespaceMatches(edge.GetAttribute("To"), to))
-                continue;
-            disallowed = true;
-            break;
-        }
-
-        _ = await Assert.That(disallowed).IsEqualTo(expectedDisallowed).Because($"Dependency '{from}' to '{to}' has an unexpected policy.");
-    }
-
-    private static bool NamespaceMatches(string pattern, string name)
-    {
-        if (pattern is ['/', _, ..] && pattern[^1] == '/')
-            return Regex.IsMatch(name, pattern[1..^1], RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-        if (string.Equals(pattern, "*", StringComparison.Ordinal))
-            return true;
-        if (!pattern.EndsWith(".*", StringComparison.Ordinal))
-            return string.Equals(pattern, name, StringComparison.Ordinal);
-        var prefix = pattern[..^2];
-        return string.Equals(name, prefix, StringComparison.Ordinal) || name.StartsWith(prefix + ".", StringComparison.Ordinal);
     }
 }
