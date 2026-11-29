@@ -56,8 +56,7 @@ public class JournalAppendBenchmarks
     [IterationCleanup]
     public void Cleanup()
     {
-        if (_host != null)
-            _host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _host?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _host = null;
     }
 

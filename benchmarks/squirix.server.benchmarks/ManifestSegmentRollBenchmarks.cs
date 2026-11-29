@@ -31,8 +31,7 @@ public class ManifestSegmentRollBenchmarks
     {
         _overflowPayload = null;
 
-        if (_host != null)
-            _host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _host?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _host = null;
     }
 
