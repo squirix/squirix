@@ -498,7 +498,7 @@ Forbidden dependency edges (product architecture):
 - Cluster → Storage only via the allowed `Cluster.Replication` → `Storage.Replication` edge (no reverse edge).
 - `Cluster.Replication` must not depend on adapters, hosting, `Node.App`, cluster transport, `LocalCache`, `Errors`,
   `Utils`, or `Runtime.Invocation`.
-- `Adapters.Endpoint` must not own `Cluster.Replication`.
+- `Networking`, `Adapters.Requests` and `Adapters.Authentication` must not own `Cluster.Replication`.
 - `Node.App` must not bypass into `Storage.Replication`.
 - Product must not reference `Squirix.ProtocolModel`.
 

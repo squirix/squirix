@@ -3,7 +3,8 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
+using Squirix.Server.Networking.Binary;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire.Cache;
@@ -26,7 +27,7 @@ public sealed class BinaryConnectionCompletionTests
     {
         await using var destination = new MemoryStream();
         var pipe = new NativeBinaryEndpoint.StreamPipe(destination);
-        using var connection = new BinaryConnection("completion", pipe, null, null, CancellationToken.None, CancellationToken.None);
+        using var connection = new SessionConnection("completion", pipe, null, null, CancellationToken.None, CancellationToken.None);
         pipe.Output.GetSpan(1)[0] = 42;
         pipe.Output.Advance(1);
         if (abort)
@@ -46,7 +47,7 @@ public sealed class BinaryConnectionCompletionTests
         const int frameBytes = 833;
         await using var destination = new CountingStream();
         var pipe = new NativeBinaryEndpoint.StreamPipe(destination);
-        using var connection = new BinaryConnection("batch", pipe, null, null, cancellationToken, cancellationToken);
+        using var connection = new SessionConnection("batch", pipe, null, null, cancellationToken, cancellationToken);
         for (var i = 0; i < Frames.MaxBatch; i++)
         {
             pipe.Output.GetSpan(frameBytes)[..frameBytes].Fill(byte.CreateChecked(i));
@@ -84,17 +85,17 @@ public sealed class BinaryConnectionCompletionTests
         request[requestBytes - 1] = marker;
 
         var pipe = new NativeBinaryEndpoint.StreamPipe(stream);
-        using var connection = new BinaryConnection("read-page", pipe, null, null, CancellationToken.None, CancellationToken.None);
+        using var connection = new SessionConnection("read-page", pipe, null, null, CancellationToken.None, CancellationToken.None);
         using var stopReading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var completeCall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var received = byte.MinValue;
 
         var read = await pipe.Input.ReadAtLeastAsync(requestBytes, cancellationToken);
-        var (page, _) = BinaryReadPage.Find(read.Buffer.First);
+        var (page, _) = ReadPage.Find(read.Buffer.First);
         pipe.Input.AdvanceTo(read.Buffer.Start);
         _ = await Assert.That(page).IsNotNull();
 
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             pipe,
             connection.Abort,
             async (_, body, _, _) =>

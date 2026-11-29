@@ -1,6 +1,6 @@
 using System;
 using System.Diagnostics.Metrics;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;

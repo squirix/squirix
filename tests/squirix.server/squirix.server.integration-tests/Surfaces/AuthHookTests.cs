@@ -5,7 +5,8 @@ using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
@@ -205,7 +206,7 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
         }
 
         /// <inheritdoc />
-        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, BinaryConnection? connection, CancellationToken cancellationToken)
+        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             _scope.MarkValidated();
@@ -232,7 +233,7 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
             _probe = probe;
         }
 
-        public ValueTask<FrameStatus> AuthorizeAsync(BinaryRequestContext request)
+        public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request)
         {
             _probe.RecordTransforms();
             if (_probe.TakeTransformFailure())
@@ -272,7 +273,7 @@ public sealed class AuthHookTests : ServerSurfaceTestBase
             _probe = probe;
         }
 
-        internal void Observe(BinaryRequestContext context)
+        internal void Observe(CacheRequestContext context)
         {
             _probe.RecordRpcEntries();
             var principal = context.User!;

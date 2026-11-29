@@ -2,7 +2,8 @@ using System;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
@@ -110,7 +111,7 @@ public sealed class PrincipalCloneTests : ServerSurfaceTestBase
             _probe = probe;
         }
 
-        internal void Observe(BinaryRequestContext context)
+        internal void Observe(CacheRequestContext context)
         {
             _probe.RecordEntry();
             var principal = context.User!;
@@ -173,7 +174,7 @@ public sealed class PrincipalCloneTests : ServerSurfaceTestBase
             _mode = mode;
         }
 
-        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, BinaryConnection? connection, CancellationToken cancellationToken)
+        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_probe.AllowControl)

@@ -1,7 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -115,7 +116,7 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
 
     private sealed class DenyRemoval : IBinaryAuthorizationHook
     {
-        public ValueTask<FrameStatus> AuthorizeAsync(BinaryRequestContext request) =>
+        public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request) =>
             ValueTask.FromResult(request.Path.EndsWith("/Remove", StringComparison.Ordinal) ? FrameStatus.PermissionDenied : FrameStatus.Ok);
     }
 }

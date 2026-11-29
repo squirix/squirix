@@ -1,6 +1,6 @@
 using System;
 using System.Threading;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 
 namespace Squirix.Server.TestKit.Hosting;
 

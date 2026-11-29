@@ -1,5 +1,5 @@
 using System;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Attributes;
 using Squirix.Server.Composition;
 using Squirix.Server.Utils;
