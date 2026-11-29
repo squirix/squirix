@@ -37,9 +37,9 @@ jobs:
                     persist-credentials: false
 
             -   name: Setup .NET
-                uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+                uses: ./.github/actions/setup-sdk
                 with:
-                    global-json-file: global.json
+                    net10-runtime: 'true'
 
             # Reads the package cache of the build jobs; see verify-coding-conventions.
             -   name: Restore NuGet Package Cache
@@ -53,10 +53,10 @@ jobs:
 
             -   name: Synchronize NDepend project
                 run: |
-                    python3 build/ndepend/sync_ndproj.py
+                    dotnet run --file tools/internal/ndepend/sync-ndproj.cs --
                     if ! git diff --exit-code --quiet -- squirix.ndproj; then
                         echo "squirix.ndproj is out of date with build/ndepend/squirix.ndrules." >&2
-                        echo "Run python3 build/ndepend/sync_ndproj.py and commit the regenerated squirix.ndproj." >&2
+                        echo "Run dotnet run --file tools/internal/ndepend/sync-ndproj.cs -- and commit the regenerated squirix.ndproj." >&2
                         exit 1
                     fi
 

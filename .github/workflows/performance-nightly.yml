@@ -36,7 +36,7 @@ jobs:
                     dotnet run --project benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj -c Release -- \
                       --filter '*RespPipelineBenchmarks.*' --warmupCount 3 --iterationCount 8 \
                       --exporters json --artifacts BenchmarkDotNet.Artifacts/resp
-                    python3 tools/ci/check-benchmark-smoke.py BenchmarkDotNet.Artifacts/resp \
+                    dotnet run --file tools/ci/check-benchmark-smoke.cs -- BenchmarkDotNet.Artifacts/resp \
                       '*RespPipelineBenchmarks.SingleAsync' '*RespPipelineBenchmarks.PipelineAsync'
             -   uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
                 if: always()
@@ -73,7 +73,7 @@ jobs:
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
             -   name: Test Performance Guard
-                run: python3 -m unittest discover -s tools/ci -p test_performance_guard.py -v
+                run: dotnet run --file tools/ci/test-performance-guard.cs --
 
             -   name: Check Disabled Request Scope Allocations
                 run: |
@@ -88,7 +88,7 @@ jobs:
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
             -   name: Compare Hot Paths With Pinned Sources
-                run: python3 tools/ci/run-performance-guard.py benchmarks/baselines/performance-ci-baseline.json "${{ runner.temp }}/performance-guard"
+                run: dotnet run --file tools/ci/run-performance-guard.cs -- benchmarks/baselines/performance-ci-baseline.json "${{ runner.temp }}/performance-guard"
 
             -   name: Upload Performance Comparison
                 if: always()
@@ -151,7 +151,7 @@ jobs:
                 run: |
                     ref=$(jq -er '.baselineCommit' "$MANIFEST")
                     git cat-file -e "$ref^{commit}" || git fetch --no-tags origin "$ref"
-                    python3 tools/ci/run-performance-guard.py "$MANIFEST" "$RUNNER_TEMP/performance-guard"
+                    dotnet run --file tools/ci/run-performance-guard.cs -- "$MANIFEST" "$RUNNER_TEMP/performance-guard"
 
             -   name: Upload Performance Comparison
                 if: always()
@@ -199,7 +199,7 @@ jobs:
                     test -s "$SQUIRIX_EVIDENCE_DIR/failover-leader-stop-series.json"
                     test -s "$SQUIRIX_EVIDENCE_DIR/failover-leader-stop-series-rf5.json"
                   done
-                  python3 tools/ci/report-leader-transfer.py "$RUNNER_TEMP/failover-evidence" > "$RUNNER_TEMP/failover-evidence/summary.md"
+                  dotnet run --file tools/ci/report-leader-transfer.cs -- "$RUNNER_TEMP/failover-evidence" > "$RUNNER_TEMP/failover-evidence/summary.md"
                   cat "$RUNNER_TEMP/failover-evidence/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
             - name: Upload recovery samples

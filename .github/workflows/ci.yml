@@ -526,7 +526,7 @@ jobs:
                 # Starting a job also takes about as long as a suite runs. So outside pull requests the suites share three jobs
                 # of similar length. A pull request run stays far below the limit and runs the multi-node and the failover
                 # end-to-end tests in jobs of their own, because the ubuntu test jobs end it. The groups are defined in
-                # tools/ci/select-test-suite.py.
+                # tools/ci/select-test-suite.cs.
                 suite: ${{ fromJSON(github.event_name == 'pull_request'
                     && '["light", "e2e-multi-node", "e2e-failover", "server-unit", "server-integration"]'
                     || '["light-e2e", "server-unit-failover", "server-integration"]') }}
@@ -837,7 +837,7 @@ jobs:
             max-parallel: 8
             matrix:
                 # Match the .NET 10 suite groups; each framework runs in separate jobs.
-                # Group definitions live in tools/ci/select-test-suite.py.
+                # Group definitions live in tools/ci/select-test-suite.cs.
                 suite: ${{ fromJSON(github.event_name == 'pull_request'
                     && '["light", "e2e-multi-node", "e2e-failover", "server-unit", "server-integration"]'
                     || '["light-e2e", "server-unit-failover", "server-integration"]') }}
@@ -1035,7 +1035,7 @@ jobs:
     # Guards the allocations of the gRPC wire path: GetValue and Set for a scalar and a structured value, ephemeral and
     # persistent (8 cases total). Allocated bytes per operation barely
     # move between runs, unlike times on a shared runner, so they are compared with a baseline measured on this runner
-    # kind; see tools/ci/check-wire-alloc.py. It also guards the server read paths whose allocations the unit tests do not
+    # kind; see tools/ci/check-wire-alloc.cs. It also guards the server read paths whose allocations the unit tests do not
     # pin (the value hit of PhysicalCache and the replicated value read), against benchmarks/baselines/alloc-ci-baseline.json.
     # The job builds the benchmarks itself and, like build-ubuntu, classifies the change set itself, so it starts with the
     # workflow instead of after the Detect Changes job.
@@ -1144,7 +1144,7 @@ jobs:
             # BenchmarkDotNet exits 0 when a case fails or the filter selects nothing, so the check also fails on a missing result.
             -   name: Compare Allocations With The Baseline
                 if: ${{ !cancelled() && steps.gate.outputs.guard == 'true' }}
-                run: python3 tools/ci/check-wire-alloc.py benchmarks/baselines/wire-alloc-ci-baseline.json "$BDN_ARTIFACTS"
+                run: dotnet run --file tools/ci/check-wire-alloc.cs -- benchmarks/baselines/wire-alloc-ci-baseline.json "$BDN_ARTIFACTS"
 
             # Same fixed invocation count as the wire cases; each invocation already runs 100 000 reads. The step runs after a
             # failed wire check too, so one run reports both guards.
@@ -1158,7 +1158,7 @@ jobs:
 
             -   name: Compare Server Allocations With The Baseline
                 if: ${{ !cancelled() && steps.gate.outputs.guard == 'true' }}
-                run: python3 tools/ci/check-wire-alloc.py benchmarks/baselines/alloc-ci-baseline.json "$BDN_ARTIFACTS/server"
+                run: dotnet run --file tools/ci/check-wire-alloc.cs -- benchmarks/baselines/alloc-ci-baseline.json "$BDN_ARTIFACTS/server"
 
             -   name: Check Physical Cache Table
                 if: ${{ !cancelled() && steps.gate.outputs.guard == 'true' }}
@@ -1175,7 +1175,7 @@ jobs:
                       --exporters json --artifacts "$results" > "$results/benchmark.log"
                     dotnet run --project "$project" -c Release --no-build -- entry-memory --entries 32768 --max-retained-percent 50 \
                       | tee "$results/retained-memory.md" >> "$GITHUB_STEP_SUMMARY"
-                    python3 tools/ci/check-wire-alloc.py benchmarks/baselines/table-alloc-ci-baseline.json "$results"
+                    dotnet run --file tools/ci/check-wire-alloc.cs -- benchmarks/baselines/table-alloc-ci-baseline.json "$results"
 
             -   name: Check idle SDK connections and pipelined fill allocations
                 if: steps.gate.outputs.guard == 'true'
@@ -1190,7 +1190,7 @@ jobs:
                     dotnet run --project "$project" -c Release --no-build -- \
                       --filter '*PipelinedCacheFillBenchmarks.FillAsync' --warmupCount 5 --iterationCount 3 \
                       --invocationCount 1 --unrollFactor 1 --exporters json --artifacts "$results"
-                    python3 tools/ci/check-wire-alloc.py benchmarks/baselines/pipelined-fill-alloc.json "$results"
+                    dotnet run --file tools/ci/check-wire-alloc.cs -- benchmarks/baselines/pipelined-fill-alloc.json "$results"
 
             -   name: Upload Benchmark Artifacts
                 if: ${{ always() && steps.gate.outputs.guard == 'true' }}
@@ -1206,7 +1206,7 @@ jobs:
 
     # The comparator/runner tests are fast; the native release comparison runs only in performance-nightly.yml.
     performance-tools-tests:
-        name: Performance Guard Tools (Python)
+        name: Performance Guard Tools
         runs-on: ubuntu-latest
         timeout-minutes: 5
         permissions:
@@ -1222,8 +1222,19 @@ jobs:
                 with:
                     persist-credentials: false
 
+            -   name: Setup .NET
+                uses: ./.github/actions/setup-sdk
+                with:
+                    net10-runtime: 'true'
+
             -   name: Test Performance Guard
-                run: python3 -m unittest discover -s tools/ci -p test_performance_guard.py -v
+                run: dotnet run --file tools/ci/test-performance-guard.cs --
+
+            -   name: Test Docker Failover Controller
+                run: dotnet run --file tools/internal/test-docker-failover.cs --
+
+            -   name: Test Rider File Layout Sync
+                run: dotnet run --file tools/internal/test-sync-rider-file-layout.cs --
 
     # Checks benchmark setup and execution separately from allocation regression limits.
     benchmark-smoke:
@@ -1310,7 +1321,7 @@ jobs:
                       --filter "${filters[@]}" \
                       --warmupCount 0 --iterationCount 1 --invocationCount 1 --unrollFactor 1 \
                       --exporters json --artifacts "$artifacts" 2>&1 | tee benchmark-smoke-server.log
-                    python3 tools/ci/check-benchmark-smoke.py "$artifacts" "${filters[@]}"
+                    dotnet run --file tools/ci/check-benchmark-smoke.cs -- "$artifacts" "${filters[@]}"
 
             -   name: Smoke E2E Benchmarks
                 if: ${{ !cancelled() && steps.gate.outputs.smoke == 'true' }}
@@ -1334,7 +1345,7 @@ jobs:
                       --filter "${filters[@]}" \
                       --warmupCount 0 --iterationCount 1 --invocationCount 1 --unrollFactor 1 \
                       --exporters json --artifacts "$artifacts" 2>&1 | tee benchmark-smoke-e2e.log
-                    python3 tools/ci/check-benchmark-smoke.py "$artifacts" "${filters[@]}"
+                    dotnet run --file tools/ci/check-benchmark-smoke.cs -- "$artifacts" "${filters[@]}"
 
             -   name: Upload Benchmark Smoke Artifacts
                 if: ${{ always() && steps.gate.outputs.smoke == 'true' }}
@@ -1455,6 +1466,11 @@ jobs:
         needs: [ test-ubuntu, test-arm, test-windows, test-macos ]
         if: always()
         steps:
+            -   name: Checkout
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+
             -   name: Download TRX Artifacts
                 uses: actions/download-artifact@v8
                 with:
@@ -1462,46 +1478,13 @@ jobs:
                     merge-multiple: true
                     path: test-results
 
+            -   name: Setup .NET
+                uses: ./.github/actions/setup-sdk
+                with:
+                    net10-runtime: 'true'
+
             -   name: Write Top 5 Slowest Tests To Summary
-                shell: python
-                run: |
-                    import glob, os, re
-                    import xml.etree.ElementTree as ET
-
-                    # TimeSpan "c" format: [d.]hh:mm:ss[.fffffff]
-                    pattern = re.compile(r"^(?:(\d+)\.)?(\d+):(\d+):(\d+(?:\.\d+)?)$")
-                    results, skipped = [], 0
-                    files = glob.glob("test-results/**/*.trx", recursive=True)
-                    for path in files:
-                        rows = []
-                        try:
-                            for _, node in ET.iterparse(path):
-                                if not node.tag.endswith("UnitTestResult"):
-                                    continue
-                                text = node.get("duration") or ""
-                                match = pattern.match(text)
-                                if match:
-                                    days, hours, minutes, seconds = match.groups()
-                                    total = int(days or 0) * 86400 + int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-                                    rows.append((total, node.get("testName") or "<unknown>", text))
-                                node.clear()
-                        except (ET.ParseError, OSError, UnicodeDecodeError):
-                            # A malformed TRX (for example duplicate attributes) is skipped as a whole.
-                            skipped += 1
-                            continue
-                        results += rows
-
-                    lines = ["### Slowest tests (top 5)"]
-                    if not files:
-                        lines.append("_No TRX files were found._")
-                    elif not results:
-                        lines.append("_No per-test durations found in TRX files._")
-                    for _, name, text in sorted(results, reverse=True)[:5]:
-                        lines.append(f"- {name} - {text}")
-                    if skipped:
-                        lines += ["", f"_Skipped malformed TRX: {skipped}_"]
-                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                        summary.write("\n".join(lines) + "\n")
+                run: dotnet run --file tools/ci/report-slowest-tests.cs -- test-results "$GITHUB_STEP_SUMMARY"
 
     # Free SonarCloud for public OSS. Create project + SONAR_TOKEN before first green run:
     # https://sonarcloud.io → import GitHub org squirix → project key squirix

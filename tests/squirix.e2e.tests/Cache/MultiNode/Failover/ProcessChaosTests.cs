@@ -16,7 +16,7 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 
-/// <summary>Public-SDK workloads for the isolated Linux process cluster managed by tools/chaos/run.py.</summary>
+/// <summary>Public-SDK workloads for the isolated Linux process cluster managed by tools/chaos/run.cs.</summary>
 [Property("Suite", "ProcessChaos")]
 public sealed class ProcessChaosTests
 {

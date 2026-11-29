@@ -1,0 +1,192 @@
+#!/usr/bin/env dotnet
+#:property TargetFramework=net10.0
+#:property PublishAot=false
+#:property UseAppHost=false
+#:property ImplicitUsings=disable
+#:include ../internal/shared/ToolCommand.cs
+#:include ../internal/shared/ToolJson.cs
+#:include ChaosCluster.cs
+#:include ChaosClusterSetup.cs
+#:include ChaosClusterFaults.cs
+#:include ChaosEvidence.cs
+#:include ChaosOptions.cs
+#:include ChaosSchedule.cs
+#:include ChaosSession.cs
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Tools;
+
+var scratch = Directory.CreateTempSubdirectory("squirix-chaos-controls-");
+try
+{
+    ReplaySchedule();
+    ParseEvidence();
+    await InspectFaultsAsync(scratch.FullName).ConfigureAwait(false);
+    await PreserveFailureAfterCleanupAsync(scratch.FullName).ConfigureAwait(false);
+    await Console.Out.WriteLineAsync("Chaos runner controls passed.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+}
+finally
+{
+    scratch.Delete(true);
+}
+
+static void ReplaySchedule()
+{
+    var rf3 = ChaosSchedule.Build(1478, 3, "chaos");
+    var rf5 = ChaosSchedule.Build(1478, 5, "chaos");
+    string[] kinds = ["bridge", "clock", "partition", "kill", "graceful-stop", "latency", "one-way", "disk-full", "pause"];
+    int[][] expected3 = [[0, 1, 2], [2, 1, 0], [0, 1, 2], [2, 0, 1], [1, 0, 2], [1, 0, 2], [1, 2, 0], [0, 2, 1], [1, 2, 0]];
+    int[][] expected5 =
+    [
+        [3, 1, 0, 2, 4], [2, 0, 1, 3, 4], [1, 3, 2, 0, 4], [3, 2, 1, 4, 0], [2, 3, 4, 1, 0],
+        [3, 0, 4, 2, 1], [0, 3, 1, 2, 4], [3, 2, 0, 1, 4], [1, 2, 4, 3, 0],
+    ];
+    for (var index = 0; index < kinds.Length; index++)
+    {
+        Check(
+            string.Equals(rf3[index].Kind, kinds[index], StringComparison.Ordinal) && string.Equals(rf5[index].Kind, kinds[index], StringComparison.Ordinal)
+            && rf3[index].Nodes.AsSpan().SequenceEqual(expected3[index]) && rf5[index].Nodes.AsSpan().SequenceEqual(expected5[index]),
+            "The recorded seed must reproduce the original RF3 and RF5 schedules.");
+    }
+
+    var exit = ChaosSchedule.Build(1478, 3, "leader-dns-loss");
+    Check(
+        exit.Count == 2 && exit[0].Nodes.AsSpan().SequenceEqual(rf3[3].Nodes) && exit[1].Nodes.AsSpan().SequenceEqual(rf3[4].Nodes),
+        "Exit-only scenarios retain the original two exit faults and their order.");
+    var disk = ChaosSchedule.Build(0, 3, "disk-recovery");
+    Check(disk.Count == 1 && disk[0].Nodes[0] == 1, "The disk recovery scenario targets the fixed owner.");
+}
+
+static void ParseEvidence()
+{
+    const string authority = "squirix_replication_leader_authority{group=\"n0\"} 1\r\n";
+    const string term = "squirix_replication_term{cache=\"main\",group=\"n0\"} 13\n";
+    Check(ChaosEvidence.ParseLeader(authority + term, "n0") == 13, "An authoritative observation must return the matching term.");
+    Check(ChaosEvidence.ParseLeader(term, "n0") == null, "A term alone is insufficient evidence.");
+    Check(ChaosEvidence.ParseLeader(authority + term, "n1") == null, "Authority for a different group cannot satisfy a probe.");
+    const string eventText = """{"EventId":4006,"Category":"Squirix.Server.Node.Services.ReplicaGroupCommitter","Exception":"GroupLogAppendUnconfirmedException: COMMIT_OUTCOME_UNKNOWN: operation '0123456789abcdef0123456789abcdef'. System.IO.IOException: No space left on device /data/replication/grp-6E30/group.log.1"}""";
+    var failure = ChaosEvidence.FindDiskWriteFailure("irrelevant\n" + eventText, "n0");
+    Check(
+        string.Equals(failure?["operation_id"]?.GetValue<string>(), "0123456789abcdef0123456789abcdef", StringComparison.Ordinal),
+        "The observed refusal must identify the exact operation and ENOSPC cause.");
+    Check(ChaosEvidence.FindDiskWriteFailure(eventText, "n1") == null, "The refusal must come from the intended group's journal.");
+    Check(
+        ChaosEvidence.FindDiskWriteFailure(eventText.Replace("No space left on device", "permission denied", StringComparison.Ordinal), "n0") == null,
+        "An unknown commit outcome without an ENOSPC cause is insufficient.");
+}
+
+static async Task InspectFaultsAsync(string output)
+{
+    var calls = new List<string[]>();
+    var options = new ChaosOptions(3, "test", output, "synthetic", 1478, "chaos", 15);
+    var session = new ChaosSession(options, CommandAsync) { Started = Stopwatch.GetTimestamp() };
+    var faults = new ChaosClusterFaults(session);
+    await faults.FaultAsync("bridge", [0, 1, 2]).ConfigureAwait(false);
+    Check(
+        calls.Count == 4 && string.Equals(calls[0][^1], session.Nodes[2], StringComparison.Ordinal)
+        && string.Equals(calls[2][^1], session.Nodes[0], StringComparison.Ordinal)
+        && string.Equals(calls[1][3], "iptables", StringComparison.Ordinal) && string.Equals(calls[3][3], "iptables", StringComparison.Ordinal),
+        "A bridge fault must refresh both addresses, cut both directions, and bypass the bridge node.");
+    calls.Clear();
+    _ = await MustFailAsync(() => faults.FaultAsync("disk-full", [0, 1, 2]), "available blocks").ConfigureAwait(false);
+    _ = await MustFailAsync(() => faults.FaultAsync("graceful-stop", [0, 1, 2]), "exit code 137").ConfigureAwait(false);
+    var planned = new[] { 0, 1, 2 };
+    var (selected, leader) = await faults.TargetLeaderAsync("pause", planned).ConfigureAwait(false);
+    Check(
+        selected.AsSpan().SequenceEqual([2, 0, 1]) && planned.AsSpan().SequenceEqual([0, 1, 2])
+        && leader?["term"]?.GetValue<long>() == 4,
+        "Pause must target the unique observed leader and leave the recorded plan intact.");
+    _ = await MustFailAsync(
+        async () => _ = await faults.AwaitReplacementAsync(2, leader, Stopwatch.GetTimestamp() - (31 * Stopwatch.Frequency)).ConfigureAwait(false),
+        "within 30 seconds of fault start").ConfigureAwait(false);
+
+    Task<(string Output, string Error)> CommandAsync(string[] args, string directory, TimeSpan timeout, bool check, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Check(string.Equals(directory, output, StringComparison.Ordinal) && timeout == TimeSpan.FromSeconds(120), "Chaos commands are bounded in the evidence directory.");
+        Check(check || string.Equals(args[3], "sh", StringComparison.Ordinal), "Only HTTP diagnostics allow nonzero exits.");
+        calls.Add(args);
+        var answer = args[1] switch
+        {
+            "inspect" when args[3].Contains(".State.ExitCode", StringComparison.Ordinal) => "137",
+            "inspect" => "test-container-address",
+            "exec" when string.Equals(args[3], "stat", StringComparison.Ordinal) => "3",
+            "exec" when args[^1].Contains("dd if=", StringComparison.Ordinal) => "No space left on device",
+            "exec" when args[^1].Contains("/health/ready", StringComparison.Ordinal) => "HTTP/1.1 200 OK",
+            "exec" when args[^1].Contains("/metrics", StringComparison.Ordinal) && args[2].EndsWith("-n2", StringComparison.Ordinal)
+                => "HTTP/1.1 200 OK\nsquirix_replication_leader_authority{group=\"n0\"} 1\nsquirix_replication_term{group=\"n0\"} 4",
+            "exec" when args[^1].Contains("/metrics", StringComparison.Ordinal) => "HTTP/1.1 503 Unavailable",
+            _ => string.Empty,
+        };
+        return Task.FromResult((answer, string.Empty));
+    }
+}
+
+static async Task PreserveFailureAfterCleanupAsync(string scratch)
+{
+    var output = Path.Join(scratch, "cleanup-control");
+    var calls = new List<string>();
+    var options = new ChaosOptions(3, "test", output, "synthetic", 1478, "leader-dns-loss", 15);
+    var cluster = new ChaosCluster(options, CommandAsync);
+    var error = await MustFailAsync(() => cluster.RunAsync(CancellationToken.None), "start failed").ConfigureAwait(false);
+    var evidence = JsonNode.Parse(await File.ReadAllTextAsync(Path.Join(output, "run.json"), CancellationToken.None).ConfigureAwait(false));
+    var events = evidence!["events"]!.AsArray();
+    Check(
+        error is IOException && calls.Contains("remove container") && calls.Contains("remove network")
+        && string.Equals(events[^1]?["event"]?.GetValue<string>(), "cleanup-failed", StringComparison.Ordinal),
+        "Inspection and log failures must still permit removal, and cleanup failures must preserve the primary failure.");
+
+    Task<(string Output, string Error)> CommandAsync(string[] args, string directory, TimeSpan timeout, bool check, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Check(
+            string.Equals(directory, output, StringComparison.Ordinal) && check && timeout == TimeSpan.FromSeconds(120),
+            "Startup and cleanup must preserve bounded command execution.");
+        if (string.Equals(args[0], "openssl", StringComparison.Ordinal))
+            return Task.FromResult((string.Empty, string.Empty));
+
+        switch (args[1])
+        {
+            case "run":
+                throw new IOException("start failed");
+            case "ps" or "logs":
+                throw new IOException("inspection or log collection failed");
+            case "rm":
+                calls.Add("remove container");
+                break;
+            case "network" when string.Equals(args[2], "rm", StringComparison.Ordinal):
+                calls.Add("remove network");
+                break;
+            default:
+                return Task.FromResult((string.Empty, string.Empty));
+        }
+
+        return Task.FromResult((string.Empty, string.Empty));
+    }
+}
+
+static async Task<Exception> MustFailAsync(Func<Task> run, string detail)
+{
+    try
+    {
+        await run().ConfigureAwait(false);
+    }
+    catch (Exception error) when (error.Message.Contains(detail, StringComparison.Ordinal))
+    {
+        return error;
+    }
+
+    throw new InvalidOperationException($"Expected fault evidence containing {detail}.");
+}
+
+static void Check(bool condition, string message)
+{
+    if (!condition)
+        throw new InvalidOperationException(message);
+}

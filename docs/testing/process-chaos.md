@@ -46,7 +46,7 @@ a non-vacuous normal write/read history passes. The additional recovery/apply pa
 
 ## Process configuration and faults
 
-`tools/chaos/run.py` starts the built host in separate Linux Docker containers. For disk and clock faults each node has a private 256 MiB ext4 filesystem,
+`tools/chaos/run.cs` starts the built host in separate Linux Docker containers. For disk and clock faults each node has a private 256 MiB ext4 filesystem,
 backed by a loop-mounted image and retained across process/container restarts. Cluster mTLS and external HTTPS use a generated
 test CA. Cache access uses an ephemeral cluster-specific JWT key. The runner never publishes ports. The client uses only the exported SDK.
 
@@ -88,7 +88,8 @@ resuming under load, but does not prescribe the exact instruction or lease-bound
 
 ## Running and reproducing
 
-Use a disposable Linux runner with Docker, Python 3, OpenSSL, e2fsprogs and passwordless `sudo` for mounting the test filesystems.
+Use a disposable Linux runner with Docker, the .NET SDK pinned in [global.json](../../global.json), OpenSSL, e2fsprogs and passwordless `sudo`
+for mounting the test filesystems.
 The node containers need `NET_ADMIN` only for their own network namespaces. The normal CI runner does not use nested Docker.
 
 ```sh
@@ -99,7 +100,7 @@ cp -a tests/squirix.e2e.tests/bin/Release/net10.0/linux-x64/. "$bundle/client/"
 dotnet publish src/squirix.server.host/Squirix.Server.Host.csproj -c Release -r linux-x64 --self-contained false -o "$bundle/server"
 cp tools/chaos/start.sh "$bundle/start.sh"
 docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$bundle"
-SQUIRIX_FAULT_SEED=1478 python3 tools/chaos/run.py --replicas 3 --output /tmp/chaos-rf3-1478 --commit "$(git rev-parse HEAD)"
+SQUIRIX_FAULT_SEED=1478 dotnet run --file tools/chaos/run.cs -- --replicas 3 --output /tmp/chaos-rf3-1478 --commit "$(git rev-parse HEAD)"
 ```
 
 The output directory must not already exist. Repeat with `--replicas 5` and a new output directory.
@@ -157,7 +158,7 @@ can be compared. Artifact paths remain bounded to their specific temporary direc
 The checker/workload/artifact validation passed 39 tests, including both permutation-oracle cases and a 20,000-operation history.
 The ordinary failover suite passed all 70 tests with the complete checker; the protocol-model suite passed all 61 tests,
 including 14 client-history controls (five negative modes, five safe counterparts, the recovery/apply pair, a healthy history and enum coverage).
-The scheduler, metric-parser, diagnostic and failure-cleanup controls passed fourteen Python tests. These are local implementation checks, not nightly cluster results.
+The scheduler, metric-parser, diagnostic and failure-cleanup controls passed fourteen local implementation checks.
 
 Local Linux-container validation on 2026-11-02 used seed `1478`, the working tree based on develop
 `2710f51fa0751acdbdf68d34889a681bf596aea7`, .NET 10.0.14, and image
