@@ -1325,6 +1325,8 @@ jobs:
                       '*LeaderAuthorityBenchmarks.*'
                       '*PublicSdkOperationsBenchmarks.*'
                       '*DistributedCacheWriteBenchmarks.*'
+                      '*RespPipelineBenchmarks.SingleAsync'
+                      '*RespPipelineBenchmarks.PipelineAsync'
                     )
                     artifacts="$BDN_ARTIFACTS/smoke/e2e"
                     dotnet run --project benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj \
