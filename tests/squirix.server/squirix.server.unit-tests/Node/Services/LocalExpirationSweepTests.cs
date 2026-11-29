@@ -84,10 +84,10 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
     [Test]
     public async Task SweepStopsCleanly(CancellationToken cancellationToken)
     {
-        var clock = new DueTimerClock(LocalExpirationSweepService.Interval);
+        var clock = new DueTimerClock(TimeSpan.FromMilliseconds(25));
         var physical = new PhysicalCache<object?>(clock, new CacheEntrySizeEstimator<object?>());
         var log = new EventRecordingLogger();
-        using var sweep = new LocalExpirationSweepService(physical.ExpiredKeys, clock, log);
+        using var sweep = new LocalExpirationSweepService(physical.ExpiredKeys, clock, log) { Interval = TimeSpan.FromMilliseconds(25) };
 
         await sweep.StartAsync(cancellationToken);
 

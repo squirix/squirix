@@ -20,6 +20,8 @@ internal sealed class CompositionArgs
     /// <summary>Gets or sets a value indicating whether the closed replication peer service is mapped for foundation tests.</summary>
     internal bool FoundationOnly { get; set; }
 
+    internal TimeSpan? ExpirationSweepInterval { get; set; }
+
     internal EvictionOptions? Eviction { get; set; }
 
     internal string? SettingsFilePath { get; set; }

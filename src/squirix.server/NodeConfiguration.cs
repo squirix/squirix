@@ -24,6 +24,8 @@ internal static class NodeConfiguration
             args =>
             {
                 args.Eviction = options.Eviction;
+                if (options.ExpirationSweepIntervalMilliseconds > 0)
+                    args.ExpirationSweepInterval = TimeSpan.FromMilliseconds(options.ExpirationSweepIntervalMilliseconds);
                 args.RespUri = options.Resp.ToListenUri(options.Uri);
                 args.SettingsFilePath = options.SettingsFilePath;
                 args.WaitForRecovery = options.WaitForRecovery;
