@@ -138,25 +138,32 @@ internal sealed partial class Session
                 break;
             }
 
-#pragma warning disable CA2000 // The loop owns the deadline until both the command and flush complete.
-            using var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, TimeProvider.System, abort);
-#pragma warning restore CA2000
-            var pending = ExecuteWithDeadlineAsync(deadline, abort);
-            if (!pending.IsCompletedSuccessfully)
+            var operation = CacheCommands.Identify(_request);
+            if (CanExecuteLocally(operation, abort))
             {
-                var command = pending.AsTask();
-                await Task.WhenAll(FlushBatchAndCancelAsync(stream, batch, deadline, abort).AsTask(), command).ConfigureAwait(false);
-                batch.Clear();
+                response = ExecuteCommand();
+                continue;
+            }
+
+            response = await ExecuteBufferedAsync(operation, stream, batch, abort).ConfigureAwait(false);
+            if (batch.WrittenCount == 0)
                 count = 0;
-                response = await command.ConfigureAwait(false);
-            }
-            else
-            {
-                response = await pending.ConfigureAwait(false);
-            }
         }
 
         await FlushBatchAsync(stream, batch, abort).ConfigureAwait(false);
+    }
+
+    private async ValueTask<Response> ExecuteBufferedAsync(BinaryOperation operation, Stream stream, ReplyBatch batch, CancellationToken abort)
+    {
+        using var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, TimeProvider.System, abort);
+        var pending = ExecuteWithDeadlineAsync(operation, deadline, abort);
+        if (pending.IsCompletedSuccessfully)
+            return await pending.ConfigureAwait(false);
+
+        var command = pending.AsTask();
+        await Task.WhenAll(FlushBatchAndCancelAsync(stream, batch, deadline, abort).AsTask(), command).ConfigureAwait(false);
+        batch.Clear();
+        return await command.ConfigureAwait(false);
     }
 
     private async ValueTask<Response?> AuthenticateAsync(ReadOnlyMemory<byte> token, CancellationToken cancellationToken)
@@ -196,16 +203,14 @@ internal sealed partial class Session
         }
     }
 
-    private async ValueTask<Response> ExecuteAsync(CancellationToken cancellationToken)
+    private async ValueTask<Response> ExecuteAsync(BinaryOperation operation, CancellationToken cancellationToken)
     {
-        if (IsCommand(0, "AUTH"u8))
-            return await ExecuteAuthAsync(cancellationToken).ConfigureAwait(false);
-        if (IsCommand(0, "HELLO"u8))
-            return await ExecuteHelloAsync(cancellationToken).ConfigureAwait(false);
-
-        var operation = CacheCommands.Identify(_request);
         if (operation != BinaryOperation.Unspecified)
             return await _cache.ExecuteAsync(operation, _request, _connectionId, _identity, cancellationToken).ConfigureAwait(false);
+        if (_request.IsCommand(0, "AUTH"u8))
+            return await ExecuteAuthAsync(cancellationToken).ConfigureAwait(false);
+        if (_request.IsCommand(0, "HELLO"u8))
+            return await ExecuteHelloAsync(cancellationToken).ConfigureAwait(false);
 
         var authenticated = await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false);
         return authenticated ? ExecuteCommand() : Response.NoAuth;
@@ -220,12 +225,12 @@ internal sealed partial class Session
 
     private Response ExecuteCommand() => _request.Count switch
     {
-        1 when IsCommand(0, "PING"u8) => Pong,
-        2 when IsCommand(0, "PING"u8) || IsCommand(0, "ECHO"u8) => Response.Bulk(_request[1]),
-        _ when IsCommand(0, "PING"u8) || IsCommand(0, "ECHO"u8) => Response.Arity,
-        _ when IsCommand(0, "SELECT"u8) => SelectDatabase(),
-        _ when IsCommand(0, "INFO"u8) => Metadata.Info(_request),
-        _ when IsCommand(0, "CLIENT"u8) => _metadata.Client(_request),
+        1 when _request.IsCommand(0, "PING"u8) => Pong,
+        2 when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Bulk(_request[1]),
+        _ when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Arity,
+        _ when _request.IsCommand(0, "SELECT"u8) => SelectDatabase(),
+        _ when _request.IsCommand(0, "INFO"u8) => Metadata.Info(_request),
+        _ when _request.IsCommand(0, "CLIENT"u8) => _metadata.Client(_request),
         _ => Response.Unknown,
     };
 
@@ -261,8 +266,6 @@ internal sealed partial class Session
     private ValueTask<bool> IsAuthenticatedAsync(CancellationToken cancellationToken) =>
         _validator != null && _identity != null ? _validator.IsCurrentAsync(_identity, cancellationToken) : ValueTask.FromResult(_validator == null);
 
-    private bool IsCommand(int index, ReadOnlySpan<byte> command) => _request.IsCommand(index, command);
-
     private async ValueTask<Response?> ReadAndExecuteAsync(Stream stream, CancellationTokenSource reading, CancellationTokenSource? authentication, CancellationToken abort)
     {
         reading.CancelAfter(TimeSpan.FromMinutes(2));
@@ -278,21 +281,26 @@ internal sealed partial class Session
         }
 
         reading.CancelAfter(Timeout.InfiniteTimeSpan);
-        return await ExecuteWithDeadlineAsync(authentication, abort).ConfigureAwait(false);
-    }
-
-    private async ValueTask<Response> ExecuteWithDeadlineAsync(CancellationTokenSource? authentication, CancellationToken abort)
-    {
         var commandToken = authentication?.Token ?? abort;
+        var operation = CacheCommands.Identify(_request);
+        if (CanExecuteLocally(operation, commandToken))
+            return ExecuteCommand();
+
         using var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, TimeProvider.System, commandToken);
-        return await ExecuteWithDeadlineAsync(deadline, commandToken).ConfigureAwait(false);
+        return await ExecuteWithDeadlineAsync(operation, deadline, commandToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<Response> ExecuteWithDeadlineAsync(TimedCancellation deadline, CancellationToken commandToken)
+    private bool CanExecuteLocally(BinaryOperation operation, CancellationToken commandToken)
+    {
+        commandToken.ThrowIfCancellationRequested();
+        return operation == BinaryOperation.Unspecified && _validator == null && !_request.IsCommand(0, "AUTH"u8) && !_request.IsCommand(0, "HELLO"u8);
+    }
+
+    private async ValueTask<Response> ExecuteWithDeadlineAsync(BinaryOperation operation, TimedCancellation deadline, CancellationToken commandToken)
     {
         try
         {
-            return await ExecuteAsync(deadline.Token).ConfigureAwait(false);
+            return await ExecuteAsync(operation, deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !commandToken.IsCancellationRequested)
         {
@@ -317,12 +325,12 @@ internal sealed partial class Session
         var name = 0;
         for (var index = 2; index < _request.Count;)
         {
-            if (password == 0 && index + 2 < _request.Count && IsCommand(index, "AUTH"u8))
+            if (password == 0 && index + 2 < _request.Count && _request.IsCommand(index, "AUTH"u8))
             {
                 index += 2;
                 password = index;
             }
-            else if (name == 0 && index + 1 < _request.Count && IsCommand(index, "SETNAME"u8) && Metadata.IsValidName(_request[index + 1].Span))
+            else if (name == 0 && index + 1 < _request.Count && _request.IsCommand(index, "SETNAME"u8) && Metadata.IsValidName(_request[index + 1].Span))
             {
                 index++;
                 name = index;

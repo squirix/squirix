@@ -179,6 +179,7 @@ public sealed class RespHostingTests
         await AssertReplyAsync(original, "+OK\r\n", cancellationToken);
 
         clock.StepWallClock(TimeSpan.FromMinutes(10));
+        await RespCacheTests.ExchangeAsync(original, RespTestHost.Command("ECHO", "private"), "-NOAUTH Authentication required.\r\n", cancellationToken);
         var write = RespTestHost.Command("SET", "expired-session", "unexpected");
         await original.WriteAsync(Encoding.UTF8.GetBytes(write), cancellationToken);
         await AssertReplyAsync(original, "-ERR cache operation unavailable\r\n", cancellationToken);
