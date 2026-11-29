@@ -22,9 +22,14 @@ internal static class Program
         private const string DoctorReplicaMismatch =
             "Durable replica state in the data directory does not match the configured topology; see the MISMATCH, UNREADABLE, or MISSING lines above.";
 
-        private const string HelpText = "Squirix.Server.Host\n\n" + "Commands:\n" + "  run [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT]\n" +
+        private const string RuntimeOptionsHelp =
+            "  --resp-port PORT                        RESP TCP port (0..65535; 0 allocates a port).\n" +
+            "  --expiration-sweep-interval-ms MS       Background TTL sweep interval in milliseconds (-1 disables; otherwise positive).\n" +
+            "  --journal-group-commit-max-wait-ms MS   Journal batching wait in whole milliseconds (0..100; 0 adds no delay).\n";
+
+        private const string HelpText = "Squirix.Server.Host\n\n" + "Commands:\n" + "  run [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
                                         "  init [--settings PATH]\n" + "  validate-config --settings PATH [--strict]\n" +
-                                        "  doctor [--strict] [--tls] [--persist] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT]\n" + "  version\n" + "  help\n";
+                                        "  doctor [--strict] [--tls] [--persist] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" + "  version\n" + "  help\n\nRuntime options for run and doctor:\n" + RuntimeOptionsHelp;
 
         internal static async Task<int> RunAsync(string[] args)
         {
@@ -60,6 +65,10 @@ internal static class Program
             await WriteConsoleLineAsync(Console.Out, $"  URL: {options.Uri}").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  Peers: {(options.Peers.Count == 0 ? 1 : options.Peers.Count).ToString(CultureInfo.InvariantCulture)} configured")
                          .ConfigureAwait(false);
+
+            await WriteConsoleLineAsync(Console.Out, string.Create(CultureInfo.InvariantCulture, $"  RESP port: {options.Resp.Port}")).ConfigureAwait(false);
+            await WriteConsoleLineAsync(Console.Out, string.Create(CultureInfo.InvariantCulture, $"  Expiration sweep interval (ms): {options.ExpirationSweepIntervalMilliseconds}")).ConfigureAwait(false);
+            await WriteConsoleLineAsync(Console.Out, string.Create(CultureInfo.InvariantCulture, $"  Journal group commit max wait (ms): {options.Journal.GroupCommitMaxWait.TotalMilliseconds}")).ConfigureAwait(false);
 
             // Reported with the settings it describes, before the data directory checks: a replica mismatch error must not
             // follow a "valid" line that only means the settings loaded.
@@ -241,6 +250,12 @@ internal static class Program
 
             private int? MaxKeys { get; init; }
 
+            private int? RespPort { get; init; }
+
+            private int? ExpirationSweepInterval { get; init; }
+
+            private int? JournalGroupCommitMaxWait { get; init; }
+
             private bool MemoryAccountingEnabled { get; init; }
 
             internal static SquirixServerCommand Parse(string[] args)
@@ -255,6 +270,13 @@ internal static class Program
                     options.MetricsEnabled = true;
                 if (MemoryAccountingEnabled)
                     options.MemoryAccountingEnabled = true;
+
+                if (RespPort is { } port)
+                    options.Resp = new RespOptions { Enabled = options.Resp.Enabled, BindAddress = options.Resp.BindAddress, Port = port };
+                if (ExpirationSweepInterval is { } interval)
+                    options.ExpirationSweepIntervalMilliseconds = interval;
+                if (JournalGroupCommitMaxWait is { } wait)
+                    options.Journal.GroupCommitMaxWait = TimeSpan.FromMilliseconds(wait);
 
                 Configurator.ApplyCacheEvictionOverrides(options, EvictionMode, MaxKeys);
                 var endpoint = Uri ?? options.Uri;
@@ -272,22 +294,34 @@ internal static class Program
                         return HelpCommand();
                 }
 
-                if (state.Tls && name is not ("run" or "doctor"))
-                    throw new InvalidOperationException("--tls applies only to run and doctor.");
-                if (state.MemoryAccountingEnabled && name is not ("run" or "doctor"))
-                    throw new InvalidOperationException("--memory-accounting applies only to run and doctor.");
+                ValidateCommandFlags(name, state);
 
-                var command = new SquirixServerCommand(name, state.Strict, state.Uri, state.DataDirectory, state.Persist, state.EnableReplication, state.EnableMetrics, state.SettingsPath)
+                return new SquirixServerCommand(name, state.Strict, state.Uri, state.DataDirectory, state.Persist, state.EnableReplication, state.EnableMetrics, state.SettingsPath)
                 {
                     Tls = state.Tls,
                     EvictionMode = state.EvictionMode,
                     MaxKeys = state.MaxKeys,
+                    RespPort = state.RespPort,
+                    ExpirationSweepInterval = state.ExpirationSweepInterval,
+                    JournalGroupCommitMaxWait = state.JournalGroupCommitMaxWait,
                     MemoryAccountingEnabled = state.MemoryAccountingEnabled,
                 };
+            }
 
-                return (state.EvictionMode != null || state.MaxKeys != null) && name is not ("run" or "doctor")
-                    ? throw new InvalidOperationException("Cache eviction flags apply only to run and doctor.")
-                    : command;
+            private static void ValidateCommandFlags(string name, FlagState state)
+            {
+                if (string.Equals(name, "run", StringComparison.Ordinal) || string.Equals(name, "doctor", StringComparison.Ordinal))
+                    return;
+                if (state.Tls)
+                    throw new InvalidOperationException("--tls applies only to run and doctor.");
+                if (state.MemoryAccountingEnabled)
+                    throw new InvalidOperationException("--memory-accounting applies only to run and doctor.");
+
+                if (state is { RespPort: not null } or { ExpirationSweepInterval: not null } or { JournalGroupCommitMaxWait: not null })
+                    throw new InvalidOperationException("RESP port, expiration sweep and journal wait flags apply only to run and doctor.");
+
+                if (state.EvictionMode != null || state.MaxKeys != null)
+                    throw new InvalidOperationException("Cache eviction flags apply only to run and doctor.");
             }
 
             private static SquirixServerCommand HelpCommand() => new("help", false, null, null, false, false, false, null);
@@ -300,6 +334,15 @@ internal static class Program
                 return index >= args.Length || args[index].StartsWith("--", StringComparison.Ordinal)
                     ? throw new InvalidOperationException($"Argument '{args[index - 1]}' requires a value.")
                     : args[index];
+            }
+
+            private static int ReadInteger(string[] args, ref int index)
+            {
+                var flag = args[index];
+                var value = ReadFlagValue(args, ref index);
+                return int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number)
+                    ? number
+                    : throw new InvalidOperationException($"Argument '{flag}' requires a 32-bit integer.");
             }
 
             private static int ResolveFlagStart(string[] args, string name)
@@ -373,6 +416,15 @@ internal static class Program
                             ? count
                             : throw new InvalidOperationException("--max-keys requires a positive 32-bit integer.");
                         return true;
+                    case "--resp-port":
+                        state.RespPort = ReadInteger(args, ref index);
+                        return true;
+                    case "--expiration-sweep-interval-ms":
+                        state.ExpirationSweepInterval = ReadInteger(args, ref index);
+                        return true;
+                    case "--journal-group-commit-max-wait-ms":
+                        state.JournalGroupCommitMaxWait = ReadInteger(args, ref index);
+                        return true;
                     case "--urls":
                         state.SetUri(new Uri(ReadFlagValue(args, ref index), UriKind.Absolute));
                         return true;
@@ -398,6 +450,12 @@ internal static class Program
                 internal string? EvictionMode { get; set; }
 
                 internal int? MaxKeys { get; set; }
+
+                internal int? RespPort { get; set; }
+
+                internal int? ExpirationSweepInterval { get; set; }
+
+                internal int? JournalGroupCommitMaxWait { get; set; }
 
                 internal bool MemoryAccountingEnabled { get; private set; }
 

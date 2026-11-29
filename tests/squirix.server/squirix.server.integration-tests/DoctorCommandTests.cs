@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,6 +26,46 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
     private const string MismatchError =
         "[Squirix.Server] Error: Durable replica state in the data directory does not match the configured topology; " +
         "see the MISMATCH, UNREADABLE, or MISSING lines above.";
+
+    /// <summary>Checks the effective port and durations loaded by the standalone host.</summary>
+    /// <param name="flags">Explicit command-line overrides.</param>
+    /// <param name="port">Expected RESP port.</param>
+    /// <param name="interval">Expected expiration sweep interval.</param>
+    /// <param name="wait">Expected group commit wait.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Arguments("", 6381, 350, 8)]
+    [Arguments("--resp-port 0 --expiration-sweep-interval-ms -1 --journal-group-commit-max-wait-ms 0", 0, -1, 0)]
+    [Arguments("--expiration-sweep-interval-ms 1 --journal-group-commit-max-wait-ms 100", 6381, 1, 100)]
+    public async Task DoctorReportsEffectiveRuntimeOptions(string flags, int port, int interval, int wait, CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-cli-settings");
+        var path = Path.Join(dir, "settings.json");
+        const string settings = """{"Squirix":{"Resp":{"Port":6381},"Cluster":{"ExpirationSweepIntervalMilliseconds":350,"Journal":{"GroupCommitMaxWait":"00:00:00.008"}}}}""";
+        await File.WriteAllTextAsync(path, settings, cancellationToken);
+        var (exit, output) = await RunHostAsync($"exec \"{await FindHostDllAsync()}\" doctor --settings \"{path}\" {flags}", cancellationToken);
+        _ = await Assert.That(exit).IsEqualTo(0);
+        _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"RESP port: {port}{Environment.NewLine}"), StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"Expiration sweep interval (ms): {interval}{Environment.NewLine}"), StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains(string.Create(CultureInfo.InvariantCulture, $"Journal group commit max wait (ms): {wait}{Environment.NewLine}"), StringComparison.Ordinal);
+    }
+
+    /// <summary>Checks argument syntax and delegates range errors to server configuration validation.</summary>
+    /// <param name="flags">Invalid arguments.</param>
+    /// <param name="error">Expected diagnostic.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Arguments("--resp-port 65536", "RESP port must be between")]
+    [Arguments("--expiration-sweep-interval-ms 0", "ExpirationSweepIntervalMilliseconds must be")]
+    [Arguments("--journal-group-commit-max-wait-ms 101", "Journal GroupCommitMaxWait must be")]
+    [Arguments("--journal-group-commit-max-wait-ms 0.5", "requires a 32-bit integer")]
+    [Arguments("--resp-port", "requires a value")]
+    public async Task DoctorRejectsInvalidRuntimeOptions(string flags, string error, CancellationToken cancellationToken)
+    {
+        var (exit, output) = await RunHostAsync($"exec \"{await FindHostDllAsync()}\" doctor {flags}", cancellationToken);
+        _ = await Assert.That(exit).IsEqualTo(1);
+        _ = await Assert.That(output).Contains(error, StringComparison.Ordinal);
+    }
 
     /// <summary>Doctor checks memory eviction against the same file, environment and flag as run.</summary>
     /// <param name="fileEnabled">Whether accounting is enabled in the selected file.</param>
