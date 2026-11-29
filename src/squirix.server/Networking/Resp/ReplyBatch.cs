@@ -5,7 +5,21 @@ namespace Squirix.Server.Networking.Resp;
 
 internal sealed class ReplyBatch : IBufferWriter<byte>, IDisposable
 {
-    private byte[] _buffer = ArrayPool<byte>.Shared.Rent(4096);
+    internal const int ReplyLimit = 16;
+    internal const int FlushThreshold = 64 * 1024;
+    private byte[] _buffer;
+
+    internal ReplyBatch()
+    {
+        _buffer = ArrayPool<byte>.Shared.Rent(4096);
+    }
+
+    internal ReplyBatch(in Response first, bool pipelined)
+    {
+        var size = first.SizeHint;
+        var hint = pipelined ? Math.Min(long.CreateChecked(size) * ReplyLimit, 2 * FlushThreshold) : size;
+        _buffer = ArrayPool<byte>.Shared.Rent(Math.Max(size, int.CreateChecked(hint)));
+    }
 
     internal int WrittenCount { get; private set; }
 

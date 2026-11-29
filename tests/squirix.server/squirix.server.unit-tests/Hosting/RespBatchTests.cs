@@ -38,6 +38,18 @@ public sealed class RespBatchTests
         _ = await Assert.That(stream.Output.AsSpan().SequenceEqual(expected)).IsTrue();
     }
 
+    /// <summary>Local and cache commands retain wire order in a mixed pipeline.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task PreservesMixedCommandOrder(CancellationToken cancellationToken)
+    {
+        await using var host = await RespTestHost.StartAsync(cancellationToken);
+        await using var stream = await host.ConnectAsync(cancellationToken);
+        var commands = RespTestHost.Command("ECHO", "first") + RespTestHost.Command("GET", "missing") + RespTestHost.Command("ECHO", "last");
+        await RespCacheTests.ExchangeAsync(stream, commands, "$5\r\nfirst\r\n$-1\r\n$4\r\nlast\r\n", cancellationToken);
+    }
+
     /// <summary>An incomplete next request does not delay a ready response.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -56,6 +68,25 @@ public sealed class RespBatchTests
         _ = await Assert.That(stream.Writes).IsEqualTo(2);
         _ = await Assert.That(Encoding.ASCII.GetString(stream.Output)).IsEqualTo("+PONG\r\n+PONG\r\n");
         _ = await Assert.That(stream.WritesAtSecondRead).IsEqualTo(1);
+    }
+
+    /// <summary>A session receiving one byte per read returns each complete reply in order.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task ReadsSessionCommandsOneByteAtATime(CancellationToken cancellationToken)
+    {
+        await using var host = await RespTestHost.StartAsync(cancellationToken);
+        var cache = new CacheCommands(host.Server.Services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false);
+        var session = new Session(null, cache, 1, TimeProvider.System);
+        var requests = RespTestHost.Command("ECHO", "first") + RespTestHost.Command("ECHO", "second");
+        await using var stream = new RecordingReplyStream(Encoding.ASCII.GetBytes(requests), 1);
+
+        await session.RunAsync(stream, cancellationToken, cancellationToken);
+
+        _ = await Assert.That(stream.WritesAtSecondRead).IsEqualTo(0);
+        _ = await Assert.That(stream.Writes).IsEqualTo(2);
+        _ = await Assert.That(Encoding.ASCII.GetString(stream.Output)).IsEqualTo("$5\r\nfirst\r\n$6\r\nsecond\r\n");
     }
 
     /// <summary>A framing error follows all ready responses and closes the connection.</summary>

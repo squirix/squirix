@@ -3,7 +3,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Networking.Resp;
-using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -23,15 +22,15 @@ public sealed class RespCodecTests
         await using var stream = new FragmentedStream(wire);
         var reader = new RequestReader();
 
-        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsTrue();
+        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(reader.Count).IsEqualTo(2);
         _ = await Assert.That(reader[0].Span.SequenceEqual("ECHO"u8)).IsTrue();
         _ = await Assert.That(reader[1].Span.SequenceEqual(payload)).IsTrue();
 
-        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsTrue();
+        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(reader.Count).IsEqualTo(1);
         _ = await Assert.That(reader[0].Span.SequenceEqual("PING"u8)).IsTrue();
-        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsFalse();
+        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.EndOfStream);
     }
 
     /// <summary>One read can contain multiple complete requests, including an empty bulk argument.</summary>
@@ -42,13 +41,13 @@ public sealed class RespCodecTests
         await using var stream = new MemoryStream([.. "*2\r\n$4\r\nECHO\r\n$0\r\n\r\n*1\r\n$4\r\nPING\r\n"u8]);
         var reader = new RequestReader();
 
-        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsTrue();
+        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(reader.Count).IsEqualTo(2);
         _ = await Assert.That(reader[1].IsEmpty).IsTrue();
         _ = await Assert.That(stream.Position).IsEqualTo(stream.Length);
-        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsTrue();
+        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(reader[0].Span.SequenceEqual("PING"u8)).IsTrue();
-        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsFalse();
+        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.EndOfStream);
     }
 
     /// <summary>A busy connection can consume a whole pipeline without losing the partially read next frame.</summary>
@@ -70,7 +69,7 @@ public sealed class RespCodecTests
         var reader = new RequestReader();
         var largestBatch = 0;
         var received = 0;
-        while (await reader.ReadAsync(stream, cancellationToken))
+        while (await reader.ReadAsync(stream, cancellationToken) == ParseStatus.Done)
         {
             var count = 0;
             do
@@ -78,7 +77,7 @@ public sealed class RespCodecTests
                 _ = await Assert.That(reader[1].Span[0]).IsEqualTo(Convert.ToByte(received++));
                 count++;
             }
-            while (reader.TryReadBuffered());
+            while (reader.ReadBuffered(stream) == ParseStatus.Done);
 
             largestBatch = Math.Max(largestBatch, count);
         }
@@ -100,13 +99,13 @@ public sealed class RespCodecTests
         var reader = new RequestReader();
         var header = System.Text.Encoding.ASCII.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"*1\r\n${payloadSize}\r\n"));
         await using var burst = new MemoryStream([.. header, .. new byte[payloadSize], .. "\r\n"u8]);
-        _ = await Assert.That(await reader.ReadAsync(burst, cancellationToken)).IsTrue();
+        _ = await Assert.That(await reader.ReadAsync(burst, cancellationToken)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(reader[0].Length).IsEqualTo(payloadSize);
 
         for (var i = 0; i < 2; i++)
         {
             await using var ping = new ReadWindowStream();
-            _ = await Assert.That(await reader.ReadAsync(ping, cancellationToken)).IsTrue();
+            _ = await Assert.That(await reader.ReadAsync(ping, cancellationToken)).IsEqualTo(ParseStatus.Done);
             _ = await Assert.That(ping.Window).IsEqualTo(expectedWindow);
             _ = await Assert.That(reader.IsCommand(0, "PING"u8)).IsTrue();
         }
@@ -124,22 +123,22 @@ public sealed class RespCodecTests
         if (workingBytes == 65536)
         {
             await using var warmup = new MemoryStream([.. "*1\r\n$65521\r\n"u8, .. new byte[65521], .. "\r\n"u8]);
-            _ = await Assert.That(await reader.ReadAsync(warmup, cancellationToken)).IsTrue();
+            _ = await Assert.That(await reader.ReadAsync(warmup, cancellationToken)).IsEqualTo(ParseStatus.Done);
         }
 
         await using var before = new ReadWindowStream();
-        _ = await Assert.That(await reader.ReadAsync(before, cancellationToken)).IsTrue();
+        _ = await Assert.That(await reader.ReadAsync(before, cancellationToken)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(before.Window).IsEqualTo(workingBytes);
 
         await using var burst = new MemoryStream([.. "*1\r\n$70000\r\n"u8, .. new byte[70000], .. "\r\n*1\r\n$4\r\nPING\r\n"u8]);
-        _ = await Assert.That(await reader.ReadAsync(burst, cancellationToken)).IsTrue();
+        _ = await Assert.That(await reader.ReadAsync(burst, cancellationToken)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(reader[0].Length).IsEqualTo(70000);
-        _ = await Assert.That(reader.TryReadBuffered()).IsTrue();
+        _ = await Assert.That(reader.ReadBuffered(burst)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(reader.IsCommand(0, "PING"u8)).IsTrue();
-        _ = await Assert.That(reader.TryReadBuffered()).IsFalse();
+        _ = await Assert.That(reader.ReadBuffered(burst)).IsEqualTo(ParseStatus.NeedMoreData);
 
         await using var after = new ReadWindowStream();
-        _ = await Assert.That(await reader.ReadAsync(after, cancellationToken)).IsTrue();
+        _ = await Assert.That(await reader.ReadAsync(after, cancellationToken)).IsEqualTo(ParseStatus.Done);
         _ = await Assert.That(after.Window).IsEqualTo(workingBytes);
     }
 
@@ -160,8 +159,7 @@ public sealed class RespCodecTests
         await using var stream = new MemoryStream(System.Text.Encoding.ASCII.GetBytes(wire));
         var reader = new RequestReader();
 
-        var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException, bool>(reader.ReadAsync(stream, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(error.Message.Length).IsGreaterThan(0);
+        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.Invalid);
     }
 
     /// <summary>Accepts the maximum bulk length and rejects a frame whose later valid bulk would exceed the total limit.</summary>
@@ -177,8 +175,7 @@ public sealed class RespCodecTests
         stream.Position = 0;
         var reader = new RequestReader();
 
-        var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException, bool>(reader.ReadAsync(stream, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        _ = await Assert.That(error.Message).IsEqualTo("RESP request exceeds the frame limit.");
+        _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.Invalid);
     }
 
     /// <summary>Writes version-specific nulls, an integer and an opaque bulk value.</summary>
@@ -193,6 +190,27 @@ public sealed class RespCodecTests
 
         byte[] expected = [.. "$-1\r\n_\r\n:-9223372036854775808\r\n$2\r\n"u8, 0, 255, .. "\r\n"u8];
         _ = await Assert.That(buffer.WrittenMemory.Span.SequenceEqual(expected)).IsTrue();
+    }
+
+    /// <summary>Buffered replies keep their bytes when the read buffer changes and a later reply grows the batch.</summary>
+    [Test]
+    public async Task PreservesBulkReplyAcrossBatchGrowth()
+    {
+        var source = new byte[] { 0, 255, 13, 10 };
+        var first = Response.Bulk(source);
+        using var batch = new ReplyBatch(in first, true);
+        first.AppendTo(batch, false);
+        Array.Fill<byte>(source, 1);
+
+        var later = new byte[8192];
+        later[0] = 7;
+        later[^1] = 11;
+        Response.Bulk(later).AppendTo(batch, false);
+        Response.Integer(2).AppendTo(batch, false);
+        byte[] expected = [.. "$4\r\n"u8, 0, 255, 13, 10, .. "\r\n$8192\r\n"u8, .. later, .. "\r\n:2\r\n"u8];
+        Array.Clear(later);
+
+        _ = await Assert.That(batch.WrittenMemory.Span.SequenceEqual(expected)).IsTrue();
     }
 
     private sealed class ReadWindowStream : MemoryStream
