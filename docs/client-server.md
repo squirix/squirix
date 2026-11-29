@@ -11,8 +11,7 @@ application -> Squirix client SDK -> squirix server node(s)
 - **.NET backend engineers** exploring a typed, client/server cache SDK for .NET 10
 - **Distributed systems engineers** evaluating ownership routing, journal-backed durability, and operational surfaces
 - **OSS contributors** interested in cache engines, binary protocols, and durability tooling
-- Teams comparing early-stage alternatives — without claims of parity with mature products such as Redis, NCache, or
-  Hazelcast
+- Teams comparing cache systems by deployment model, consistency, and durability
 
 ## Why squirix?
 
@@ -20,10 +19,9 @@ application -> Squirix client SDK -> squirix server node(s)
 - **Explicit client/server packages** so applications do not accidentally embed server durability code
 - **Operational visibility** through health, readiness, metrics, and tracing hooks on the server
 - **Durability-first server design** with journal, snapshots, and recovery as first-class server concerns
-- **Focused 0.1 scope** — a narrow API that can evolve based on real feedback
+- **Focused cache API** — typed single-key operations and expiration
 
-squirix is **experimental** and **early-stage**. It is intended for evaluation, prototyping, and contributor
-experiments — not as a drop-in replacement for production cache infrastructure today.
+See the [consistency guarantees](consistency.md) and [supported operations](api.md) when choosing a deployment.
 
 ## Packages
 

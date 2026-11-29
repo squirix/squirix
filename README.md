@@ -6,13 +6,13 @@
 [![.NET 10 and 11](https://img.shields.io/badge/.NET-10%20and%2011-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/download/dotnet)
 [![Slack](https://img.shields.io/badge/Slack-join-4A154B?logo=slack&logoColor=white)](https://squirix.slack.com)
 
-Experimental distributed cache for **.NET 10 and .NET 11**. Apps use the `Squirix` client SDK over TCP with optional TLS; server nodes own
+Distributed cache for **.NET 10 and .NET 11**. Apps use the `Squirix` client SDK over TCP with optional TLS; server nodes own
 cache state, routing, durability, and ops endpoints.
 Replica groups favor consistency over availability (CP in CAP, PC/EC in PACELC); see [consistency](docs/consistency.md#cap-and-pacelc).
 
 [Website](https://squirix.io/) · [Getting started](https://squirix.io/docs/getting-started/) · [Blog](https://squirix.io/blog/)
 
-Early preview. [Release notes](https://github.com/squirix/squirix/releases)
+[Release notes](https://github.com/squirix/squirix/releases)
 
 [![Powered by NDepend](docs/assets/powered-by-ndepend.png)](https://www.ndepend.com/)
 
@@ -35,7 +35,7 @@ NuGet selects the library assembly that matches the application's target framewo
 Install the server tool from NuGet and start it on loopback:
 
 ```bash
-dotnet tool install --global squirix.server.tool --prerelease
+dotnet tool install --global squirix.server.tool
 squirix-server run
 ```
 
@@ -43,7 +43,7 @@ Leave the server running at `tcp://localhost:5001`. In a second terminal, create
 
 ```bash
 dotnet new console --framework net10.0 -o SquirixDemo
-dotnet add SquirixDemo/SquirixDemo.csproj package squirix --prerelease
+dotnet add SquirixDemo/SquirixDemo.csproj package squirix
 ```
 
 Replace `SquirixDemo/Program.cs` with:

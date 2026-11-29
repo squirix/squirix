@@ -39,7 +39,6 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-PREVIEW_LINE = "Still an early preview — not production-ready."
 POLL_INTERVAL_SECONDS = 20
 
 
@@ -63,8 +62,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def fallback_body(args: argparse.Namespace) -> str:
     """Static template body used when automatic notes are unavailable."""
     lines = ["## Summary", "", "TODO: describe what shipped and why in 1-3 sentences.", ""]
-    if "-" in args.version:
-        lines += [PREVIEW_LINE, ""]
     lines += [
         "## Changes",
         "",

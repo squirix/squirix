@@ -1,8 +1,6 @@
 # Squirix distributed cache provider
 
-Use `squirix.extensions.caching` to store `IDistributedCache` values on a Squirix server. Use the same preview release of the adapter, client and server.
-
-**Early preview. Evaluate it before production use.**
+Use `squirix.extensions.caching` to store `IDistributedCache` values on a Squirix server. Use matching versions of the adapter, client, and server.
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
@@ -38,7 +36,7 @@ When both absolute options are set, the earlier deadline wins. `Get` and `Refres
 Each network attempt of `Get` reads the current entry and renews that entry atomically. A retry can return newer bytes or a miss.
 Read responses and removed values are not retained as mutation outcomes. Sliding renewals still journal and replicate the updated entry.
 
-Upgrade the adapter, client and all server nodes together. Stop the old nodes and use empty server data directories for this preview format;
+Upgrade the adapter, client and all server nodes together. Stop the old nodes and use empty server data directories for the new storage format;
 older directories and replication snapshots are rejected. Keep the old data and binaries together for rollback.
 
 The provider stores the bytes supplied by the caller or HybridCache. Native Squirix serializers and JSON contexts are unused.

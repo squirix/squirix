@@ -16,7 +16,7 @@ Set `SquirixClientOptions.Endpoints` to one or more interchangeable addresses fo
 shards out of that list. See the [SDK connection example](getting-started.md#3-connect-and-use-a-typed-cache)
 and [bootstrap and failover rules](bootstrap-client-failover.md).
 
-## Consistency guarantees (v0.1 preview)
+## Consistency guarantees
 
 | Replica factor | Availability |
 | --- | --- |
