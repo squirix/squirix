@@ -19,6 +19,7 @@ internal sealed class RequestReader
     private const int MaxReadAheadBytes = 64 * 1024;
     private readonly Range[] _arguments = new Range[MaxArguments];
     private byte[] _buffer = new byte[InitialBufferBytes];
+    private int _workingBufferBytes = InitialBufferBytes;
     private int _start;
     private int _end;
     private int _frameBytes;
@@ -40,12 +41,15 @@ internal sealed class RequestReader
         if (_start == _end)
         {
             if (_buffer.Length > MaxReadAheadBytes)
-                _buffer = new byte[InitialBufferBytes];
+                _buffer = new byte[_workingBufferBytes];
             else if (_end == _buffer.Length && _buffer.Length < MaxReadAheadBytes)
                 _buffer = new byte[_buffer.Length * 2];
             _start = 0;
             _end = 0;
         }
+
+        if (_buffer.Length <= MaxReadAheadBytes)
+            _workingBufferBytes = _buffer.Length;
 
         while (true)
         {

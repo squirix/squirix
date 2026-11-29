@@ -112,6 +112,37 @@ public sealed class RespCodecTests
         }
     }
 
+    /// <summary>Restores the previous read size after an oversized request and its buffered successor.</summary>
+    /// <param name="workingBytes">Receive window before and after the oversized command.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(4096)]
+    [Arguments(65536)]
+    public async Task RestoresWindowAfterOversizedCommand(int workingBytes, CancellationToken cancellationToken)
+    {
+        var reader = new RequestReader();
+        if (workingBytes == 65536)
+        {
+            await using var warmup = new MemoryStream([.. "*1\r\n$65521\r\n"u8, .. new byte[65521], .. "\r\n"u8]);
+            _ = await Assert.That(await reader.ReadAsync(warmup, cancellationToken)).IsTrue();
+        }
+
+        await using var before = new ReadWindowStream();
+        _ = await Assert.That(await reader.ReadAsync(before, cancellationToken)).IsTrue();
+        _ = await Assert.That(before.Window).IsEqualTo(workingBytes);
+
+        await using var burst = new MemoryStream([.. "*1\r\n$70000\r\n"u8, .. new byte[70000], .. "\r\n*1\r\n$4\r\nPING\r\n"u8]);
+        _ = await Assert.That(await reader.ReadAsync(burst, cancellationToken)).IsTrue();
+        _ = await Assert.That(reader[0].Length).IsEqualTo(70000);
+        _ = await Assert.That(reader.TryReadBuffered()).IsTrue();
+        _ = await Assert.That(reader.IsCommand(0, "PING"u8)).IsTrue();
+        _ = await Assert.That(reader.TryReadBuffered()).IsFalse();
+
+        await using var after = new ReadWindowStream();
+        _ = await Assert.That(await reader.ReadAsync(after, cancellationToken)).IsTrue();
+        _ = await Assert.That(after.Window).IsEqualTo(workingBytes);
+    }
+
     /// <summary>Closes the input on invalid or oversized framing before consuming the declared payload.</summary>
     /// <param name="wire">Malformed request bytes as ASCII.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
