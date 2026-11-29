@@ -102,8 +102,7 @@ internal static class ServerHostingComposition
     /// <remarks>
     /// The repair service stays registered on every node, including RF=1 and foundation-only hosts: the idle
     /// service parks on its queue read without burning a thread.
-    /// Every host that is not network-replication-activated, with or without persistence, also gets the local expiry sweep, since
-    /// its local clock decides expiry.
+    /// When background expiry is enabled, local-clock hosts remove due entries and activated hosts commit expiry tombstones.
     /// </remarks>
     /// <param name="services">Node component registrations.</param>
     /// <param name="cluster">Cluster topology configuration.</param>
@@ -117,12 +116,15 @@ internal static class ServerHostingComposition
         _ = services.AddSquirixClusterReplication(cluster, args.FoundationOnly);
 
         // Activated hosts expire entries through committed records and the replica sweep; every other host expires by its local clock.
-        if (feature != FeatureState.Activated)
+        if (feature != FeatureState.Activated && args.ExpirationSweepInterval is { } interval)
         {
-            _ = services.RunService(static sp => new LocalExpirationSweepService(
+            _ = services.RunService(sp => new LocalExpirationSweepService(
                 sp.Require<ILocalCacheExpiredKeys>(),
                 sp.Require<TimeProvider>(),
-                sp.Require<IServerLoggerFactory>().CreateLogger<LocalExpirationSweepService>()));
+                sp.Require<IServerLoggerFactory>().CreateLogger<LocalExpirationSweepService>())
+            {
+                Interval = interval,
+            });
         }
 
         if (args.Eviction?.EvictOnMemoryPressure == true)
@@ -357,7 +359,7 @@ internal static class ServerHostingComposition
         _ = services.AddPersistenceServices(persistence, args.WaitForRecovery, args.MetricsEnabled);
 
         if (cluster.ReplicaCount > 1 && !args.FoundationOnly)
-            ReplicaGroups.Register(services, cluster, persistence, mtlsOptions);
+            ReplicaGroups.Register(services, cluster, persistence, mtlsOptions, args.ExpirationSweepInterval);
     }
 
     private static (MtlsOptions Options, MtlsCertificate Material) ResolveClusterTransportSecurity(TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled)
@@ -393,11 +395,12 @@ internal static class ServerHostingComposition
         /// <param name="cluster">Cluster topology configuration.</param>
         /// <param name="persistence">Resolved persistence options.</param>
         /// <param name="mtlsOptions">Cluster mTLS options resolved for this node.</param>
+        /// <param name="sweepInterval">The optional interval between leader expiry passes.</param>
         /// <remarks>
         /// One group per owner whose replica group includes this node (its own group among them); other groups are not opened.
         /// The logs open in <see cref="OpenStorageAsync" />, so any replication RPC fails closed until its log is ready.
         /// </remarks>
-        internal static void Register(NodeServices services, TopologyOptions cluster, PersistenceOptions persistence, MtlsOptions mtlsOptions)
+        internal static void Register(NodeServices services, TopologyOptions cluster, PersistenceOptions persistence, MtlsOptions mtlsOptions, TimeSpan? sweepInterval)
         {
             var activation = new ReplicaGroupActivation([.. TopologyFingerprint.CreateFromTopology(cluster, mtlsOptions).Bytes]);
             _ = services.Use(activation);
@@ -440,7 +443,18 @@ internal static class ServerHostingComposition
                 (sp.Require<ReplicaGroupAppliers>(), sp.Require<ReplicaGroupRegistry>()),
                 sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaLogCompactionService>(),
                 sp.Require<TimeProvider>()));
-            AddReplicaExpirationSweep(services);
+
+            if (sweepInterval is { } interval)
+            {
+                _ = services.RunService(sp => new ReplicaExpirationSweepService(
+                    sp.Require<ReplicaGroupCommitters>(),
+                    sp.Require<ILocalCacheExpiredKeys>(),
+                    sp.Require<INodeLocator>(),
+                    sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaExpirationSweepService>())
+                {
+                    Interval = interval,
+                });
+            }
 
             // Network replication is activated here; automatic failover adds the election drivers, which run for groups of three or more.
             if (cluster.AutomaticFailoverEnabled)
@@ -465,14 +479,6 @@ internal static class ServerHostingComposition
                 HostStopping = sp.Require<INodeLifetime>().ApplicationStopping,
             };
         });
-
-        /// <summary>Registers the sweep that expires the keys of the led groups no read touches, through committed tombstones.</summary>
-        /// <param name="services">Node component registrations.</param>
-        private static void AddReplicaExpirationSweep(NodeServices services) => _ = services.RunService(static sp => new ReplicaExpirationSweepService(
-            sp.Require<ReplicaGroupCommitters>(),
-            sp.Require<ILocalCacheExpiredKeys>(),
-            sp.Require<INodeLocator>(),
-            sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaExpirationSweepService>()));
 
         /// <summary>Registers the appliers of every served group, which the committers of the led groups and the apply loops of the others drive.</summary>
         /// <param name="services">Node component registrations.</param>

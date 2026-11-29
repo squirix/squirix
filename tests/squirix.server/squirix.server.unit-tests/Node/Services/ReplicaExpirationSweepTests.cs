@@ -153,7 +153,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         await committer.CommitSetAsync(NewOperationId(), CacheName, "y", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         clock.Advance(Ttl);
         var listings = new CountingExpiredKeys(physical.ExpiredKeys, 1, new CacheKey(CacheName, "live"));
-        using var sweep = new ReplicaExpirationSweepService(LeadOwn(committer), listings, LocatorOf("n1"), new EventRecordingLogger()) { MaxPerPass = 2 };
+        using var sweep = new ReplicaExpirationSweepService(LeadOwn(committer), listings, LocatorOf("n1"), new EventRecordingLogger()) { MaxPerPass = 2, Interval = TimeSpan.FromMilliseconds(25) };
 
         var expired = (await sweep.SweepPassAsync(cancellationToken)).Expired;
 
@@ -202,7 +202,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         var lookups = 0;
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns((_, _) => Interlocked.Increment(ref lookups) == 1 ? "n1" : "n2");
-        using var sweep = new ReplicaExpirationSweepService(LeadOwn(committer), physical.ExpiredKeys, locator.Object, new EventRecordingLogger()) { MaxPerPass = 2 };
+        using var sweep = new ReplicaExpirationSweepService(LeadOwn(committer), physical.ExpiredKeys, locator.Object, new EventRecordingLogger()) { MaxPerPass = 2, Interval = TimeSpan.FromMilliseconds(25) };
 
         var expired = (await sweep.SweepPassAsync(cancellationToken)).Expired;
 
@@ -366,7 +366,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         const int keys = 5;
         const int listingsOfThreePassesAndNextTick = 4;
         using var dir = new TempDirectory("squirix-expiry-sweep-repeat");
-        var clock = new DueTimerClock(ReplicaExpirationSweepService.Interval);
+        var clock = new DueTimerClock(TimeSpan.FromMilliseconds(25));
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
@@ -375,7 +375,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
 
         clock.Advance(Ttl);
         var listings = new CountingExpiredKeys(physical.ExpiredKeys, listingsOfThreePassesAndNextTick);
-        using var sweep = new ReplicaExpirationSweepService(LeadOwn(committer), listings, LocatorOf("n1"), new EventRecordingLogger()) { MaxPerPass = 2 };
+        using var sweep = new ReplicaExpirationSweepService(LeadOwn(committer), listings, LocatorOf("n1"), new EventRecordingLogger()) { MaxPerPass = 2, Interval = TimeSpan.FromMilliseconds(25) };
         ILocalCacheStats stats = physical;
 
         await sweep.StartAsync(cancellationToken);
@@ -383,9 +383,9 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
 
         // Wait until the first tick is consumed before firing another: PeriodicTimer coalesces unconsumed ticks.
         // The first tick runs three passes (2, 2 and 1 keys), followed by the pass from the second tick.
-        clock.Advance(ReplicaExpirationSweepService.Interval);
+        clock.Advance(TimeSpan.FromMilliseconds(25));
         await listings.FirstListing.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-        clock.Advance(ReplicaExpirationSweepService.Interval);
+        clock.Advance(TimeSpan.FromMilliseconds(25));
         await listings.Reached.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
 
         await sweep.StopAsync(cancellationToken);
@@ -399,7 +399,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     public async Task SweepStopsCleanly(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-expiry-sweep-stop");
-        var clock = new DueTimerClock(ReplicaExpirationSweepService.Interval);
+        var clock = new DueTimerClock(TimeSpan.FromMilliseconds(25));
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
@@ -448,7 +448,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
     {
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(static (_, key) => string.Equals(key, "followed", StringComparison.Ordinal) ? "n2" : "n1");
-        return new ReplicaExpirationSweepService(LeadOwn(committer), physical.ExpiredKeys, locator.Object, log) { MaxPerPass = 2 };
+        return new ReplicaExpirationSweepService(LeadOwn(committer), physical.ExpiredKeys, locator.Object, log) { MaxPerPass = 2, Interval = TimeSpan.FromMilliseconds(25) };
     }
 
     private static INodeLocator LocatorOf(string owner)

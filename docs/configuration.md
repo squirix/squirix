@@ -31,6 +31,17 @@ CLI listen, persistence, data-directory, replication, and metrics flags apply af
 For an embedded node, pass a `SquirixServerOptions` instance to `SquirixServer.StartAsync`. To start from a
 named settings file, first load it with `Configurator.LoadAsync`, then apply any overrides to those options.
 
+## Background TTL cleanup
+
+`Squirix:Cluster:ExpirationSweepIntervalMilliseconds` controls background removal of expired keys.
+The default is `-1` (disabled). A positive integer enables a pass at that interval in milliseconds.
+For example, `"ExpirationSweepIntervalMilliseconds": 250` schedules four passes per second.
+Embedded hosts can set the same property on `SquirixServerOptions`. Restart the node to apply a change.
+
+Reads still enforce expiration when the worker is disabled. Expired keys that nobody accesses can continue to
+occupy memory and count toward capacity. With cleanup enabled, a local node removes due entries from its deadline
+index. In a replicated group the leader commits expiration tombstones. The interval controls how often a pass starts.
+
 ## Server logging
 
 By default, the server writes `Warning`, `Error`, and `Critical` messages to the console.

@@ -25,9 +25,6 @@ namespace Squirix.Server.Node.Services;
 /// </remarks>
 internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
 {
-    /// <summary>The time between two passes.</summary>
-    internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(10);
-
     private readonly ReplicaGroupCommitters _committers;
     private readonly ILocalCacheExpiredKeys _expiredKeys;
     private readonly INodeLocator _locator;
@@ -54,6 +51,9 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
         _log = log;
         MaxPerPass = 1024;
     }
+
+    /// <summary>Gets the configured time between expiry passes.</summary>
+    internal TimeSpan Interval { get; init; }
 
     /// <summary>Initializes the most keys one pass expires; 1024 unless set.</summary>
     internal int MaxPerPass

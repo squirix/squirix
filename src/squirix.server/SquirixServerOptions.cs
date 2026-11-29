@@ -42,6 +42,9 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public ulong ConfigurationGeneration { get; set; } = 1;
 
+    /// <summary>Gets or sets the interval in milliseconds between background expiry passes. The default of -1 disables the worker.</summary>
+    public int ExpirationSweepIntervalMilliseconds { get; set; } = -1;
+
     /// <summary>Gets or sets an optional persistence data directory override.</summary>
     public string? DataDirectory { get; set; }
 
@@ -230,6 +233,9 @@ public sealed class SquirixServerOptions
 
     private static string? ValidateSections(SquirixServerOptions options)
     {
+        if (options.ExpirationSweepIntervalMilliseconds is 0 or < -1)
+            return "ExpirationSweepIntervalMilliseconds must be -1 or a positive interval in milliseconds.";
+
         if (options.Backpressure == null)
             return "Backpressure cannot be null.";
 

@@ -101,6 +101,7 @@ public static class Configurator
 
         target.SettingsFilePath = source.SettingsFilePath;
         target.Eviction = source.Eviction;
+        target.ExpirationSweepIntervalMilliseconds = source.ExpirationSweepIntervalMilliseconds;
         target.Resp = source.Resp;
         target.ClusterId = source.ClusterId;
         target.NodeId = source.NodeId;

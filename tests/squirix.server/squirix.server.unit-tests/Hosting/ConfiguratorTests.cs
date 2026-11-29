@@ -206,10 +206,11 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     public async Task LoadFromFileReadsClusterSection(CancellationToken cancellationToken)
     {
         const string json =
-            """{"Squirix":{"Cluster":{"ClusterId":"c1","NodeId":"node-a","Uri":"https://localhost:5001","VirtualNodes":128,"Peers":[{"NodeId":"node-a","Uri":"https://localhost:5001"}]}}}""";
+            """{"Squirix":{"Cluster":{"ClusterId":"c1","ExpirationSweepIntervalMilliseconds":25,"NodeId":"node-a","Uri":"https://localhost:5001","VirtualNodes":128,"Peers":[{"NodeId":"node-a","Uri":"https://localhost:5001"}]}}}""";
         var path = PathKit.Combine(Dir, "appsettings.json");
         await File.WriteAllTextAsync(path, json, cancellationToken);
         var options = await Configurator.LoadAsync(path, cancellationToken);
+        _ = await Assert.That(options.ExpirationSweepIntervalMilliseconds).IsEqualTo(25);
         _ = await Assert.That(options.NodeId).IsEqualTo("node-a");
         _ = await Assert.That(options.ClusterId).IsEqualTo("c1");
     }
