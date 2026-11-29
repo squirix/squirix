@@ -139,6 +139,8 @@ write refusal and recovery test on RF=3. Scheduled runs check out `develop` and 
 container holds each node's network namespace across stops. Both triggers run `leader-dns-loss`, which withdraws the stopped
 leader's Docker network endpoint and DNS registration and verifies that every survivor remains attached.
 These two leader-exit scenarios keep each node's data on a private Docker volume and require a higher-term leader within 30 seconds.
+In `leader-dns-loss`, after a `SIGKILL` the runner also waits for a client write and read through the SDK before restarting the killed leader.
+It records the elapsed time to that client check in `run.json`.
 The reported latency includes the stop command and diagnostic polling. Survivor logs identify transfer attempts in the retiring term.
 After the process image builds, a failed scenario leaves the remaining scenarios eligible to run. Both triggers upload register histories,
 checker results and node logs.

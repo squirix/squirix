@@ -248,6 +248,58 @@ class ScheduleTests(unittest.TestCase):
                     self.assertCountEqual([step["kind"] for step in cluster.plan], ["graceful-stop", "kill"])
                     self.assertEqual(cluster.plan, [s for s in schedule(1, replicas) if s["kind"] in ("kill", "graceful-stop")])
 
+    def testDnsLossKillWaitsForClientBeforeHealing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cluster = Cluster(SimpleNamespace(output=Path(directory) / "run", replicas=3, seed=1,
+                                              scenario="leader-dns-loss", fault_seconds=15))
+            control = cluster.root / "control"
+            control.mkdir()
+            kill_index = next(index for index, step in enumerate(cluster.plan) if step["kind"] == "kill")
+            for index in range(len(cluster.plan)):
+                (control / f"{index}.ready").touch()
+            request = control / f"{kill_index}.probe-start"
+            ack = control / f"{kill_index}.probe-done"
+            active = None
+
+            def fault(step):
+                nonlocal active
+                active = step
+
+            def docker(*args):
+                if args[:3] == ("docker", "network", "inspect"):
+                    containers = {str(index): {"Name": node} for index, node in enumerate(cluster.nodes)
+                                  if index != active["nodes"][0]}
+                    return json.dumps([{"Containers": containers}])
+                return "true"
+
+            def await_client(name):
+                if name == ack.name:
+                    self.assertEqual(active["kind"], "kill")
+                    self.assertTrue(request.exists())
+                    self.assertFalse((control / f"{kill_index}.done").exists())
+                    ack.touch()
+                else:
+                    self.assertEqual(name, "register-writers-stopped")
+
+            def heal(step):
+                if step["kind"] == "kill":
+                    self.assertTrue(ack.exists(), "the killed leader must stay down until the client succeeds")
+                else:
+                    index = next(index for index, planned in enumerate(cluster.plan) if planned["kind"] == step["kind"])
+                    self.assertFalse((control / f"{index}.probe-start").exists())
+
+            with patch("run.command", side_effect=docker), patch("run.time.sleep"), patch.object(cluster, "start"), \
+                    patch.object(cluster, "client_alive"), patch.object(cluster, "target_leader", side_effect=lambda step: step), \
+                    patch.object(cluster, "fault", side_effect=fault), patch.object(cluster, "heal", side_effect=heal), \
+                    patch.object(cluster, "await_replacement"), patch.object(cluster, "transfer_witnesses", return_value=[]), \
+                    patch.object(cluster, "record") as record, patch.object(cluster, "wait_for_control", side_effect=await_client), \
+                    patch.object(cluster, "await_recovery"), patch.object(cluster, "await_ready"), patch.object(cluster, "finish_client"):
+                cluster.run()
+
+            evidence = [call for call in record.call_args_list if call.args == ("client-recovered-before-heal",)]
+            self.assertEqual(len(evidence), 1)
+            self.assertEqual(evidence[0].kwargs["kind"], "kill")
+
     def testKillRejectsTransferWitnessFromSourceTerm(self):
         with tempfile.TemporaryDirectory() as directory:
             cluster = Cluster(SimpleNamespace(output=Path(directory) / "run", replicas=3, seed=1))

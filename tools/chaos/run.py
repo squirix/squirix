@@ -82,6 +82,9 @@ class Cluster:
             self.plan = [step for step in self.plan if step["kind"] in ("graceful-stop", "kill")]
         elif self.scenario == "disk-recovery":
             self.plan = [{"kind": "disk-full", "nodes": [1, 0, 2]}]
+        self.client_probe_step = -1
+        if self.scenario == "leader-dns-loss":
+            self.client_probe_step = next(index for index, step in enumerate(self.plan) if step["kind"] == "kill")
         self.signing_key = secrets.token_bytes(32)
         self.token = token_for(self.signing_key)
 
@@ -213,6 +216,7 @@ class Cluster:
                 "--mount", f"type=bind,src={control},dst=/control",
                 "-e", "DOTNET_PROCESSOR_COUNT=2", "-e", "SQUIRIX_CHAOS_CONTROL=/control",
                 "-e", f"SQUIRIX_CHAOS_STEPS={len(self.plan)}",
+                "-e", f"SQUIRIX_CHAOS_PROBE_STEP={self.client_probe_step}",
                 "-e", "SQUIRIX_CHAOS_TOKEN=" + self.token,
                 "-e", "SQUIRIX_CHAOS_ENDPOINTS=" + ";".join(f"https://{n}:5000" for n in self.nodes),
                 self.args.image, "dotnet", "/app/client/Squirix.E2ETests.dll",
@@ -440,6 +444,11 @@ class Cluster:
                 self.record("replacement-observed", kind=step["kind"], elapsed_ms=elapsed)
                 if self.leader_exit:
                     self.record("transfer-witnesses", kind=step["kind"], targets=self.transfer_witnesses(step))
+            if index == self.client_probe_step:
+                (self.root / "control" / f"{index}.probe-start").touch()
+                self.wait_for_control(f"{index}.probe-done")
+                self.record("client-recovered-before-heal", kind=step["kind"],
+                            elapsed_ms=(time.monotonic() - fault_start) * 1000)
             time.sleep(max(0, self.args.fault_seconds - (time.monotonic() - active)))
             self.heal(step)
             time.sleep(10)
