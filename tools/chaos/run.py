@@ -543,24 +543,30 @@ class Cluster:
     def close(self):
         failures = []
         for name in reversed(self.created):
-            if not command("docker", "ps", "-aq", "--filter", f"name=^/{name}$").strip():
-                continue
-            (self.root / f"{name}.log").write_text(command("docker", "logs", "--timestamps", name, check=False),
-                                                 encoding="utf-8")
+            try:
+                if not command("docker", "ps", "-aq", "--filter", f"name=^/{name}$").strip():
+                    continue
+            except (CommandFailed, OSError) as error:
+                failures.append(f"inspect container {name}: {error}")
+            try:
+                output = command("docker", "logs", "--timestamps", name)
+                (self.root / f"{name}.log").write_text(output, encoding="utf-8")
+            except (CommandFailed, OSError) as error:
+                failures.append(f"collect logs for {name}: {error}")
             try:
                 command("docker", "rm", "-f", "-v", name)
-            except CommandFailed as error:
-                failures.append(str(error))
+            except (CommandFailed, OSError) as error:
+                failures.append(f"remove container {name}: {error}")
         if self.network_created:
             try:
                 command("docker", "network", "rm", self.name)
-            except CommandFailed as error:
-                failures.append(str(error))
+            except (CommandFailed, OSError) as error:
+                failures.append(f"remove network {self.name}: {error}")
         for data in reversed(self.mounted):
             try:
                 privileged("umount", data)
-            except CommandFailed as error:
-                failures.append(str(error))
+            except (CommandFailed, OSError) as error:
+                failures.append(f"unmount {data}: {error}")
         if failures:
             raise RuntimeError("Cleanup failed: " + "; ".join(failures))
 
@@ -593,14 +599,31 @@ def main():
     print(f"seed={args.seed} RF={args.replicas}", flush=True)
     signal.signal(signal.SIGTERM, interrupted)
     cluster = Cluster(args)
+    scenario_failure = None
     try:
         cluster.run()
-    except Exception as error:
-        cluster.record("failed", message=str(error), output=getattr(error, "stdout", None))
-        cluster.abort_client()
+    except (Exception, KeyboardInterrupt) as error:
+        scenario_failure = error
+        try:
+            cluster.record("failed", message=str(error), output=getattr(error, "stdout", None))
+        except OSError as report_error:
+            print(f"Could not record the scenario failure: {report_error}", file=sys.stderr)
+        try:
+            cluster.abort_client()
+        except (CommandFailed, OSError) as abort_error:
+            print(f"Could not flush the client history: {abort_error}", file=sys.stderr)
         raise
     finally:
-        cluster.close()
+        try:
+            cluster.close()
+        except RuntimeError as cleanup_error:
+            try:
+                cluster.record("cleanup-failed", message=str(cleanup_error))
+            except OSError as report_error:
+                print(f"Could not record the cleanup failure: {report_error}", file=sys.stderr)
+            if scenario_failure is None:
+                raise
+            print(str(cleanup_error), file=sys.stderr)
 
 
 def interrupted(signum, frame):

@@ -1,13 +1,14 @@
 """Deterministic controls for the process nemesis schedule and network topology."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import Cluster, CommandFailed, FAULTS, command, find_disk_write_failure, parse_leader, schedule
+from run import Cluster, CommandFailed, FAULTS, command, find_disk_write_failure, main, parse_leader, schedule
 
 
 class ScheduleTests(unittest.TestCase):
@@ -147,6 +148,63 @@ class ScheduleTests(unittest.TestCase):
                     patch.object(cluster, "record") as record:
                 self.assertEqual(cluster.leader(excluded=1), {"node": 2, "term": 7, "group": "n0"})
             record.assert_called_once_with("diagnostic-unavailable", node=0, message="recovering")
+
+    def testCleanupContinuesAfterInspectionAndLogFailures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cluster = Cluster(SimpleNamespace(output=Path(directory) / "run", replicas=3, seed=1))
+            first, second = cluster.nodes[:2]
+            cluster.created.extend((first, second))
+            cluster.network_created = True
+            cluster.mounted.extend((cluster.root / "first-data", cluster.root / "second-data"))
+
+            def docker(*args):
+                if args[1] == "ps":
+                    if second in args[-1]:
+                        raise CommandFailed("docker", "timeout", "inspection failed")
+                    return "container-id"
+                if args[1] == "logs" and args[-1] == first:
+                    raise CommandFailed("docker", "timeout", "log collection failed")
+                if args[1] == "network":
+                    raise CommandFailed("docker", 1, "network removal failed")
+                return "node log"
+
+            with patch("run.command", side_effect=docker) as execute, patch("run.privileged") as privileged:
+                with self.assertRaisesRegex(RuntimeError, "Cleanup failed") as failure:
+                    cluster.close()
+
+            self.assertEqual([call.args for call in execute.call_args_list if call.args[:2] == ("docker", "rm")],
+                             [("docker", "rm", "-f", "-v", second), ("docker", "rm", "-f", "-v", first)])
+            execute.assert_any_call("docker", "network", "rm", cluster.name)
+            self.assertEqual([call.args for call in privileged.call_args_list],
+                             [("umount", cluster.mounted[1]), ("umount", cluster.mounted[0])])
+            self.assertEqual((cluster.root / f"{second}.log").read_text(encoding="utf-8"), "node log")
+            for detail in ("inspection failed", "log collection failed", "network removal failed"):
+                self.assertIn(detail, str(failure.exception))
+
+    def testCleanupFailureIsReportedWithoutMaskingScenarioFailure(self):
+        for scenario_failed in (False, True):
+            with self.subTest(scenario_failed=scenario_failed), tempfile.TemporaryDirectory() as directory:
+                cluster = Cluster(SimpleNamespace(output=Path(directory) / "run", replicas=3, seed=1,
+                                                  scenario="leader-exit", image="test", commit="test", fault_seconds=15))
+                cluster.started = 0
+                scenario_error = TimeoutError("leader replacement timed out") if scenario_failed else None
+                cleanup_error = RuntimeError("Cleanup failed: network removal failed")
+                argv = ["run.py", "--replicas", "3", "--scenario", "leader-exit", "--output", str(cluster.root), "--commit", "test"]
+                expected = scenario_error if scenario_failed else cleanup_error
+
+                with patch("run.Cluster", return_value=cluster), patch("run.sys.argv", argv), patch("run.signal.signal"), \
+                        patch("builtins.print") as report, patch.object(cluster, "run", side_effect=scenario_error), \
+                        patch.object(cluster, "close", side_effect=cleanup_error):
+                    with self.assertRaises(type(expected)) as failure:
+                        main()
+
+                self.assertIs(failure.exception, expected)
+                events = json.loads((cluster.root / "run.json").read_text(encoding="utf-8"))["events"]
+                self.assertEqual([(event["event"], event["message"]) for event in events],
+                                 ([("failed", str(scenario_error))] if scenario_failed else []) +
+                                 [("cleanup-failed", str(cleanup_error))])
+                if scenario_failed:
+                    report.assert_any_call(str(cleanup_error), file=sys.stderr)
 
     def testAbortLetsClientFlushBeforeCleanup(self):
         with tempfile.TemporaryDirectory() as directory:

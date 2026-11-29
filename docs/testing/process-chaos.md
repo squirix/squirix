@@ -118,7 +118,8 @@ SQUIRIX_CHAOS_HISTORY=/absolute/path/0.history.json dotnet test \
 `run.json` records the seed, source revision, replica count, fault schedule and elapsed event times. Each
 `control/*.history.json` contains write outcomes and invocation/response timestamps, successful read observations,
 and failed read intervals. The workflow uploads logs and TRX for passing and failing runs. CA private keys and disk images
-are not uploaded. After cleanup, the local disk image files remain for investigation; no filesystem remains mounted.
+are not uploaded. Cleanup attempts to collect all logs, remove the containers and network, and unmount the filesystems even when one action fails.
+`run.json` records cleanup failures separately from scenario failures. Disk image files remain available after cleanup.
 
 ## Nightly graceful-stop measurements
 
