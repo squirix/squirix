@@ -9,7 +9,7 @@
         <AssemblyName>Squirix.Server.Host</AssemblyName>
         <RootNamespace>Squirix.Server.Host</RootNamespace>
         <PackageId>squirix.server.tool</PackageId>
-        <Description>Standalone squirix-server CLI and process host for deploying Squirix.Server nodes.</Description>
+        <Description>.NET command-line tool for running a standalone Squirix distributed cache node. Use squirix-server to generate a configuration file and start a node with optional persistence and TLS.</Description>
         <Authors>Squirix Team</Authors>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>

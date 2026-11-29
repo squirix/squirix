@@ -7,7 +7,7 @@
         <RootNamespace>Squirix</RootNamespace>
         <PackageId>squirix</PackageId>
         <Authors>Squirix Team</Authors>
-        <Description>Distributed cache client SDK for .NET 10. Typed ICache&lt;T&gt; API, binary TLS connectivity, custom serialization, and bootstrap failover to Squirix.Server nodes.</Description>
+        <Description>.NET client for the Squirix distributed cache. Provides a typed ICache&lt;T&gt; API, configurable serialization, TLS support, and failover between configured server addresses during startup.</Description>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>
         <PackageTags>dotnet;cache;distributed-cache;csharp;tls;key-value-store;client</PackageTags>
