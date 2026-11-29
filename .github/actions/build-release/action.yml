@@ -33,6 +33,10 @@ inputs:
     description: When true, the SDK folder also holds the .NET 10 runtimes, for a job that runs the outputs it builds (see .github/actions/setup-sdk).
     required: false
     default: "false"
+  setup-sdk:
+    description: Install the SDK when the caller has not already installed it.
+    required: false
+    default: "true"
   runtime-assets:
     description: Which runtime-specific assets (runtimes/<rid>/) the artifact keeps. `all` keeps every one; `host` keeps the runner's own platform, for an artifact only the runner kind that built it consumes; `test-runners` keeps the platforms of the test runner kinds (Linux x64 and ARM64, Windows x64, macOS ARM64).
     required: false
@@ -43,6 +47,7 @@ runs:
   steps:
     # The SDK comes from the cache of the installed SDK; see .github/actions/setup-sdk.
     - name: Setup .NET
+      if: inputs.setup-sdk == 'true'
       uses: ./.github/actions/setup-sdk
       with:
         net10-runtime: ${{ inputs.net10-runtime }}

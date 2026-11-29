@@ -8,7 +8,6 @@ inputs:
   net10-runtime:
     description: >-
       When true, the folder also holds the .NET 10.0.15 runtime, for a job that runs net10.0 apps.
-      Linux and macOS only.
     required: false
     default: "false"
 
@@ -34,17 +33,21 @@ runs:
 
     # actions/setup-dotnet installs whole SDKs only; the runtimes alone come from the official install script.
     - name: Install .NET 10 Runtime
-      if: steps.sdk-cache.outputs.cache-hit != 'true' && inputs.net10-runtime == 'true'
+      if: steps.sdk-cache.outputs.cache-hit != 'true' && inputs.net10-runtime == 'true' && runner.os != 'Windows'
       shell: bash
       run: |
         set -euo pipefail
-        if [ "${RUNNER_OS}" = "Windows" ]; then
-          echo "net10-runtime supports Linux and macOS runners only." >&2
-          exit 1
-        fi
         script="${RUNNER_TEMP}/dotnet-install.sh"
         curl -sSfL --proto '=https' --proto-redir '=https' --retry 3 https://dot.net/v1/dotnet-install.sh -o "$script"
         bash "$script" --version 10.0.15 --runtime dotnet --install-dir "${RUNNER_TEMP}/dotnet-sdk" --no-path
+
+    - name: Install .NET 10 Runtime On Windows
+      if: steps.sdk-cache.outputs.cache-hit != 'true' && inputs.net10-runtime == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $script = Join-Path $env:RUNNER_TEMP dotnet-install.ps1
+        Invoke-WebRequest -Uri https://dot.net/v1/dotnet-install.ps1 -OutFile $script
+        & $script -Version 10.0.15 -Runtime dotnet -InstallDir (Join-Path $env:RUNNER_TEMP dotnet-sdk) -NoPath
 
     # Jobs that miss at the same time each try to save; the first one wins and the others only log that the key exists.
     - name: Save SDK Cache

@@ -39,7 +39,7 @@ jobs:
 
             - name: Verify scheduler controls
               run: |
-                  python3 -m unittest discover -s tools/chaos -p test_runner.py -v
+                  dotnet run --file tools/chaos/test-runner.cs --
 
             - name: Verify register checker controls
               run: |
@@ -98,20 +98,11 @@ jobs:
               shell: bash
               env:
                   CHAOS_REPLICAS: ${{ matrix.replicas }}
+                  DOTNET_NOLOGO: "1"
+                  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
               run: |
                   echo "CHAOS_ROOT=$RUNNER_TEMP/squirix-chaos" >> "$GITHUB_ENV"
-                  seed=$(python3 - <<'PY'
-                  import hashlib
-                  import os
-
-                  override = os.environ.get("SQUIRIX_FAULT_SEED")
-                  if override:
-                      print(int(override))
-                  else:
-                      identity = f'{os.environ["GITHUB_RUN_ID"]}:{os.environ["CHAOS_REPLICAS"]}'
-                      print(int(hashlib.sha256(identity.encode()).hexdigest()[:8], 16) & 0x7fffffff)
-                  PY
-                  )
+                  seed=$(dotnet run --file tools/chaos/run.cs -- --ci-seed)
                   echo "SQUIRIX_FAULT_SEED=$seed" >> "$GITHUB_ENV"
                   echo "RF=$CHAOS_REPLICAS, seed=$seed" >> "$GITHUB_STEP_SUMMARY"
 
@@ -129,25 +120,25 @@ jobs:
             - name: Verify disk-full write refusal and recovery
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
               run: |
-                  python3 tools/chaos/run.py --replicas 3 --scenario disk-recovery \
+                  dotnet run --file tools/chaos/run.cs -- --replicas 3 --scenario disk-recovery \
                     --output "$CHAOS_ROOT/disk-recovery" --commit "$(git rev-parse HEAD)"
 
             - name: Run real-process nemeses
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
-                  python3 tools/chaos/run.py --replicas '${{ matrix.replicas }}' --scenario chaos \
+                  dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario chaos \
                     --output "$CHAOS_ROOT/run" --commit "$(git rev-parse HEAD)"
 
             - name: Verify leader exit with stable addressing
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && github.event_name == 'schedule' }}
               run: |
-                  python3 tools/chaos/run.py --replicas '${{ matrix.replicas }}' --scenario leader-exit \
+                  dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario leader-exit \
                     --output "$CHAOS_ROOT/leader-exit" --commit "$(git rev-parse HEAD)"
 
             - name: Verify leader exit with Docker DNS withdrawal
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
-                  python3 tools/chaos/run.py --replicas '${{ matrix.replicas }}' --scenario leader-dns-loss \
+                  dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario leader-dns-loss \
                     --output "$CHAOS_ROOT/dns-loss" --commit "$(git rev-parse HEAD)"
 
             - name: Upload histories and fault evidence

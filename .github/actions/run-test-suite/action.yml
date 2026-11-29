@@ -10,7 +10,7 @@ inputs:
     required: false
     default: net10.0
   suite:
-    description: Suite or group id defined in tools/ci/select-test-suite.py (for example server-integration, or the light group).
+    description: Suite or group id defined in tools/ci/select-test-suite.cs (for example server-integration, or the light group).
     required: true
   collect-coverage:
     description: When true, the test hosts also write Cobertura coverage, one report per suite.
@@ -32,38 +32,25 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Shim python3 On Windows
-      if: runner.os == 'Windows'
-      shell: bash
-      run: |
-        # Newer images already ship python3.exe next to python; copying over it fails with "are the same file".
-        python="$(type -p python)"
-        dir="$(dirname "$python")"
-        if [ ! -e "$dir/python3" ] && [ ! -e "$dir/python3.exe" ]; then
-          cp "$python" "$dir/python3"
-        fi
+    - name: Setup .NET
+      uses: ./.github/actions/setup-sdk
+      with:
+        net10-runtime: "true"
 
     - name: Select Test Suite
       id: select
       shell: bash
-      run: |
-        python3 tools/ci/select-test-suite.py "${{ inputs.suite }}" >> "$GITHUB_OUTPUT"
+      env:
+        DOTNET_NOLOGO: "1"
+        DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+        SUITE: ${{ inputs.suite }}
+      run: dotnet run --file tools/ci/select-test-suite.cs -- "$SUITE" >> "$GITHUB_OUTPUT"
 
     # Creating and trusting the certificate costs 1-13 s of SDK start-up per job, so suites that cannot host a server skip it.
     - name: Ensure Dev HTTPS Certificate
       if: steps.select.outputs.https_cert == 'true'
       shell: bash
-      # The SDK pinned in global.json is not installed here; run outside the repository so the SDK of the runner image is used.
-      working-directory: ${{ runner.temp }}
       run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
-
-    # Unix runner images can still ship a runtime older than the server's minimum. Jobs that build their own suite
-    # already install the required runtime through build-release.
-    - name: Setup Test Runtime
-      if: inputs.build != 'true' && runner.os != 'Windows'
-      uses: ./.github/actions/setup-sdk
-      with:
-        net10-runtime: ${{ inputs.framework == 'net10.0' }}
 
     # The build outputs are portable and include native assets for every test platform.
     - name: Download Build Outputs
@@ -96,8 +83,7 @@ runs:
         analyzers: "false"
         upload-outputs: "false"
         projects: ${{ steps.projects.outputs.list }}
-        # The SDK goes on the path, so the test hosts below start from its folder.
-        net10-runtime: ${{ inputs.framework == 'net10.0' }}
+        setup-sdk: "false"
 
     # A suite id selects one test host run, or for a group several runs back to back. Every run keeps its own name for the
     # log, the TRX file and the coverage directory, so a single suite produces the same files whether it runs alone or in a group.

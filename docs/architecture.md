@@ -37,7 +37,7 @@ and gives each text, JSON or binary value its own byte array.
 Application assemblies are required only by the client.
 
 The replication message definitions are private to the server. HTTP health and metrics are served separately.
-The [wire generator](../tools/internal/generate-wire.py) emits the checked-in C# message types from the positional schemas.
+The [wire generator](../tools/internal/generate-wire.cs) emits the checked-in C# message types from the positional schemas.
 Each operation defines the order of its fields. Flags encode booleans and optional-field presence without per-field tags.
 
 Peers exchange versioned binary messages on the internal mTLS listener.

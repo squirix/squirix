@@ -5,12 +5,11 @@ and write new ones through the two surviving nodes.
 
 ## Run
 
-Prerequisites: Docker Desktop with Linux containers, Docker Compose 2.17 or newer, and Python 3.10 or newer.
-No host .NET SDK, installed Squirix tool, Python packages, or host certificate changes are required.
+Prerequisites: Docker Desktop with Linux containers, Docker Compose 2.17 or newer, and the .NET SDK pinned in [global.json](../../global.json).
 From the repository root:
 
 ```text
-python samples/docker-client/failover.py
+dotnet run --file tools/sqr-docker-failover.cs --
 ```
 
 The first run builds the server and client images and downloads their dependencies. It then:
@@ -50,12 +49,12 @@ readiness snapshots, `client.log`, `server.log`, the generated Compose configura
 In readiness diagnostics, `copies` is populated on the group leader; its entries show follower readiness and lag.
 
 The client uses the sample's public development JWT key and normal TLS verification inside its container.
-The Python controller uses self-signed HTTPS only for diagnostic requests on the disposable loopback ports;
+The failover tool uses self-signed HTTPS only for diagnostic requests on the disposable loopback ports;
 it does not change your host trust store. Do not use this configuration or its credentials in production.
 
 This demonstrates one abrupt process failure with a majority still reachable.
 The scenario does not cover network partitions, recovery after a complete restart, or the return of the old leader.
-The script does not stop existing Squirix containers or reuse their volumes. If you forcibly terminate the Python process
+The script keeps its containers and volumes in a disposable Compose project. If you forcibly terminate the controller process
 and cleanup cannot run, use the project name and configuration path printed at startup to clean up that demo:
 
 ```text
