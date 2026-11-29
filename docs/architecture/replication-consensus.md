@@ -787,7 +787,8 @@ its deadline until a committed record removes it; RF=1 and foundation-only hosts
   majority, a pending apply, the commit budget, or an unknown outcome) is refused with `Unavailable` and the detail
   `replica_expiration_pending`; nothing was read, and a retry may succeed. It is never reported as `COMMIT_OUTCOME_UNKNOWN`.
 - When enabled by `ExpirationSweepIntervalMilliseconds` (default `-1`, disabled), the leader sweeps up to 1024 untouched expired keys per pass.
-  If a group fails to commit an expiration, the worker logs the failure, continues with other groups and retries on the next pass. Keys of groups the node only follows are left to their
+  If a group fails to commit an expiration, the worker logs the failure, continues with other groups and retries on the next pass.
+  Keys of groups the node only follows are left to their
   leader. The sweep reads the due keys from a deadline index of the local cache. It does not copy the stored keys, so a pass
   costs in proportion to the expired keys, not to all keys.
 - A follower never expires an entry on its own: it keeps the entry until it applies the Expire record or a conditional
