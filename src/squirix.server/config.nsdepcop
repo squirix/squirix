@@ -4,7 +4,7 @@
 
   Intended layer stack (outer → inner, dependencies flow downward only):
 
-    Adapters (binary and management transport)
+    Networking (socket listeners and protocol sessions), Adapters (request dispatch and wire mapping)
       → Node.Hosting (DI composition, native listeners, options)
         → Node.Services / Node.App / Node.Bootstrap / Node.Context (runtime orchestration & decorators)
           → Cluster (routing, membership, internode transport)
@@ -55,6 +55,7 @@
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Node.Services.*" />
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Node.App.*" />
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Networking.*" />
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Cluster.*" />
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Storage.*" />
@@ -70,6 +71,7 @@
   <!-- Low-level helpers, including the relocated ServerLog partials, must remain infrastructure-agnostic. -->
   <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Storage.*" />
   <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Networking.*" />
   <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Cluster.*" />
   <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Node.Services.*" />
@@ -101,6 +103,7 @@
 
   <!-- Runtime contracts are the inward-facing port surface. -->
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Networking.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Storage.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Cluster.*" />
@@ -121,11 +124,13 @@
 
   <!-- Runtime adapters implement contracts; must not become a second transport layer. -->
   <Disallowed From="Squirix.Server.Runtime.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Runtime.*" To="Squirix.Server.Networking.*" />
   <Disallowed From="Squirix.Server.Runtime.*" To="Squirix.Server.Node.Hosting.*" />
 
   <!-- Core validators/limits are shared kernel; keep them free of node/cluster/storage orchestration. -->
   <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Storage.*" />
   <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Networking.*" />
   <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Cluster.*" />
   <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Node.Services.*" />
@@ -145,6 +150,7 @@
 
   <!-- Persistence must not know REST/gRPC adapters. -->
   <Disallowed From="Squirix.Server.Storage.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Storage.*" To="Squirix.Server.Networking.*" />
 
   <!-- Persistence must not depend on DI composition or listener wiring. -->
   <Disallowed From="Squirix.Server.Storage.*" To="Squirix.Server.Node.Hosting.*" />
@@ -180,6 +186,7 @@
 
   <!-- Owner cache must not depend on transport adapters. -->
   <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Networking.*" />
 
   <!-- Owner cache must not depend on cluster routing/client pool. -->
   <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Cluster.*" />
@@ -207,6 +214,7 @@
 
   <!-- Cluster runtime must not depend on REST/gRPC adapters. -->
   <Disallowed From="Squirix.Server.Cluster.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Cluster.*" To="Squirix.Server.Networking.*" />
 
   <!-- Cluster registration must not reference DI composition types (today: ClusterRuntimeServiceRegistration → Node.Hosting). -->
   <Disallowed From="Squirix.Server.Cluster.*" To="Squirix.Server.Node.Hosting.*" />
@@ -261,6 +269,7 @@
 
   <!-- Cluster.Replication must stay free of adapters, hosting, Node.App, and routing transport. -->
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Networking.*" />
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Node.App.*" />
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Cluster.Transport.*" />
@@ -274,10 +283,13 @@
   <!-- Storage.Replication must not depend upward on Node, Hosting, Adapters, or Cluster. -->
   <Disallowed From="/^Squirix\.Server\.Storage\.Replication(?:\..*)?$/" To="Squirix.Server.Node.*" />
   <Disallowed From="/^Squirix\.Server\.Storage\.Replication(?:\..*)?$/" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="/^Squirix\.Server\.Storage\.Replication(?:\..*)?$/" To="Squirix.Server.Networking.*" />
   <Disallowed From="/^Squirix\.Server\.Storage\.Replication(?:\..*)?$/" To="Squirix.Server.Cluster.*" />
 
   <!-- Endpoint / mTLS surface must not own the protocol automaton. -->
-  <Disallowed From="Squirix.Server.Adapters.Endpoint.*" To="Squirix.Server.Cluster.Replication.*" />
+  <Disallowed From="Squirix.Server.Networking.*" To="Squirix.Server.Cluster.Replication.*" />
+  <Disallowed From="Squirix.Server.Adapters.Requests.*" To="Squirix.Server.Cluster.Replication.*" />
+  <Disallowed From="Squirix.Server.Adapters.Authentication.*" To="Squirix.Server.Cluster.Replication.*" />
 
   <!-- The local mutation pipeline (including helpers) must not depend on replica-group commit or WAL machinery.
        Replicated mutation orchestration belongs above Node.App, in Node.Services. -->
@@ -303,6 +315,7 @@
   <Disallowed From="Squirix.Server.Node.Backpressure.*" To="Squirix.Server.Node.App.*" />
   <Disallowed From="Squirix.Server.Node.Backpressure.*" To="Squirix.Server.Node.Endpoint.*" />
   <Disallowed From="Squirix.Server.Node.Backpressure.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Node.Backpressure.*" To="Squirix.Server.Networking.*" />
 
   <!-- Admission consumes resolved client identities, never HTTP or runtime invocation context. -->
   <Disallowed From="/^Squirix\.Server\.Node\.Backpressure(?:\.|$)/" To="/^Microsoft\.AspNetCore(?:\.|$)/" />
@@ -312,18 +325,21 @@
 
   <!-- Hosted services orchestrate storage but must not depend on transport adapters. -->
   <Disallowed From="Squirix.Server.Node.Services.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Node.Services.*" To="Squirix.Server.Networking.*" />
 
   <!-- Node orchestration must not reach into storage entries internals. -->
   <Disallowed From="Squirix.Server.Node.*" To="Squirix.Server.Storage.Codecs.*" />
 
   <!-- Observability must stay transport-agnostic (metrics/tracing decorators live above adapters). -->
   <Disallowed From="Squirix.Server.Node.Observability.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Node.Observability.*" To="Squirix.Server.Networking.*" />
 
   <!-- Cache decorator pipeline must not depend on DI option bags in Hosting. -->
   <Disallowed From="Squirix.Server.Node.App.*" To="Squirix.Server.Node.Hosting.*" />
 
   <!-- Decorators must not call transport adapters directly. -->
   <Disallowed From="Squirix.Server.Node.App.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Node.App.*" To="Squirix.Server.Networking.*" />
 
   <!-- Decorators should not call hosted services; prefer abstractions in Runtime.Contracts / Storage.Abstractions (today: DurableMutationExecutor → Node.Services). -->
   <Disallowed From="Squirix.Server.Node.App.*" To="Squirix.Server.Node.Services.*" />
@@ -332,8 +348,17 @@
 
   <!-- gRPC/REST adapters must not depend on DI composition types (today: GrpcInvocationContextInterceptor → Node.Hosting). -->
   <Disallowed From="Squirix.Server.Adapters.*" To="Squirix.Server.Node.Hosting.*" />
+  <Disallowed From="Squirix.Server.Networking.*" To="Squirix.Server.Node.Hosting.*" />
 
   <!-- Transport should call cache through Runtime/Contracts ports, not hosted services (today: SquirixServiceAdapter → Node.Services). -->
   <Disallowed From="Squirix.Server.Adapters.*" To="Squirix.Server.Node.Services.*" />
+  <Disallowed From="Squirix.Server.Networking.*" To="Squirix.Server.Node.Services.*" />
 
+  <!-- Hosting composes each listener. Protocols and the TCP host are independent. -->
+  <Disallowed From="Squirix.Server.Networking.Binary.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Binary(?:\.|$)))/" />
+  <Disallowed From="Squirix.Server.Networking.Resp.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Resp(?:\.|$)))/" />
+  <Disallowed From="Squirix.Server.Networking.Management.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Management(?:\.|$)))/" />
+  <Disallowed From="Squirix.Server.Networking.Peer.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Peer(?:\.|$)))/" />
+  <Disallowed From="/^Squirix\.Server\.Networking$/" To="/^Squirix\.Server\.Networking\./" />
+  <Disallowed From="Squirix.Server.Adapters.*" To="Squirix.Server.Networking.*" />
 </NsDepCopConfig>
