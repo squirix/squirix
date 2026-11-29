@@ -87,6 +87,31 @@ public sealed class RespCodecTests
         _ = await Assert.That(largestBatch).IsGreaterThanOrEqualTo(16);
     }
 
+    /// <summary>Checks the retained receive window on subsequent small requests after a burst.</summary>
+    /// <param name="payloadSize">Bytes in the initial request argument.</param>
+    /// <param name="expectedWindow">Expected read size after draining that request.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(8, 4096)]
+    [Arguments(65522, 65536)]
+    [Arguments(70000, 4096)]
+    public async Task RetainsOnlyBoundedReadAhead(int payloadSize, int expectedWindow, CancellationToken cancellationToken)
+    {
+        var reader = new RequestReader();
+        var header = System.Text.Encoding.ASCII.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"*1\r\n${payloadSize}\r\n"));
+        await using var burst = new MemoryStream([.. header, .. new byte[payloadSize], .. "\r\n"u8]);
+        _ = await Assert.That(await reader.ReadAsync(burst, cancellationToken)).IsTrue();
+        _ = await Assert.That(reader[0].Length).IsEqualTo(payloadSize);
+
+        for (var i = 0; i < 2; i++)
+        {
+            await using var ping = new ReadWindowStream();
+            _ = await Assert.That(await reader.ReadAsync(ping, cancellationToken)).IsTrue();
+            _ = await Assert.That(ping.Window).IsEqualTo(expectedWindow);
+            _ = await Assert.That(reader.IsCommand(0, "PING"u8)).IsTrue();
+        }
+    }
+
     /// <summary>Closes the input on invalid or oversized framing before consuming the declared payload.</summary>
     /// <param name="wire">Malformed request bytes as ASCII.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -137,6 +162,22 @@ public sealed class RespCodecTests
 
         byte[] expected = [.. "$-1\r\n_\r\n:-9223372036854775808\r\n$2\r\n"u8, 0, 255, .. "\r\n"u8];
         _ = await Assert.That(buffer.WrittenMemory.Span.SequenceEqual(expected)).IsTrue();
+    }
+
+    private sealed class ReadWindowStream : MemoryStream
+    {
+        internal ReadWindowStream()
+            : base(System.Text.Encoding.ASCII.GetBytes("*1\r\n$4\r\nPING\r\n"))
+        {
+        }
+
+        internal int Window { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Window = buffer.Length;
+            return base.ReadAsync(buffer, cancellationToken);
+        }
     }
 
     private sealed class FragmentedStream : MemoryStream
