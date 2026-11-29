@@ -442,15 +442,18 @@ class Cluster:
                     self.record("transfer-witnesses", kind=step["kind"], targets=self.transfer_witnesses(step))
             time.sleep(max(0, self.args.fault_seconds - (time.monotonic() - active)))
             self.heal(step)
-            if index == len(self.plan) - 1:
-                command("docker", "restart", *self.nodes)
-                self.record("full-cluster-restart")
             time.sleep(10)
             self.await_recovery()
             for name in self.nodes:
                 if command("docker", "inspect", "-f", "{{.State.Running}}", name).strip() != "true":
                     raise RuntimeError("Node did not recover: " + command("docker", "logs", name))
             (self.root / "control" / f"{index}.done").write_text("done", encoding="ascii")
+        self.wait_for_control("register-writers-stopped")
+        self.record("register-writers-stopped")
+        command("docker", "restart", *self.nodes)
+        self.record("full-cluster-restart")
+        self.await_ready()
+        (self.root / "control" / "cluster-restarted").write_text("restarted", encoding="ascii")
         self.finish_client()
 
     def wait_for_control(self, name):

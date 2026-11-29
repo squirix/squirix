@@ -100,6 +100,44 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in http.call_args_list], [0, 1, 2, 1])
             record.assert_called_once_with("endpoints-recovered")
 
+    def testClusterRestartWaitsForRegisterWriters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cluster = Cluster(SimpleNamespace(output=Path(directory) / "run", replicas=3, seed=1, fault_seconds=15))
+            cluster.plan = [{"kind": "clock", "nodes": [0, 1, 2]}]
+            control = cluster.root / "control"
+            control.mkdir()
+            (control / "0.ready").touch()
+            writers_stopped = control / "register-writers-stopped"
+            restarted = control / "cluster-restarted"
+
+            def poll(predicate, seconds, description):
+                if description == "client did not signal register-writers-stopped":
+                    self.assertTrue((control / "0.done").exists())
+                    self.assertFalse(predicate())
+                    writers_stopped.touch()
+                self.assertTrue(predicate())
+
+            def docker(*args):
+                if args[:2] == ("docker", "restart"):
+                    self.assertTrue(writers_stopped.exists(), "restart must wait for the client to finish writing")
+                    self.assertFalse(restarted.exists())
+                    return ""
+                self.assertEqual(args[:2], ("docker", "inspect"))
+                return "true"
+
+            with patch("run.wait_until", side_effect=poll), patch("run.time.sleep"), \
+                    patch("run.command", side_effect=docker) as execute, patch.object(cluster, "start"), \
+                    patch.object(cluster, "client_alive"), patch.object(cluster, "fault"), patch.object(cluster, "heal"), \
+                    patch.object(cluster, "record"), patch.object(cluster, "await_recovery"), \
+                    patch.object(cluster, "await_ready") as ready, patch.object(cluster, "finish_client"):
+                ready.side_effect = lambda: self.assertFalse(restarted.exists())
+                cluster.run()
+
+            self.assertEqual([call.args for call in execute.call_args_list if call.args[:2] == ("docker", "restart")],
+                             [("docker", "restart", *cluster.nodes)])
+            ready.assert_called_once_with()
+            self.assertTrue(restarted.exists())
+
     def testUnavailableFollowerDoesNotHideLeader(self):
         with tempfile.TemporaryDirectory() as directory:
             cluster = Cluster(SimpleNamespace(output=Path(directory) / "run", replicas=3, seed=1))

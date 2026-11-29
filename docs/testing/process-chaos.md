@@ -71,10 +71,11 @@ The complete schedule exercises the following faults in scheduled and manual run
 
 Each fault lasts at least ten seconds (default fifteen). A paced register workload starts before the fault and continues through
 recovery. Every step uses fresh keys, one per replica group, selected with the existing pure key-routing helper.
-At the end, the whole cluster restarts on its existing disks, and all earlier keys are read
-again through every node to detect lost acknowledgements and incomplete recovery.
-After each heal, the runner waits up to 90 seconds for every node's live endpoint; the final SDK reads retry transient RPC failures for
-up to one minute per key. These bounded recovery checks fail the run when exceeded. Controller failure signals the client to cancel
+After the last heal, the client finishes the register workload and saves its histories before the controller restarts the cluster on
+its existing disks. The client reads every workload key through every node and checks the histories for lost acknowledgements.
+It then verifies that new writes succeed using fresh keys, one per replica group.
+After each heal, the runner waits up to 90 seconds for live endpoints, and after the cluster restart it waits up to 90 seconds for readiness.
+The final SDK reads retry transient RPC failures for up to one minute per key. Controller failure signals the client to cancel
 outstanding calls and save the current history before cleanup.
 The runner records the actual fault order and victims, and fails if the client exits early or its report does not contain exactly
 one successful chaos test. Node logs and histories are retained on failure.
