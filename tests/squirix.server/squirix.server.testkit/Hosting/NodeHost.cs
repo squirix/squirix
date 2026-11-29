@@ -64,6 +64,7 @@ internal static class NodeHost
             args.SecurityOptions = _options.SecurityOptions;
             args.MtlsOptions = _options.MtlsOptions;
             args.Certificate = _options.Certificate;
+            args.ExpirationSweepInterval = _options.ExpirationSweepInterval;
             args.FoundationOnly = _options.FoundationOnly;
         }
 

@@ -461,6 +461,7 @@ public abstract class NodeIntegrationTestBase : IDisposable
                 SecurityOptions = options.Security?.ToServerOptions(),
                 MtlsOptions = mtlsOptions,
                 Certificate = certificate,
+                ExpirationSweepInterval = options.ExpirationSweepInterval,
                 FoundationOnly = options.FoundationOnly,
             };
         }
