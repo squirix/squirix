@@ -1,6 +1,6 @@
 <Project>
     <PropertyGroup Label="Squirix NuGet">
-        <SquirixPackageVersion>0.2.0-preview.1</SquirixPackageVersion>
+        <SquirixPackageVersion>0.2.0</SquirixPackageVersion>
         <SquirixAssemblyVersion>0.2.0.0</SquirixAssemblyVersion>
         <AssemblyVersion>$(SquirixAssemblyVersion)</AssemblyVersion>
         <FileVersion>$(SquirixAssemblyVersion)</FileVersion>
