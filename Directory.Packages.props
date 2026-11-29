@@ -2,7 +2,7 @@
     <PropertyGroup Label="CentralPackageManagement">
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
         <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-        <TUnitVersion>1.87.12</TUnitVersion>
+        <TUnitVersion>1.88.0</TUnitVersion>
     </PropertyGroup>
     <!-- Solution-wide Roslyn analyzers (see Directory.Build.props / GlobalAnalyzers). -->
     <ItemGroup Label="Analyzers">
@@ -35,7 +35,7 @@
         <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0"/>
         <PackageVersion Include="Microsoft.Testing.Extensions.HangDump" Version="2.5.3"/>
         <PackageVersion Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3"/>
-        <PackageVersion Include="StackExchange.Redis" Version="3.4.0"/>
+        <PackageVersion Include="StackExchange.Redis" Version="3.4.35"/>
         <PackageVersion Include="TUnit" Version="$(TUnitVersion)"/>
         <PackageVersion Include="TUnit.Assertions" Version="$(TUnitVersion)"/>
         <PackageVersion Include="TUnit.Core" Version="$(TUnitVersion)"/>
