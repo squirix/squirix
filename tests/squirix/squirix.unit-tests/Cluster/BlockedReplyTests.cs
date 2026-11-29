@@ -19,6 +19,43 @@ public sealed class BlockedReplyTests
     public Task BlockedCallerAllowsAnotherReply(CancellationToken cancellationToken) =>
         AsyncBinaryCompletionTests.WithPeerAsync(CheckDeliveryAsync, cancellationToken);
 
+    /// <summary>Completes every registered read before the next pipeline sends any traffic.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public Task PipelinedReadsDrainBeforeNextBurst(CancellationToken cancellationToken) =>
+        AsyncBinaryCompletionTests.WithPeerAsync(DrainReadBurstsAsync, cancellationToken);
+
+    private static async Task DrainReadBurstsAsync(BinaryCacheClient client, SslStream stream, CancellationToken token)
+    {
+        const int depth = 16;
+        var ids = new int[depth];
+        var reads = new Task<GetValueAsyncResponse>[depth];
+        var responses = new GetValueAsyncResponse[depth];
+        var request = new GetValueAsyncRequest { CacheName = "items", Key = "key" };
+        var options = new BinaryCallOptions(DateTime.UtcNow.AddMinutes(1), CancellationToken.None, CancellationToken.None);
+        for (var i = 0; i < depth; i++)
+            responses[i] = new GetValueAsyncResponse { Found = true, Value = new CacheValue { StringValue = new string("abcdefghijklmnop"[i], 4096) } };
+
+        for (var burst = 0; burst < 16; burst++)
+        {
+            for (var i = 0; i < depth; i++)
+                reads[i] = ObserveReadAsync(client.GetValueAsync(request, in options));
+            for (var i = 0; i < depth; i++)
+                ids[i] = await AsyncBinaryCompletionTests.ReadRequestAsync(stream, BinaryOperation.GetValue, request, token);
+            for (var i = depth - 1; i >= 0; i--)
+                await AsyncBinaryCompletionTests.ReplyAsync(stream, ids[i], responses[i], token);
+
+            var completed = await Task.WhenAll(reads).WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            for (var i = 0; i < depth; i++)
+                _ = await Assert.That(completed[i].Value?.StringValue).IsEqualTo(responses[i].Value?.StringValue);
+        }
+
+        static async Task<GetValueAsyncResponse> ObserveReadAsync(ValueTask<GetValueAsyncResponse> read)
+        {
+            return await read.ConfigureAwait(false);
+        }
+    }
+
     private static async Task CheckDeliveryAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
     {
         var options = new BinaryCallOptions(DateTime.UtcNow.AddMinutes(1), token, token);

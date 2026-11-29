@@ -218,7 +218,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         private readonly Channel<Outgoing> _outgoing = Channel.CreateUnbounded<Outgoing>(new UnboundedChannelOptions { SingleReader = true, AllowSynchronousContinuations = true });
         private readonly byte[]?[] _prefixes = new byte[PendingCapacity][];
         private readonly IPendingCall?[] _reusable = new IPendingCall?[PendingCapacity];
-        private readonly ReadyReplies _ready = new();
+        private readonly object?[] _replySources = new object[PendingCapacity];
         private readonly IPendingCall?[] _pending = new IPendingCall?[PendingCapacity];
         private readonly BinaryCallAlarm _alarm;
         private readonly Task _reader;
@@ -591,50 +591,17 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
         private readonly record struct Outgoing(IPendingCall Call, BinaryClientRequest Request);
 
-        private sealed class ReadyReplies : IThreadPoolWorkItem
-        {
-            private readonly System.Collections.Concurrent.ConcurrentQueue<IThreadPoolWorkItem> _queue = new();
-            private int _scheduled;
-
-            internal object?[] Slots { get; } = new object[PendingCapacity];
-
-            public void Execute()
-            {
-                Volatile.Write(ref _scheduled, 0);
-                while (_queue.TryDequeue(out var ready))
-                {
-                    // Another worker can deliver remaining replies if this continuation blocks.
-                    if (!_queue.IsEmpty)
-                        EnsureWorker();
-                    ready.Execute();
-                }
-            }
-
-            internal void Publish(IThreadPoolWorkItem ready)
-            {
-                _queue.Enqueue(ready);
-                EnsureWorker();
-            }
-
-            private void EnsureWorker()
-            {
-                if (Volatile.Read(ref _scheduled) == 0 && Interlocked.CompareExchange(ref _scheduled, 1, 0) == 0)
-                    _ = ThreadPool.UnsafeQueueUserWorkItem(this, false);
-            }
-        }
-
-        private sealed class ReplySource<T> : IValueTaskSource<T>, IThreadPoolWorkItem
+        private sealed class ReplySource<T> : IValueTaskSource<T>
             where T : WireMessage
         {
-            private readonly ReadyReplies _ready;
+            private readonly object?[] _replySources;
             private readonly int _id;
             private ManualResetValueTaskSourceCore<T> _result;
-            private Action<object?>? _continuation;
-            private object? _continuationState;
 
-            internal ReplySource(ReadyReplies ready, int id)
+            internal ReplySource(object?[] replySources, int id)
             {
-                _ready = ready;
+                _replySources = replySources;
+                _result.RunContinuationsAsynchronously = true;
                 _id = id;
             }
 
@@ -642,19 +609,8 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             public ValueTaskSourceStatus GetStatus(short token) => _result.GetStatus(token);
 
-            public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
-            {
-                if (flags != ValueTaskSourceOnCompletedFlags.None || _result.GetStatus(token) != ValueTaskSourceStatus.Pending)
-                {
-                    _result.RunContinuationsAsynchronously = true;
-                    _result.OnCompleted(continuation, state, token, flags);
-                    return;
-                }
-
-                _continuation = continuation;
-                _continuationState = state;
-                _result.OnCompleted(QueueContinuation, this, token, flags);
-            }
+            public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+                _result.OnCompleted(continuation, state, token, flags);
 
             public T GetResult(short token)
             {
@@ -667,29 +623,13 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 finally
                 {
                     _result.Reset();
-                    _result.RunContinuationsAsynchronously = false;
-                    _ = Interlocked.CompareExchange(ref _ready.Slots[_id], this, null);
+                    _ = Interlocked.CompareExchange(ref _replySources[_id], this, null);
                 }
-            }
-
-            void IThreadPoolWorkItem.Execute()
-            {
-                var continuation = _continuation!;
-                var state = _continuationState;
-                _continuation = null;
-                _continuationState = null;
-                continuation(state);
             }
 
             internal void SetResult(T value) => _result.SetResult(value);
 
             internal void SetException(Exception error) => _result.SetException(error);
-
-            private static void QueueContinuation(object? item)
-            {
-                if (item is ReplySource<T> pending)
-                    pending._ready.Publish(pending);
-            }
         }
 
         private class PendingCall<T> : IPendingCall
@@ -705,7 +645,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             internal PendingCall(Connection connection, int id, IWireParser parser, in BinaryCallOptions options, bool preventReplay)
             {
                 _connection = connection;
-                _result = Interlocked.Exchange(ref connection._ready.Slots[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._ready, id);
+                _result = Interlocked.Exchange(ref connection._replySources[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._replySources, id);
                 Id = id;
                 Parser = parser;
                 _options = options;
@@ -788,7 +728,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 item.Parser = parser;
                 item._preventReplay = preventReplay;
                 item._bodyReady = false;
-                item._result = Interlocked.Exchange(ref connection._ready.Slots[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._ready, id);
+                item._result = Interlocked.Exchange(ref connection._replySources[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._replySources, id);
                 item._lifetime.Start(options.Expires);
                 return item;
             }
