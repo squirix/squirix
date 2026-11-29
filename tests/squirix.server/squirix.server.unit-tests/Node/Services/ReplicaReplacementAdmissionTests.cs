@@ -93,7 +93,7 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
         try
         {
             await gateway.Entered.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
-            Task first = firstIsSet
+            var first = firstIsSet
                 ? committer.CommitSetAsync(NewOperationId(), Cache, "alpha", replacement, cancellationToken)
                 : committer.CommitReplaceEntryAsync(firstOperationId, Cache, "alpha", replacement, cancellationToken);
             var second = committer.CommitReplaceEntryAsync(NewOperationId(), Cache, "beta", replacement, cancellationToken);

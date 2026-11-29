@@ -43,9 +43,7 @@ public class RespPipelineBenchmarks
         try
         {
             var host = await _cluster.StartNodeAsync(id, new ClusterStartOptions { EnableResp = true }, CancellationToken.None).ConfigureAwait(false);
-            var endpoint = host.GetRespUri();
-            if (endpoint is null)
-                throw new InvalidOperationException("RESP connection unavailable.");
+            var endpoint = host.GetRespUri() ?? ThrowConnectionUnavailable<Uri>();
             _client = new TcpClient { NoDelay = true };
             await _client.ConnectAsync(endpoint.Host, endpoint.Port, CancellationToken.None).ConfigureAwait(false);
             _stream = _client.GetStream();
@@ -90,6 +88,8 @@ public class RespPipelineBenchmarks
             await _cluster.DisposeAsync().ConfigureAwait(false);
     }
 
+    private static T ThrowConnectionUnavailable<T>() => throw new InvalidOperationException("RESP connection unavailable.");
+
     private static byte[] RepeatFrame(byte[] frame)
     {
         var bytes = new byte[Depth * frame.Length];
@@ -100,9 +100,7 @@ public class RespPipelineBenchmarks
 
     private async Task ExchangeAsync(byte[] request, byte[] expected)
     {
-        var stream = _stream;
-        if (stream == null)
-            throw new InvalidOperationException("RESP connection unavailable.");
+        var stream = _stream ?? ThrowConnectionUnavailable<NetworkStream>();
         await stream.WriteAsync(request, CancellationToken.None).ConfigureAwait(false);
         var response = _received.AsMemory(0, expected.Length);
         await stream.ReadExactlyAsync(response, CancellationToken.None).ConfigureAwait(false);
