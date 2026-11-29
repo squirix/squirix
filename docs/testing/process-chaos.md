@@ -147,9 +147,11 @@ After the process image builds, a failed scenario leaves the remaining scenarios
 checker results and node logs.
 The checker job also exercises premature transfer emission, stale hints and source identity. Regular CI runs the full model suite.
 
-Both matrix jobs check out the exact commit validated by `checker-controls`. Filtered control runs fail if no test executes,
-including when all selected tests are skipped. Artifact paths remain bounded to their specific temporary directories even if setup fails.
-Both replica factors use a fresh seed unless the dispatch supplies one.
+The checker uses the commit recorded by GitHub for the run, and both matrix jobs check out that same commit.
+Filtered control runs fail if no test executes, including when all selected tests are skipped.
+The workflow derives each replica factor's seed from the run ID and replica count unless the dispatch supplies a seed.
+A rerun keeps the original commit and seed for each replica factor. Artifact names include the attempt number so reports from each attempt
+can be compared. Artifact paths remain bounded to their specific temporary directories even if setup fails.
 
 The checker/workload/artifact validation passed 39 tests, including both permutation-oracle cases and a 20,000-operation history.
 The ordinary failover suite passed all 70 tests with the complete checker; the protocol-model suite passed all 61 tests,
