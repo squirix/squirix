@@ -128,7 +128,7 @@ internal sealed partial class Session
 
             try
             {
-                if (!_request.TryReadBuffered())
+                if (!_request.TryReadBuffered() && !_request.TryFinishAvailable(stream))
                     break;
             }
             catch (InvalidDataException)

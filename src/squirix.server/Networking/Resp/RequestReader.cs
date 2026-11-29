@@ -73,6 +73,19 @@ internal sealed class RequestReader
         return _start != _end && TryParseFrame();
     }
 
+    /// <summary>Decodes a partial frame if more bytes are already available to the sole socket reader.</summary>
+    /// <param name="stream">The current connection transport.</param>
+    /// <returns>Whether an additional complete request was parsed.</returns>
+    internal bool TryFinishAvailable(Stream stream)
+    {
+        if (_start == _end || stream is not System.Net.Sockets.NetworkStream network || !network.DataAvailable)
+            return false;
+
+        MakeReadSpace();
+        _end += network.Read(_buffer.AsSpan(_end));
+        return TryParseFrame();
+    }
+
     private static bool TryReadHeader(ReadOnlySpan<byte> bytes, ref int position, byte prefix, int maximum, out int length)
     {
         length = 0;
