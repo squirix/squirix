@@ -3,7 +3,7 @@
 squirix is a single-owner distributed cache with static routing. Each key maps to one owner node for the lifetime of a
 routing configuration.
 
-## Guarantees (v0.1 preview)
+## Guarantees
 
 - Single-key reads and writes execute on the owning node; with automatic failover on, on the current leader of the key's replica group.
 - With RF=1, durability is per node, with no replication or automatic failover. RF>1 replicates each write to its
@@ -31,7 +31,7 @@ squirix chooses consistency over availability and over latency: in PACELC terms 
 - Automatic failover (RF>=3) restores availability after the leader is lost by electing a new one; it does not trade
   away consistency. See [clustering.md](clustering.md#automatic-failover).
 
-## Non-goals (v0.1 preview)
+## Non-goals
 
 - Cluster-wide linearizability proofs.
 - Automatic rebalancing or cluster-wide membership-driven routing in squirix v0.1.

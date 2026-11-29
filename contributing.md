@@ -1,7 +1,6 @@
 # Contributing to squirix
 
-Thanks for checking out squirix. The **0.1 preview** line is early — we especially welcome bug reports, API
-feedback, and durability questions via [GitHub Issues](https://github.com/squirix/squirix/issues).
+Send bug reports, API feedback, and durability questions through [GitHub Issues](https://github.com/squirix/squirix/issues).
 
 ## How to help
 

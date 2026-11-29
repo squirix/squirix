@@ -1,6 +1,6 @@
 # Operations
 
-Build, test, limitations, and roadmap for squirix 0.1.0 preview.
+Build and test Squirix. Review operational limits and planned work.
 
 ## Build and test
 
@@ -38,8 +38,8 @@ with the normal package ID and version arguments to select the .NET 11 build exp
 
 ## Current limitations
 
-- **Preview stability** — API, wire format, and on-disk layouts may change during 0.x
-- **Performance** — characteristics are not final; do not benchmark against mature cache products yet
+- **Upgrade compatibility** — APIs, wire formats, and on-disk layouts may change between 0.x releases
+- **Performance** — benchmark results depend on workload, durability settings, and replication topology
 - **Automatic failover is opt-in** — RF=1 durability is per node; RF>=3 elects a new leader only with
   [automatic failover and quorum reads](configuration.md#automatic-failover-and-quorum-reads) on
 - **Static topology** — peers are configured explicitly; dynamic membership is future work
@@ -64,7 +64,7 @@ evaluation.
 
 These are **not commitments** — they reflect likely next areas based on current gaps:
 
-- Harden durability, recovery, and compaction semantics across preview releases
+- Expand validation of durability, recovery, and compaction
 - Expand operational tooling and observability defaults
 - Evaluate additional client operations (batch, scan, invalidation) based on feedback
 - Explore dynamic cluster membership and replication models after the 0.1 foundation stabilizes
@@ -72,8 +72,7 @@ These are **not commitments** — they reflect likely next areas based on curren
 
 ## Upgrades and recovery
 
-squirix **0.x** releases are preview releases. Treat every upgrade as potentially breaking unless the target release
-explicitly documents otherwise.
+Treat upgrades between Squirix **0.x** releases as potentially breaking unless the target release documents compatibility.
 
 Upgrade, backup, restore, and recovery workflows: [operational-runbook.md](operational-runbook.md).
 

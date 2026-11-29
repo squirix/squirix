@@ -38,9 +38,9 @@ Use endpoints for the same logical Squirix service. Set `ClientOptions.BearerTok
 - Each network attempt of `Get` reads the current entry and renews that same entry atomically. A retry may return newer bytes or a miss.
 - Backend failures and cancellation reach the application. A cancelled wait may leave a mutation committed.
 
-## Upgrading this preview
+## Upgrading
 
-Upgrade the adapter, client and all server nodes together. Stop the old nodes and use empty data directories for this preview format.
+Upgrade the adapter, client and all server nodes together. Stop the old nodes and use empty data directories for the new storage format.
 Older data directories and replication snapshots are rejected; mixed-version rolling upgrades are unsupported.
 Keep the previous data directories and binaries together if a rollback is needed.
 

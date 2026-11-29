@@ -9,8 +9,7 @@ Related documents:
 - [configuration.md#memory-pressure-squirixsettingsjson](configuration.md#memory-pressure-squirixsettingsjson)
 - [storage-maintenance.md](storage-maintenance.md)
 
-squirix **0.x** releases (from **0.1.0** until **1.0.0**) are preview releases. Treat every upgrade as potentially
-breaking unless the target release explicitly documents otherwise.
+Treat upgrades between Squirix **0.x** releases as potentially breaking unless the target release documents compatibility.
 
 ## First response
 
