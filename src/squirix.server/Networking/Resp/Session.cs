@@ -52,22 +52,27 @@ internal sealed partial class Session
         _stopReading = stopReading;
         try
         {
-            while (Volatile.Read(ref _closeRequested) == 0 && !reading.IsCancellationRequested)
+            while (!ReadingStopped(reading))
             {
                 var authentication = _identity == null ? firstAuthentication : null;
-                var response = await ReadAndExecuteAsync(stream, reading, authentication, abort).ConfigureAwait(false);
-                if (response == null || authentication?.IsCancellationRequested == true)
+                reading.CancelAfter(TimeSpan.FromMinutes(2));
+                var status = await _request.ReadAsync(stream, authentication?.Token ?? reading.Token).ConfigureAwait(false);
+                if (status == ParseStatus.EndOfStream)
+                    return;
+
+                var response = await ExecuteFirstAsync(status, reading, authentication?.Token ?? abort).ConfigureAwait(false);
+                if (authentication?.IsCancellationRequested == true)
                     return;
 
                 if (authentication != null)
                 {
-                    await WriteAsync(stream, response.Value, authentication.Token).ConfigureAwait(false);
+                    await WriteAsync(stream, response, authentication.Token).ConfigureAwait(false);
                     if (_identity != null)
                         authentication.CancelAfter(Timeout.InfiniteTimeSpan);
                 }
                 else
                 {
-                    await WriteReadyResponsesAsync(stream, response.Value, reading, abort).ConfigureAwait(false);
+                    await WriteReadyResponsesAsync(stream, response, reading, abort).ConfigureAwait(false);
                 }
             }
         }
@@ -123,7 +128,7 @@ internal sealed partial class Session
         {
             response.AppendTo(batch, _resp3);
             count++;
-            if (count == ReplyBatch.ReplyLimit || batch.WrittenCount >= ReplyBatch.FlushThreshold || Volatile.Read(ref _closeRequested) != 0 || reading.IsCancellationRequested)
+            if (count == ReplyBatch.ReplyLimit || batch.WrittenCount >= ReplyBatch.FlushThreshold || ReadingStopped(reading))
                 break;
 
             var status = _request.ReadBuffered(stream);
@@ -226,7 +231,8 @@ internal sealed partial class Session
         1 when _request.IsCommand(0, "PING"u8) => Pong,
         2 when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Bulk(_request[1]),
         _ when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Arity,
-        _ when _request.IsCommand(0, "SELECT"u8) => SelectDatabase(),
+        2 when _request.IsCommand(0, "SELECT"u8) => _request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase,
+        _ when _request.IsCommand(0, "SELECT"u8) => Response.Arity,
         _ when _request.IsCommand(0, "INFO"u8) => Metadata.Info(_request),
         _ when _request.IsCommand(0, "CLIENT"u8) => _metadata.Client(_request),
         _ => Response.Unknown,
@@ -264,24 +270,23 @@ internal sealed partial class Session
     private ValueTask<bool> IsAuthenticatedAsync(CancellationToken cancellationToken) =>
         _validator != null && _identity != null ? _validator.IsCurrentAsync(_identity, cancellationToken) : ValueTask.FromResult(_validator == null);
 
-    private async ValueTask<Response?> ReadAndExecuteAsync(Stream stream, CancellationTokenSource reading, CancellationTokenSource? authentication, CancellationToken abort)
+    private ValueTask<Response> ExecuteFirstAsync(ParseStatus status, CancellationTokenSource reading, CancellationToken commandToken)
     {
-        reading.CancelAfter(TimeSpan.FromMinutes(2));
-        var status = await _request.ReadAsync(stream, authentication?.Token ?? reading.Token).ConfigureAwait(false);
-        if (status == ParseStatus.EndOfStream)
-            return null;
         if (status == ParseStatus.Invalid)
         {
             RequestClose();
-            return ProtocolError;
+            return ValueTask.FromResult(ProtocolError);
         }
 
         reading.CancelAfter(Timeout.InfiniteTimeSpan);
-        var commandToken = authentication?.Token ?? abort;
         var operation = CacheCommands.Identify(_request);
-        if (CanExecuteLocally(operation, commandToken))
-            return ExecuteCommand();
+        return CanExecuteLocally(operation, commandToken)
+            ? ValueTask.FromResult(ExecuteCommand())
+            : ExecuteFirstAsync(operation, commandToken);
+    }
 
+    private async ValueTask<Response> ExecuteFirstAsync(BinaryOperation operation, CancellationToken commandToken)
+    {
         using var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, TimeProvider.System, commandToken);
         return await ExecuteWithDeadlineAsync(operation, deadline, commandToken).ConfigureAwait(false);
     }
@@ -304,16 +309,13 @@ internal sealed partial class Session
         }
     }
 
+    private bool ReadingStopped(CancellationTokenSource reading) => Volatile.Read(ref _closeRequested) != 0 || reading.IsCancellationRequested;
+
     private void RequestClose()
     {
         if (Interlocked.Exchange(ref _closeRequested, 1) == 0)
             _stopReading?.CancelAfter(TimeSpan.Zero);
     }
-
-    private Response SelectDatabase() =>
-        _request.Count == 2 ? SelectSupportedDatabase() : Response.Arity;
-
-    private Response SelectSupportedDatabase() => _request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase;
 
     private bool TryGetHelloOptions(out HelloOptions hello)
     {
