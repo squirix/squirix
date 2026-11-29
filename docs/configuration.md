@@ -31,6 +31,17 @@ CLI listen, persistence, data-directory, replication, and metrics flags apply af
 For an embedded node, pass a `SquirixServerOptions` instance to `SquirixServer.StartAsync`. To start from a
 named settings file, first load it with `Configurator.LoadAsync`, then apply any overrides to those options.
 
+## Standalone CLI overrides
+
+Both `run` and `doctor` accept the following flags. Explicit values override the loaded settings.
+Omitting a flag keeps the configured value, or the default if the setting is absent.
+
+| CLI flag | Configuration key | Accepted values | Default |
+| --- | --- | --- | --- |
+| `--resp-port PORT` | `Squirix:Resp:Port` | TCP port 0–65535. Zero requests an available port. | 6379 |
+| `--expiration-sweep-interval-ms MS` | `Squirix:Cluster:ExpirationSweepIntervalMilliseconds` | Positive whole milliseconds, or -1 to disable background cleanup. | -1 |
+| `--journal-group-commit-max-wait-ms MS` | `Squirix:Cluster:Journal:GroupCommitMaxWait` | 0–100 whole milliseconds. Zero adds no batching delay. JSON uses a TimeSpan. | 2 ms |
+
 ## Background TTL cleanup
 
 `Squirix:Cluster:ExpirationSweepIntervalMilliseconds` controls background removal of expired keys.
