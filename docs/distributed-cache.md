@@ -1,8 +1,7 @@
 # Microsoft distributed caching with Squirix
 
 `squirix.extensions.caching` is the official Squirix provider for `IDistributedCache`.
-ASP.NET Core and Microsoft HybridCache can use it to store byte payloads on a Squirix server. The adapter, client, and server use the same preview version. **Preview software.
-Evaluate it before production use.**
+ASP.NET Core and Microsoft HybridCache can use it to store byte payloads on a Squirix server. Use matching versions of the adapter, client, and server.
 
 ## Switch from Redis or Garnet to Squirix
 

@@ -9,7 +9,7 @@
         <RootNamespace>Squirix.Server</RootNamespace>
         <PackageId>squirix.server</PackageId>
         <Authors>Squirix Team</Authors>
-        <Description>Server runtime for Squirix — consistent-hash routing, durable journal, snapshots, compaction, recovery, native TLS client and peer listeners, health endpoints, Prometheus metrics, and OpenTelemetry journal tracing. Early preview.</Description>
+        <Description>Server runtime for Squirix — consistent-hash routing, durable journal, snapshots, compaction, recovery, native TLS client and peer listeners, health endpoints, Prometheus metrics, and OpenTelemetry journal tracing.</Description>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>
         <PackageTags>dotnet;cache;distributed-cache;csharp;tls;server;durability;journal;snapshot;opentelemetry</PackageTags>

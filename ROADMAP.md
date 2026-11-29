@@ -1,6 +1,6 @@
 # Roadmap
 
-Squirix is an experimental distributed cache and key-value runtime for .NET, with a typed client SDK and a server that
+Squirix is a distributed cache and key-value runtime for .NET, with a typed client SDK and a server that
 owns routing, replication, and persistence. The goal is to make shared state across .NET services practical to integrate,
 understand, and operate, with explicit consistency and durability guarantees.
 
@@ -16,7 +16,7 @@ from testing, contributor feedback, and application requirements.
 - Persistence through journals and snapshots, plus health endpoints and metrics.
 
 See the [API reference](docs/api.md), [consistency guarantees](docs/consistency.md), and
-[persistence documentation](docs/persistence.md) for behavior and limitations. The preview is not production-ready.
+[persistence documentation](docs/persistence.md) for behavior and limitations.
 
 ## Near-term priorities
 

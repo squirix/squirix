@@ -9,7 +9,7 @@
         <AssemblyName>Squirix.Server.Host</AssemblyName>
         <RootNamespace>Squirix.Server.Host</RootNamespace>
         <PackageId>squirix.server.tool</PackageId>
-        <Description>Standalone squirix-server CLI and process host for local evaluation and deployment of Squirix.Server nodes. Early preview.</Description>
+        <Description>Standalone squirix-server CLI and process host for deploying Squirix.Server nodes.</Description>
         <Authors>Squirix Team</Authors>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>

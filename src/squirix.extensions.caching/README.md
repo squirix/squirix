@@ -1,8 +1,6 @@
 # Squirix distributed cache provider
 
-Use `squirix.extensions.caching` to store `IDistributedCache` values on a Squirix server. Use the same preview release of the adapter, client and server.
-
-**Early preview. Evaluate it before production use.**
+Use `squirix.extensions.caching` to store `IDistributedCache` values on a Squirix server. Use matching versions of the adapter, client, and server.
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;

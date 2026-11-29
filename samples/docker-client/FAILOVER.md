@@ -53,8 +53,8 @@ The client uses the sample's public development JWT key and normal TLS verificat
 The Python controller uses self-signed HTTPS only for diagnostic requests on the disposable loopback ports;
 it does not change your host trust store. Do not use this configuration or its credentials in production.
 
-This demonstrates one abrupt process failure with a majority still reachable. It does not establish production readiness,
-partition safety, recovery after a complete restart, or what happens when the old leader returns.
+This demonstrates one abrupt process failure with a majority still reachable.
+The scenario does not cover network partitions, recovery after a complete restart, or the return of the old leader.
 The script does not stop existing Squirix containers or reuse their volumes. If you forcibly terminate the Python process
 and cleanup cannot run, use the project name and configuration path printed at startup to clean up that demo:
 
