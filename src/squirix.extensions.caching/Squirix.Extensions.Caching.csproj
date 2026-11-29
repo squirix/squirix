@@ -23,9 +23,9 @@
         <None Include="icon.png" Pack="true" PackagePath="/"/>
     </ItemGroup>
     <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-        <PackageReference Include="Microsoft.Extensions.Caching.Abstractions"/>
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions"/>
-        <PackageReference Include="Microsoft.Extensions.Options"/>
+        <PackageReference Include="Microsoft.Extensions.Caching.Abstractions" VersionOverride="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" VersionOverride="10.0.15"/>
+        <PackageReference Include="Microsoft.Extensions.Options" VersionOverride="10.0.15"/>
     </ItemGroup>
     <Target Name="PinNativeClientDependencyForPack" AfterTargets="_GetProjectReferenceVersions">
         <!-- The adapter consumes the exact sibling client's internal bridge. -->
