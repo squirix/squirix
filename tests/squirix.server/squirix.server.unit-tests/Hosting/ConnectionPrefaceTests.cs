@@ -209,7 +209,7 @@ public sealed class ConnectionPrefaceTests
         }
 
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
-        var large = new GetDistributedAsyncResponse { Found = true, Value = new byte[Frames.MaxBatchBytes] };
+        var large = new GetDistributedAsyncResponse { Found = true, Value = new byte[Frames.MaxBatch * Frames.MaxBatchBytes] };
         var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
@@ -221,10 +221,12 @@ public sealed class ConnectionPrefaceTests
         try
         {
             var firstLength = Frames.ReplyBytes + large.CalculateSize();
-            var totalLength = firstLength + Frames.ReplyBytes;
-            var replies = await connection.Outgoing.Reader.ReadAtLeastAsync(totalLength, stop.Token);
-            var ids = (ReadReply(replies.Buffer, 0).Id, ReadReply(replies.Buffer, firstLength).Id);
-            connection.Outgoing.Reader.AdvanceTo(replies.Buffer.GetPosition(totalLength));
+            var first = await connection.Outgoing.Reader.ReadAtLeastAsync(firstLength, stop.Token);
+            var firstId = ReadReply(first.Buffer, 0).Id;
+            connection.Outgoing.Reader.AdvanceTo(first.Buffer.GetPosition(firstLength));
+            var second = await connection.Outgoing.Reader.ReadAtLeastAsync(Frames.ReplyBytes, stop.Token);
+            var ids = (firstId, ReadReply(second.Buffer, 0).Id);
+            connection.Outgoing.Reader.AdvanceTo(second.Buffer.GetPosition(Frames.ReplyBytes));
 
             _ = await Assert.That(ids).IsEqualTo((1, 2));
             _ = await Assert.That(output.Count).IsEqualTo(2);
@@ -699,6 +701,19 @@ public sealed class ConnectionPrefaceTests
         internal void Abort() => Native.Abort();
     }
 
+    internal sealed class TransportPipe : IDuplexPipe
+    {
+        internal TransportPipe(PipeReader input, PipeWriter output)
+        {
+            Input = input;
+            Output = output;
+        }
+
+        public PipeReader Input { get; }
+
+        public PipeWriter Output { get; }
+    }
+
     private sealed class FlushProbe : PipeWriter
     {
         private readonly PipeWriter _inner;
@@ -726,18 +741,5 @@ public sealed class ConnectionPrefaceTests
             _ = Interlocked.Increment(ref _count);
             return _inner.FlushAsync(cancellationToken);
         }
-    }
-
-    private sealed class TransportPipe : IDuplexPipe
-    {
-        internal TransportPipe(PipeReader input, PipeWriter output)
-        {
-            Input = input;
-            Output = output;
-        }
-
-        public PipeReader Input { get; }
-
-        public PipeWriter Output { get; }
     }
 }
