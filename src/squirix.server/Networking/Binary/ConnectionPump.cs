@@ -777,23 +777,11 @@ internal sealed class ConnectionPump
                 while (index < current.Count || await connection.Queues.Outgoing.Reader.WaitToReadAsync(stop).ConfigureAwait(false))
                 {
                     stop.ThrowIfCancellationRequested();
-                    var bytes = 0;
-                    var count = 0;
-                    for (; count < Frames.MaxBatch && bytes < Frames.MaxBatchBytes && ResponseBatch.TryRead(connection.Queues.Outgoing.Reader, ref current, ref index, out var frame); count++)
+                    var size = WriteReady(connection, ref current, ref index, out var large);
+                    if (size >= 0)
                     {
-                        var size = frame.Response.Payload?.CalculateSize() ?? 0;
-                        if (connection._largeRequests != null && size is > Frames.MaxResponseBytes and <= Frames.MaxExtendedBodyBytes)
-                        {
-                            using var transfer = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, connection._timeProvider, stop);
-                            await WriteExtendedResponseAsync(writer, frame, size, transfer.Token).ConfigureAwait(false);
-                            bytes += size;
-                        }
-                        else
-                        {
-                            bytes += WriteResponse(writer, in frame, size);
-                        }
-
-                        _ = connection.Queues.Slots.Writer.TryWrite(frame.Slot);
+                        await WriteLargeAsync(connection, writer, large, size, stop).ConfigureAwait(false);
+                        _ = connection.Queues.Slots.Writer.TryWrite(large.Slot);
                     }
 
                     var flush = await output.WriteAsync(writer).ConfigureAwait(false);
@@ -814,9 +802,61 @@ internal sealed class ConnectionPump
             }
         }
 
-        internal static int WriteResponse(PipeWriter writer, in PendingResponse frame, int size)
+        private static async ValueTask WriteLargeAsync(ConnectionPump connection, PipeWriter writer, PendingResponse frame, int size, CancellationToken stop)
         {
-            var payload = frame.Response.Payload;
+            if (connection._largeRequests != null && size is > Frames.MaxResponseBytes and <= Frames.MaxExtendedBodyBytes)
+            {
+                using var transfer = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, connection._timeProvider, stop);
+                await WriteExtendedResponseAsync(writer, frame, size, transfer.Token).ConfigureAwait(false);
+                return;
+            }
+
+            var length = Frames.ReplyBytes + (size <= Frames.MaxResponseBytes ? size : 0);
+            EncodeResponse(writer.GetSpan(length), in frame, size);
+            writer.Advance(length);
+        }
+
+        private static int WriteReady(ConnectionPump connection, ref ResponseBatch current, ref int index, out PendingResponse large)
+        {
+            InlineArray16<(PendingResponse Frame, int Size)> frames = default;
+            var count = 0;
+            var bytes = 0;
+            var largeSize = -1;
+            large = default;
+            while (count < frames[..].Length && ResponseBatch.TryRead(connection.Queues.Outgoing.Reader, ref current, ref index, out var frame))
+            {
+                var size = frame.Response.Payload?.CalculateSize() ?? 0;
+                if (size > Frames.MaxResponseBytes || size > (Frames.MaxBatch * Frames.MaxBatchBytes) - bytes - Frames.ReplyBytes)
+                {
+                    large = frame;
+                    largeSize = size;
+                    break;
+                }
+
+                frames[count++] = (frame, size);
+                bytes += Frames.ReplyBytes + size;
+            }
+
+            if (count > 0)
+            {
+                var writer = connection._transport.Output;
+                var target = writer.GetSpan(bytes);
+                for (var i = 0; i < count; i++)
+                {
+                    ref var item = ref frames[i];
+                    EncodeResponse(target, in item.Frame, item.Size);
+                    target = target[(Frames.ReplyBytes + item.Size)..];
+                    _ = connection.Queues.Slots.Writer.TryWrite(item.Frame.Slot);
+                }
+
+                writer.Advance(bytes);
+            }
+
+            return largeSize;
+        }
+
+        private static void EncodeResponse(Span<byte> target, in PendingResponse frame, int size)
+        {
             var status = frame.Response.Status;
             if (size > Frames.MaxResponseBytes)
             {
@@ -824,15 +864,10 @@ internal sealed class ConnectionPump
                 status = FrameStatus.ResourceExhausted;
             }
 
-            var length = Frames.ReplyBytes + size;
-            var target = writer.GetSpan(length);
-            if (size == 0 || payload == null)
+            if (size == 0 || frame.Response.Payload == null)
                 Frames.WriteReply(target, frame.Id, 0, Unsafe.BitCast<FrameStatus, int>(status));
             else
-                Frames.WriteReplyMessage(target, frame.Id, size, Unsafe.BitCast<FrameStatus, int>(status), payload);
-
-            writer.Advance(length);
-            return length;
+                Frames.WriteReplyMessage(target, frame.Id, size, Unsafe.BitCast<FrameStatus, int>(status), frame.Response.Payload);
         }
 
         private static async ValueTask WriteExtendedResponseAsync(PipeWriter writer, PendingResponse frame, int size, CancellationToken cancellationToken)
