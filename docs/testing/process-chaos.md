@@ -55,7 +55,7 @@ and copy artifacts to the host after cleanup. Windows/macOS shared folders (`9p`
 cluster allocation. Loop-backed disk I/O and uncached `libfaketime` clock-file reads otherwise cross the host file-sharing boundary,
 which can stall startup and make a healthy persisted RF=5 cluster miss the 90-second recovery deadline.
 
-The complete manual schedule exercises the following faults.
+The complete schedule exercises the following faults in scheduled and manual runs.
 
 | Fault | Mechanism |
 | --- | --- |
@@ -133,13 +133,14 @@ Absolute latency limits apply only on a configured controlled machine.
 
 ## Results and acceptance status
 
-The scheduled workflow runs the checker controls and the paired leader-exit scenario on RF=3 and RF=5 from develop.
-Each node keeps its data on a private Docker volume. In `leader-exit`, a separate container holds the network namespace across stops. The
-additional `leader-dns-loss` run withdraws the stopped leader’s Docker network endpoint and DNS registration, verifies that every survivor
-remains attached, and requires a higher-term leader within the same 30-second deadline.
-The runner observes the first
-higher-term authority before healing. The reported latency includes the stop command and diagnostic polling. Survivor logs identify transfer attempts in the retiring term.
-The manual workflow runs the complete fault schedule. Both paths upload the register histories, checker results and node logs.
+Scheduled and manual runs execute the checker controls, the complete fault schedule on RF=3 and RF=5, and a dedicated disk-full
+write refusal and recovery test on RF=3. Scheduled runs check out `develop` and also run `leader-exit`, where a separate
+container holds each node's network namespace across stops. Both triggers run `leader-dns-loss`, which withdraws the stopped
+leader's Docker network endpoint and DNS registration and verifies that every survivor remains attached.
+These two leader-exit scenarios keep each node's data on a private Docker volume and require a higher-term leader within 30 seconds.
+The reported latency includes the stop command and diagnostic polling. Survivor logs identify transfer attempts in the retiring term.
+After the process image builds, a failed scenario leaves the remaining scenarios eligible to run. Both triggers upload register histories,
+checker results and node logs.
 The checker job also exercises premature transfer emission, stale hints and source identity. Regular CI runs the full model suite.
 
 Both matrix jobs check out the exact commit validated by `checker-controls`. Filtered control runs fail if no test executes,
