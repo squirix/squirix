@@ -28,7 +28,7 @@ All packages are published under the [squirix NuGet profile](https://www.nuget.o
 | [`squirix.extensions.caching`](https://www.nuget.org/packages/squirix.extensions.caching/) | `IDistributedCache` provider for HybridCache L2 |
 
 Release packages built from this source tree contain both `net10.0` and `net11.0` in the same package version.
-NuGet selects the library assembly that matches the application's target framework. The quick start below uses 0.2.0-preview.1 on .NET 10.
+NuGet selects the library assembly that matches the application's target framework. The quick start below uses .NET 10.
 
 ## Quick start
 
@@ -36,7 +36,7 @@ Use the .NET 10 SDK. In a terminal, trust the development HTTPS certificate and 
 
 ```bash
 dotnet dev-certs https --trust
-dotnet tool install --global squirix.server.tool --version 0.2.0-preview.1
+dotnet tool install --global squirix.server.tool
 squirix-server run --urls https://localhost:5501
 ```
 
@@ -44,7 +44,7 @@ Leave the server running at `https://localhost:5501`. In a second terminal, crea
 
 ```bash
 dotnet new console --framework net10.0 -o SquirixDemo
-dotnet add SquirixDemo/SquirixDemo.csproj package squirix --version 0.2.0-preview.1
+dotnet add SquirixDemo/SquirixDemo.csproj package squirix
 ```
 
 Replace `SquirixDemo/Program.cs` with:
