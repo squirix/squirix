@@ -126,12 +126,10 @@ internal sealed partial class Session
             if (count == ReplyBatch.ReplyLimit || batch.WrittenCount >= ReplyBatch.FlushThreshold || Volatile.Read(ref _closeRequested) != 0 || reading.IsCancellationRequested)
                 break;
 
-            try
-            {
-                if (!_request.TryReadBuffered() && !_request.TryFinishAvailable(stream))
-                    break;
-            }
-            catch (InvalidDataException)
+            var status = _request.ReadBuffered(stream);
+            if (status == ParseStatus.NeedMoreData)
+                break;
+            if (status == ParseStatus.Invalid)
             {
                 RequestClose();
                 ProtocolError.AppendTo(batch, _resp3);
@@ -269,12 +267,10 @@ internal sealed partial class Session
     private async ValueTask<Response?> ReadAndExecuteAsync(Stream stream, CancellationTokenSource reading, CancellationTokenSource? authentication, CancellationToken abort)
     {
         reading.CancelAfter(TimeSpan.FromMinutes(2));
-        try
-        {
-            if (!await _request.ReadAsync(stream, authentication?.Token ?? reading.Token).ConfigureAwait(false))
-                return null;
-        }
-        catch (InvalidDataException)
+        var status = await _request.ReadAsync(stream, authentication?.Token ?? reading.Token).ConfigureAwait(false);
+        if (status == ParseStatus.EndOfStream)
+            return null;
+        if (status == ParseStatus.Invalid)
         {
             RequestClose();
             return ProtocolError;

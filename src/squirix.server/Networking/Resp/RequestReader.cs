@@ -34,12 +34,106 @@ internal sealed class RequestReader
 
     internal bool IsCommand(int index, ReadOnlySpan<byte> command) => Ascii.EqualsIgnoreCase(this[index].Span, command);
 
-    internal async ValueTask<bool> ReadAsync(Stream stream, CancellationToken cancellationToken)
+    internal async ValueTask<ParseStatus> ReadAsync(Stream stream, CancellationToken cancellationToken)
     {
         _start += _frameBytes;
         _frameBytes = 0;
         Count = 0;
 
+        PrepareReadBuffer();
+
+        while (true)
+        {
+            var status = ParseFrame();
+            if (status != ParseStatus.NeedMoreData)
+                return status;
+
+            if (!TryMakeReadSpace())
+                return ParseStatus.Invalid;
+            var read = await stream.ReadAsync(_buffer.AsMemory(_end), cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+                return _end == _start ? ParseStatus.EndOfStream : ParseStatus.Invalid;
+
+            _end += read;
+        }
+    }
+
+    internal ParseStatus ReadBuffered(Stream stream)
+    {
+        _start += _frameBytes;
+        _frameBytes = 0;
+        Count = 0;
+        if (_start == _end)
+            return ParseStatus.NeedMoreData;
+
+        var status = ParseFrame();
+        if (status != ParseStatus.NeedMoreData || stream is not System.Net.Sockets.NetworkStream network || !network.DataAvailable)
+            return status;
+
+        if (!TryMakeReadSpace())
+            return ParseStatus.Invalid;
+
+        _end += network.Read(_buffer.AsSpan(_end));
+        return ParseFrame();
+    }
+
+    private static ParseStatus ReadHeader(ReadOnlySpan<byte> bytes, ref int position, byte prefix, int maximum, out int length)
+    {
+        length = 0;
+        if (position == bytes.Length)
+            return ParseStatus.NeedMoreData;
+        if (bytes[position++] != prefix)
+            return ParseStatus.Invalid;
+
+        var start = position;
+        while (position < bytes.Length)
+        {
+            var next = bytes[position++];
+            if (next == Cr)
+                return ReadTerminator(bytes, ref position, start);
+
+            var digit = next - '0';
+            if (digit is < 0 or > 9 || position - start > 7)
+                return ParseStatus.Invalid;
+            length = (length * 10) + digit;
+            if (length > maximum)
+                return ParseStatus.Invalid;
+        }
+
+        return ParseStatus.NeedMoreData;
+    }
+
+    private static ParseStatus ReadTerminator(ReadOnlySpan<byte> bytes, ref int position, int start)
+    {
+        if (position == bytes.Length)
+            return ParseStatus.NeedMoreData;
+
+        var valid = position - start > 1 && bytes[position++] == Lf;
+        return valid ? ParseStatus.Done : ParseStatus.Invalid;
+    }
+
+    private static ParseStatus ReadBulk(ReadOnlySpan<byte> bytes, ref int position, out Range argument)
+    {
+        argument = default;
+        var status = ReadHeader(bytes, ref position, "$"u8[0], MaxBulkBytes, out var length);
+        if (status != ParseStatus.Done)
+            return status;
+
+        var payloadEnd = position + length;
+        if (payloadEnd + 2 > MaxFrameBytes)
+            return ParseStatus.Invalid;
+        if (payloadEnd + 2 > bytes.Length)
+            return ParseStatus.NeedMoreData;
+        if (bytes[payloadEnd] != Cr || bytes[payloadEnd + 1] != Lf)
+            return ParseStatus.Invalid;
+
+        argument = position..payloadEnd;
+        position = payloadEnd + 2;
+        return ParseStatus.Done;
+    }
+
+    private void PrepareReadBuffer()
+    {
         if (_start == _end)
         {
             if (_buffer.Length > MaxReadAheadBytes)
@@ -52,122 +146,38 @@ internal sealed class RequestReader
 
         if (_buffer.Length <= MaxReadAheadBytes)
             _workingBufferBytes = _buffer.Length;
-
-        while (true)
-        {
-            if (TryParseFrame())
-                return true;
-
-            MakeReadSpace();
-            var read = await stream.ReadAsync(_buffer.AsMemory(_end), cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-                return _end == _start ? false : throw new InvalidDataException("Incomplete RESP request.");
-
-            _end += read;
-        }
     }
 
-    internal bool TryReadBuffered()
-    {
-        _start += _frameBytes;
-        _frameBytes = 0;
-        Count = 0;
-        return _start != _end && TryParseFrame();
-    }
-
-    /// <summary>Decodes a partial frame if more bytes are already available to the sole socket reader.</summary>
-    /// <param name="stream">The current connection transport.</param>
-    /// <returns>Whether an additional complete request was parsed.</returns>
-    internal bool TryFinishAvailable(Stream stream)
-    {
-        if (_start == _end || stream is not System.Net.Sockets.NetworkStream network || !network.DataAvailable)
-            return false;
-
-        MakeReadSpace();
-        _end += network.Read(_buffer.AsSpan(_end));
-        return TryParseFrame();
-    }
-
-    private static bool TryReadHeader(ReadOnlySpan<byte> bytes, ref int position, byte prefix, int maximum, out int length)
-    {
-        length = 0;
-        if (position == bytes.Length)
-            return false;
-        if (bytes[position++] != prefix)
-            throw new InvalidDataException("Unexpected RESP request type.");
-
-        var start = position;
-        while (position < bytes.Length)
-        {
-            var next = bytes[position++];
-            if (next == Cr)
-                return ReadHeaderTerminator(bytes, ref position, start);
-
-            length = ReadLengthDigit(length, next, position - start, maximum);
-        }
-
-        return false;
-    }
-
-    private static int ReadLengthDigit(int length, byte next, int digits, int maximum)
-    {
-        var digit = next - '0';
-        if (digit is < 0 or > 9 || digits > 7)
-            throw new InvalidDataException("Invalid RESP length header.");
-        length = (length * 10) + digit;
-        return length <= maximum ? length : throw new InvalidDataException("RESP request exceeds its length limit.");
-    }
-
-    private static bool ReadHeaderTerminator(ReadOnlySpan<byte> bytes, ref int position, int start) =>
-        position < bytes.Length && (position - start > 1 && bytes[position++] == Lf ? true : throw new InvalidDataException("Invalid RESP length header."));
-
-    private static bool TryReadBulk(ReadOnlySpan<byte> bytes, ref int position, out Range argument)
-    {
-        argument = default;
-        if (!TryReadHeader(bytes, ref position, "$"u8[0], MaxBulkBytes, out var length))
-            return false;
-
-        var payloadEnd = position + length;
-        if (payloadEnd + 2 > MaxFrameBytes)
-            throw new InvalidDataException("RESP request exceeds the frame limit.");
-        if (payloadEnd + 2 > bytes.Length)
-            return false;
-        if (bytes[payloadEnd] != Cr || bytes[payloadEnd + 1] != Lf)
-            throw new InvalidDataException("Invalid RESP bulk terminator.");
-
-        argument = position..payloadEnd;
-        position = payloadEnd + 2;
-        return true;
-    }
-
-    private bool TryParseFrame()
+    private ParseStatus ParseFrame()
     {
         var bytes = _buffer.AsSpan(_start, _end - _start);
         var position = 0;
-        if (!TryReadHeader(bytes, ref position, "*"u8[0], MaxArguments, out var count))
-            return false;
+        var status = ReadHeader(bytes, ref position, "*"u8[0], MaxArguments, out var count);
+        if (status != ParseStatus.Done)
+            return status;
         if (count == 0)
-            throw new InvalidDataException("Empty RESP request array.");
+            return ParseStatus.Invalid;
 
         for (var index = 0; index < count; index++)
         {
-            if (!TryReadBulk(bytes, ref position, out _arguments[index]))
-                return false;
+            status = ReadBulk(bytes, ref position, out _arguments[index]);
+            if (status != ParseStatus.Done)
+                return status;
         }
 
         Count = count;
         _frameBytes = position;
-        return true;
+        return ParseStatus.Done;
     }
 
-    private void MakeReadSpace()
+    private bool TryMakeReadSpace()
     {
         if (_end < _buffer.Length)
-            return;
+            return true;
 
         var pending = _end - _start;
         if (pending == MaxFrameBytes)
-            throw new InvalidDataException("RESP request exceeds the frame limit.");
+            return false;
         if (_start != 0)
         {
             // A full read containing complete commands is a signal to read more of the next pipeline.
@@ -176,9 +186,10 @@ internal sealed class RequestReader
             _buffer = destination;
             _start = 0;
             _end = pending;
-            return;
+            return true;
         }
 
         Array.Resize(ref _buffer, Math.Min(_buffer.Length * 2, MaxFrameBytes));
+        return true;
     }
 }
