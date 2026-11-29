@@ -35,7 +35,7 @@ NuGet selects the library assembly that matches the application's target framewo
 Install the server tool from NuGet and start it on loopback:
 
 ```bash
-dotnet tool install --global squirix.server.tool --prerelease
+dotnet tool install --global squirix.server.tool
 squirix-server run
 ```
 
@@ -43,7 +43,7 @@ Leave the server running at `tcp://localhost:5001`. In a second terminal, create
 
 ```bash
 dotnet new console --framework net10.0 -o SquirixDemo
-dotnet add SquirixDemo/SquirixDemo.csproj package squirix --prerelease
+dotnet add SquirixDemo/SquirixDemo.csproj package squirix
 ```
 
 Replace `SquirixDemo/Program.cs` with:
