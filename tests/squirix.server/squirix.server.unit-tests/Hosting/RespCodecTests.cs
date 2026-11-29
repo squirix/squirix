@@ -51,6 +51,42 @@ public sealed class RespCodecTests
         _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsFalse();
     }
 
+    /// <summary>A busy connection can consume a whole pipeline without losing the partially read next frame.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BuffersLargePipelinesInOrder(CancellationToken cancellationToken)
+    {
+        await using var stream = new MemoryStream();
+        var payload = new byte[1024];
+        for (var i = 0; i < 128; i++)
+        {
+            payload[0] = Convert.ToByte(i);
+            stream.Write("*2\r\n$4\r\nECHO\r\n$1024\r\n"u8);
+            await stream.WriteAsync(payload, cancellationToken);
+            stream.Write("\r\n"u8);
+        }
+
+        stream.Position = 0;
+        var reader = new RequestReader();
+        var largestBatch = 0;
+        var received = 0;
+        while (await reader.ReadAsync(stream, cancellationToken))
+        {
+            var count = 0;
+            do
+            {
+                _ = await Assert.That(reader[1].Span[0]).IsEqualTo(Convert.ToByte(received++));
+                count++;
+            }
+            while (reader.TryReadBuffered());
+
+            largestBatch = Math.Max(largestBatch, count);
+        }
+
+        _ = await Assert.That(received).IsEqualTo(128);
+        _ = await Assert.That(largestBatch).IsGreaterThanOrEqualTo(16);
+    }
+
     /// <summary>Closes the input on invalid or oversized framing before consuming the declared payload.</summary>
     /// <param name="wire">Malformed request bytes as ASCII.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
