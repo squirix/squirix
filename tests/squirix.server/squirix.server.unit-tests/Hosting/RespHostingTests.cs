@@ -9,9 +9,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
-using Squirix.Server.Adapters.Endpoint.Resp;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Composition;
+using Squirix.Server.Networking.Resp;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -327,7 +328,7 @@ public sealed class RespHostingTests
     {
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         var services = host.Server.Services;
-        var cache = new CacheCommands(services.Require<BinaryDispatch>(), null, TimeProvider.System, false);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false);
         var session = new Session(null, cache, 1, TimeProvider.System);
         var requests = RespTestHost.Command("PING") + RespTestHost.Command("PING");
         await using var stream = new StalledReplyStream(Encoding.UTF8.GetBytes(requests));
@@ -377,7 +378,7 @@ public sealed class RespHostingTests
             _runExpiryTimer = runExpiryTimer;
         }
 
-        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, BinaryConnection? connection, CancellationToken cancellationToken)
+        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken)
         {
             if (Interlocked.Increment(ref _observed) == 2)
             {

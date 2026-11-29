@@ -3,7 +3,8 @@ using System.Net.Security;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Backpressure;
@@ -250,7 +251,7 @@ public sealed class RespCacheTests
 
     private sealed class DenyWrites : IBinaryAuthorizationHook
     {
-        public ValueTask<FrameStatus> AuthorizeAsync(BinaryRequestContext request) =>
+        public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request) =>
             ValueTask.FromResult(request.User?.Identity?.IsAuthenticated == true && request.Path.EndsWith("/GetValue", StringComparison.Ordinal)
                 ? FrameStatus.Ok
                 : FrameStatus.PermissionDenied);

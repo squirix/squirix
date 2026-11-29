@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Networking.Binary;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -18,7 +18,7 @@ public sealed class BinaryRequestDeadlinesTests
     {
         var clock = new FakeTimeProvider();
         using var closed = new CancellationTokenSource();
-        using var deadlines = new BinaryRequestDeadlines(clock, closed.Token);
+        using var deadlines = new RequestDeadlines(clock, closed.Token);
         using var longCall = deadlines.Start(TimeSpan.FromSeconds(15));
         using var completed = deadlines.Start(TimeSpan.FromSeconds(2));
         var completedToken = completed.Token;
@@ -44,7 +44,7 @@ public sealed class BinaryRequestDeadlinesTests
     public async Task CloseReachesExistingAndLaterCalls()
     {
         using var closed = new CancellationTokenSource();
-        using var deadlines = new BinaryRequestDeadlines(new FakeTimeProvider(), closed.Token);
+        using var deadlines = new RequestDeadlines(new FakeTimeProvider(), closed.Token);
         using var active = deadlines.Start(TimeSpan.FromMinutes(1));
         var token = active.Token;
         var callbacks = 0;
@@ -66,7 +66,7 @@ public sealed class BinaryRequestDeadlinesTests
     public async Task CloseVisitsSiblingAfterCallbackThrows()
     {
         using var closed = new CancellationTokenSource();
-        using var deadlines = new BinaryRequestDeadlines(new FakeTimeProvider(), closed.Token);
+        using var deadlines = new RequestDeadlines(new FakeTimeProvider(), closed.Token);
         using var first = deadlines.Start(TimeSpan.FromMinutes(1));
         using var second = deadlines.Start(TimeSpan.FromMinutes(1));
         var reached = 0;
@@ -95,7 +95,7 @@ public sealed class BinaryRequestDeadlinesTests
     public async Task CloseStillReachesCallAfterAlarmDispose()
     {
         using var closed = new CancellationTokenSource();
-        using var deadlines = new BinaryRequestDeadlines(new FakeTimeProvider(), closed.Token);
+        using var deadlines = new RequestDeadlines(new FakeTimeProvider(), closed.Token);
         using var finished = deadlines.Start(TimeSpan.FromSeconds(1));
         using var active = deadlines.Start(TimeSpan.FromSeconds(1));
         var detached = finished.Token;

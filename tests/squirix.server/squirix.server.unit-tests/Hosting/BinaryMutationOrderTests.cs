@@ -6,8 +6,9 @@ using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
+using Squirix.Server.Networking.Binary;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire.Cache;
@@ -32,14 +33,14 @@ public sealed class BinaryMutationOrderTests
     [Arguments(true)]
     public async Task BufferedWritesKeepOrder(bool buffered, CancellationToken cancellationToken)
     {
-        await using var connection = new ConnectionPrefaceTests.ProbeConnection(buffered ? new PipeOptions(BinaryReadPage.Pool) : null);
+        await using var connection = new ConnectionPrefaceTests.ProbeConnection(buffered ? new PipeOptions(ReadPage.Pool) : null);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(5));
         var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var getWaiting = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var mutations = new ConcurrentQueue<int>();
         await WriteRequestsAsync(connection.Incoming.Writer, stop.Token);
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             async (frame, _, _, predecessor) =>

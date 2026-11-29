@@ -1,7 +1,7 @@
 using System.Diagnostics.Metrics;
 using System.Security.Claims;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Backpressure;
@@ -135,7 +135,7 @@ public sealed class BackpressureClientIdResolverTests : ServerUnitTestBase
 
     private static ClaimsPrincipal AuthenticatedWithoutClaims() => new(new ClaimsIdentity("Bearer"));
 
-    private static BinaryRequestContext CreateContext(string connectionId, ClaimsPrincipal? user = null) => new()
+    private static CacheRequestContext CreateContext(string connectionId, ClaimsPrincipal? user = null) => new()
     {
         ConnectionId = connectionId,
         RequestServices = Services,

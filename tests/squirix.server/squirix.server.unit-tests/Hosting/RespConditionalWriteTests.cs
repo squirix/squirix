@@ -4,7 +4,8 @@ using System.Net.Security;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
@@ -197,13 +198,13 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
 
     private sealed class DenyFullEntryWrites : IBinaryAuthorizationHook
     {
-        public ValueTask<FrameStatus> AuthorizeAsync(BinaryRequestContext request) =>
+        public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request) =>
             ValueTask.FromResult(request.Path.EndsWith("/SetEntry", StringComparison.Ordinal) ? FrameStatus.PermissionDenied : FrameStatus.Ok);
     }
 
     private sealed class DenyConditionalWrites : IBinaryAuthorizationHook
     {
-        public ValueTask<FrameStatus> AuthorizeAsync(BinaryRequestContext request)
+        public ValueTask<FrameStatus> AuthorizeAsync(CacheRequestContext request)
         {
             var denied = request.Path.EndsWith("/TryAddEntry", StringComparison.Ordinal) || request.Path.EndsWith("/Update", StringComparison.Ordinal);
             return ValueTask.FromResult(denied ? FrameStatus.PermissionDenied : FrameStatus.Ok);

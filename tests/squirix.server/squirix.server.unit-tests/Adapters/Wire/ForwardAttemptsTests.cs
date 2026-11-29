@@ -5,7 +5,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -121,7 +121,7 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
             _ => throw new InvalidOperationException("Unknown test failure kind."),
         });
         var forwarder = CreateForwarder(invoker);
-        var context = new BinaryRequestContext { Path = "/resp/set", ReportUnknownMutationOutcome = true };
+        var context = new CacheRequestContext { Path = "/resp/set", ReportUnknownMutationOutcome = true };
         var write = forwarder.SetEntryAsync(Owner, new SetEntryAsyncRequest { CacheName = "resp", Key = "k" }, cancellationToken, context: context);
         var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(write, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 

@@ -2,7 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 
 namespace Squirix.Server.TestKit.Hosting;
 
@@ -56,7 +56,7 @@ internal sealed class InFlightRequestTracker
         }
     }
 
-    private ValueTask EnterAsync(BinaryRequestContext context)
+    private ValueTask EnterAsync(CacheRequestContext context)
     {
         _ = Interlocked.Increment(ref _active);
         return OnEnter?.Invoke(context.RequestAborted) ?? ValueTask.CompletedTask;

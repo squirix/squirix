@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
@@ -116,7 +116,7 @@ public sealed class OwnerRouterTests
         }
 
         await using var provider = new NodeProvider(new NodeServices().AddSquirixClusterLocator(topology));
-        var context = new BinaryRequestContext { Path = "/cache/Get" };
+        var context = new CacheRequestContext { Path = "/cache/Get" };
         var router = new OwnerRouter(
             ownership.Object,
             CreateInvocationState(false),
@@ -193,7 +193,7 @@ public sealed class OwnerRouterTests
     [Test]
     public async Task RoutedGroupUsesCurrentAuthority(CancellationToken cancellationToken)
     {
-        var request = new BinaryRequestContext { Path = "/cache/Get" };
+        var request = new CacheRequestContext { Path = "/cache/Get" };
         var ownership = INodeOwnershipResolver.Mock(MockBehavior.Strict);
         _ = ownership.SelfNodeId.Returns(Self);
         _ = ownership.GetOwner("c", "k").Returns(Self);

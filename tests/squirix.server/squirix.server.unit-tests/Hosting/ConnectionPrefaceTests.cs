@@ -4,8 +4,10 @@ using System.Collections.Generic;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
+using Squirix.Server.Networking.Binary;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Testing;
@@ -59,7 +61,7 @@ public sealed class ConnectionPrefaceTests
         connection.Incoming.Writer.Advance(Frames.RequestBytes + 1);
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
         var dispatched = false;
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             (_, _, _, _) =>
@@ -107,7 +109,7 @@ public sealed class ConnectionPrefaceTests
         connection.Incoming.Writer.Advance((2 * Frames.RequestBytes) + 1);
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
         var dispatched = 0;
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             (_, _, _, _) =>
@@ -159,7 +161,7 @@ public sealed class ConnectionPrefaceTests
         }
 
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             (frame, _, _, _) => frame.Id == 2 ? new ValueTask<BinaryResponse>(delayed.Task) : ValueTask.FromResult(default(BinaryResponse)),
@@ -208,7 +210,7 @@ public sealed class ConnectionPrefaceTests
 
         _ = await connection.Incoming.Writer.FlushAsync(stop.Token);
         var large = new GetDistributedAsyncResponse { Found = true, Value = new byte[Frames.MaxBatchBytes] };
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             (frame, _, _, _) => ValueTask.FromResult(frame.Id == 1 ? new BinaryResponse(FrameStatus.Ok, large) : default),
@@ -255,7 +257,7 @@ public sealed class ConnectionPrefaceTests
         var reply = new TaskCompletionSource<BinaryResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
         var dispatched = 0;
         var allDispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             (_, _, _, _) =>
@@ -302,7 +304,7 @@ public sealed class ConnectionPrefaceTests
         }
 
         _ = await input.FlushAsync(guard.Token);
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             async (frame, _, _, _) =>
@@ -350,7 +352,7 @@ public sealed class ConnectionPrefaceTests
         await using var connection = new ProbeConnection();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(5));
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             static (_, _, _, _) => ValueTask.FromResult(default(BinaryResponse)),
@@ -403,7 +405,7 @@ public sealed class ConnectionPrefaceTests
         expectedBody.AsSpan(1).CopyTo(data);
         Frames.WriteRequest(data.AsSpan(remainderLength), 3, 0, 1);
         var bodyIntact = false;
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             (frame, body, _, _) =>
@@ -670,14 +672,14 @@ public sealed class ConnectionPrefaceTests
         {
             Incoming = new Pipe(inputOptions ?? PipeOptions.Default);
             Transport = new TransportPipe(Incoming.Reader, Outgoing.Writer);
-            Native = new BinaryConnection("preface", Transport, null, null, CancellationToken.None, CancellationToken.None);
+            Native = new SessionConnection("preface", Transport, null, null, CancellationToken.None, CancellationToken.None);
         }
 
         internal Pipe Incoming { get; }
 
         internal Pipe Outgoing { get; } = new();
 
-        internal BinaryConnection Native { get; }
+        internal SessionConnection Native { get; }
 
         internal IDuplexPipe Transport { get; set; }
 

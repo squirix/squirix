@@ -2,7 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Observability;
@@ -63,7 +63,7 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
     public async Task CompletedRequestRevokesInheritedGrant(CancellationToken cancellationToken)
     {
         const string node = "inherited-admission";
-        var observed = new TaskCompletionSource<(BinaryRequestContext Call, bool Admitted)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed = new TaskCompletionSource<(CacheRequestContext Call, bool Admitted)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var options = new IntegrationStartOptions
         {
             ServicesConfigure = services => services.AddSingleton(provider =>

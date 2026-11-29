@@ -8,9 +8,9 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Networking;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -271,7 +271,7 @@ public sealed class InboundPeerHandshakeTests : ServerUnitTestBase
             _stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
             _socket.Listen(4);
-            var listener = new NativeTlsListener(_socket, handshake.CreateServerOptions, SendSubjectAsync, log, 4);
+            var listener = new TcpListenerHost(_socket, handshake.CreateServerOptions, SendSubjectAsync, log, 4);
             _run = listener.RunAsync(_stop.Token, _stop.Token);
         }
 

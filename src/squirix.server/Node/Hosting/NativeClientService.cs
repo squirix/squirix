@@ -8,13 +8,18 @@ using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
-using Squirix.Server.Adapters.Endpoint.Resp;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
+using Squirix.Server.Networking;
+using Squirix.Server.Networking.Binary;
+using Squirix.Server.Networking.Management;
+using Squirix.Server.Networking.Peer;
+using Squirix.Server.Networking.Resp;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.Utils;
 
@@ -73,15 +78,15 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var (managementUri, managementAddresses) = await ResolveManagementBindingAsync(configuredManagement, _certificate, peerPort, cancellationToken).ConfigureAwait(false);
         var logger = _services.Require<IServerLoggerFactory>().CreateLogger<NativeClientService>();
         _ = _services.Find<PrometheusMetricsScraper>();
-        var management = new NativeManagementEndpoint(_services, AuthenticateManagementAsync, _services.Require<IServerLoggerFactory>().CreateLogger<NativeManagementEndpoint>());
-        var listeners = new List<(Socket Socket, NativeTlsListener Listener)>();
+        var management = new NativeManagementEndpoint(_services, AuthenticateManagementAsync, new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)));
+        var listeners = new List<(Socket Socket, TcpListenerHost Listener)>();
         var sessions = new List<Task>();
 
         try
         {
-            AddListeners(_topology.Uri, socket => NativeBinaryEndpoint.CreateListener(socket, publicTls ? tls : null, _services, _mutationReplay, 1024, NextConnectionId), listeners);
+            AddListeners(_topology.Uri, socket => CreateBinaryListener(socket, publicTls ? tls : null), listeners);
             var managementIndex = listeners.Count;
-            AddListeners(managementUri, socket => new NativeTlsListener(socket, tls, management.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger<NativeTlsListener>(), 64), listeners, managementAddresses);
+            AddListeners(managementUri, socket => new TcpListenerHost(socket, tls, management.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 64), listeners, managementAddresses);
             if (listeners[managementIndex].Socket.LocalEndPoint is IPEndPoint boundManagement)
                 ManagementUri = new UriBuilder(managementUri) { Port = boundManagement.Port }.Uri;
             AddPeerListener(material, peerPort, listeners);
@@ -199,8 +204,8 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
 
     private static void AddListeners(
         Uri uri,
-        Func<Socket, NativeTlsListener> create,
-        List<(Socket Socket, NativeTlsListener Listener)> listeners,
+        Func<Socket, TcpListenerHost> create,
+        List<(Socket Socket, TcpListenerHost Listener)> listeners,
         IPAddress[]? resolvedAddresses = null)
     {
         if (resolvedAddresses != null)
@@ -263,7 +268,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         }
     }
 
-    private void AddPeerListener(MtlsCertificate material, int peerPort, List<(Socket Socket, NativeTlsListener Listener)> listeners)
+    private void AddPeerListener(MtlsCertificate material, int peerPort, List<(Socket Socket, TcpListenerHost Listener)> listeners)
     {
         if (!material.Enabled)
             return;
@@ -274,22 +279,30 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var peer = new NativePeerEndpoint(_services, peerPort, feature.NetworkReplicationEnabled || feature.FoundationOnly);
         var verifier = new PeerHandshakeVerifier(material.PeerChains!, TimeProvider.System, _services.Require<IServerLoggerFactory>().CreateLogger<PeerHandshakeVerifier>());
         var handshake = new InboundPeerHandshake(verifier, material.NodeCertificate!, MtlsTopology.GetRemotePeerNodeIds(_topology));
-        AddListeners(internalUri, socket => new NativeTlsListener(socket, handshake.CreateServerOptions, peer.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger<NativeTlsListener>(), 256), listeners);
+        AddListeners(internalUri, socket => new TcpListenerHost(socket, handshake.CreateServerOptions, peer.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256), listeners);
     }
 
-    private void AddRespListener(SslServerAuthenticationOptions? tls, List<(Socket Socket, NativeTlsListener Listener)> listeners)
+    private TcpListenerHost CreateBinaryListener(Socket socket, SslServerAuthenticationOptions? tls)
+    {
+        if (socket.LocalEndPoint is not IPEndPoint local)
+            throw new InvalidOperationException("The public endpoint must be bound before accepting clients.");
+        var endpoint = new NativeBinaryEndpoint(_services, local, _mutationReplay, NextConnectionId);
+        return new TcpListenerHost(socket, tls, endpoint.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 1024);
+    }
+
+    private void AddRespListener(SslServerAuthenticationOptions? tls, List<(Socket Socket, TcpListenerHost Listener)> listeners)
     {
         if (_respUri == null)
             return;
 
         var validator = _services.Find<NativeConnectionAuthenticationValidator>();
-        var logger = _services.Require<IServerLoggerFactory>().CreateLogger<NativeTlsListener>();
+        var logger = _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory);
         var index = listeners.Count;
         var clock = _services.Require<TimeProvider>();
-        var cache = new CacheCommands(_services.Require<BinaryDispatch>(), validator, clock, _mutationReplay);
+        var cache = new CacheCommands(_services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay);
         Func<Stream, IPEndPoint, CancellationToken, CancellationToken, Task> serve =
             (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock).RunAsync(stream, graceful, abort);
-        AddListeners(_respUri, socket => new NativeTlsListener(socket, tls, serve, logger, 64), listeners);
+        AddListeners(_respUri, socket => new TcpListenerHost(socket, tls, serve, logger, 64), listeners);
         if (listeners[index].Socket.LocalEndPoint is IPEndPoint bound)
             RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;
     }
@@ -305,7 +318,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         return (uri, addresses);
     }
 
-    private async Task RunListenerAsync(NativeTlsListener listener)
+    private async Task RunListenerAsync(TcpListenerHost listener)
     {
         try
         {

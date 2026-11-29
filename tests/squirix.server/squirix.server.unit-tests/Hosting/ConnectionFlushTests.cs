@@ -2,7 +2,7 @@ using System;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Networking.Binary;
 using Squirix.Server.TestKit;
 using Squirix.Testing;
 using Squirix.Transport.Wire;

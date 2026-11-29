@@ -4,8 +4,9 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Endpoint;
+using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
+using Squirix.Server.Networking.Binary;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire.Cache;
@@ -34,7 +35,7 @@ public sealed class BinaryDispatchOrderTests
         var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var observedValue = 0;
         var value = 0;
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             async (frame, _, _, predecessor) =>
@@ -86,7 +87,7 @@ public sealed class BinaryDispatchOrderTests
     [Arguments(true)]
     public async Task SuspendedCallKeepsInputPage(bool ordered, CancellationToken cancellationToken)
     {
-        await using var connection = new ConnectionPrefaceTests.ProbeConnection(new PipeOptions(BinaryReadPage.Pool));
+        await using var connection = new ConnectionPrefaceTests.ProbeConnection(new PipeOptions(ReadPage.Pool));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stop.CancelAfter(TimeSpan.FromSeconds(10));
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -94,7 +95,7 @@ public sealed class BinaryDispatchOrderTests
         byte[]? firstPage = null;
         var valid = false;
         var prefixValid = false;
-        var pump = new BinaryConnectionPump(
+        var pump = new ConnectionPump(
             connection.Transport,
             connection.Abort,
             async (frame, body, _, _) =>
