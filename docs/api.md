@@ -2,7 +2,7 @@
 
 The Squirix client SDK uses a binary protocol over TCP with optional TLS for cache operations. HTTP endpoints serve health and metrics.
 
-Version `0.1.0-preview.11` also provides an [`IDistributedCache` adapter](distributed-cache.md) for ASP.NET Core and HybridCache.
+The [`IDistributedCache` adapter](distributed-cache.md) for ASP.NET Core and HybridCache is available on NuGet starting with `0.2.0-preview.1`.
 
 ## Client SDK
 
