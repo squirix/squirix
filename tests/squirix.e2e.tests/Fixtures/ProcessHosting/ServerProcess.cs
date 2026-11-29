@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IdentityModel.Tokens.Jwt;
 using System.IO;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -229,9 +230,10 @@ internal sealed class ServerProcess : IAsyncDisposable
                 if (response.IsSuccessStatusCode)
                     return;
             }
-            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConnectionError)
+            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConnectionError ||
+                (ex.HttpRequestError == HttpRequestError.SecureConnectionError && ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset }))
             {
-                // Connection refusal is expected until the child binds its listener.
+                // Startup can refuse a connection or reset it during the TLS handshake.
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(50), TimeProvider.System, timeout.Token).ConfigureAwait(false);

@@ -51,6 +51,98 @@ public sealed class RespCodecTests
         _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsFalse();
     }
 
+    /// <summary>A busy connection can consume a whole pipeline without losing the partially read next frame.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task BuffersLargePipelinesInOrder(CancellationToken cancellationToken)
+    {
+        await using var stream = new MemoryStream();
+        var payload = new byte[1024];
+        for (var i = 0; i < 128; i++)
+        {
+            payload[0] = Convert.ToByte(i);
+            stream.Write("*2\r\n$4\r\nECHO\r\n$1024\r\n"u8);
+            await stream.WriteAsync(payload, cancellationToken);
+            stream.Write("\r\n"u8);
+        }
+
+        stream.Position = 0;
+        var reader = new RequestReader();
+        var largestBatch = 0;
+        var received = 0;
+        while (await reader.ReadAsync(stream, cancellationToken))
+        {
+            var count = 0;
+            do
+            {
+                _ = await Assert.That(reader[1].Span[0]).IsEqualTo(Convert.ToByte(received++));
+                count++;
+            }
+            while (reader.TryReadBuffered());
+
+            largestBatch = Math.Max(largestBatch, count);
+        }
+
+        _ = await Assert.That(received).IsEqualTo(128);
+        _ = await Assert.That(largestBatch).IsGreaterThanOrEqualTo(16);
+    }
+
+    /// <summary>Checks the retained receive window on subsequent small requests after a burst.</summary>
+    /// <param name="payloadSize">Bytes in the initial request argument.</param>
+    /// <param name="expectedWindow">Expected read size after draining that request.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(8, 4096)]
+    [Arguments(65522, 65536)]
+    [Arguments(70000, 4096)]
+    public async Task RetainsOnlyBoundedReadAhead(int payloadSize, int expectedWindow, CancellationToken cancellationToken)
+    {
+        var reader = new RequestReader();
+        var header = System.Text.Encoding.ASCII.GetBytes(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"*1\r\n${payloadSize}\r\n"));
+        await using var burst = new MemoryStream([.. header, .. new byte[payloadSize], .. "\r\n"u8]);
+        _ = await Assert.That(await reader.ReadAsync(burst, cancellationToken)).IsTrue();
+        _ = await Assert.That(reader[0].Length).IsEqualTo(payloadSize);
+
+        for (var i = 0; i < 2; i++)
+        {
+            await using var ping = new ReadWindowStream();
+            _ = await Assert.That(await reader.ReadAsync(ping, cancellationToken)).IsTrue();
+            _ = await Assert.That(ping.Window).IsEqualTo(expectedWindow);
+            _ = await Assert.That(reader.IsCommand(0, "PING"u8)).IsTrue();
+        }
+    }
+
+    /// <summary>Restores the previous read size after an oversized request and its buffered successor.</summary>
+    /// <param name="workingBytes">Receive window before and after the oversized command.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(4096)]
+    [Arguments(65536)]
+    public async Task RestoresWindowAfterOversizedCommand(int workingBytes, CancellationToken cancellationToken)
+    {
+        var reader = new RequestReader();
+        if (workingBytes == 65536)
+        {
+            await using var warmup = new MemoryStream([.. "*1\r\n$65521\r\n"u8, .. new byte[65521], .. "\r\n"u8]);
+            _ = await Assert.That(await reader.ReadAsync(warmup, cancellationToken)).IsTrue();
+        }
+
+        await using var before = new ReadWindowStream();
+        _ = await Assert.That(await reader.ReadAsync(before, cancellationToken)).IsTrue();
+        _ = await Assert.That(before.Window).IsEqualTo(workingBytes);
+
+        await using var burst = new MemoryStream([.. "*1\r\n$70000\r\n"u8, .. new byte[70000], .. "\r\n*1\r\n$4\r\nPING\r\n"u8]);
+        _ = await Assert.That(await reader.ReadAsync(burst, cancellationToken)).IsTrue();
+        _ = await Assert.That(reader[0].Length).IsEqualTo(70000);
+        _ = await Assert.That(reader.TryReadBuffered()).IsTrue();
+        _ = await Assert.That(reader.IsCommand(0, "PING"u8)).IsTrue();
+        _ = await Assert.That(reader.TryReadBuffered()).IsFalse();
+
+        await using var after = new ReadWindowStream();
+        _ = await Assert.That(await reader.ReadAsync(after, cancellationToken)).IsTrue();
+        _ = await Assert.That(after.Window).IsEqualTo(workingBytes);
+    }
+
     /// <summary>Closes the input on invalid or oversized framing before consuming the declared payload.</summary>
     /// <param name="wire">Malformed request bytes as ASCII.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -101,6 +193,22 @@ public sealed class RespCodecTests
 
         byte[] expected = [.. "$-1\r\n_\r\n:-9223372036854775808\r\n$2\r\n"u8, 0, 255, .. "\r\n"u8];
         _ = await Assert.That(buffer.WrittenMemory.Span.SequenceEqual(expected)).IsTrue();
+    }
+
+    private sealed class ReadWindowStream : MemoryStream
+    {
+        internal ReadWindowStream()
+            : base(System.Text.Encoding.ASCII.GetBytes("*1\r\n$4\r\nPING\r\n"))
+        {
+        }
+
+        internal int Window { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Window = buffer.Length;
+            return base.ReadAsync(buffer, cancellationToken);
+        }
     }
 
     private sealed class FragmentedStream : MemoryStream
