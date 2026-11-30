@@ -2,7 +2,7 @@
     <PropertyGroup Label="CentralPackageManagement">
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
         <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-        <TUnitVersion>1.88.0</TUnitVersion>
+        <TUnitVersion>1.90.0</TUnitVersion>
     </PropertyGroup>
     <!-- Solution-wide Roslyn analyzers (see Directory.Build.props / GlobalAnalyzers). -->
     <ItemGroup Label="Analyzers">
