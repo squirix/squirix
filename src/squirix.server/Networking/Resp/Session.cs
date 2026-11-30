@@ -34,6 +34,8 @@ internal sealed partial class Session
     private CancellationTokenSource? _stopReading;
     private int _closeRequested;
     private bool _resp3;
+    private SessionDeadline? _commands;
+    private CancellationToken _connectionAbort;
 
     internal Session(NativeConnectionAuthenticationValidator? validator, CacheCommands cache, long id, TimeProvider clock)
     {
@@ -50,6 +52,7 @@ internal sealed partial class Session
         using var reading = CancellationTokenSource.CreateLinkedTokenSource(graceful, abort, stopReading.Token);
         using var firstAuthentication = _validator == null ? null : new TimedCancellation(FirstAuthenticationTimeout, _clock, reading.Token);
         _stopReading = stopReading;
+        _connectionAbort = abort;
         try
         {
             while (!ReadingStopped(reading))
@@ -78,6 +81,7 @@ internal sealed partial class Session
         }
         finally
         {
+            _commands?.Dispose();
             if (_expiry != null)
                 await _expiry.DisposeAsync().ConfigureAwait(false);
         }
@@ -90,7 +94,7 @@ internal sealed partial class Session
         await stream.WriteAsync(batch.WrittenMemory, writing.Token).ConfigureAwait(false);
     }
 
-    private static async ValueTask FlushBatchAndCancelAsync(Stream stream, ReplyBatch batch, TimedCancellation deadline, CancellationToken cancellationToken)
+    private static async ValueTask FlushBatchAndCancelAsync(Stream stream, ReplyBatch batch, CancellationTokenSource deadline, CancellationToken cancellationToken)
     {
         try
         {
@@ -158,7 +162,7 @@ internal sealed partial class Session
 
     private async ValueTask<Response> ExecuteBufferedAsync(BinaryOperation operation, Stream stream, ReplyBatch batch, CancellationToken abort)
     {
-        using var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, TimeProvider.System, abort);
+        using var deadline = SessionDeadline.Start(ref _commands, _connectionAbort, abort);
         var pending = ExecuteWithDeadlineAsync(operation, deadline, abort);
         if (pending.IsCompletedSuccessfully)
             return await pending.ConfigureAwait(false);
@@ -287,7 +291,7 @@ internal sealed partial class Session
 
     private async ValueTask<Response> ExecuteFirstAsync(BinaryOperation operation, CancellationToken commandToken)
     {
-        using var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, TimeProvider.System, commandToken);
+        using var deadline = SessionDeadline.Start(ref _commands, _connectionAbort, commandToken);
         return await ExecuteWithDeadlineAsync(operation, deadline, commandToken).ConfigureAwait(false);
     }
 
@@ -297,7 +301,7 @@ internal sealed partial class Session
         return operation == BinaryOperation.Unspecified && _validator == null && !_request.IsCommand(0, "AUTH"u8) && !_request.IsCommand(0, "HELLO"u8);
     }
 
-    private async ValueTask<Response> ExecuteWithDeadlineAsync(BinaryOperation operation, TimedCancellation deadline, CancellationToken commandToken)
+    private async ValueTask<Response> ExecuteWithDeadlineAsync(BinaryOperation operation, CancellationTokenSource deadline, CancellationToken commandToken)
     {
         try
         {
