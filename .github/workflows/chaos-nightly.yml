@@ -111,7 +111,7 @@ jobs:
               run: |
                   $expected = @{
                     'dynamic-process' = 5
-                    'dynamic-hosting' = 5
+                    'dynamic-hosting' = 7
                   }
                   foreach ($suite in $expected.Keys) {
                     [xml]$report = Get-Content -Raw "TestResults/$suite.trx"

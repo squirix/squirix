@@ -1,0 +1,207 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Composition;
+using Squirix.Server.IntegrationTests.Support;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Cache;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
+
+namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+
+/// <summary>Elects new serving authorities while a real three-log handoff is still pending.</summary>
+public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
+{
+    /// <summary>Finishes a pending handoff after the source or target elects a replacement.</summary>
+    /// <param name="loseSource">Whether the old source stops before the decision or the old target stops after it.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    [Timeout(110_000)]
+    public async Task HandoffContinuesAfterLeaderLoss(bool loseSource, CancellationToken token)
+    {
+        ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
+        ClusterIdentity? identity = null;
+        var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+        using var owned = identity!;
+        using var directory = new TempDirectory("catalog-handoff-election");
+        var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+        var path = Path.Join(directory, "genesis.json");
+        try
+        {
+            await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+            await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, "a"), token);
+            await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, "b"), token);
+            await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token);
+            await ExerciseAsync([(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)], loseSource, token);
+        }
+        finally
+        {
+            foreach (var node in nodes)
+                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+
+            foreach (var voter in manifest.Voters)
+                ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+        }
+    }
+
+    private static async Task ExerciseAsync((ServerApplication App, Uri Address)[] hosts, bool loseSource, CancellationToken token)
+    {
+        const string key = "survives{handoff-election}";
+        var slot = RedisHashSlot.GetSlot(key);
+        var initial = hosts[0].App.Services.Require<CatalogHostState>();
+        await initial.WaitUntilAsync(static view => view.Current?.Slots != null, token);
+        var original = initial.Current!.Slots!.Find(slot);
+        var target = Other(initial.Current.Groups!, original.GroupId);
+        var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+        using (var channel = CreateBinaryChannel(metadata.Address))
+            await VerifyWriteAsync(new CacheWireClient(channel), key, token);
+
+        var sourceId = original.GroupId.ToString("N");
+        var targetId = target.ToString("N");
+        var transfer = await StartAsync(metadata, slot, original, target, token);
+        if (!loseSource)
+            transfer = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
+
+        var role = loseSource ? sourceId : targetId;
+        var stopped = await FindLeaderAsync(hosts, role, null, token);
+        await stopped.App.DisposeAsync();
+        var replacement = await FindLeaderAsync(hosts, role, stopped.App, token);
+        _ = await Assert.That(replacement.Committer.Tenure!.Term).IsGreaterThan(stopped.Term);
+        var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
+        await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
+
+        if (loseSource)
+            _ = await AdvanceAsync(survivingMetadata, CatalogTransferAction.Decide, token);
+
+        var finished = await AdvanceAsync(survivingMetadata, CatalogTransferAction.ObserveActivation, token);
+        var active = finished.Slots!.Find(slot);
+        _ = await Assert.That(active.GroupId).IsEqualTo(target);
+        _ = await Assert.That(active.Epoch).IsGreaterThan(original.Epoch);
+        var leader = await FindLeaderAsync(hosts, targetId, stopped.App, token);
+        await WaitForCatalogAsync(leader, finished.Revision, token);
+        using var targetChannel = CreateBinaryChannel(leader.Address);
+        var reader = new CacheWireClient(targetChannel);
+        var read = await reader.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: token);
+        _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
+    }
+
+    private static async Task<CatalogCheckpoint> StartAsync(
+        Authority metadata, int slot, CatalogSlotRange owner, Guid target, CancellationToken token)
+    {
+        var cluster = metadata.App.Services.Require<CatalogHostState>();
+        var id = cluster.Current!.ClusterId;
+        var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, target, owner.Epoch);
+        var planned = (await metadata.Committer.CommitCatalogAsync(Command(id, claim), token)).Transfers[0];
+        var begin = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, slot, planned.ClaimIndex, 0);
+        var pending = await metadata.Committer.CommitCatalogAsync(Command(id, begin), token);
+        var batch = pending.Transfers[0].Batch!;
+        var intent = new HandoffInterval(slot, owner.GroupId, target, owner.Epoch, planned.ClaimIndex, batch.AttemptIndex, null, null);
+        var peer = ConnectParticipants(metadata.App.Services);
+        var frozen = (Peer: peer, Groups: pending.Groups!, Id: id, Intent: intent);
+        await frozen.WaitUntilValueAsync(
+            static async (state, cancellation) =>
+            {
+                var freeze = new HandoffPeerRequest { Cluster = state.Id, Intent = state.Intent, Step = HandoffPeerStep.Freeze };
+                var boundary = await state.Peer.SendAsync(state.Groups, freeze, cancellation);
+                if (boundary?.Position is not { } barrier)
+                    return false;
+
+                var capture = new HandoffPeerRequest { Cluster = state.Id, Intent = state.Intent, Step = HandoffPeerStep.Capture, Freeze = barrier };
+                var exported = await state.Peer.SendAsync(state.Groups, capture, cancellation);
+                return exported is { Ready: not null, Chunks: > 0 };
+            },
+            token);
+        return pending;
+    }
+
+    private static async Task<CatalogCheckpoint> AdvanceAsync(Authority metadata, CatalogTransferAction action, CancellationToken token)
+    {
+        var catalog = metadata.App.Services.Require<CatalogHostState>();
+        var peer = ConnectParticipants(metadata.App.Services);
+        await (Catalog: catalog, Peer: peer, Metadata: metadata.Committer, Action: action).WaitUntilValueAsync(
+            static async (state, cancellation) =>
+            {
+                var current = state.Catalog.Current!;
+                if (current.Transfers.IsEmpty)
+                    return state.Action == CatalogTransferAction.ObserveActivation;
+
+                var claim = current.Transfers[0];
+                var batch = claim.Batch!;
+                if (state.Action == CatalogTransferAction.Decide && batch.Decision != null)
+                    return true;
+
+                _ = await new CatalogHandoffBatch(current.ClusterId, state.Metadata, current.Groups!, claim, batch, state.Peer).AdvanceAsync(cancellation);
+                return false;
+            },
+            token);
+        return catalog.Current!;
+    }
+
+    private static async Task<Authority> FindLeaderAsync(
+        (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token)
+    {
+        Authority? found = null;
+        await hosts.WaitUntilAsync(
+            cluster =>
+            {
+                foreach (var (app, address) in cluster)
+                {
+                    if (app == removed ||
+                        app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group) is not { Tenure: { Authorized: true } tenure } elected)
+                        continue;
+
+                    found = new Authority(app, address, elected, tenure.Term);
+                    return true;
+                }
+
+                return false;
+            },
+            token);
+        return found!;
+    }
+
+    private static Guid Other(CatalogGroupDirectory groups, Guid source)
+    {
+        foreach (var placement in groups.Placements)
+        {
+            if (placement.Plan.GroupId != source)
+                return placement.Plan.GroupId;
+        }
+
+        throw new InvalidOperationException("No destination group is ready.");
+    }
+
+    private static Task WaitForCatalogAsync(Authority leader, ulong revision, CancellationToken token) =>
+        (Catalog: leader.App.Services.Require<CatalogHostState>(), Revision: revision)
+            .WaitUntilAsync(static state => state.Catalog.Current?.Revision >= state.Revision, token);
+
+    private static CatalogHandoffPeerClient ConnectParticipants(IServiceProvider services) =>
+        new(
+            services.Require<CatalogHostState>().LocalNodeId,
+            services.Require<IGroupLeaderTable>(),
+            services.Require<IServerClientPool>(),
+            services.Require<IHandoffPeerHandler>(),
+            services.Require<TimeProvider>());
+
+    private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
+        new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+
+    private sealed record Authority(ServerApplication App, Uri Address, ReplicaGroupCommitter Committer, ulong Term);
+}
