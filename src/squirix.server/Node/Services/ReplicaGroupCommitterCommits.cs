@@ -262,6 +262,7 @@ internal static class ReplicaGroupCommitterCommits
                 ShutdownBudget = committer.ShutdownBudget < ReplicaCommitCoordinator.DefaultShutdownBudget ? committer.ShutdownBudget : ReplicaCommitCoordinator.DefaultShutdownBudget,
                 BudgetTimeProvider = committer.BudgetTimeProvider,
                 ObserveTimeProvider = TimeProvider.System,
+                VotingRecord = status.VotingConfiguration,
                 ShutdownLeakReporter = budget => ReplicaCommitLog.ReplicaCoordinatorLeakedOnShutdown(logger, budget),
                 AbandonedWorkFaultReporter = error => ReplicaCommitLog.ReplicaCoordinatorAbandonedWorkFaulted(logger, error),
             };

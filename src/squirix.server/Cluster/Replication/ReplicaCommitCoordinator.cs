@@ -89,6 +89,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         Pipeline = pipeline;
         FaultHooks = faultHooks;
         Idempotency = idempotency;
+        Eligibility = eligibility;
         if (options.Voting is { } voting && voting.SlotCount != options.ReplicaCount)
             throw new ArgumentException("The configured voter slots must match the replica table.", nameof(options));
 
@@ -118,6 +119,9 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
 
     /// <summary>Gets the task source completed when disposal starts: admission then refuses new commits and background follower observation stops waiting.</summary>
     internal TaskCompletionSource Disposing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Gets the participation gate for this coordinator's exact replica slot table.</summary>
+    internal ReplicaEligibility? Eligibility { get; }
 
     /// <summary>Gets the fault-injection hooks.</summary>
     internal IReplicaCommitFaultHooks FaultHooks { get; }
@@ -163,6 +167,9 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
 
     /// <summary>Gets the quorum that records acknowledgements.</summary>
     internal ReplicaCommitQuorum Quorum { get; }
+
+    /// <summary>Gets the identities of the durable replica slot table of a dynamic coordinator.</summary>
+    internal ReplicaVotingRecord? VotingRecord { get; init; }
 
     /// <summary>Initializes the total dispose wait for owned work before it is abandoned; 5 seconds unless set.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The budget is not positive.</exception>
