@@ -448,6 +448,8 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             if (slot.Admit(in header, message.Sequence) is not { } ticket)
                 return Refuse(message.GroupId, status.CurrentTerm, RefusalCodes.TransferStale);
+            if (!_members.IsMember(message.GroupId, ticket.Header.LeaderNodeId))
+                return Fail(slot, ticket, RefusalCodes.NotMember, status.CurrentTerm);
 
             var reply = default(ReplicaTransferReply);
             var handled = false;
@@ -485,7 +487,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         {
             slot = null;
             log = null;
-            if (Volatile.Read(ref _disposed) != 0 || !_registry.TryGetLog(groupId, out log))
+            if (Volatile.Read(ref _disposed) != 0 || !_registry.TryGetPeerLog(groupId, _members, out log))
                 return false;
 
             if (!_slots.TryGetValue(groupId, out slot))

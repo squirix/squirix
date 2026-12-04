@@ -186,7 +186,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
         var plan = placement.Plan;
         var learner = string.Equals(placement.Learner?.Plan.CandidateNodeId, local, StringComparison.Ordinal);
-        if (!learner && !plan.Voters.AsSpan().Contains(local))
+        if (!placement.IsAssigned(local))
             throw new InvalidOperationException("Opening a data group requires a committed local replica assignment.");
 
         using var guard = await _groupChanges.LockAsync(cancellationToken).ConfigureAwait(false);
@@ -240,6 +240,15 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
             log = state.Log;
             return true;
         }
+
+        log = null;
+        return false;
+    }
+
+    internal bool TryGetPeerLog(string groupId, IReplicaMembership members, [NotNullWhen(true)] out IFollowerLog? log)
+    {
+        if (!ExplicitMetadataGenesis || (LocalNodeId is { } local && members.IsMember(groupId, local)))
+            return TryGetLog(groupId, out log);
 
         log = null;
         return false;

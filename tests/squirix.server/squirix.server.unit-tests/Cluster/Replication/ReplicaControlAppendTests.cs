@@ -13,6 +13,9 @@ using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Mocks;
+using TUnit.Mocks.Arguments;
+using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.Cluster.Replication;
 
@@ -38,6 +41,29 @@ public sealed class ReplicaControlAppendTests
         _ = await Assert.That(result.Success).IsTrue();
         _ = await Assert.That(status.VotingConfiguration!.CanVote("n2")).IsTrue();
         _ = await Assert.That(status.VotingConfiguration.CanVote("n4")).IsFalse();
+    }
+
+    /// <summary>A local replica removed by the catalog refuses a late append before the retained log changes term.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RetiredRecipientRefusesLateAppend(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("replica-append-retired");
+        await using var registry = await StartAsync(directory, DataGroup, true, cancellationToken, true);
+        var retired = false;
+        var members = IReplicaMembership.Mock(MockBehavior.Strict);
+        _ = members.IsMember(DataGroup, Arg.Any<string>()).Returns((_, node) => !retired || !string.Equals(node, "n1", StringComparison.Ordinal));
+        var follower = new ReplicaFollower(registry, members.Object);
+        var initial = await AppendAsync(follower, DataGroup, Voting(), cancellationToken);
+        _ = await Assert.That(initial.Success).IsTrue();
+        _ = await Assert.That(registry.TryGetLog(DataGroup, out var log)).IsTrue();
+
+        retired = true;
+        var late = new FollowerBatch([], "n2", 3, 1, 2, 0);
+        var result = await follower.AppendAsync(DataGroup, Fingerprint, 1, late, cancellationToken);
+        var after = await log!.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((result.Success, result.RefusalCode, after.CurrentTerm, after.LastLogIndex))
+                        .IsEqualTo((false, FollowerLogRefusal.NotMember, 2UL, 1UL));
     }
 
     /// <summary>The reserved dynamic group accepts cluster-bound catalog entries.</summary>
@@ -137,7 +163,8 @@ public sealed class ReplicaControlAppendTests
         }
     }
 
-    private static async Task<ReplicaGroupRegistry> StartAsync(string directory, string groupId, bool dynamicPolicy, CancellationToken cancellationToken)
+    private static async Task<ReplicaGroupRegistry> StartAsync(
+        string directory, string groupId, bool dynamicPolicy, CancellationToken cancellationToken, bool explicitGenesis = false)
     {
         await SeededLogs.SeedGroupsAsync(directory, [groupId], cancellationToken);
         var registry = new ReplicaGroupRegistry(
@@ -151,6 +178,7 @@ public sealed class ReplicaControlAppendTests
         {
             ElectionClock = TimeProvider.System,
             EntryPolicy = dynamicPolicy ? new ReplicaEntryPolicy(Cluster) : default,
+            ExplicitMetadataGenesis = explicitGenesis,
         };
         try
         {

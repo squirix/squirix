@@ -328,5 +328,5 @@ internal sealed class ReplicaFollower
             state.ObserveLeaderContact(leaderId, term);
     }
 
-    private bool TryGetLog(string groupId, [NotNullWhen(true)] out IFollowerLog? log) => _groups.TryGetLog(groupId, out log);
+    private bool TryGetLog(string groupId, [NotNullWhen(true)] out IFollowerLog? log) => _groups.TryGetPeerLog(groupId, _members, out log);
 }
