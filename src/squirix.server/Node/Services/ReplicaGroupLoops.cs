@@ -49,7 +49,7 @@ internal static class ReplicaGroupLoops
                 foreach (var group in registry.GroupIds)
                 {
                     if (started.Add(group))
-                        loops.Add(TrackAsync(group, start, stopping));
+                        loops.Add(TrackAsync(group, start, stopping, registry.RetirementFor(group)));
                 }
 
                 await added.WaitAsync(token).ConfigureAwait(false);
@@ -65,15 +65,19 @@ internal static class ReplicaGroupLoops
         }
     }
 
-    private static async Task TrackAsync(string group, Func<string, CancellationToken, Task> start, CancellationTokenSource stopping)
+    private static async Task TrackAsync(string group, Func<string, CancellationToken, Task> start, CancellationTokenSource stopping, CancellationToken retirement)
     {
+        if (retirement.IsCancellationRequested)
+            return;
+
+        using var local = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token, retirement);
         try
         {
-            await start(group, stopping.Token).ConfigureAwait(false);
+            await start(group, local.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (local.IsCancellationRequested)
         {
-            // The host owns group-worker cancellation.
+            // Assignment retirement and host stop both cancel the group worker.
         }
         catch
         {

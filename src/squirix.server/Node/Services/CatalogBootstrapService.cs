@@ -211,7 +211,16 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
         foreach (var placement in groups.Placements)
         {
-            if (placement.IsAssigned(nodeId) && !_registry.TryGetLog(placement.StorageId, out _))
+            var groupId = placement.StorageId;
+            if (!placement.IsAssigned(nodeId))
+            {
+                if (await _registry.RetireCatalogGroupAsync(groupId).ConfigureAwait(false) && _committers.Leads(groupId))
+                    _ = await _committers.RetireAsync(groupId, token).ConfigureAwait(false);
+
+                continue;
+            }
+
+            if (!_registry.TryGetLog(groupId, out _))
                 await _registry.AddCatalogGroupAsync(placement, token).ConfigureAwait(false);
         }
     }

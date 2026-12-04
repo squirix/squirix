@@ -145,14 +145,22 @@ public sealed class DynamicProcessTests
         for (var i = 0; i < processes.Length; i++)
         {
             var process = processes[i];
-            await using var stream = await process.HttpClient.GetStreamAsync(new Uri(process.ManagementUri, "/health/ready/details"), token);
-            using var details = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-            var hasMetadata = false;
-            foreach (var group in details.RootElement.GetProperty("replicaGroups").EnumerateArray())
-                hasMetadata |= string.Equals(group.GetProperty("groupId").GetString(), "cluster-catalog", StringComparison.Ordinal);
-
+            var hasMetadata = await HasLocalGroupAsync(process, "cluster-catalog", token);
             _ = await Assert.That(hasMetadata).IsEqualTo(i < 3);
         }
+    }
+
+    private static async ValueTask<bool> HasLocalGroupAsync(ServerProcess process, string groupId, CancellationToken token)
+    {
+        await using var stream = await process.HttpClient.GetStreamAsync(new Uri(process.ManagementUri, "/health/ready/details"), token);
+        using var details = await JsonDocument.ParseAsync(stream, cancellationToken: token);
+        foreach (var group in details.RootElement.GetProperty("replicaGroups").EnumerateArray())
+        {
+            if (string.Equals(group.GetProperty("groupId").GetString(), groupId, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
     }
 
     private static async Task VerifyJoinAsync(string directory, Guid clusterId, (DynamicProcessNode Inspection, DynamicProcessNode Seed) nodes, ServerProcess[] processes, CancellationToken token)
@@ -177,6 +185,10 @@ public sealed class DynamicProcessTests
         _ = await Assert.That(ownerGroup).IsNotEqualTo(sourceGroup);
         _ = await Assert.That(voters.Length).IsEqualTo(replicaCount);
         _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        await (Retired: processes[^1], Group: sourceGroup).WaitUntilValueAsync(
+            static async (local, stopping) => !await HasLocalGroupAsync(local.Retired, local.Group, stopping),
+            TimeSpan.FromSeconds(12),
+            token);
         await writes.VerifyAdvancedAsync(before, token);
         var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That(read.Value).IsEqualTo(value);

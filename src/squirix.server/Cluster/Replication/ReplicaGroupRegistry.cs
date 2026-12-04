@@ -124,7 +124,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         var logs = groups.Values;
         var disposals = new Task[logs.Length];
         for (var i = 0; i < logs.Length; i++)
-            disposals[i] = logs[i].Log.DisposeAsync().AsTask();
+            disposals[i] = logs[i].DisposeAsync().AsTask();
 
         await Task.WhenAll(disposals).ConfigureAwait(false);
     }
@@ -179,6 +179,19 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     internal bool IsLearner(string groupId) =>
         Volatile.Read(ref _groups)?.TryGetValue(groupId, out var group) == true && group.Learner;
 
+    internal CancellationToken RetirementFor(string groupId) => OpenedGroups[groupId].Retirement;
+
+    internal async ValueTask<bool> RetireCatalogGroupAsync(string groupId)
+    {
+        if (!ExplicitMetadataGenesis || !OpenedGroups.TryGetValue(groupId, out var group))
+            return false;
+
+        if (!group.IsRetired)
+            await group.RetireAsync().ConfigureAwait(false);
+
+        return true;
+    }
+
     internal async Task AddCatalogGroupAsync(CatalogGroupPlacement placement, CancellationToken cancellationToken)
     {
         if (!ExplicitMetadataGenesis || _options.LocalNodeId is not { } local)
@@ -222,7 +235,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         catch
         {
             foreach (var state in groups.Values)
-                await state.Log.DisposeAsync().ConfigureAwait(false);
+                await state.DisposeAsync().ConfigureAwait(false);
             throw;
         }
 
@@ -235,7 +248,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <returns><see langword="true" /> when this node serves the group; otherwise <see langword="false" />.</returns>
     internal bool TryGetLog(string groupId, [NotNullWhen(true)] out IFollowerLog? log)
     {
-        if (Volatile.Read(ref _groups)?.TryGetValue(groupId, out var state) == true)
+        if (Volatile.Read(ref _groups)?.TryGetValue(groupId, out var state) == true && !state.IsRetired)
         {
             log = state.Log;
             return true;
@@ -376,9 +389,10 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     }
 
     [ThreadSafe]
-    private sealed class GroupState
+    private sealed class GroupState : IAsyncDisposable
     {
         private readonly Lock _configurationGate = new();
+        private readonly CancellationTokenSource _retirement = new();
         private ReplicaEligibility _eligibility;
         private ReplicaVotingRecord? _configuration;
 
@@ -399,10 +413,24 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         internal ReplicaGroupState Election { get; }
 
         internal ReplicaTransferHold Transfer { get; }
+        internal CancellationToken Retirement => _retirement.Token;
+        internal bool IsRetired => _retirement.IsCancellationRequested;
 
         internal bool Learner { get; }
 
         internal ReplicaEligibility Eligibility => Volatile.Read(ref _eligibility);
+
+        public ValueTask DisposeAsync()
+        {
+            _retirement.Dispose();
+            return Log.DisposeAsync();
+        }
+
+        internal Task RetireAsync()
+        {
+            Election.SetElectionDriven(false);
+            return _retirement.CancelAsync();
+        }
 
         internal ReplicaEligibility ConfigureEligibility(ReplicaVotingRecord configuration)
         {
