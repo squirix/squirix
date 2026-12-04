@@ -25,6 +25,7 @@ internal enum BinaryOperation
     SetDistributed = 11,
     GetDistributed = 12,
     RefreshDistributed = 13,
+    ClusterTopology = 14,
 }
 
 internal abstract class CacheMutationRequest : WireMessage
@@ -811,8 +812,8 @@ internal sealed class BinaryCallError : WireMessage
         if (reader.Remaining == 0)
             return message;
         message.Detail = reader.Text();
-        var count = reader.ItemCount();
-        for (var i = 0; i < count; i++)
+        var countTrailers = reader.ItemCount();
+        for (var i = 0; i < countTrailers; i++)
             message.Trailers.Add(Types.Trailer.Read(ref reader));
         return message;
     }
@@ -910,4 +911,170 @@ internal sealed class RefreshDistributedAsyncResponse : WireMessage
     internal static RefreshDistributedAsyncResponse Instance { get; } = new();
     internal static RefreshDistributedAsyncResponse Read(ref WireReader reader) => Instance;
     internal override void Encode(ref WireWriter writer) { }
+}
+
+internal sealed class ClusterTopologyRequest : WireMessage
+{
+    internal static WireParser<ClusterTopologyRequest> Parser { get; } = new(Read);
+    internal uint Version { get; set; }
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.UInt32(Version);
+    }
+
+    internal static ClusterTopologyRequest Read(ref WireReader reader)
+    {
+        var message = new ClusterTopologyRequest();
+        message.Version = reader.UInt32();
+        return message;
+    }
+}
+
+internal sealed class ClusterTopologyResponse : WireMessage
+{
+    internal static WireParser<ClusterTopologyResponse> Parser { get; } = new(Read);
+    internal uint Version { get; set; }
+    internal string ClusterId { get; set; } = string.Empty;
+    internal ulong Revision { get; set; }
+    internal List<ClusterTopologyNode> Nodes { get; } = [];
+    internal List<ClusterTopologyGroup> Groups { get; } = [];
+    internal List<ClusterTopologyRange> Ranges { get; } = [];
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.UInt32(Version);
+        writer.Text(ClusterId);
+        writer.Unsigned(Revision);
+        writer.ItemCount(Nodes.Count);
+        foreach (var item in Nodes)
+            item.Encode(ref writer);
+        writer.ItemCount(Groups.Count);
+        foreach (var item in Groups)
+            item.Encode(ref writer);
+        writer.ItemCount(Ranges.Count);
+        foreach (var item in Ranges)
+            item.Encode(ref writer);
+    }
+
+    internal static ClusterTopologyResponse Read(ref WireReader reader)
+    {
+        var message = new ClusterTopologyResponse();
+        message.Version = reader.UInt32();
+        message.ClusterId = reader.Text();
+        message.Revision = reader.Unsigned();
+        var countNodes = reader.ItemCount();
+        for (var i = 0; i < countNodes; i++)
+            message.Nodes.Add(ClusterTopologyNode.Read(ref reader));
+        var countGroups = reader.ItemCount();
+        for (var i = 0; i < countGroups; i++)
+            message.Groups.Add(ClusterTopologyGroup.Read(ref reader));
+        var countRanges = reader.ItemCount();
+        for (var i = 0; i < countRanges; i++)
+            message.Ranges.Add(ClusterTopologyRange.Read(ref reader));
+        return message;
+    }
+}
+
+internal sealed class ClusterTopologyNode : WireMessage
+{
+    internal static WireParser<ClusterTopologyNode> Parser { get; } = new(Read);
+    internal string NodeId { get; set; } = string.Empty;
+    internal string NativeAddress { get; set; } = string.Empty;
+    internal string RespAddress { get; set; } = string.Empty;
+    internal string PeerAddress { get; set; } = string.Empty;
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.Text(NodeId);
+        writer.Text(NativeAddress);
+        writer.Text(RespAddress);
+        writer.Text(PeerAddress);
+    }
+
+    internal static ClusterTopologyNode Read(ref WireReader reader)
+    {
+        var message = new ClusterTopologyNode();
+        message.NodeId = reader.Text();
+        message.NativeAddress = reader.Text();
+        message.RespAddress = reader.Text();
+        message.PeerAddress = reader.Text();
+        return message;
+    }
+}
+
+internal sealed class ClusterTopologyGroup : WireMessage
+{
+    internal static WireParser<ClusterTopologyGroup> Parser { get; } = new(Read);
+    internal string GroupId { get; set; } = string.Empty;
+    internal string LeaderNodeId { get; set; } = string.Empty;
+    internal ulong LeaderTerm { get; set; }
+    internal List<ClusterTopologyVoter> Voters { get; } = [];
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.Text(GroupId);
+        writer.Text(LeaderNodeId);
+        writer.Unsigned(LeaderTerm);
+        writer.ItemCount(Voters.Count);
+        foreach (var item in Voters)
+            item.Encode(ref writer);
+    }
+
+    internal static ClusterTopologyGroup Read(ref WireReader reader)
+    {
+        var message = new ClusterTopologyGroup();
+        message.GroupId = reader.Text();
+        message.LeaderNodeId = reader.Text();
+        message.LeaderTerm = reader.Unsigned();
+        var countVoters = reader.ItemCount();
+        for (var i = 0; i < countVoters; i++)
+            message.Voters.Add(ClusterTopologyVoter.Read(ref reader));
+        return message;
+    }
+}
+
+internal sealed class ClusterTopologyVoter : WireMessage
+{
+    internal static WireParser<ClusterTopologyVoter> Parser { get; } = new(Read);
+    internal string NodeId { get; set; } = string.Empty;
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.Text(NodeId);
+    }
+
+    internal static ClusterTopologyVoter Read(ref WireReader reader)
+    {
+        var message = new ClusterTopologyVoter();
+        message.NodeId = reader.Text();
+        return message;
+    }
+}
+
+internal sealed class ClusterTopologyRange : WireMessage
+{
+    internal static WireParser<ClusterTopologyRange> Parser { get; } = new(Read);
+    internal uint FirstSlot { get; set; }
+    internal uint EndSlot { get; set; }
+    internal string GroupId { get; set; } = string.Empty;
+    internal ulong Epoch { get; set; }
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.UInt32(FirstSlot);
+        writer.UInt32(EndSlot);
+        writer.Text(GroupId);
+        writer.Unsigned(Epoch);
+    }
+
+    internal static ClusterTopologyRange Read(ref WireReader reader)
+    {
+        var message = new ClusterTopologyRange();
+        message.FirstSlot = reader.UInt32();
+        message.EndSlot = reader.UInt32();
+        message.GroupId = reader.Text();
+        message.Epoch = reader.Unsigned();
+        return message;
+    }
 }

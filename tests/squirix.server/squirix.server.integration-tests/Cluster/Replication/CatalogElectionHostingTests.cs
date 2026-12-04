@@ -159,7 +159,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         string? path,
         string directory,
         CancellationToken cancellationToken,
-        (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null)
+        (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
+        Uri? resp = null)
     {
         var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = 3 };
         var (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
@@ -186,10 +187,14 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 args.MtlsOptions = mtls;
                 args.Certificate = certificate;
                 args.ManagementUri = new Uri("https://127.0.0.1:0");
+                args.RespUri = resp;
                 args.ServerCertificate = DevelopmentCertificate.Shared;
             },
             cancellationToken);
         ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
+        if (resp != null)
+            ListenPortPool.IntegrationTests.ReleasePort(resp.Port);
+
         var application = services.BuildNode();
         await SquirixServer.ApplicationHandle.StartWithRollbackAsync(
             application, static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token), cancellationToken);
@@ -567,6 +572,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 token);
             _ = await Assert.That(catalog.Current!.Slots!.Find(moved.Move.Slot).Epoch).IsEqualTo(moved.Move.Epoch + 1);
             await VerifyReadAsync(client, moved.Key, token);
+            await VerifyTopologyAsync(catalog, moved.Move, client, token);
         }
 
         internal static async Task VerifyAdmittedPeerDeniedAsync(
@@ -591,6 +597,31 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             var placement = catalog.Current!.Groups!.FindPlacement(group)!;
             _ = await Assert.That(placement.Proof!.OperationId).IsEqualTo(placement.Plan.OperationId);
             _ = await Assert.That(placement.Proof.CommitIndex).IsGreaterThan(placement.Proof.ConfigurationIndex);
+        }
+
+        private static async Task VerifyTopologyAsync(CatalogHostState catalog, CatalogSlotMove move, CacheWireClient client, CancellationToken token)
+        {
+            var response = await client.ReadTopologyAsync(1, token);
+            _ = await Assert.That((response.Version, response.ClusterId)).IsEqualTo((1U, catalog.Current!.ClusterId.ToString("N")));
+            var range = response.Ranges.Find(range => range.FirstSlot <= move.Slot && move.Slot < range.EndSlot)!;
+            _ = await Assert.That((range.GroupId, range.Epoch)).IsEqualTo((move.Target.ToString("N"), move.Epoch + 1));
+            var group = response.Groups.Find(group => string.Equals(group.GroupId, range.GroupId, StringComparison.Ordinal))!;
+            _ = await Assert.That(group.LeaderTerm).IsGreaterThanOrEqualTo(2UL);
+            _ = await Assert.That(group.Voters.Count).IsEqualTo(3);
+            var leader = response.Nodes.Find(node => string.Equals(node.NodeId, group.LeaderNodeId, StringComparison.Ordinal))!;
+            CatalogNodeIdentity? found = null;
+            foreach (var admission in catalog.Current.Membership!.Admissions)
+            {
+                if (string.Equals(admission.Node.NodeId, leader.NodeId, StringComparison.Ordinal))
+                    found = admission.Node;
+            }
+
+            _ = await Assert.That(found).IsNotNull();
+            _ = await Assert.That((leader.NativeAddress, leader.RespAddress, leader.PeerAddress))
+                .IsEqualTo((found!.NativeAddress.AbsoluteUri, found.RespAddress.AbsoluteUri, found.PeerAddress.AbsoluteUri));
+            var unsupported = client.ReadTopologyAsync(2, token);
+            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(unsupported, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
         }
     }
 }

@@ -32,6 +32,26 @@ internal sealed class CatalogLearnerProofObserver
         _clock = clock;
     }
 
+    internal async Task<LeaderRoute?> ObserveLeaderAsync(CatalogGroupPlacement placement, CancellationToken token)
+    {
+        var header = Header(placement.StorageId);
+        var voters = placement.EffectiveVoters;
+        var calls = new Task<ReplicaMemberStatus?>[voters.Length];
+        for (var i = 0; i < voters.Length; i++)
+            calls[i] = ReadAsync(voters[i], header, token);
+
+        var statuses = await Task.WhenAll(calls).ConfigureAwait(false);
+        LeaderRoute? selected = null;
+        for (var i = 0; i < statuses.Length; i++)
+        {
+            if (statuses[i] is { Leads: true, Ready: true, MemberState: GroupMemberState.Complete, Term: >= 2 } status &&
+                MatchesTopology(in status, in header) && (selected == null || status.Term > selected.Value.Term))
+                selected = new LeaderRoute(voters[i], status.Term);
+        }
+
+        return selected;
+    }
+
     internal async Task<CatalogGroupProof?> ObserveReadyAsync(CatalogGroupPlan group, CancellationToken token)
     {
         var header = Header(group.StorageId);

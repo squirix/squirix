@@ -23,6 +23,7 @@ internal static class CacheOperationPaths
         ApiPath + nameof(BinaryOperation.SetDistributed),
         ApiPath + nameof(BinaryOperation.GetDistributed),
         ApiPath + nameof(BinaryOperation.RefreshDistributed),
+        ApiPath + nameof(BinaryOperation.ClusterTopology),
     ];
 
     internal static string Get(BinaryOperation operation) => Get(Unsafe.BitCast<BinaryOperation, int>(operation));

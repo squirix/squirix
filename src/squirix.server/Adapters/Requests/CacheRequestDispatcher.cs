@@ -7,6 +7,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Cache;
@@ -20,13 +21,20 @@ internal sealed class CacheRequestDispatcher
     private readonly CacheRequestAdmission _admission;
     private readonly ServerCallCorrelation _correlation;
     private readonly BinaryCallObserver? _observer;
+    private readonly IClusterTopologyDiscovery? _topology;
 
-    internal CacheRequestDispatcher(RoutedCacheOperations<StoredValue> operations, CacheRequestAdmission admission, ServerCallCorrelation correlation, BinaryCallObserver? observer = null)
+    internal CacheRequestDispatcher(
+        RoutedCacheOperations<StoredValue> operations,
+        CacheRequestAdmission admission,
+        ServerCallCorrelation correlation,
+        BinaryCallObserver? observer = null,
+        IClusterTopologyDiscovery? topology = null)
     {
         _operations = operations;
         _admission = admission;
         _correlation = correlation;
         _observer = observer;
+        _topology = topology;
     }
 
     internal bool HasSoleOwner => _operations.Reads.HasSoleOwner;
@@ -45,6 +53,7 @@ internal sealed class CacheRequestDispatcher
         BinaryOperation.GetOrAdd => InvokeAsync(CacheOperationNames.GetOrAdd, GetOrAddAsyncRequest.Parser, static (ops, request, token, call) => ops.Mutations.GetOrAddAsync(request, token, call.Deadline, call), body, in context),
         BinaryOperation.SetDistributed => InvokeDistributedSetAsync(body, in context),
         BinaryOperation.GetDistributed => InvokeAsync(CacheOperationNames.Get, GetDistributedAsyncRequest.Parser, static (ops, request, token, call) => ops.Reads.GetDistributedAsync(request, token, call.Deadline, call), body, in context),
+        BinaryOperation.ClusterTopology => DiscoverAsync(body, context.Call.RequestAborted),
         BinaryOperation.RefreshDistributed => InvokeAsync(CacheOperationNames.Touch, RefreshDistributedAsyncRequest.Parser, static (ops, request, token, call) => ops.Reads.RefreshDistributedAsync(request, token, call.Deadline, call), body, in context),
         _ => ValueTask.FromResult(new BinaryResponse(FrameStatus.Unimplemented, new BinaryCallError { Detail = "Unknown binary cache operation." })),
     };
@@ -100,6 +109,18 @@ internal sealed class CacheRequestDispatcher
         SquirixException failure => BinaryResponse.FromError(failure),
         _ => throw new ArgumentOutOfRangeException(nameof(error)),
     };
+
+    private async ValueTask<BinaryResponse> DiscoverAsync(ReadOnlyMemory<byte> body, CancellationToken token)
+    {
+        if (_topology == null)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+
+        if (ClusterTopologyRequest.Parser.ParseBorrowed(body).Version != 1)
+            return new BinaryResponse(FrameStatus.FailedPrecondition);
+
+        var snapshot = await _topology.ReadAsync(token).ConfigureAwait(false);
+        return snapshot == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, snapshot);
+    }
 
     private ValueTask<BinaryResponse> InvokeDistributedSetAsync(ReadOnlyMemory<byte> body, in Request context) =>
         DispatchAsync(

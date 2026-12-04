@@ -22,6 +22,7 @@ using Squirix.Server.Networking.Peer;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
@@ -307,8 +308,10 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var index = listeners.Count;
         var clock = _services.Require<TimeProvider>();
         var cache = new CacheCommands(_services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay);
+        var discovery = _services.Find<IClusterTopologyDiscovery>();
         Func<Stream, IPEndPoint, CancellationToken, CancellationToken, Task> serve =
-            (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock).RunAsync(stream, graceful, abort);
+            (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock, discovery, _topology.NodeId)
+                .RunAsync(stream, graceful, abort);
         AddListeners(_respUri, socket => new TcpListenerHost(socket, tls, serve, logger, 64), listeners);
         if (listeners[index].Socket.LocalEndPoint is IPEndPoint bound)
             RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;

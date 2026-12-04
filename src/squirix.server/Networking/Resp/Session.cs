@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Attributes;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Cache;
 
@@ -37,11 +38,17 @@ internal sealed partial class Session
     private SessionDeadline? _commands;
     private CancellationToken _connectionAbort;
 
-    internal Session(NativeConnectionAuthenticationValidator? validator, CacheCommands cache, long id, TimeProvider clock)
+    internal Session(
+        NativeConnectionAuthenticationValidator? validator,
+        CacheCommands cache,
+        long id,
+        TimeProvider clock,
+        IClusterTopologyDiscovery? topology = null,
+        string nodeId = "")
     {
         _validator = validator;
         _clock = clock;
-        _metadata = new Metadata(id);
+        _metadata = new Metadata(id, topology, nodeId);
         _cache = cache;
         _connectionId = string.Create(CultureInfo.InvariantCulture, $"resp:{id}");
     }
@@ -220,7 +227,12 @@ internal sealed partial class Session
             return await ExecuteHelloAsync(cancellationToken).ConfigureAwait(false);
 
         var authenticated = await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false);
-        return authenticated ? ExecuteCommand() : Response.NoAuth;
+        return (authenticated, _metadata.IsDynamic, _request.IsCommand(0, "CLUSTER"u8)) switch
+        {
+            (true, true, true) => await _metadata.ClusterAsync(_request, _resp3, cancellationToken).ConfigureAwait(false),
+            (true, _, _) => ExecuteCommand(),
+            _ => Response.NoAuth,
+        };
     }
 
     private async ValueTask<Response> ExecuteAuthAsync(CancellationToken cancellationToken) => _request.Count switch
@@ -238,7 +250,7 @@ internal sealed partial class Session
         2 when _request.IsCommand(0, "SELECT"u8) => _request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase,
         _ when _request.IsCommand(0, "SELECT"u8) => Response.Arity,
         _ when _request.IsCommand(0, "CLUSTER"u8) => Metadata.Cluster(_request),
-        _ when _request.IsCommand(0, "INFO"u8) => Metadata.Info(_request),
+        _ when _request.IsCommand(0, "INFO"u8) => _metadata.Info(_request),
         _ when _request.IsCommand(0, "CLIENT"u8) => _metadata.Client(_request),
         _ => Response.Unknown,
     };
@@ -299,7 +311,8 @@ internal sealed partial class Session
     private bool CanExecuteLocally(BinaryOperation operation, CancellationToken commandToken)
     {
         commandToken.ThrowIfCancellationRequested();
-        return operation == BinaryOperation.Unspecified && _validator == null && !_request.IsCommand(0, "AUTH"u8) && !_request.IsCommand(0, "HELLO"u8);
+        return operation == BinaryOperation.Unspecified && _validator == null && !_request.IsCommand(0, "AUTH"u8) && !_request.IsCommand(0, "HELLO"u8) &&
+               (!_metadata.IsDynamic || !_request.IsCommand(0, "CLUSTER"u8));
     }
 
     private async ValueTask<Response> ExecuteWithDeadlineAsync(BinaryOperation operation, CancellationTokenSource deadline, CancellationToken commandToken)

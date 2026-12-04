@@ -7,6 +7,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -21,7 +22,8 @@ internal static class FrameworkServiceRegistration
             sp.Require<RoutedCacheOperations<StoredValue>>(),
             sp.Require<CacheRequestAdmission>(),
             sp.Require<ServerCallCorrelation>(),
-            sp.Find<BinaryCallObserver>()));
+            sp.Find<BinaryCallObserver>(),
+            sp.Find<IClusterTopologyDiscovery>()));
 
         _ = services.Own(static sp => new ReadinessMonitor(
             sp.All<ReadinessCheck>(),

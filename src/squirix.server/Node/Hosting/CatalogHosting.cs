@@ -11,6 +11,7 @@ using Squirix.Server.Composition;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
 
 namespace Squirix.Server.Node.Hosting;
@@ -130,6 +131,8 @@ internal static class CatalogHosting
             sp.Require<IReplicaBootstrapGateway>(),
             sp.Require<TopologyOptions>(),
             sp.Require<TimeProvider>()));
+        _ = services.Own<IClusterTopologyDiscovery>(static sp => new CatalogTopologyDiscovery(
+            sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
         _ = services.RunService(sp => new CatalogBootstrapService(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupRegistry>(),
