@@ -139,7 +139,7 @@ internal static class CatalogHosting
             sp.Require<TimeProvider>()));
         _ = services.Own<IClusterDirectAuthority>(static sp => new CatalogNativeSlotAuthority(sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>()));
         _ = services.Own<IRespSlotAuthority>(static sp => new CatalogRespSlotAuthority(
-            sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>()));
+            sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>()));
         _ = services.Own<IClusterTopologyDiscovery>(static sp => new CatalogTopologyDiscovery(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
         _ = services.RunService(sp => new CatalogBootstrapService(

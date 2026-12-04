@@ -11,10 +11,16 @@ internal sealed class OwnerRouteMetrics
     {
         DirectRequests = meter?.CreateCounter<long>("squirix_native_direct_requests_total", "{request}", "Native point requests carrying direct cluster coordinates");
         OwnerForwards = meter?.CreateCounter<long>("squirix_owner_forwards_total", "{forward}", "Logical point operations sent to another node");
+        RespRequests = meter?.CreateCounter<long>("squirix_resp_cluster_requests_total", "{request}", "RESP point requests inspected by the cluster route");
+        RespRedirects = meter?.CreateCounter<long>("squirix_resp_cluster_redirects_total", "{redirect}", "RESP MOVED or ASK responses");
         DirectRequests?.Add(0);
+        RespRequests?.Add(0);
+        RespRedirects?.Add(0);
         OwnerForwards?.Add(0);
     }
 
     internal Counter<long>? DirectRequests { get; }
     internal Counter<long>? OwnerForwards { get; }
+    internal Counter<long>? RespRequests { get; }
+    internal Counter<long>? RespRedirects { get; }
 }

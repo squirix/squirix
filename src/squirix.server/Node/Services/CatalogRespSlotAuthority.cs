@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
@@ -16,16 +17,19 @@ internal sealed class CatalogRespSlotAuthority : IRespSlotAuthority
     private readonly CatalogHostState _catalog;
     private readonly IGroupLeaderTable _leaders;
     private readonly CatalogLearnerProofObserver _observer;
+    private readonly OwnerRouteMetrics _metrics;
 
-    internal CatalogRespSlotAuthority(CatalogHostState catalog, IGroupLeaderTable leaders, CatalogLearnerProofObserver observer)
+    internal CatalogRespSlotAuthority(CatalogHostState catalog, IGroupLeaderTable leaders, CatalogLearnerProofObserver observer, OwnerRouteMetrics metrics)
     {
         _catalog = catalog;
         _leaders = leaders;
         _observer = observer;
+        _metrics = metrics;
     }
 
     public ValueTask<RespSlotRoute> ResolveAsync(string cache, string key, bool asking, CancellationToken cancellationToken)
     {
+        _metrics.RespRequests?.Add(1);
         var slot = RedisHashSlot.GetSlot(key);
         if (_catalog.Current is not { Slots: { } slots, Groups: { } groups, Membership: { } members } view)
             return ValueTask.FromResult(new RespSlotRoute(RespSlotRouteKind.Retry, slot));
@@ -49,6 +53,7 @@ internal sealed class CatalogRespSlotAuthority : IRespSlotAuthority
         if (destination == null)
             return new RespSlotRoute(RespSlotRouteKind.Retry, slot);
 
+        _metrics.RespRedirects?.Add(1);
         var kind = movedInterval ? RespSlotRouteKind.Ask : RespSlotRouteKind.Moved;
         return new RespSlotRoute(kind, slot, Address: destination);
     }
