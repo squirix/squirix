@@ -83,23 +83,22 @@ internal static class ReplicaGroupCommitterStarts
                 status = read.Status;
             }
 
+            var (eligibility, voting) = ConfigureMembership(committer, status.VotingConfiguration);
             var (members, header) = committer.Probe.BuildMembership(term);
             var leaderIndex = committer.Probe.LeaderReplicaIndex;
-            var voting = ResolveVoting(status.VotingConfiguration, members, leaderIndex, committer.Election);
 
             // A restart with durable progress leaves every slot recovering. Verify the leader's own log and every follower against its
             // last entry before the first commit, so the quorum is built from verified slots only. A follower still ready under a replaced
             // coordinator is verified again: it may hold less than the commit index the new coordinator starts it at. An uncommitted tail is
             // recovered by the coordinator and commits once verified slots hold it; followers lacking it are caught up through their senders,
             // outside this gate.
-            var eligibility = committer.Registry.EligibilityFor(committer.GroupId);
             if (replacing || tenure != null)
                 ReplicaReadinessProbe.UnverifyFollowers(eligibility, leaderIndex);
 
             ReplicaReadinessProbe.MarkLeaderReady(eligibility, leaderIndex, in status, committer.Topology.Fingerprint, committer.Topology.Generation);
-            var answersNeeded = status.VotingConfiguration == null && tenure is { Authorized: false } ? eligibility.AnswersForMajority(leaderIndex) : int.MaxValue;
+            var probeBudget = LaunchProbeBudget(tenure, eligibility, status.VotingConfiguration != null, in voting, leaderIndex);
             var results = eligibility.CanCountInWriteQuorum(leaderIndex)
-                ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members), header, status, new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded), committer.Election, cancellationToken).ConfigureAwait(false)
+                ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members), header, status, probeBudget, committer.Election, cancellationToken).ConfigureAwait(false)
                 : [];
 
             // The coordinator pins the tail in the log's idempotency state, which durable truncation releases pins from.
@@ -152,16 +151,25 @@ internal static class ReplicaGroupCommitterStarts
             }
         }
 
-        private static ReplicaVotingConfiguration ResolveVoting(ReplicaVotingRecord? configuration, string[] members, int leaderIndex, ReplicaGroupState? election)
+        private static ReplicaProbeBudget LaunchProbeBudget(ReplicaLeaderTenure? tenure, ReplicaEligibility eligibility, bool dynamic, in ReplicaVotingConfiguration configuration, int self)
+        {
+            var answersNeeded = tenure is { Authorized: false } ? eligibility.AnswersForMajority(self) : int.MaxValue;
+            return dynamic
+                ? new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, int.MaxValue, configuration, 1UL << self)
+                : new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded);
+        }
+
+        private static (ReplicaEligibility Eligibility, ReplicaVotingConfiguration Voting) ConfigureMembership(ReplicaGroupCommitter owner, ReplicaVotingRecord? configuration)
         {
             if (configuration == null)
-                return ReplicaVotingConfiguration.Stable(members.Length);
+            {
+                var stable = owner.Registry.EligibilityFor(owner.GroupId);
+                return (stable, ReplicaVotingConfiguration.Stable(stable.ReplicaCount));
+            }
 
-            if (!configuration.Members.AsSpan().SequenceEqual(members) || !configuration.CanVote(members[leaderIndex]))
-                throw new InvalidOperationException("The durable voting configuration does not match the leader's member table.");
-
-            election?.Voting.UpdateVoting(configuration, leaderIndex);
-            return configuration.Voting;
+            owner.Probe.ConfigureVoting(configuration);
+            owner.Election?.Voting.UpdateVoting(configuration, owner.Probe.LeaderReplicaIndex);
+            return (owner.Registry.ConfigureEligibility(owner.GroupId, configuration), configuration.Voting);
         }
 
         /// <summary>Makes the commit index this node learned as a follower durable, so the tail of a start is only what no majority is known to hold.</summary>

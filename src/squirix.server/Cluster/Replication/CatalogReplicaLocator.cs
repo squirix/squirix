@@ -33,7 +33,8 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
 
     public string[] GetReplicaMembers(string groupId) => [.. Find(groupId)];
 
-    public bool IsMember(string groupId, string nodeId) => Find(groupId).Contains(nodeId);
+    public bool IsMember(string groupId, string nodeId) => Find(groupId).Contains(nodeId) ||
+        (Guid.TryParseExact(groupId, "N", out var id) && string.Equals(_groups()?.FindPlacement(id)?.Learner?.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal));
 
     internal string? PreferredCandidate(string groupId) =>
         Guid.TryParseExact(groupId, "N", out var id) ? _groups()?.FindPlan(id)?.PreferredLeader : null;

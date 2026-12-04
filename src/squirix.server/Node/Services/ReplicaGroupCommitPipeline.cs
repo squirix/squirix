@@ -72,6 +72,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         _senders = senders;
         _lagging = lagging;
         Term = term;
+        VotingConfiguration = status.VotingConfiguration;
         _prevLogIndex = status.LastLogIndex;
         _prevLogTerm = status.LastLogTerm;
         _commitIndex = status.CommitIndex;
@@ -85,6 +86,8 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
     /// <summary>Gets the leader term the pipeline appends and replicates in.</summary>
     internal ulong Term { get; }
+
+    internal ReplicaVotingRecord? VotingConfiguration { get; }
 
     /// <summary>Initializes the read-index rounds of an elected leader, which observe every follower reply; none for a static leader.</summary>
     /// <remarks>The pipeline closes them together with its senders.</remarks>

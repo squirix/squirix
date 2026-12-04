@@ -128,14 +128,29 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
 
     private Task StartDynamicElectionAsync(string groupId, CancellationToken token)
     {
-        if (_registry.IsLearner(groupId))
-            return Task.CompletedTask;
-
         if (_registry.TryGetLog(groupId, out var log))
-            return DriveAsync(CreateElection(groupId, log), token);
+            return _registry.IsLearner(groupId) ? WaitForVotingAsync(groupId, log, token) : DriveAsync(CreateElection(groupId, log), token);
 
         ReplicaElectionLog.ReplicaElectionNoLog(_log, groupId);
         return Task.CompletedTask;
+    }
+
+    private async Task WaitForVotingAsync(string groupId, IFollowerLog log, CancellationToken token)
+    {
+        var state = _registry.StateFor(groupId);
+        while (!token.IsCancellationRequested)
+        {
+            var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+            if (status.VotingConfiguration is { } configuration && configuration.CanVote(_header.SenderNodeId))
+            {
+                string[] members = [.. configuration.Members];
+                var election = new ReplicaGroupElection(state, log, _votes, _leadership, members, _header with { GroupId = groupId });
+                await DriveAsync(election, token).ConfigureAwait(false);
+                return;
+            }
+
+            await Task.Delay(state.Options.HeartbeatInterval, state.Clock, token).ConfigureAwait(false);
+        }
     }
 
     private ReplicaGroupElection CreateElection(string groupId, IFollowerLog log)

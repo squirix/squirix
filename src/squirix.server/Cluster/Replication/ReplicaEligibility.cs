@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -16,8 +17,8 @@ internal sealed class ReplicaEligibility
     /// <param name="replicaCount">Fixed replica count.</param>
     internal ReplicaEligibility(int replicaCount)
     {
-        if (replicaCount is < 1 or > PolicyOptions.MaxReplicaCount)
-            throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount}.");
+        if (replicaCount is < 1 or > PolicyOptions.MaxReplicaCount + 1)
+            throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount + 1}.");
 
         ReplicaCount = replicaCount;
         _progress = new ReplicaProgress[replicaCount];
@@ -67,17 +68,25 @@ internal sealed class ReplicaEligibility
     }
 
     /// <summary>Returns whether a majority of the slots may count in the write quorum.</summary>
-    /// <returns><see langword="true" /> when more than half of the slots are verified ready.</returns>
-    internal bool HasWriteMajority()
+    /// <param name="configuration">The effective voting configuration, if it differs from a stable full table.</param>
+    /// <returns><see langword="true" /> when the configured write majorities are verified ready.</returns>
+    internal bool HasWriteMajority(ReplicaVotingConfiguration? configuration = null)
     {
-        var ready = 0;
-        for (var i = 0; i < ReplicaCount; i++)
-        {
-            if (CanCountInWriteQuorum(i))
-                ready++;
-        }
+        var voting = configuration ?? ReplicaVotingConfiguration.Stable(ReplicaCount);
+        if (voting.SlotCount != ReplicaCount)
+            return false;
 
-        return ready >= (ReplicaCount / 2) + 1;
+        lock (_sync)
+        {
+            ulong ready = 0;
+            for (var slot = 0; slot < _states.Length; slot++)
+            {
+                if (_states[slot] == ReplicaParticipantState.Ready)
+                    ready |= 1UL << slot;
+            }
+
+            return voting.HasQuorum(ready);
+        }
     }
 
     /// <summary>Returns whether the participant may count toward a write quorum.</summary>

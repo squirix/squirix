@@ -95,6 +95,8 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
     internal bool ExplicitMetadataGenesis { get; init; }
 
+    internal string? LocalNodeId => _options.LocalNodeId;
+
     internal ReadOnlyMemory<byte> TopologyFingerprint { get; }
 
     internal Task GroupAdded => Volatile.Read(ref _changed).Task;
@@ -133,6 +135,9 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <exception cref="InvalidOperationException">Thrown when the registry is not opened.</exception>
     /// <exception cref="KeyNotFoundException">Thrown when this node does not serve the group.</exception>
     internal ReplicaEligibility EligibilityFor(string id) => OpenedGroups[id].Eligibility;
+
+    internal ReplicaEligibility ConfigureEligibility(string groupId, ReplicaVotingRecord configuration) =>
+        OpenedGroups[groupId].ConfigureEligibility(configuration);
 
     /// <summary>Gets the signal that wakes the apply loop of a served group.</summary>
     /// <param name="id">Replica group identifier.</param>
@@ -310,7 +315,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                     _ = eligibility.TryMarkReady(r, in zero);
             }
 
-            var state = new GroupState(log, eligibility, new ReplicaApplySignal(), new ReplicaGroupState(replicaCount, Election, ElectionClock), new ReplicaTransferHold(), learner);
+            var state = new GroupState(log, eligibility, new ReplicaApplySignal(), new ReplicaGroupState(replicaCount, Election, ElectionClock, plan == null ? null : PolicyOptions.MaxReplicaCount + 1), new ReplicaTransferHold(), learner);
             log = null;
             return state;
         }
@@ -361,6 +366,47 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         }
     }
 
-    [Immutable]
-    private readonly record struct GroupState(FollowerLog Log, ReplicaEligibility Eligibility, ReplicaApplySignal Signal, ReplicaGroupState Election, ReplicaTransferHold Transfer, bool Learner);
+    [ThreadSafe]
+    private sealed class GroupState
+    {
+        private readonly Lock _configurationGate = new();
+        private ReplicaEligibility _eligibility;
+        private ReplicaVotingRecord? _configuration;
+
+        internal GroupState(FollowerLog log, ReplicaEligibility eligibility, ReplicaApplySignal signal, ReplicaGroupState election, ReplicaTransferHold transfer, bool learner)
+        {
+            Log = log;
+            _eligibility = eligibility;
+            Signal = signal;
+            Election = election;
+            Transfer = transfer;
+            Learner = learner;
+        }
+
+        internal FollowerLog Log { get; }
+
+        internal ReplicaApplySignal Signal { get; }
+
+        internal ReplicaGroupState Election { get; }
+
+        internal ReplicaTransferHold Transfer { get; }
+
+        internal bool Learner { get; }
+
+        internal ReplicaEligibility Eligibility => Volatile.Read(ref _eligibility);
+
+        internal ReplicaEligibility ConfigureEligibility(ReplicaVotingRecord configuration)
+        {
+            lock (_configurationGate)
+            {
+                if (_configuration?.SameConfiguration(configuration) == true)
+                    return _eligibility;
+
+                var newEligibility = new ReplicaEligibility(configuration.Voting.SlotCount);
+                _configuration = configuration;
+                Volatile.Write(ref _eligibility, newEligibility);
+                return newEligibility;
+            }
+        }
+    }
 }

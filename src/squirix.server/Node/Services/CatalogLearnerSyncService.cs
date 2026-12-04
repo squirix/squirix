@@ -1,7 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 
 namespace Squirix.Server.Node.Services;
@@ -36,7 +38,7 @@ internal sealed class CatalogLearnerSyncService : NodeWorkerBase
                     {
                         if (placement.Learner is { } learner && _committers.FindAuthorized(placement.StorageId) is { } committer &&
                             committer.Tenure is { Authorized: true } tenure)
-                            await SyncAsync(committer, learner.Plan.CandidateNodeId, tenure, stoppingToken).ConfigureAwait(false);
+                            await SyncAsync(committer, learner, tenure, stoppingToken).ConfigureAwait(false);
                     }
                 }
 
@@ -49,13 +51,18 @@ internal sealed class CatalogLearnerSyncService : NodeWorkerBase
         }
     }
 
-    private async Task SyncAsync(ReplicaGroupCommitter committer, string learner, ReplicaLeaderTenure tenure, CancellationToken stoppingToken)
+    private async Task SyncAsync(ReplicaGroupCommitter committer, CatalogLearnerAssignment learner, ReplicaLeaderTenure tenure, CancellationToken stoppingToken)
     {
         using var budget = new CancellationTokenSource(AttemptBudget, _clock);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, tenure.Token, budget.Token);
         try
         {
-            await _transfers.CatchUpLearnerAsync(committer, learner, tenure.Term, attempt.Token).ConfigureAwait(false);
+            var prefix = await _transfers.CatchUpLearnerAsync(committer, learner.Plan.CandidateNodeId, tenure.Term, attempt.Token).ConfigureAwait(false);
+            await committer.ReconcileVotingAsync(learner, prefix, tenure.Term, attempt.Token).ConfigureAwait(false);
+        }
+        catch (SquirixException exception) when (exception.Code is SquirixErrorCode.TooManyRequests or SquirixErrorCode.CommitOutcomeUnknown)
+        {
+            // The committed prefix will be checked again against the next coordinator.
         }
         catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested && (budget.IsCancellationRequested || tenure.Token.IsCancellationRequested))
         {

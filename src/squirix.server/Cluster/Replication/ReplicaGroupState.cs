@@ -490,6 +490,7 @@ internal sealed class ReplicaGroupState
     internal sealed class VotingState
     {
         private readonly ReplicaGroupState _owner;
+        private ulong _yieldTerm;
 
         internal VotingState(ReplicaGroupState owner)
         {
@@ -504,6 +505,37 @@ internal sealed class ReplicaGroupState
                     ? _owner.ElectableContacts.HasQuorum(_owner._voting.SelfSlot, window, configuration.Voting)
                     : _owner.ElectableContacts.HasMajority(leaderSlot, window, _owner.ReplicaCount);
             }
+        }
+
+        internal void SuspendAuthority()
+        {
+            lock (_owner._sync)
+            {
+                _owner._hasAuthority = false;
+                _owner._leaderSince = _owner.Clock.GetTimestamp();
+                _owner.RouteChanged.Publish();
+            }
+        }
+
+        internal void YieldLeadership(ulong term)
+        {
+            lock (_owner._sync)
+            {
+                if (_owner._term != term || _owner._role != ReplicaGroupRole.Leader)
+                    return;
+
+                _yieldTerm = term;
+                _owner._hasAuthority = false;
+                _owner.RouteChanged.Publish();
+            }
+
+            _owner._wake.Notify();
+        }
+
+        internal bool MustYield(ulong term)
+        {
+            lock (_owner._sync)
+                return _yieldTerm == term;
         }
 
         internal void UpdateVoting(ReplicaVotingRecord configuration, int selfSlot)

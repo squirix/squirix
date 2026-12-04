@@ -44,16 +44,9 @@ internal sealed class ReplicaVotingRecord
 
     internal bool IsAtOrBefore(ulong index, ulong term) => Index <= index && Term <= term && (Index != index || Term == term);
 
-    internal bool CanVote(string node)
-    {
-        for (var slot = 0; slot < Members.Length; slot++)
-        {
-            if (string.Equals(Members[slot], node, StringComparison.Ordinal))
-                return Voting.Contains(slot);
-        }
+    internal bool CanVote(string node) => HasIdentity(Voting.Voters, node);
 
-        return false;
-    }
+    internal bool CanVoteInNewConfiguration(string node) => HasIdentity(Voting.NewVoters, node);
 
     internal bool Follows(ReplicaVotingRecord? previous, ulong commitIndex) =>
         previous == null

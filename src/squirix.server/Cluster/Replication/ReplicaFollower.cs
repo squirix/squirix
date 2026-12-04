@@ -167,10 +167,12 @@ internal sealed class ReplicaFollower
         string? transferSource = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
-        if (_groups.IsLearner(groupId) || !TryGetLog(groupId, out var log) || !_members.IsMember(groupId, ballot.CandidateId))
+        if (!TryGetLog(groupId, out var log) || !_members.IsMember(groupId, ballot.CandidateId))
             return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (!MayAnswerBallot(groupId, ballot.CandidateId, in status))
+            return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
         if (status.IsTopologyMismatch(fingerprint, generation))
             return new FollowerLogVoteResult(false, FollowerLogRefusal.TopologyMismatch, 0UL);
 
@@ -205,7 +207,7 @@ internal sealed class ReplicaFollower
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
-        if (_groups.IsLearner(groupId) || !TryGetLog(groupId, out var log))
+        if (!TryGetLog(groupId, out var log))
             return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
 
         // A candidate outside the replica set gets nothing: no term reaches the log, so a stray peer cannot depose the leader.
@@ -213,6 +215,8 @@ internal sealed class ReplicaFollower
             return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (!MayAnswerBallot(groupId, ballot.CandidateId, in status))
+            return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
         if (status.IsTopologyMismatch(fingerprint, generation))
             return new FollowerLogVoteResult(false, FollowerLogRefusal.TopologyMismatch, 0UL);
 
@@ -256,11 +260,12 @@ internal sealed class ReplicaFollower
 
     internal async Task<bool> AcceptTransferAsync(ReplicaRpcHeader header, CancellationToken cancellationToken)
     {
-        if (_groups.IsLearner(header.GroupId) || !TryGetLog(header.GroupId, out var log) || !_members.IsMember(header.GroupId, header.SenderNodeId))
+        if (!TryGetLog(header.GroupId, out var log) || !_members.IsMember(header.GroupId, header.SenderNodeId))
             return false;
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        return !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status.MemberState == GroupMemberState.Complete && status.Readiness == FollowerLogReadiness.Ready &&
+        return MayAnswerBallot(header.GroupId, header.SenderNodeId, in status) &&
+               !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status.MemberState == GroupMemberState.Complete && status.Readiness == FollowerLogReadiness.Ready &&
                _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term);
     }
 
@@ -296,6 +301,11 @@ internal sealed class ReplicaFollower
         var refusal = await RefuseNotCompleteAsync(log, fingerprint, generation, cancellationToken).ConfigureAwait(false);
         return string.Equals(refusal, FollowerLogRefusal.Incomplete, StringComparison.Ordinal) ? null : refusal;
     }
+
+    private bool MayAnswerBallot(string group, string candidate, in FollowerLogStatus status) =>
+        status.VotingConfiguration is { } configuration
+            ? _groups.LocalNodeId is { } local && configuration.CanVote(local) && configuration.CanVote(candidate)
+            : !_groups.IsLearner(group);
 
     /// <summary>Wakes the apply loop of a group after a change that may let it apply more committed entries.</summary>
     /// <param name="changed">Whether the log accepted the change.</param>

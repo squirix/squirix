@@ -10,6 +10,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability;
@@ -23,6 +24,7 @@ using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Cache;
 using TUnit.Assertions;
@@ -75,7 +77,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     /// <summary>A fresh candidate uses another seed after failure and restores its committed view without voting in metadata.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task CandidateStartsAndRestoresWithoutVote(CancellationToken cancellationToken)
+    public async Task CandidateRecoversPromotedDataGroup(CancellationToken cancellationToken)
     {
         ClusterNode[] nodes =
         [
@@ -108,6 +110,13 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(resumed.Services.Require<ReplicaGroupRegistry>().TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
             var range = recovered.Current.Slots!.Ranges[0];
             _ = await Assert.That(recovered.Current.Groups!.FindPlacement(range.GroupId)!.Learner!.Proof).IsNotNull();
+            var registry = resumed.Services.Require<ReplicaGroupRegistry>();
+            var groupId = range.GroupId.ToString("N");
+            await (Registry: registry, GroupId: groupId).WaitUntilAsync(
+                static state => state.Registry.TryGetLog(state.GroupId, out _),
+                cancellationToken);
+            _ = await Assert.That(registry.TryGetLog(groupId, out var log)).IsTrue();
+            await AssertCommittedVotingAsync(log!, nodes[3].NodeId, cancellationToken);
             var key = KeyInRange(in range, "suffix");
             var local = resumed.Services.Require<OwnerLocalCache>().Value;
             await (local, key).WaitUntilValueAsync(
@@ -184,7 +193,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         var learner = installed!;
         var status = await learner.GetStatusAsync(token);
         var nodeId = hosts.Candidate.Services.Require<TopologyOptions>().NodeId;
-        _ = await Assert.That(status.VotingConfiguration!.CanVote(nodeId)).IsFalse();
         var local = hosts.Candidate.Services.Require<OwnerLocalCache>().Value;
         _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync("default", data.SnapshotKey, token))?.Value)).IsEqualTo("catalog-ready");
 
@@ -198,13 +206,45 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 
         await VerifyCatchUpBarrierAsync(hosts, data.Range.GroupId, learner, token);
 
-        var leader = hosts.Source.Services.Require<TopologyOptions>();
-        var senderGroups = hosts.Source.Services.Require<ReplicaGroupRegistry>();
-        var header = new ReplicaRpcHeader(id, senderGroups.TopologyFingerprint, leader.ConfigurationGeneration, 15, leader.NodeId, leader.NodeId);
-        var ballot = await hosts.Source.Services.Require<IReplicaVoteGateway>().RequestVoteAsync(nodeId, header, 15, 15, token);
-        _ = await Assert.That(ballot.Granted).IsFalse();
-        _ = await Assert.That(ballot.RefusalCode).IsEqualTo(FollowerLogRefusal.NotMember);
-        _ = await Assert.That((await learner.GetStatusAsync(token)).CurrentTerm).IsEqualTo(status.CurrentTerm);
+        await (learner, nodeId).WaitUntilValueAsync(
+            static async (state, cancellationToken) =>
+            {
+                var log = await state.learner.GetStatusAsync(cancellationToken);
+                return log.VotingConfiguration is { IsJoint: false } final && final.Index <= log.CommitIndex &&
+                       final.CanVote(state.nodeId) && !final.CanVote("n3");
+            },
+            TimeSpan.FromSeconds(25),
+            token);
+
+        await AssertCommittedVotingAsync(learner, nodeId, token);
+    }
+
+    private static async Task AssertCommittedVotingAsync(IFollowerLog log, string node, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token);
+        var final = status.VotingConfiguration!;
+        _ = await Assert.That(final.Index <= status.CommitIndex && !final.IsJoint).IsTrue();
+        _ = await Assert.That(final.CanVote(node)).IsTrue();
+        _ = await Assert.That(final.CanVote("n3")).IsFalse();
+        var joint = await ReadPredecessorAsync(log, final.Index, token);
+        _ = await Assert.That(joint!.IsJoint).IsTrue();
+        _ = await Assert.That(joint.Voting.NewVoters).IsEqualTo(final.Voting.NewVoters);
+        _ = await Assert.That(joint.CanVote("n3")).IsTrue();
+
+        static async Task<ReplicaVotingRecord?> ReadPredecessorAsync(IFollowerLog log, ulong index, CancellationToken token)
+        {
+            while (--index > 0)
+            {
+                var read = await log.ReadEntriesAsync(index, 1, token);
+                if (read.Entries.Count == 0)
+                    return null;
+
+                if (ReplicaVotingRecordCodec.TryDecode(read.Entries[0].PayloadSpan, out var voting))
+                    return voting;
+            }
+
+            return null;
+        }
     }
 
     private static async Task VerifyCatchUpBarrierAsync(
@@ -291,31 +331,72 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         var group = hosts.First.Services.Require<INodeLocator>().GetOwner("default", key);
         var first = hosts.First.Services.Require<IGroupLeaderTable>();
         var second = hosts.Second.Services.Require<IGroupLeaderTable>();
-        await (first, second, group).WaitUntilAsync(
-            static state => state.first.HasLocalAuthority(state.group, out _) || state.second.HasLocalAuthority(state.group, out _),
-            cancellationToken);
+        await (First: first, Second: second, Group: group, Native: native, Request: CreateWrite(key)).WaitUntilValueAsync(
+            static async (state, token) =>
+            {
+                var firstHasAuthority = state.First.HasLocalAuthority(state.Group, out _);
+                if (!firstHasAuthority && !state.Second.HasLocalAuthority(state.Group, out _))
+                    return false;
 
-        using var channel = CreateBinaryChannel(first.HasLocalAuthority(group, out _) ? native.First : native.Second);
-        await VerifyWriteAsync(new CacheWireClient(channel), key, cancellationToken);
+                using var channel = CreateBinaryChannel(firstHasAuthority ? state.Native.First : state.Native.Second);
+                return await TryWriteAsync(new CacheWireClient(channel), state.Request, token);
+            },
+            cancellationToken);
+        using var reader = CreateBinaryChannel(first.HasLocalAuthority(group, out _) ? native.First : native.Second);
+        await VerifyReadAsync(new CacheWireClient(reader), key, cancellationToken);
     }
 
     private static async Task VerifyWriteAsync(CacheWireClient client, string key, CancellationToken cancellationToken)
     {
-        const string cache = "default";
-        const string expected = "catalog-ready";
-        _ = await client.SetEntryAsync(
-            new SetEntryAsyncRequest
-            {
-                OperationId = RpcOperationIdentity.New(),
-                CacheName = cache,
-                Key = key,
-                Entry = new NodeCacheEntry<object?> { Value = expected, Version = 1 }.MapToWire(),
-            },
-            cancellationToken: cancellationToken);
-        var response = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = cache, Key = key }, cancellationToken: cancellationToken);
-        _ = await Assert.That(response.Found).IsTrue();
-        _ = await Assert.That(response.Value!.StringValue).IsEqualTo(expected);
+        await (Client: client, Request: CreateWrite(key)).WaitUntilValueAsync(
+            static (state, token) => TryWriteAsync(state.Client, state.Request, token),
+            cancellationToken);
+        await VerifyReadAsync(client, key, cancellationToken);
     }
+
+    private static SetEntryAsyncRequest CreateWrite(string key) => new()
+    {
+        OperationId = RpcOperationIdentity.New(),
+        CacheName = "default",
+        Key = key,
+        Entry = new NodeCacheEntry<object?> { Value = "catalog-ready", Version = 1 }.MapToWire(),
+    };
+
+    private static async ValueTask<bool> TryWriteAsync(CacheWireClient client, SetEntryAsyncRequest request, CancellationToken token)
+    {
+        try
+        {
+            _ = await client.SetEntryAsync(request, cancellationToken: token);
+            return true;
+        }
+        catch (ServerCallException exception) when (IsNoLeader(exception))
+        {
+            return false;
+        }
+    }
+
+    private static Task VerifyReadAsync(CacheWireClient client, string key, CancellationToken token) =>
+        (Client: client, Key: key).WaitUntilValueAsync(
+            static async (state, cancellationToken) =>
+            {
+                try
+                {
+                    var request = new GetValueAsyncRequest { CacheName = "default", Key = state.Key };
+                    var response = await state.Client.GetValueAsync(request, cancellationToken: cancellationToken);
+                    _ = await Assert.That(response.Found).IsTrue();
+                    _ = await Assert.That(response.Value!.StringValue).IsEqualTo("catalog-ready");
+                    return true;
+                }
+                catch (ServerCallException exception) when (IsNoLeader(exception))
+                {
+                    return false;
+                }
+            },
+            token);
+
+    private static bool IsNoLeader(ServerCallException exception) =>
+        exception.StatusCode == FrameStatus.Unavailable &&
+        string.Equals(exception.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal);
 
     private static async Task VerifyJoinAsync(
         ClusterIdentity identity, (ServerApplication First, ServerApplication Second) hosts, ServerPeer[] peers, Guid cluster, CancellationToken cancellationToken)

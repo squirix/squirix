@@ -44,8 +44,7 @@ internal static class CatalogExpansionPlacement
                     continue;
 
                 var plan = placement.Plan;
-                var replace = string.Equals(plan.Voters[^1], plan.PreferredLeader, StringComparison.Ordinal) ? plan.Voters[^2] : plan.Voters[^1];
-                return new CatalogLearnerPlan(admitted.OperationId, plan.GroupId, candidate, replace);
+                return new CatalogLearnerPlan(admitted.OperationId, plan.GroupId, candidate, plan.Voters[^1]);
             }
         }
 

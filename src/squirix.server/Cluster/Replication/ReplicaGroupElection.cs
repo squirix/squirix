@@ -80,7 +80,7 @@ internal sealed class ReplicaGroupElection
         ArgumentNullException.ThrowIfNull(members);
         ArgumentException.ThrowIfNullOrWhiteSpace(header.GroupId);
         ArgumentException.ThrowIfNullOrWhiteSpace(header.SenderNodeId);
-        if (members.Length != state.ReplicaCount)
+        if (members.Length < state.ReplicaCount || members.Length > state.Capacity)
             throw new ArgumentException("The members do not match the replica count of the group state.", nameof(members));
 
         _selfSlot = Array.IndexOf(members, header.SenderNodeId);
@@ -176,6 +176,9 @@ internal sealed class ReplicaGroupElection
     /// <returns>The outcome of the campaign.</returns>
     private async Task<ElectionOutcome> CampaignAsync(FollowerLogStatus status, CancellationToken cancellationToken, string? source = null)
     {
+        if (!EffectiveMembership.CanCampaignIn(in status, _header.SenderNodeId))
+            return Lose(ElectionEvent.PreVoteLost, status.CurrentTerm);
+
         _state.BecomeFollower(status.CurrentTerm, true);
         var verdict = FailoverActivationGate.CheckElection(
             _replicaCount,
@@ -258,6 +261,9 @@ internal sealed class ReplicaGroupElection
     private async Task<ElectionOutcome> LeadStepAsync(CancellationToken cancellationToken)
     {
         var term = _state.Term;
+        if (_state.Voting.MustYield(term))
+            return await StepDownAsync(term, true, cancellationToken).ConfigureAwait(false);
+
         var exit = LeaderVerdict(term);
         if (exit != LeaderExit.None)
             return await LeaveAsync(term, exit, cancellationToken).ConfigureAwait(false);
@@ -483,7 +489,7 @@ internal sealed class ReplicaGroupElection
     {
         // The log may have moved during the pre-vote: the ballot carries its last entry now, and a term reached meanwhile ends the round.
         var current = await _log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        if (current.BlocksVote(term))
+        if (current.BlocksVote(term) || !EffectiveMembership.CanCampaignIn(in current, _header.SenderNodeId))
             return Lose(ElectionEvent.VoteLost, current.CurrentTerm);
 
         // The apply may have been blocked while the pre-vote ran: no term is made durable for a candidacy that could not lead.
@@ -571,6 +577,10 @@ internal sealed class ReplicaGroupElection
 
     private static class EffectiveMembership
     {
+        internal static bool CanCampaignIn(in FollowerLogStatus status, string candidate) =>
+            status.VotingConfiguration is not { } config ||
+            (config.IsJoint && config.Index > status.CommitIndex ? config.CanVote(candidate) : config.CanVoteInNewConfiguration(candidate));
+
         internal static async Task<(ulong Highest, bool HasQuorum)> RunAsync(
             ReplicaGroupElection election,
             bool preVote,

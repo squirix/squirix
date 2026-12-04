@@ -78,7 +78,7 @@ internal sealed class ReplicaLeaderTable : IGroupLeaderTable
     /// <inheritdoc />
     public GroupLeaderView Read(string groupId)
     {
-        if (_registry.IsLearner(groupId) || !_registry.TryGetState(groupId, out var state))
+        if (!_registry.TryGetState(groupId, out var state) || (_registry.IsLearner(groupId) && !state.IsElectionDriven))
             return default;
 
         var view = state.ReadRoute();
@@ -102,7 +102,7 @@ internal sealed class ReplicaLeaderTable : IGroupLeaderTable
         if (string.IsNullOrEmpty(route.NodeId))
             return;
 
-        if (_registry.IsLearner(groupId) || !_registry.TryGetState(groupId, out _))
+        if (!_registry.TryGetState(groupId, out var state) || (_registry.IsLearner(groupId) && !state.IsElectionDriven))
         {
             Forget(groupId, in route);
             return;

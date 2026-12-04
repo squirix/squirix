@@ -307,7 +307,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         {
             return CaptureStatus().IsTopologyMismatch(topologyFingerprint, configurationGeneration)
                 ? new FollowerLogAppendResult(false, FollowerLogRefusal.TopologyMismatch, _meta.CurrentTerm, _lastLogIndex)
-                : await AppendLockedAsync(request, cancellationToken).ConfigureAwait(false);
+                : await AppendLockedAsync(request, cancellationToken, enforceVoting: true).ConfigureAwait(false);
         }
     }
 
@@ -690,13 +690,18 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// <param name="request">The appending request.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="onScheduled">Optional notification after frames are handed to storage.</param>
+    /// <param name="enforceVoting">Whether the append is from an authenticated remote leader.</param>
     /// <returns>The outcome of the appending attempt.</returns>
     /// <exception cref="ReplicaShutdownRefusedException">The shutdown refused or cut the term write, so no frame was scheduled.</exception>
     /// <remarks>Callers hold <c language="csharp">_gate</c>.</remarks>
-    private async Task<FollowerLogAppendResult> AppendLockedAsync(FollowerLogAppendRequest request, CancellationToken cancellationToken, Action? onScheduled = null)
+    private async Task<FollowerLogAppendResult> AppendLockedAsync(FollowerLogAppendRequest request, CancellationToken cancellationToken, Action? onScheduled = null, bool enforceVoting = false)
     {
         if (Refuses)
             return new FollowerLogAppendResult(false, RefusalCode, _meta.CurrentTerm, _lastLogIndex);
+
+        if (enforceVoting && _journal.Voting.At(_lastLogIndex)?.CanVote(request.LeaderNodeId) == false &&
+            _journal.Voting.At(_meta.CommitIndex)?.CanVote(request.LeaderNodeId) == false)
+            return new FollowerLogAppendResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm, _lastLogIndex);
 
         FollowerLogAppendResult? termError;
         try

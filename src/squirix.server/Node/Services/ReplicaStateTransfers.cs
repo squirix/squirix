@@ -155,17 +155,17 @@ internal sealed class ReplicaStateTransfers
     /// <param name="learner">The admitted node holding the nonvoting copy.</param>
     /// <param name="term">The current leader term.</param>
     /// <param name="token">Cancellation for the attempt and its leadership.</param>
-    /// <returns>An asynchronous operation.</returns>
-    internal async Task CatchUpLearnerAsync(ReplicaGroupCommitter committer, string learner, ulong term, CancellationToken token)
+    /// <returns>The exact matched durable prefix, when verified.</returns>
+    internal async Task<ulong?> CatchUpLearnerAsync(ReplicaGroupCommitter committer, string learner, ulong term, CancellationToken token)
     {
         if (committer.RunningPipeline is not { } pipeline || !committer.Registry.TryGetLog(committer.GroupId, out var log))
-            return;
+            return null;
 
         var (members, header) = committer.Probe.BuildMembership(term);
         var status = await log.GetStatusAsync(token).ConfigureAwait(false);
         if (status.CurrentTerm != term || status.VotingConfiguration is not { IsJoint: false } voting ||
             !voting.Members.AsSpan().SequenceEqual(members) || voting.CanVote(learner))
-            return;
+            return null;
 
         var clock = committer.BudgetTimeProvider;
         var sender = new ReplicaFollowerSender(committer.Gateway, learner, in header, status.LastLogIndex, status.LastLogTerm, committer.CommitBudget)
@@ -176,16 +176,19 @@ internal sealed class ReplicaStateTransfers
         await using var close = sender.ConfigureAwait(false);
         using var lease = await sender.BeginCatchUpAsync(token).ConfigureAwait(false);
         if (lease == null)
-            return;
+            return null;
 
         var session = new ReplicaEntryCatchUpSession(log, committer.Probe.SelfId, term) { EntryPolicy = committer.Registry.EntryPolicy };
         var copied = await session.RunAsync(lease, token).ConfigureAwait(false);
         if (copied.Outcome is not (ReplicaCatchUpOutcome.Unseeded or ReplicaCatchUpOutcome.Incomplete or ReplicaCatchUpOutcome.Compacted))
-            return;
+            return copied.Outcome == ReplicaCatchUpOutcome.CaughtUp ? copied.HeldThrough : null;
 
         using var pin = committer.TransferPin.Begin();
-        if (await InstallLearnerAsync(committer, (pipeline, header), learner, pin, token).ConfigureAwait(false))
-            _ = await session.RunAsync(lease, token).ConfigureAwait(false);
+        if (!await InstallLearnerAsync(committer, (pipeline, header), learner, pin, token).ConfigureAwait(false))
+            return null;
+
+        var verified = await session.RunAsync(lease, token).ConfigureAwait(false);
+        return verified.Outcome == ReplicaCatchUpOutcome.CaughtUp ? verified.HeldThrough : null;
     }
 
     private async Task<bool> InstallLearnerAsync(
