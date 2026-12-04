@@ -1,6 +1,6 @@
 using System;
 using System.Buffers;
-using System.Collections.Frozen;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -44,7 +44,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     private readonly IJournalCoordinator _journal;
     private readonly ILogicalNamespacedCache<StoredValue> _local;
     private readonly ISnapshotReadinessStatus _snapshots;
-    private readonly FrozenDictionary<string, GroupWork> _work;
+    private readonly ConcurrentDictionary<string, GroupWork> _work = new(StringComparer.Ordinal);
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaStateSink" /> class.</summary>
     /// <param name="appliers">The appliers of the served groups, whose driver lease the sink takes and whose applied index it reseeds.</param>
@@ -76,11 +76,6 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         _entries = entries;
         _journal = journal;
         _snapshots = snapshots;
-        var work = new Dictionary<string, GroupWork>(appliers.GroupIds.Count, StringComparer.Ordinal);
-        for (var i = 0; i < appliers.GroupIds.Count; i++)
-            work.Add(appliers.GroupIds[i], new GroupWork());
-
-        _work = work.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     /// <inheritdoc />
@@ -94,10 +89,14 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     public async ValueTask<bool> EnterAsync(string groupId, CancellationToken cancellationToken)
     {
         await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-        if (_committers.Leads(groupId) || !await _appliers.For(groupId).DriverLease.TryLeadAsync(cancellationToken).ConfigureAwait(false))
+        if (_committers.Leads(groupId))
             return false;
 
-        _work[groupId].Reset();
+        var work = _work.GetOrAdd(groupId, static _ => new GroupWork());
+        if (!await _appliers.For(groupId).DriverLease.TryLeadAsync(cancellationToken).ConfigureAwait(false))
+            return false;
+
+        work.Reset();
         return true;
     }
 

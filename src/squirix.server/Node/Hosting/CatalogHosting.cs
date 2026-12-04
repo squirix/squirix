@@ -130,6 +130,11 @@ internal static class CatalogHosting
             sp.Require<ServerClientPool>(),
             sp.Require<TimeProvider>(),
             joined == null ? null : new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>())));
+        _ = services.RunService(static sp => new CatalogLearnerSyncService(
+            sp.Require<CatalogHostState>(),
+            sp.Require<ReplicaGroupCommitters>(),
+            sp.Require<ReplicaStateTransfers>(),
+            sp.Require<TimeProvider>()));
     }
 
     private static ServerPeer ToTopologyPeer(TopologyOptions local, CatalogNodeIdentity peer) => new()

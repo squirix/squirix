@@ -99,13 +99,20 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             CatalogAdmission admitted;
             await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, cancellationToken))
             await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, cancellationToken))
-                admitted = await JoinCandidateAsync(ownedIdentity, (nodes[3], peers), first, candidateDirectory, manifest.ClusterId, cancellationToken);
+                admitted = await JoinCandidateAsync(ownedIdentity, (nodes[3], peers), (first, second), candidateDirectory, manifest.ClusterId, cancellationToken);
 
             await using var resumed = await StartVoterAsync(ownedIdentity, (nodes[3], peers), null, candidateDirectory, cancellationToken, (null, manifest.ClusterId));
             var recovered = resumed.Services.Require<CatalogHostState>();
             _ = await Assert.That(recovered.Current!.Membership!.Contains(nodes[3].NodeId)).IsTrue();
             _ = await Assert.That((await new CatalogJoinStore(candidateDirectory).ReadReceiptAsync(cancellationToken))!.Admission).IsEqualTo(admitted);
             _ = await Assert.That(resumed.Services.Require<ReplicaGroupRegistry>().TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
+            var range = recovered.Current.Slots!.Ranges[0];
+            var key = KeyInRange(in range, "suffix");
+            var local = resumed.Services.Require<OwnerLocalCache>().Value;
+            await (local, key).WaitUntilValueAsync(
+                static async (state, token) =>
+                    string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync("default", state.key, token))?.Value), "catalog-ready", StringComparison.Ordinal),
+                cancellationToken);
         }
         finally
         {
@@ -115,10 +122,14 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     }
 
     private static async Task<CatalogAdmission> JoinCandidateAsync(
-        ClusterIdentity identity, (ClusterNode Node, ServerPeer[] Peers) members, ServerApplication first, string directory, Guid cluster, CancellationToken token)
+        ClusterIdentity identity, (ClusterNode Node, ServerPeer[] Peers) members, (ServerApplication First, ServerApplication Second) hosts, string directory, Guid cluster, CancellationToken token)
     {
-        var seed = first.Services.Require<CatalogHostState>();
+        var seed = hosts.First.Services.Require<CatalogHostState>();
         await seed.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+        var learnerRange = seed.Current!.Slots!.Ranges[0];
+        var snapshotKey = KeyInRange(in learnerRange, "snapshot");
+        await WriteToLeaderAsync(hosts, (members.Peers[0].Uri, members.Peers[1].Uri), snapshotKey, token);
+
         var node = Voter(members.Peers[3], 4);
         var settings = new SquirixServerJoinOptions
         {
@@ -145,10 +156,10 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             TimeSpan.FromSeconds(25),
             token);
         _ = await Assert.That(groups.TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
-        _ = await Assert.That(catalog.Current!.Slots!.Ranges.AsSpan().SequenceEqual(seed.Current!.Slots!.Ranges.AsSpan())).IsTrue();
+        _ = await Assert.That(catalog.Current!.Slots!.Ranges.AsSpan().SequenceEqual(seed.Current.Slots.Ranges.AsSpan())).IsTrue();
         using var channel = CreateBinaryChannel(members.Node.Uri);
         await VerifyWriteAsync(new CacheWireClient(channel), "joining-entry-point{catalog}", token);
-        await VerifyLearnerAsync(first, groups, node.NodeId, token);
+        await VerifyLearnerAsync((hosts.First, candidate), (learnerRange, snapshotKey), new CacheWireClient(channel), token);
         var receipt = await new CatalogJoinStore(directory).ReadReceiptAsync(token);
         var requestBytes = await File.ReadAllBytesAsync(Path.Join(directory, CatalogJoinStore.RequestName), token);
         _ = await Assert.That(requestBytes.AsSpan().SequenceEqual(pendingOperation)).IsTrue();
@@ -156,32 +167,54 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     }
 
     private static async Task VerifyLearnerAsync(
-        ServerApplication first, ReplicaGroupRegistry groups, string nodeId, CancellationToken token)
+        (ServerApplication Source, ServerApplication Candidate) hosts, (CatalogSlotRange Range, string SnapshotKey) data, CacheWireClient client, CancellationToken token)
     {
-        await groups.WaitUntilAsync(static registry => registry.GroupIds.Count > 1, token);
-        foreach (var groupId in groups.GroupIds)
+        var registry = hosts.Candidate.Services.Require<ReplicaGroupRegistry>();
+        var id = data.Range.GroupId.ToString("N");
+        await (registry, id).WaitUntilValueAsync(
+            static async (state, cancellationToken) =>
+                state.registry.TryGetLog(state.id, out var learner) && learner is FollowerLog { SnapshotPath: not null } &&
+                await learner.GetStatusAsync(cancellationToken) is { MemberState: GroupMemberState.Complete },
+            TimeSpan.FromSeconds(30),
+            token);
+
+        _ = await Assert.That(registry.IsLearner(id)).IsTrue();
+        _ = await Assert.That(registry.TryGetLog(id, out var installed)).IsTrue();
+        var learner = installed!;
+        var status = await learner.GetStatusAsync(token);
+        var nodeId = hosts.Candidate.Services.Require<TopologyOptions>().NodeId;
+        _ = await Assert.That(status.VotingConfiguration!.CanVote(nodeId)).IsFalse();
+        var local = hosts.Candidate.Services.Require<OwnerLocalCache>().Value;
+        _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync("default", data.SnapshotKey, token))?.Value)).IsEqualTo("catalog-ready");
+
+        var suffixKey = KeyInRange(in data.Range, "suffix");
+        await VerifyWriteAsync(client, suffixKey, token);
+        await (learner, status.CommitIndex, local, suffixKey).WaitUntilValueAsync(
+            static async (state, cancellationToken) =>
+                (await state.learner.GetStatusAsync(cancellationToken)).CommitIndex > state.CommitIndex &&
+                string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync("default", state.suffixKey, cancellationToken))?.Value), "catalog-ready", StringComparison.Ordinal),
+            token);
+
+        var leader = hosts.Source.Services.Require<TopologyOptions>();
+        var senderGroups = hosts.Source.Services.Require<ReplicaGroupRegistry>();
+        var header = new ReplicaRpcHeader(id, senderGroups.TopologyFingerprint, leader.ConfigurationGeneration, 15, leader.NodeId, leader.NodeId);
+        var ballot = await hosts.Source.Services.Require<IReplicaVoteGateway>().RequestVoteAsync(nodeId, header, 15, 15, token);
+        _ = await Assert.That(ballot.Granted).IsFalse();
+        _ = await Assert.That(ballot.RefusalCode).IsEqualTo(FollowerLogRefusal.NotMember);
+        _ = await Assert.That((await learner.GetStatusAsync(token)).CurrentTerm).IsEqualTo(status.CurrentTerm);
+    }
+
+    private static string KeyInRange(in CatalogSlotRange range, string purpose)
+    {
+        for (var index = 0; index < RedisHashSlot.Count; index++)
         {
-            if (!groups.IsLearner(groupId))
-                continue;
-
-            _ = await Assert.That(groups.TryGetLog(groupId, out var learner)).IsTrue();
-            var status = await learner!.GetStatusAsync(token);
-            _ = await Assert.That(status.MemberState).IsEqualTo(GroupMemberState.Unseeded);
-            _ = await Assert.That(status.VotingConfiguration).IsNull();
-            _ = await Assert.That(status.LastLogIndex).IsEqualTo(0UL);
-
-            var leader = first.Services.Require<TopologyOptions>();
-            var senderGroups = first.Services.Require<ReplicaGroupRegistry>();
-            var header = new ReplicaRpcHeader(groupId, senderGroups.TopologyFingerprint, leader.ConfigurationGeneration, 15, leader.NodeId, leader.NodeId);
-            var gateway = first.Services.Require<IReplicaVoteGateway>();
-            var ballot = await gateway.RequestVoteAsync(nodeId, header, 15, 15, token);
-            _ = await Assert.That(ballot.Granted).IsFalse();
-            _ = await Assert.That(ballot.RefusalCode).IsEqualTo(FollowerLogRefusal.NotMember);
-            _ = await Assert.That((await learner.GetStatusAsync(token)).CurrentTerm).IsEqualTo(status.CurrentTerm);
-            return;
+            var key = $"{purpose}{{learner-{index}}}";
+            var slot = RedisHashSlot.GetSlot(key);
+            if (slot >= range.Start && slot < range.End)
+                return key;
         }
 
-        throw new InvalidOperationException("The joined node has no committed learner assignment.");
+        throw new InvalidOperationException("No generated test key was placed in the learner slot range.");
     }
 
     private static SquirixServerPeerOptions JoinSeed(ServerPeer peer) => new() { NodeId = peer.NodeId, Uri = peer.InterNodeUri! };
@@ -225,16 +258,15 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(slots.Ranges.AsSpan().SequenceEqual(right.State.Current.Slots.Ranges.AsSpan())).IsTrue();
         _ = await Assert.That(slots.Ranges.Length).IsEqualTo(3);
         _ = await Assert.That(first.Services.Require<ReplicaGroupRegistry>().GroupIds.Count).IsEqualTo(4);
-        await VerifyFirstWriteAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cancellationToken);
+        await WriteToLeaderAsync((first, second), (nodes[0].Uri, nodes[1].Uri), "initial{catalog}", cancellationToken);
         await VerifyJoinAsync(identity, (first, second), peers, left.Genesis.Manifest.ClusterId, cancellationToken);
         await VerifyExpansionAsync((first, second), slots.Revision, cancellationToken);
         return left.State.Current.Membership!.Revision;
     }
 
-    private static async Task VerifyFirstWriteAsync(
-        (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, CancellationToken cancellationToken)
+    private static async Task WriteToLeaderAsync(
+        (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, string key, CancellationToken cancellationToken)
     {
-        const string key = "initial{catalog}";
         var group = hosts.First.Services.Require<INodeLocator>().GetOwner("default", key);
         var first = hosts.First.Services.Require<IGroupLeaderTable>();
         var second = hosts.Second.Services.Require<IGroupLeaderTable>();
