@@ -5,12 +5,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
@@ -28,7 +31,7 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Elects new serving authorities while a real three-log handoff is still pending.</summary>
 public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 {
-    /// <summary>Finishes a pending handoff after the source or target elects a replacement.</summary>
+    /// <summary>Finishes a pending handoff after election and verifies recovery from a compacted target.</summary>
     /// <param name="loseSource">Whether the old source stops before the decision or the old target stops after it.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -50,7 +53,13 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, "a"), token);
             await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, "b"), token);
             await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token);
-            await ExerciseAsync([(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)], loseSource, token);
+            var rebuild = await ExerciseAsync([(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)], loseSource, token);
+            if (rebuild is { } target)
+            {
+                var former = Array.Find(nodes, node => node.Uri == target.FormerTarget);
+                await using var blank = await StartVoterAsync(owned, (former, peers), path, Path.Join(directory, "fresh-target"), token);
+                await VerifyRebuiltTargetAsync(blank, target, token);
+            }
         }
         finally
         {
@@ -62,7 +71,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private static async Task ExerciseAsync((ServerApplication App, Uri Address)[] hosts, bool loseSource, CancellationToken token)
+    private static async Task<RecoveryTarget?> ExerciseAsync((ServerApplication App, Uri Address)[] hosts, bool loseSource, CancellationToken token)
     {
         const string key = "survives{handoff-election}";
         var slot = RedisHashSlot.GetSlot(key);
@@ -78,7 +87,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         var before = await CreateRace.FindAsync(hosts, groups, null, token);
         await CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), token);
 
-        var transfer = await StartAsync(metadata, slot, original, target, token);
+        var transfer = await StartAsync(metadata, (slot, original, target), loseSource ? before.Source : null, token);
         if (!loseSource)
             transfer = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
 
@@ -104,11 +113,49 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(active.Epoch).IsGreaterThan(original.Epoch);
         var activePair = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
         await CreateRace.VerifyActivatedAsync(activePair, (original.Epoch, active.Epoch, finished.Revision), key, token);
+        return loseSource
+            ? null
+            : new RecoveryTarget(stopped.Address, groups.Target, key, await CompactCommittedPrefixAsync(activePair.Target, token));
+    }
+
+    private static async Task<ulong> CompactCommittedPrefixAsync(Authority authority, CancellationToken token)
+    {
+        var journal = authority.App.Services.Require<IJournalCoordinator>();
+        var group = authority.Committer.GroupId;
+        _ = await Assert.That(authority.Committer.Registry.TryGetLog(group, out var log)).IsTrue();
+        var commit = (await log!.GetStatusAsync(token)).CommitIndex;
+        _ = await Assert.That(commit).IsGreaterThan(1UL);
+        await (authority.Committer, Journal: journal, Log: log, Through: commit).WaitUntilValueAsync(
+            static async (state, stopping) =>
+            {
+                _ = await state.Committer.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), state.Journal, stopping);
+                return (await state.Log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Through;
+            },
+            TimeSpan.FromSeconds(30),
+            token);
+        return (await log.GetRetentionAsync(token)).SnapshotIndex;
+    }
+
+    private static async Task VerifyRebuiltTargetAsync(ServerApplication blank, RecoveryTarget target, CancellationToken token)
+    {
+        var registry = blank.Services.Require<ReplicaGroupRegistry>();
+        var local = blank.Services.Require<OwnerLocalCache>().Value;
+        await (Registry: registry, Target: target, Local: local).WaitUntilValueAsync(
+            static async (state, stopping) =>
+            {
+                return state.Registry.TryGetLog(state.Target.Group, out var log) &&
+                       (await log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Target.Through &&
+                       (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete &&
+                       string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync("default", state.Target.Key, stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
+            },
+            TimeSpan.FromSeconds(55),
+            token);
     }
 
     private static async Task<CatalogCheckpoint> StartAsync(
-        Authority metadata, int slot, CatalogSlotRange owner, Guid target, CancellationToken token)
+        Authority metadata, (int Slot, CatalogSlotRange Owner, Guid Target) placement, Authority? compactSource, CancellationToken token)
     {
+        var (slot, owner, target) = placement;
         var cluster = metadata.App.Services.Require<CatalogHostState>();
         var id = cluster.Current!.ClusterId;
         var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, target, owner.Epoch);
@@ -118,17 +165,30 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         var batch = pending.Transfers[0].Batch!;
         var intent = new HandoffInterval(slot, owner.GroupId, target, owner.Epoch, planned.ClaimIndex, batch.AttemptIndex, null, null);
         var peer = ConnectParticipants(metadata.App.Services);
-        var frozen = (Peer: peer, Groups: pending.Groups!, Id: id, Intent: intent);
-        await frozen.WaitUntilValueAsync(
-            static async (state, cancellation) =>
+        var participant = (Peer: peer, Groups: pending.Groups!, Id: id, Intent: intent);
+        HandoffLogPosition? freezePoint = null;
+        await participant.WaitUntilValueAsync(
+            async (state, stopping) =>
             {
                 var freeze = new HandoffPeerRequest { Cluster = state.Id, Intent = state.Intent, Step = HandoffPeerStep.Freeze };
-                var boundary = await state.Peer.SendAsync(state.Groups, freeze, cancellation);
-                if (boundary?.Position is not { } barrier)
-                    return false;
+                var frozen = await state.Peer.SendAsync(state.Groups, freeze, stopping);
+                freezePoint = frozen?.Position;
+                return freezePoint != null;
+            },
+            token);
 
-                var capture = new HandoffPeerRequest { Cluster = state.Id, Intent = state.Intent, Step = HandoffPeerStep.Capture, Freeze = barrier };
-                var exported = await state.Peer.SendAsync(state.Groups, capture, cancellation);
+        if (compactSource is { } source)
+        {
+            var boundary = await CompactCommittedPrefixAsync(source, token);
+            _ = await Assert.That(boundary).IsGreaterThanOrEqualTo(freezePoint.GetValueOrDefault().Index);
+        }
+
+        await (Participant: participant, Freeze: freezePoint.GetValueOrDefault()).WaitUntilValueAsync(
+            static async (state, stopping) =>
+            {
+                var (client, groups, clusterId, interval) = state.Participant;
+                var capture = new HandoffPeerRequest { Cluster = clusterId, Intent = interval, Step = HandoffPeerStep.Capture, Freeze = state.Freeze };
+                var exported = await client.SendAsync(groups, capture, stopping);
                 return exported is { Ready: not null, Chunks: > 0 };
             },
             token);
@@ -206,6 +266,8 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+
+    private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through);
 
     private static class CreateRace
     {
