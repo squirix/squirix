@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
@@ -79,19 +80,46 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var client = new CacheWireClient(channel);
         await VerifyWriteAsync(client, frozenKey, token);
         var freeze = new ReplicaSourceHandoffRecord(1, cluster, default, ReplicaSourceHandoffAction.Freeze, intent);
-        _ = await Assert.That(await source.CommitSourceHandoffAsync(freeze, token)).IsNotNull();
+        var barrier = await source.CommitSourceHandoffAsync(freeze, token);
+        _ = await Assert.That(barrier).IsNotNull();
+        var targetGroup = target.ToString("N");
+        var (targetLeader, targetIsFirst) = await AuthorizedAsync(leaders, targetGroup, token);
+        await SealOnTargetAsync(targetLeader, targetIsFirst ? hosts.Second : hosts.First, intent, barrier!.Value, cluster, token);
         await VerifyRefusedAsync(client, frozenKey, token);
         await VerifyWriteAsync(client, availableKey, token);
 
         var abort = new CatalogTransferCommand(CatalogTransferAction.AbortBatch, slot, intent.ClaimIndex, intent.AttemptIndex);
         var decision = await metadata.CommitCatalogAsync(Command(cluster, abort), token);
-        var release = freeze with { Action = ReplicaSourceHandoffAction.Abort, DecisionIndex = decision.Transfers[0].Batch!.DecisionIndex };
+        var decisionIndex = decision.Transfers[0].Batch!.DecisionIndex;
+        var clearStage = new ReplicaTargetStageRecord(1, cluster, default, ReplicaTargetStageAction.Abort, intent, AbortIndex: decisionIndex);
+        _ = await Assert.That((await targetLeader.CommitTargetStageAsync(clearStage, token))!.IsAborted).IsTrue();
+        var release = freeze with { Action = ReplicaSourceHandoffAction.Abort, DecisionIndex = decisionIndex };
         _ = await Assert.That(await source.CommitSourceHandoffAsync(release, token)).IsNotNull();
         var observation = abort with { Action = CatalogTransferAction.ObserveAbort, Observation = source.Applier.SourceAuthority!.Read(slot)!.LastPosition };
         var reopened = await metadata.CommitCatalogAsync(Command(cluster, observation), token);
         _ = await Assert.That(reopened.Transfers[0].Batch).IsNull();
         _ = await Assert.That(reopened.Slots!.Find(slot)).IsEqualTo(owner);
         await VerifyWriteAsync(client, frozenKey, token);
+    }
+
+    private static async Task SealOnTargetAsync(
+        ReplicaGroupCommitter leader, ServerApplication follower, HandoffInterval intent, HandoffLogPosition sourceFreeze, Guid cluster, CancellationToken token)
+    {
+        var bytes = new byte[ReplicaTargetStageRecord.MaximumChunkBytes];
+        bytes[0] = 55;
+        var chunk = new ReplicaTargetStageRecord(1, cluster, default, ReplicaTargetStageAction.Chunk, intent, sourceFreeze, Payload: bytes);
+        var staged = await leader.CommitTargetStageAsync(chunk, token);
+        _ = await Assert.That(staged!.ChunkCount).IsEqualTo(1);
+        var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, ReplicaTargetStageDigest.Hash(bytes));
+        var seal = new ReplicaTargetStageRecord(1, cluster, default, ReplicaTargetStageAction.Seal, intent, sourceFreeze, 1, Digest: digest);
+        var ready = await leader.CommitTargetStageAsync(seal, token);
+        _ = await Assert.That(ready!.Ready).IsEqualTo(ready.LastPosition);
+        var registry = follower.Services.Require<ReplicaGroupRegistry>();
+        _ = await Assert.That(registry.TryGetLog(leader.GroupId, out var log)).IsTrue();
+        await (Log: log!, Index: ready.LastPosition.Index).WaitUntilValueAsync(
+            static async (state, cancellationToken) => (await state.Log.GetStatusAsync(cancellationToken)).CommitIndex >= state.Index,
+            token);
+        _ = await Assert.That(await log!.ReadTargetStageAsync(intent.Slot, ready.LastPosition.Index, token)).IsEqualTo(ready);
     }
 
     private static async Task VerifyRefusedAsync(CacheWireClient client, string key, CancellationToken token)

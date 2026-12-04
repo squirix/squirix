@@ -493,6 +493,16 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     }
 
     /// <inheritdoc />
+    async ValueTask<ReplicaTargetStageState?> IFollowerLog.ReadTargetStageAsync(int slot, ulong index, CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        var stages = index > _meta.CommitIndex || index < _journal.SnapshotBaseline.LastIncludedIndex
+            ? throw new ArgumentOutOfRangeException(nameof(index), "Target staging requires a retained committed boundary.")
+            : _journal.TargetStages.At(index);
+        return stages.GetValueOrDefault(slot);
+    }
+
+    /// <inheritdoc />
     public async ValueTask<FollowerLogStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);

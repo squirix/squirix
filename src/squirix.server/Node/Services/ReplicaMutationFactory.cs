@@ -69,8 +69,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <inheritdoc />
     public PreparedReplicaMutation Rebuild(FollowerLogEntry entry)
     {
-        if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan) || CatalogLogCodec.HasMarker(entry.PayloadSpan) ||
-            ReplicaSourceHandoffCodec.HasMarker(entry.PayloadSpan))
+        if (ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan))
             return RebuildControl(in entry);
 
         var record = DecodeRecord(entry.Payload, entry.LogIndex);

@@ -13,13 +13,22 @@ internal sealed record SnapshotBaseline(ulong LastIncludedIndex, ulong LastInclu
 {
     internal ImmutableArray<ReplicaSourceHandoffSlot> SourceFences { get; init; } = [];
 
+    internal ImmutableSortedDictionary<int, ReplicaTargetStageState> TargetStageAborts { get; init; } = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
+
     internal static SnapshotBaseline From(in GroupSnapshot snapshot)
     {
         ImmutableArray<ReplicaSourceHandoffSlot> fences = [];
         var invalid = !snapshot.SourceFenceImage.IsEmpty &&
                       !ReplicaSourceHandoffCodec.TryUnpack(snapshot.SourceFenceImage.Span, snapshot.GroupId, snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, out fences);
-        return invalid
-            ? throw new InvalidDataException("Group snapshot carries invalid source handoff fences.")
-            : new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration) { SourceFences = fences };
+        var stages = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
+        var invalidStage = !snapshot.TargetStageImage.IsEmpty &&
+                           !ReplicaTargetStageCheckpoint.TryUnpack(snapshot.TargetStageImage.Span, snapshot.GroupId, snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, out stages);
+        return invalid || invalidStage
+            ? throw new InvalidDataException("Group snapshot carries invalid handoff state.")
+            : new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration)
+            {
+                SourceFences = fences,
+                TargetStageAborts = stages,
+            };
     }
 }

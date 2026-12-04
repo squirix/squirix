@@ -110,6 +110,22 @@ internal static class ReplicaGroupCommitterCommits
             return source.Read(command.Intent.Slot)?.LastPosition == stamp ? stamp : null;
         }
 
+        internal async Task<ReplicaTargetStageState?> CommitTargetStageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken)
+        {
+            if (committer.Applier.SourceAuthority == null || committer.Election == null || !committer.Registry.TryGetLog(committer.GroupId, out var log))
+                throw new InvalidOperationException("Target staging requires an elected dynamic data group.");
+
+            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, ReplicaTargetStageCodec.Encode(command with { Position = stamp }));
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
+            var staged = await log.ReadTargetStageAsync(command.Intent.Slot, stamp.Index, cancellationToken).ConfigureAwait(false);
+            return staged?.LastPosition == stamp ? staged : null;
+        }
+
         /// <summary>Runs the expiry of several keys under one hold of the commit gate: decides each on the leader clock and commits the tombstones of the expired entries as one run.</summary>
         /// <param name="keys">Target caches and keys, at most <see cref="MaxExpiriesPerCommit" />; a repeated key is decided once.</param>
         /// <returns>

@@ -410,6 +410,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Format including the source's interval and old epoch fences.</summary>
         internal const byte SourceFenceVersion = 8;
 
+        /// <summary>Format including retired staging attempts on the target.</summary>
+        internal const byte TargetStageVersion = 9;
+
         /// <summary>Length-prefix byte count for a 16-bit-prefixed UTF-8 string field.</summary>
         internal const int String16LengthPrefixByteCount = 2;
 
@@ -427,6 +430,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         internal static byte VersionFor(in GroupSnapshot snapshot) => snapshot switch
         {
+            { TargetStageImage.IsEmpty: false } => TargetStageVersion,
             { SourceFenceImage.IsEmpty: false } => SourceFenceVersion,
             { VotingConfiguration: not null } => VotingVersion,
             _ => SnapshotVersion,
@@ -478,7 +482,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 length += ComputeOutcomeEncodedLength(in outcome);
             }
 
-            if (!snapshot.SourceFenceImage.IsEmpty)
+            if (!snapshot.TargetStageImage.IsEmpty)
+                length += (2 * sizeof(int)) + snapshot.SourceFenceImage.Length + snapshot.TargetStageImage.Length;
+            else if (!snapshot.SourceFenceImage.IsEmpty)
                 length += sizeof(int) + snapshot.SourceFenceImage.Length;
 
             return length > int.MaxValue
@@ -534,7 +540,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             observedVersion = fileBytes[SnapshotMagicByteCount];
             failure = "snapshot-version-unsupported";
-            if (observedVersion is not (SnapshotVersion or VotingVersion or SourceFenceVersion))
+            if (observedVersion is not (SnapshotVersion or VotingVersion or SourceFenceVersion or TargetStageVersion))
                 return false;
 
             failure = "snapshot-payload-undecodable";
@@ -613,6 +619,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             {
                 VotingConfiguration = tail.Voting,
                 SourceFenceImage = materialize ? BufferEx.CopyToOwned(tail.SourceFences) : default,
+                TargetStageImage = materialize ? BufferEx.CopyToOwned(tail.TargetStages) : default,
             };
             return true;
         }
@@ -621,7 +628,15 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         {
             decoded = default;
             ReadOnlySpan<byte> fences = default;
-            if (version == GroupSnapshotCodec.SourceFenceVersion)
+            ReadOnlySpan<byte> stages = default;
+            if (version == GroupSnapshotCodec.TargetStageVersion)
+            {
+                if (!TryReadStageImages(tail, in header, group, out fences, out stages))
+                    return false;
+
+                tail = tail[..^(fences.Length + stages.Length + (2 * sizeof(int)))];
+            }
+            else if (version == GroupSnapshotCodec.SourceFenceVersion)
             {
                 if (!TryReadSourceFences(tail, in header, group, out fences))
                     return false;
@@ -629,19 +644,48 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 tail = tail[..^(fences.Length + sizeof(int))];
             }
 
-            ReplicaVotingRecord? voting = null;
-            if (version == GroupSnapshotCodec.VotingVersion || (version == GroupSnapshotCodec.SourceFenceVersion && !tail.IsEmpty))
-            {
-                if (!ReplicaVotingRecordCodec.TryDecode(tail, out voting) || !voting.IsAtOrBefore(header.LastIncludedIndex, header.LastIncludedTerm))
-                    return false;
-            }
-            else if (!tail.IsEmpty)
-            {
+            if (!TryReadVoting(tail, version, in header, out var voting))
                 return false;
-            }
 
-            decoded = new SnapshotTail(voting, fences);
+            decoded = new SnapshotTail(voting, fences, stages);
             return true;
+        }
+
+        private static bool TryReadVoting(ReadOnlySpan<byte> bytes, byte version, in SnapshotHeader header, out ReplicaVotingRecord? voting)
+        {
+            voting = null;
+            return version switch
+            {
+                GroupSnapshotCodec.SnapshotVersion => bytes.IsEmpty,
+                GroupSnapshotCodec.VotingVersion => HasCurrentVoting(bytes, in header, out voting),
+                _ => bytes.IsEmpty || HasCurrentVoting(bytes, in header, out voting),
+            };
+        }
+
+        private static bool HasCurrentVoting(ReadOnlySpan<byte> bytes, in SnapshotHeader header, out ReplicaVotingRecord? voting) =>
+            ReplicaVotingRecordCodec.TryDecode(bytes, out voting) && voting.IsAtOrBefore(header.LastIncludedIndex, header.LastIncludedTerm);
+
+        private static bool TryReadStageImages(
+            ReadOnlySpan<byte> tail, scoped in SnapshotHeader header, string group, out ReadOnlySpan<byte> source, out ReadOnlySpan<byte> target)
+        {
+            source = default;
+            target = default;
+            var end = tail.Length - (2 * sizeof(int));
+            if (end < 0)
+                return false;
+
+            var sourceLength = BinaryPrimitives.ReadInt32LittleEndian(tail[end..]);
+            var targetLength = BinaryPrimitives.ReadInt32LittleEndian(tail[^sizeof(int)..]);
+            if (sourceLength < 0 || targetLength <= 0 || targetLength > end || sourceLength > end - targetLength)
+                return false;
+
+            target = tail.Slice(end - targetLength, targetLength);
+            if (!ReplicaTargetStageCheckpoint.TryUnpack(target, group, header.LastIncludedIndex, header.LastIncludedTerm, out var stages) || stages.IsEmpty)
+                return false;
+
+            source = tail.Slice(end - targetLength - sourceLength, sourceLength);
+            return source.IsEmpty ||
+                   (ReplicaSourceHandoffCodec.TryUnpack(source, group, header.LastIncludedIndex, header.LastIncludedTerm, out var fences) && !fences.IsEmpty);
         }
 
         private static bool TryReadSourceFences(ReadOnlySpan<byte> tail, scoped in SnapshotHeader header, string group, out ReadOnlySpan<byte> fences)
@@ -765,15 +809,18 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         private readonly ref struct SnapshotTail
         {
-            internal SnapshotTail(ReplicaVotingRecord? voting, ReadOnlySpan<byte> sourceFences)
+            internal SnapshotTail(ReplicaVotingRecord? voting, ReadOnlySpan<byte> sourceFences, ReadOnlySpan<byte> targetStages)
             {
                 Voting = voting;
                 SourceFences = sourceFences;
+                TargetStages = targetStages;
             }
 
             internal ReplicaVotingRecord? Voting { get; }
 
             internal ReadOnlySpan<byte> SourceFences { get; }
+
+            internal ReadOnlySpan<byte> TargetStages { get; }
         }
     }
 
@@ -822,11 +869,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 offset += length;
             }
 
-            if (!snapshot.SourceFenceImage.IsEmpty)
-            {
-                snapshot.SourceFenceImage.Span.CopyTo(buffer[offset..]);
-                BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], snapshot.SourceFenceImage.Length);
-            }
+            WriteHandoffImages(buffer[offset..], snapshot.SourceFenceImage.Span, snapshot.TargetStageImage.Span);
         }
 
         /// <summary>Writes the snapshot file header: magic, version, and payload length.</summary>
@@ -842,6 +885,21 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             BinaryPrimitives.WriteUInt32LittleEndian(destination, GroupSnapshotCodec.SnapshotMagic);
             destination[GroupSnapshotCodec.SnapshotMagicByteCount] = version;
             BinaryPrimitives.WriteUInt32LittleEndian(destination[GroupSnapshotCodec.SnapshotPayloadLengthOffset..], uint.CreateTruncating(payloadLength));
+        }
+
+        private static void WriteHandoffImages(Span<byte> buffer, ReadOnlySpan<byte> source, ReadOnlySpan<byte> target)
+        {
+            source.CopyTo(buffer);
+            if (!target.IsEmpty)
+            {
+                target.CopyTo(buffer[source.Length..]);
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[^(2 * sizeof(int))..], source.Length);
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], target.Length);
+            }
+            else if (!source.IsEmpty)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], source.Length);
+            }
         }
 
         private static long UnixMs(DateTime utc)

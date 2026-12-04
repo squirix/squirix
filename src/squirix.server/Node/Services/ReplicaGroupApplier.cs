@@ -270,21 +270,8 @@ internal sealed class ReplicaGroupApplier
                 return;
             }
 
-            if (ReplicaVotingRecordCodec.HasMarker(canonicalPayload.Span))
+            if (TryApplyControl(logIndex, canonicalPayload.Span))
             {
-                if (!ReplicaVotingRecordCodec.TryDecode(canonicalPayload.Span, out var configuration) || configuration.Index != logIndex)
-                    throw new InvalidDataException($"Replica log entry {logIndex} carries an invalid voting configuration.");
-
-                _advanced.Notify(logIndex);
-                return;
-            }
-
-            if (ReplicaSourceHandoffCodec.HasMarker(canonicalPayload.Span))
-            {
-                if (SourceAuthority == null || !ReplicaSourceHandoffCodec.TryDecode(canonicalPayload.Span, logIndex, 0, out var command))
-                    throw new InvalidDataException($"Replica log entry {logIndex} carries an invalid source handoff command.");
-
-                SourceAuthority.Apply(command);
                 _advanced.Notify(logIndex);
                 return;
             }
@@ -309,6 +296,30 @@ internal sealed class ReplicaGroupApplier
 
         outcomes?.RecordCommittedOutcome(in outcome);
         _advanced.Notify(logIndex);
+    }
+
+    private bool TryApplyControl(ulong index, ReadOnlySpan<byte> payload)
+    {
+        if (ReplicaVotingRecordCodec.HasMarker(payload))
+        {
+            return ReplicaVotingRecordCodec.TryDecode(payload, out var configuration) && configuration.Index == index
+                ? true
+                : throw new InvalidDataException($"Replica log entry {index} carries an invalid voting configuration.");
+        }
+
+        if (ReplicaSourceHandoffCodec.HasMarker(payload))
+        {
+            if (SourceAuthority == null || !ReplicaSourceHandoffCodec.TryDecode(payload, index, 0, out var command))
+                throw new InvalidDataException($"Replica log entry {index} carries an invalid source handoff command.");
+
+            SourceAuthority.Apply(command);
+            return true;
+        }
+
+        return ReplicaTargetStageCodec.HasMarker(payload) &&
+               (SourceAuthority != null && ReplicaTargetStageCodec.TryDecode(payload, index, 0, out _)
+                   ? true
+                   : throw new InvalidDataException($"Replica log entry {index} carries an invalid target staging command."));
     }
 
     private async Task ReapplyCoreAsync(IFollowerLog log, ulong commitIndex, CancellationToken cancellationToken)

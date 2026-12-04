@@ -1,0 +1,118 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.IO;
+
+namespace Squirix.Server.Storage.Replication;
+
+/// <summary>Reconstructs committed target stages while keeping their full bytes in the retained WAL.</summary>
+/// <remarks>All access is serialized by the follower log gate. A closed snapshot may retain aborts but may not omit a live stage.</remarks>
+internal sealed class ReplicaTargetStageHistory
+{
+    private ImmutableSortedDictionary<int, ReplicaTargetStageState> _baseline = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
+    private SortedList<ulong, (ReplicaTargetStageRecord Record, string? ChunkDigest)>? _suffix;
+    private ulong _baselineIndex;
+
+    internal void RestoreBaseline(SnapshotBaseline baseline)
+    {
+        if (_suffix is { } suffix)
+        {
+            while (suffix.Count > 0 && suffix.Keys[0] <= baseline.LastIncludedIndex)
+                suffix.RemoveAt(0);
+        }
+
+        _baselineIndex = baseline.LastIncludedIndex;
+        _baseline = baseline.TargetStageAborts;
+    }
+
+    internal void ClearSuffix() => _suffix?.Clear();
+
+    internal void RemoveAbove(ulong index)
+    {
+        if (_suffix is { } suffix)
+        {
+            while (suffix.Count > 0 && suffix.Keys[^1] > index)
+                suffix.RemoveAt(suffix.Count - 1);
+        }
+    }
+
+    internal void Record(ulong index, ulong term, ReadOnlySpan<byte> payload)
+    {
+        if (index <= _baselineIndex || !ReplicaTargetStageCodec.HasMarker(payload))
+            return;
+
+        if (!ReplicaTargetStageCodec.TryDecode(payload, index, term, out var record))
+            throw new InvalidDataException("Invalid target staging record in the follower WAL.");
+
+        _suffix ??= [];
+        var digest = record.Action == ReplicaTargetStageAction.Chunk ? ReplicaTargetStageDigest.Hash(record.Payload.Span) : null;
+        _suffix[index] = (record with { Payload = default }, digest);
+    }
+
+    internal ImmutableSortedDictionary<int, ReplicaTargetStageState> At(ulong index)
+    {
+        var state = _baseline;
+        if (_suffix is { } suffix)
+        {
+            for (var offset = 0; offset < suffix.Count && suffix.Keys[offset] <= index; offset++)
+            {
+                var (record, digest) = suffix.Values[offset];
+                var slot = record.Intent.Slot;
+                _ = state.TryGetValue(slot, out var previous);
+                if (Apply(previous, record, digest) is { } next && next != previous)
+                    state = state.SetItem(slot, next);
+            }
+        }
+
+        return state;
+    }
+
+    internal bool Pins(ulong index)
+    {
+        foreach (var stage in At(index).Values)
+        {
+            if (stage.Pins(index))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static ReplicaTargetStageState? Apply(ReplicaTargetStageState? previous, ReplicaTargetStageRecord record, string? chunkDigest)
+    {
+        if (previous != null && Rejects(previous, record))
+            return previous;
+
+        var current = previous?.Intent == record.Intent ? previous : null;
+        if (record.Action == ReplicaTargetStageAction.Abort)
+            return Aborted(record);
+
+        if (current == null && record.Sequence != 0)
+            return previous;
+
+        current ??= new ReplicaTargetStageState(record.Intent, record.SourceFreeze, record.Position.Index, default, 0, ReplicaTargetStageDigest.Empty);
+        return record.Action switch
+        {
+            _ when current.SourceFreeze != record.SourceFreeze || current.Ready != null || record.Sequence != current.ChunkCount => previous,
+            ReplicaTargetStageAction.Chunk when chunkDigest != null => current with
+            {
+                ChunkCount = current.ChunkCount + 1,
+                Digest = ReplicaTargetStageDigest.Extend(current.Digest, chunkDigest),
+                LastPosition = record.Position,
+            },
+            ReplicaTargetStageAction.Seal when string.Equals(current.Digest, record.Digest, StringComparison.Ordinal) =>
+                current with { Ready = record.Position, LastPosition = record.Position },
+            _ => previous,
+        };
+    }
+
+    private static bool Rejects(ReplicaTargetStageState previous, ReplicaTargetStageRecord record)
+    {
+        var incoming = record.Intent;
+        return incoming.Epoch < previous.Intent.Epoch || !record.Position.Follows(previous.LastPosition) ||
+               (incoming == previous.Intent ? previous.IsAborted : !previous.IsAborted || incoming.AttemptIndex <= previous.Intent.AttemptIndex);
+    }
+
+    private static ReplicaTargetStageState Aborted(ReplicaTargetStageRecord record) =>
+        new(record.Intent, null, 0, record.Position, 0, ReplicaTargetStageDigest.Empty, null, record.AbortIndex);
+}

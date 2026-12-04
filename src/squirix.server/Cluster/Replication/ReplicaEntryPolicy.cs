@@ -26,6 +26,10 @@ internal readonly record struct ReplicaEntryPolicy
         record is { CacheName.Length: 0, KeyPayload.IsEmpty: true, MutationPayload.IsEmpty: true, ExpiresUtcTicks: 0 } &&
         record.OutcomePayload.Span.SequenceEqual("\0\0\0\0\0"u8);
 
+    internal static bool IsControlRecord(ReadOnlySpan<byte> payload) =>
+        ReplicaVotingRecordCodec.HasMarker(payload) || CatalogLogCodec.HasMarker(payload) ||
+        ReplicaSourceHandoffCodec.HasMarker(payload) || ReplicaTargetStageCodec.HasMarker(payload);
+
     internal bool IsWellFormed(string groupId, in FollowerLogEntry entry)
     {
         var payload = entry.PayloadSpan;
@@ -33,6 +37,7 @@ internal readonly record struct ReplicaEntryPolicy
         {
             true when ReplicaVotingRecordCodec.HasMarker(payload) => IsVotingRecord(in entry),
             true when ReplicaSourceHandoffCodec.HasMarker(payload) => IsSourceHandoffRecord(groupId, in entry),
+            true when ReplicaTargetStageCodec.HasMarker(payload) => IsTargetStageRecord(groupId, in entry),
             _ => IsGroupRecord(groupId, in entry),
         };
     }
@@ -44,6 +49,11 @@ internal readonly record struct ReplicaEntryPolicy
         Guid.TryParseExact(groupId, "N", out var group) &&
         ReplicaSourceHandoffCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var record) &&
         record.ClusterId == _clusterId && record.Intent.Source == group;
+
+    private bool IsTargetStageRecord(string groupId, in FollowerLogEntry entry) =>
+        Guid.TryParseExact(groupId, "N", out var group) &&
+        ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var record) &&
+        record.ClusterId == _clusterId && record.Intent.Target == group;
 
     private bool IsGroupRecord(string groupId, in FollowerLogEntry entry) =>
         IsDynamic && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)

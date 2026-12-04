@@ -120,6 +120,13 @@ internal static class ReplicaOutcomeRecovery
                     : throw new InvalidDataException("A durable source handoff command is inconsistent.");
             }
 
+            if (ReplicaTargetStageCodec.HasMarker(payload.Span))
+            {
+                return ReplicaTargetStageCodec.TryDecode(payload.Span, logIndex, term, out _)
+                    ? true
+                    : throw new InvalidDataException("A durable target staging command is inconsistent.");
+            }
+
             var decoded = DecodeCommitted(logIndex, term, payload);
             var decidedUtc = ReadDecisionTime(in decoded);
             var age = _now - decidedUtc;

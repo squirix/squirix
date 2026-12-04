@@ -43,6 +43,14 @@ internal interface IFollowerLog : IAsyncDisposable
     ValueTask<ImmutableArray<ReplicaSourceHandoffSlot>> ReadSourceFencesAsync(ulong index, CancellationToken cancellationToken) =>
         ValueTask.FromResult(ImmutableArray<ReplicaSourceHandoffSlot>.Empty);
 
+    /// <summary>Reads one invisible staging attempt at a known committed log boundary.</summary>
+    /// <param name="slot">The affected slot.</param>
+    /// <param name="index">The retained committed index that identifies the requested view.</param>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The staged prefix, manifest, or abort at that boundary when present.</returns>
+    ValueTask<ReplicaTargetStageState?> ReadTargetStageAsync(int slot, ulong index, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<ReplicaTargetStageState?>(null);
+
     /// <summary>Records that the owner of the group offered this unseeded copy a place in the first start of the group.</summary>
     /// <param name="topologyFingerprint">Owner topology fingerprint.</param>
     /// <param name="configurationGeneration">Owner configuration generation.</param>

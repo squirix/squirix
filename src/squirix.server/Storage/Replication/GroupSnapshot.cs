@@ -32,6 +32,8 @@ internal readonly record struct GroupSnapshot(
 
     internal ReadOnlyMemory<byte> SourceFenceImage { get; init; }
 
+    internal ReadOnlyMemory<byte> TargetStageImage { get; init; }
+
     /// <summary>Gets or initializes local WAL positions stored in the snapshot pointer, outside the transferable image.</summary>
     internal (ulong Generation, long Offset, long RewrittenOffset, long RewrittenBoundary, ulong RewrittenGeneration) WalPosition { get; init; }
 }

@@ -55,6 +55,7 @@ internal static class FollowerLogStateInstall
             (false, _, _) => GroupSnapshotCaptureOutcome.NotReady,
             (true, false, _) => GroupSnapshotCaptureOutcome.NotComplete,
             (true, true, true) => GroupSnapshotCaptureOutcome.NothingApplied,
+            _ when journal.TargetStages.Pins(index) => GroupSnapshotCaptureOutcome.NotReady,
             _ when owner.Idempotency.HasUnresolvedThrough(index) => GroupSnapshotCaptureOutcome.UnresolvedOutcome,
             _ => GroupSnapshotCaptureOutcome.Captured,
         };

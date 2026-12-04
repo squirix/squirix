@@ -4,9 +4,9 @@ using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Codec;
+using static Squirix.Server.Storage.Replication.HandoffWalFields;
 
 namespace Squirix.Server.Storage.Replication;
 
@@ -121,66 +121,6 @@ internal static class ReplicaSourceHandoffCodec
         3 => ReplicaSourceHandoffAction.Retire,
         _ => throw new InvalidDataException("Unknown source handoff action."),
     };
-
-    private static void WriteGuid(ref WireWriter writer, Guid value)
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        _ = value.TryWriteBytes(bytes, true, out _);
-        writer.Raw(bytes);
-    }
-
-    private static Guid ReadGuid(ref WireReader reader) => new(reader.ReadBytes(16, out _).Span, true);
-
-    private static void WritePosition(ref WireWriter writer, HandoffLogPosition position)
-    {
-        writer.Unsigned(position.Index);
-        writer.Unsigned(position.Term);
-    }
-
-    private static HandoffLogPosition ReadPosition(ref WireReader reader) => new(reader.Unsigned(), reader.Unsigned());
-
-    private static void WriteOptionalPosition(ref WireWriter writer, HandoffLogPosition? position)
-    {
-        writer.Boolean(position != null);
-        if (position is { } value)
-            WritePosition(ref writer, value);
-    }
-
-    private static HandoffLogPosition? ReadOptionalPosition(ref WireReader reader) => reader.Boolean() ? ReadPosition(ref reader) : null;
-
-    private static void WriteBoundary(ref WireWriter writer, HandoffBoundary? boundary)
-    {
-        writer.Boolean(boundary != null);
-        if (boundary == null)
-            return;
-
-        writer.Text(boundary.Namespace);
-        writer.Text(boundary.Key);
-    }
-
-    private static HandoffBoundary? ReadBoundary(ref WireReader reader) => reader.Boolean() ? new HandoffBoundary(reader.Text(), reader.Text()) : null;
-
-    private static void WriteIntent(ref WireWriter writer, HandoffInterval intent)
-    {
-        writer.Unsigned(ulong.CreateChecked(intent.Slot));
-        WriteGuid(ref writer, intent.Source);
-        WriteGuid(ref writer, intent.Target);
-        writer.Unsigned(intent.Epoch);
-        writer.Unsigned(intent.ClaimIndex);
-        writer.Unsigned(intent.AttemptIndex);
-        WriteBoundary(ref writer, intent.Lower);
-        WriteBoundary(ref writer, intent.Upper);
-    }
-
-    private static HandoffInterval ReadIntent(ref WireReader reader) => new(
-        int.CreateChecked(reader.Unsigned()),
-        ReadGuid(ref reader),
-        ReadGuid(ref reader),
-        reader.Unsigned(),
-        reader.Unsigned(),
-        reader.Unsigned(),
-        ReadBoundary(ref reader),
-        ReadBoundary(ref reader));
 
     private static void WriteSlot(ref WireWriter writer, ReplicaSourceHandoffSlot slot)
     {
