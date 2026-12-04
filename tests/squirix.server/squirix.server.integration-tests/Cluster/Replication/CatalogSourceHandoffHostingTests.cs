@@ -554,6 +554,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var upper = HandoffBoundary.FromKey("resp", "m{resp-move}"u8);
             var next = await StartIntervalAsync(metadata, leaders, planned, upper, cluster, token);
             var first = await CopyFrozenImageAsync(peers, next, token);
+            _ = await Assert.That(first.Source.ChunkCount).IsEqualTo(1);
             var partial = await ActivateAsync(metadata, leaders, next, first, token);
             await WaitCatalogAsync(leaders.Source, partial.Revision, token);
             await WaitCatalogAsync(leaders.Target, partial.Revision, token);

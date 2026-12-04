@@ -164,6 +164,8 @@ internal sealed class ReplicaSourceImageCopy
         private readonly ReplicaGroupCommitter _source;
         private readonly ReplicaTargetStageRecord _chunk;
         private string _digest = ReplicaTargetStageDigest.Empty;
+        private byte[]? _buffer;
+        private int _buffered;
         private int _sequence;
         private long _bytes;
 
@@ -179,22 +181,43 @@ internal sealed class ReplicaSourceImageCopy
                 return false;
 
             _bytes += bytes.Length;
+            var buffer = _buffer ??= GC.AllocateUninitializedArray<byte>(ReplicaTargetStageRecord.MaximumChunkBytes);
             while (!bytes.IsEmpty)
             {
-                var length = Math.Min(bytes.Length, ReplicaTargetStageRecord.MaximumChunkBytes);
-                var result = await _source.CommitSourceImageAsync(_chunk with { Sequence = _sequence, Payload = bytes[..length] }, token).ConfigureAwait(false);
-                if (result == null)
-                    return false;
-
-                _digest = result.Digest;
-                _sequence++;
+                var length = Math.Min(bytes.Length, buffer.Length - _buffered);
+                bytes[..length].CopyTo(buffer.AsMemory(_buffered, length));
+                _buffered += length;
                 bytes = bytes[length..];
+                if (_buffered == buffer.Length && !await FlushAsync(token).ConfigureAwait(false))
+                    return false;
             }
 
             return true;
         }
 
-        internal Task<ReplicaTargetStageState?> SealAsync(CancellationToken token) =>
-            _source.CommitSourceImageAsync(_chunk with { Action = ReplicaTargetStageAction.Seal, Sequence = _sequence, Digest = _digest }, token);
+        internal async Task<ReplicaTargetStageState?> SealAsync(CancellationToken token)
+        {
+            return await FlushAsync(token).ConfigureAwait(false)
+                ? await _source.CommitSourceImageAsync(
+                        _chunk with { Action = ReplicaTargetStageAction.Seal, Sequence = _sequence, Digest = _digest }, token)
+                    .ConfigureAwait(false)
+                : null;
+        }
+
+        private async Task<bool> FlushAsync(CancellationToken token)
+        {
+            if (_buffered == 0)
+                return true;
+
+            var chunk = _chunk with { Sequence = _sequence, Payload = _buffer.AsMemory(0, _buffered) };
+            var result = await _source.CommitSourceImageAsync(chunk, token).ConfigureAwait(false);
+            if (result == null)
+                return false;
+
+            _digest = result.Digest;
+            _sequence++;
+            _buffered = 0;
+            return true;
+        }
     }
 }
