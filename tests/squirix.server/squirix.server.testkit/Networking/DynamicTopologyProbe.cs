@@ -46,6 +46,22 @@ internal static class DynamicTopologyProbe
         }
     }
 
+    internal static async Task WaitForServingGroupsAsync(Uri endpoint, int expectedGroups, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(35), TimeProvider.System, token);
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view != null && AllGroupsServe(view, expectedGroups))
+                return;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
     internal static async Task<Uri> FindServingNodeAsync(Uri endpoint, string key, ulong minimumEpoch, Uri? excluded, CancellationToken token)
     {
         using var channel = new PublicBinaryChannel(endpoint);
@@ -62,6 +78,20 @@ internal static class DynamicTopologyProbe
 
             await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
         }
+    }
+
+    private static bool AllGroupsServe(ClusterTopologyResponse view, int expectedGroups)
+    {
+        if (view.Groups.Count != expectedGroups)
+            return false;
+
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            if (group.LeaderTerm < 2 || FindNode(view, group.LeaderNodeId) == null)
+                return false;
+        }
+
+        return true;
     }
 
     private static Uri? FindLeader(ClusterTopologyResponse view, string groupId)

@@ -235,3 +235,84 @@ jobs:
                       ${{ runner.temp }}/failover-evidence/**/*.json
                       ${{ runner.temp }}/failover-evidence/summary.md
                   if-no-files-found: error
+
+    dynamic-native-routing:
+        needs: revision
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        strategy:
+            fail-fast: false
+            matrix:
+                keys: [uniform, tagged]
+        env:
+            BASELINE_REF: 02ceba07182faaa815dfba652e30f57bd0528cb3
+            SQUIRIX_BENCH_KEY_FORMAT: ${{ matrix.keys }}
+            SQUIRIX_E2E_BENCHMARK_IN_PROCESS: '1'
+            SQUIRIX_BENCH_ROUTING_ONLY: '1'
+        steps:
+            - name: Checkout the measured revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.revision.outputs.commit }}
+                  persist-credentials: false
+
+            - name: Setup .NET
+              uses: ./.github/actions/setup-sdk
+              with:
+                  net10-runtime: 'true'
+
+            - name: Ensure dev HTTPS certificate
+              run: bash tools/ci/ensure-dev-https-cert.sh
+
+            - name: Prepare the released server and comparable workload
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  root="$RUNNER_TEMP/dynamic-native-routing"
+                  old="$RUNNER_TEMP/dynamic-native-baseline"
+                  mkdir -p "$root" "$old"
+                  git cat-file -e "$BASELINE_REF^{commit}" || git fetch --no-tags origin "$BASELINE_REF"
+                  git archive "$BASELINE_REF" | tar -xf - -C "$old"
+                  overlay=benchmarks/baselines/dynamic-native-v02.patch
+                  git -C "$old" apply --unidiff-zero "$GITHUB_WORKSPACE/$overlay"
+                  jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg tested "$(git rev-parse HEAD)" --arg baseline "$BASELINE_REF" \
+                    --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg patch "$(git hash-object "$overlay")" \
+                    '{workflow: $workflow, tested: $tested, baseline: $baseline, workload: $workload, baselineWorkloadPatch: $patch}' > "$root/revision.json"
+
+            - name: Measure durable RF3 native GET and SET
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  root="$RUNNER_TEMP/dynamic-native-routing"
+                  project=benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj
+                  options=(--filter '*ReplicatedWriteThroughputBenchmarks*' --launchCount 1 --warmupCount 1 --iterationCount 3 --exporters json)
+                  (
+                    cd "$RUNNER_TEMP/dynamic-native-baseline"
+                    dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/baseline"
+                  ) | tee "$root/baseline.log"
+                  SQUIRIX_BENCH_CLUSTER_MODE=dynamic dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/candidate" |
+                    tee "$root/candidate.log"
+                  if grep -Fq "// ERROR:" "$root/baseline.log" "$root/candidate.log"; then exit 1; fi
+                  for result in "$root"/*/results/*-report-full.json; do
+                    jq -e '[.Benchmarks[] | select(.Statistics.Mean > 0 and .Memory.BytesAllocatedPerOperation > 0)] | length == 3' "$result"
+                  done
+                  awk '/^\/\/ Replicated write throughput/ {
+                    seen++
+                    delete counters
+                    for (i = 1; i <= NF; i++) {
+                      split($i, field, "=")
+                      counters[field[1]] = field[2]
+                    }
+                    if (!("forwards" in counters) || counters["forwards"] != 0 || counters["operations"] <= 0 ||
+                        counters["directRequests"] != counters["operations"]) failed = 1
+                  }
+                  END { exit(seen != 3 || failed) }' "$root/candidate.log"
+                  grep 'Replicated write throughput' "$root/candidate.log" >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Upload native measurements and provenance
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: dynamic-native-${{ matrix.keys }}-attempt-${{ github.run_attempt }}
+                  path: ${{ runner.temp }}/dynamic-native-routing/**
+                  if-no-files-found: error

@@ -2,6 +2,7 @@ using System;
 using System.Security.Cryptography.X509Certificates;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Hosting;
@@ -18,6 +19,8 @@ internal sealed class NodeHostStartOptions
     internal AdmissionOptions? BackpressureOptions { get; init; }
 
     internal MtlsCertificate? Certificate { get; init; }
+
+    internal GenesisManifest? DynamicGenesis { get; init; }
 
     internal bool ConsoleLogging { get; init; } = true;
 
