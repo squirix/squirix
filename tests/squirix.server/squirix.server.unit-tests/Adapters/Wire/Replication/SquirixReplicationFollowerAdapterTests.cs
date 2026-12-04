@@ -158,10 +158,14 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
         _ = state.BecomeLeader(2UL);
         var promoting = await follower.Adapter.GetReplicaStatusAsync(request, follower.Context);
         _ = state.GrantAuthority(2UL);
+        var staleTerm = await follower.Adapter.GetReplicaStatusAsync(request, follower.Context);
+        _ = await Assert.That(follower.Registry.TryGetLog(follower.Header.GroupId, out var log)).IsTrue();
+        _ = await log!.ObserveTermAsync(2UL, cancellationToken);
 
         var leading = await follower.Adapter.GetReplicaStatusAsync(request, follower.Context);
 
-        _ = await Assert.That((before.Role, promoting.Role, leading.Role)).IsEqualTo(("follower", "candidate", "leader"));
+        _ = await Assert.That((before.Role, promoting.Role, staleTerm.Role, leading.Role)).IsEqualTo(("follower", "candidate", "candidate", "leader"));
+        _ = await Assert.That(leading.Term).IsEqualTo(2UL);
     }
 
     /// <summary>Verifies that a pre-vote on a served group answers from the log and leaves the term unchanged.</summary>

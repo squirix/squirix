@@ -99,6 +99,7 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
     [Arguments(0xAD)]
     [Arguments(0x2028)]
     [Arguments(0x4E2D)]
+    [Arguments(0x1F600)]
     public async Task AcceptsNonControlCharacters(int code)
     {
         var key = "a" + char.ConvertFromUtf32(code) + "b";
@@ -106,16 +107,16 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
         _ = await Assert.That(CacheKeyValidator.TryValidate(key, out _)).IsTrue();
     }
 
-    /// <summary>The vector search agrees with char.IsControl for every UTF-16 code unit.</summary>
+    /// <summary>Every isolated UTF-16 code unit is valid in a key unless it is a control character or an unpaired surrogate.</summary>
     [Test]
-    public async Task ControlDetectionMatchesCharIsControl()
+    public async Task IsolatedUtf16CodeUnitsMatchKeyContract()
     {
         var mismatches = 0;
         var ch = char.MinValue;
         do
         {
             var accepted = CacheKeyValidator.TryValidate("a" + ch + "b", out _);
-            if (accepted == char.IsControl(ch))
+            if (accepted == (char.IsControl(ch) || char.IsSurrogate(ch)))
                 mismatches++;
         }
         while (ch++ != char.MaxValue);
