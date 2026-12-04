@@ -110,6 +110,36 @@ public sealed class CatalogJoinStoreTests
         _ = await Assert.That((await new CatalogCheckpointStore(directory).ReadAsync(token))!.Revision).IsEqualTo(9UL);
     }
 
+    /// <summary>A joining volume keeps an observed metadata voter change across restart and newer replies.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task MirroredVoterChangeCannotDisappear(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-mirror-voter-change");
+        using var held = DataDirectoryLock.Acquire(directory);
+        var manifest = Manifest().Canonicalize();
+        var identities = new CatalogJoinStore(directory);
+        var request = await identities.PrepareAsync(manifest.ClusterId, Node("d", Guid.Empty), token);
+        var (membership, admitted) = CatalogMembership.Bootstrap(manifest, 3).ApplyAdmission(request, request.Node.NodeId, 7);
+        var reply = new CatalogJoinReply(CatalogJoinStatus.Accepted, admitted, manifest);
+        var identity = await identities.CompleteAsync(reply, token);
+        var store = new CatalogCheckpointStore(directory);
+        var active = new CatalogMetadataVoting(8, 3, ["a", "b", "d"], new string('A', 64));
+        var prior = new CatalogCheckpoint(manifest.ClusterId, 9, null, membership) { MetadataVoting = active };
+        await new CatalogJoinedReplica(store, identity).InstallAsync(reply with { Checkpoint = CatalogCheckpointStore.Pack(prior) }, token);
+
+        var restarted = new CatalogJoinedReplica(store, identity);
+        await restarted.RestoreAsync(token);
+        var lostVoting = CatalogCheckpointStore.Pack(prior with { Revision = 10, MetadataVoting = null });
+        await RejectAsync(restarted.InstallAsync(reply with { Checkpoint = lostVoting }, token), token);
+
+        _ = await Assert.That((await store.ReadAsync(token))!.Revision).IsEqualTo(9UL);
+        _ = await Assert.That(restarted.Current!.MetadataVoting!.SameConfiguration(active)).IsTrue();
+        await restarted.InstallAsync(reply with { Checkpoint = CatalogCheckpointStore.Pack(prior with { Revision = 11 }) }, token);
+        _ = await Assert.That(restarted.Current.Revision).IsEqualTo(11UL);
+        _ = await Assert.That(restarted.Current.MetadataVoting.SameConfiguration(active)).IsTrue();
+    }
+
     /// <summary>A new join attempt leaves no identity files in a legacy volume before a lock is taken.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
