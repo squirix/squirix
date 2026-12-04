@@ -56,6 +56,7 @@ internal static class ServerHostingComposition
     /// <param name="services">The built service provider.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when every storage component is open.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the configured topology differs from the durable identity.</exception>
     /// <remarks>
     /// The data directory lock is taken first, so a directory held by another node is refused before anything reads or writes it; the only things changed before the stamp check are the directory, its lock file, and the modes of the node's own entries in it.
     /// The topology stamp is checked before persistence opens, so a directory the node refuses is never repaired or otherwise modified.
@@ -71,6 +72,10 @@ internal static class ServerHostingComposition
 
         // Resolved first so the container disposes the lock last, and so no other process touches the directory from here on.
         _ = services.Require<DataDirectoryLock>();
+        var genesis = await new CatalogGenesisStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
+        var catalog = await new CatalogCheckpointStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (genesis != null || catalog != null)
+            throw new InvalidOperationException("Data directory contains a dynamic cluster catalog. Start with its dynamic cluster configuration.");
         var registry = services.Find<ReplicaGroupRegistry>();
         var cluster = services.Require<TopologyOptions>();
         if (cluster.ReplicaCount <= 1)

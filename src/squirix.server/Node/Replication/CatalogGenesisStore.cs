@@ -1,0 +1,165 @@
+using System;
+using System.Buffers;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Storage;
+using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Manifest;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.Utils;
+
+namespace Squirix.Server.Node.Replication;
+
+/// <summary>Persists or recovers the initial local voter identity before metadata election.</summary>
+/// <remarks>The caller holds the exclusive data-directory lock when authorizing genesis.</remarks>
+[Immutable]
+internal sealed class CatalogGenesisStore
+{
+    internal const string GenesisName = "cluster-genesis";
+    internal const string TempName = GenesisName + FileExtensions.Temp;
+
+    private const int MaximumBytes = 64 * 1024;
+    private readonly string _directory;
+    private readonly string _path;
+    private readonly string _tempPath;
+
+    internal CatalogGenesisStore(string dataDirectory)
+    {
+        _directory = FilePathValidator.ResolveValidatedDirectoryPath(dataDirectory);
+        _path = PathEx.Combine(_directory, GenesisName);
+        _tempPath = PathEx.Combine(_directory, TempName);
+    }
+
+    internal async Task<CatalogGenesisFile> AuthorizeAsync(
+        string localNodeId,
+        GenesisManifest? explicitGenesis,
+        CancellationToken cancellationToken)
+    {
+        var previous = await ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (previous != null)
+            return Restore(previous, localNodeId, explicitGenesis);
+
+        if (explicitGenesis == null)
+            throw new InvalidDataException("A fresh metadata voter requires an explicit genesis manifest.");
+
+        EnsureFreshDirectory();
+        var manifest = explicitGenesis.Canonicalize();
+        var voter = manifest.RequireVoter(localNodeId);
+        var genesis = new CatalogGenesisFile(voter.NodeId, voter.Incarnation, manifest, ComputeDigest(manifest));
+        await PublishAsync(genesis, cancellationToken).ConfigureAwait(false);
+        return genesis;
+    }
+
+    internal async Task<CatalogGenesisFile?> ReadAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
+            var length = RandomAccess.GetLength(handle);
+            if (length is <= 0 or > MaximumBytes)
+                throw new InvalidDataException("Cluster genesis file length is invalid.");
+
+            var count = int.CreateChecked(length);
+            var bytes = ArrayPool<byte>.Shared.Rent(count);
+            try
+            {
+                var read = await HandleEx.ReadExactAsync(handle, bytes.AsMemory(0, count), 0, cancellationToken).ConfigureAwait(false);
+                return read != null
+                    ? Decode(bytes.AsSpan(0, count))
+                    : throw new InvalidDataException("Cluster genesis file was truncated.");
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.ReturnCleared(bytes);
+            }
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static string ComputeDigest(GenesisManifest manifest)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest);
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        _ = SHA256.HashData(bytes, digest);
+        return Convert.ToHexString(digest);
+    }
+
+    private static CatalogGenesisFile Decode(ReadOnlySpan<byte> bytes)
+    {
+        CatalogGenesisFile? genesis;
+        try
+        {
+            genesis = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("Cluster genesis file format is invalid.", exception);
+        }
+
+        if (genesis == null)
+            throw new InvalidDataException("Cluster genesis file is empty.");
+
+        var manifest = genesis.Manifest.Canonicalize();
+        var voter = manifest.RequireVoter(genesis.LocalNodeId);
+        return voter.Incarnation == genesis.LocalIncarnation && string.Equals(genesis.Digest, ComputeDigest(manifest), StringComparison.Ordinal)
+            ? genesis with { Manifest = manifest }
+            : throw new InvalidDataException("Local voter identity or manifest digest differs from the committed genesis.");
+    }
+
+    private static CatalogGenesisFile Restore(CatalogGenesisFile previous, string localNodeId, GenesisManifest? configured)
+    {
+        if (!string.Equals(previous.LocalNodeId, localNodeId, StringComparison.Ordinal))
+            throw new InvalidDataException("The configured node does not match the durable genesis voter.");
+
+        var digest = configured == null ? previous.Digest : ComputeDigest(configured.Canonicalize());
+        return string.Equals(previous.Digest, digest, StringComparison.Ordinal)
+            ? previous
+            : throw new InvalidDataException("The configured genesis manifest does not match the durable cluster identity.");
+    }
+
+    private void EnsureFreshDirectory()
+    {
+        var hasLegacyState = File.Exists(PathEx.Combine(_directory, ActivatedTopologyStampStore.StampFileName)) ||
+                             File.Exists(PathEx.Combine(_directory, Ledger.CurrentFileName)) ||
+                             Directory.Exists(PathEx.Combine(_directory, GroupStoragePaths.RootSegment)) ||
+                             ActivatedTopologyStampStore.HasDurableCacheJournalState(_directory);
+        var hasOrphanCatalog = File.Exists(PathEx.Combine(_directory, CatalogCheckpointStore.FirstName)) ||
+                               File.Exists(PathEx.Combine(_directory, CatalogCheckpointStore.SecondName));
+        if (hasLegacyState || hasOrphanCatalog)
+            throw new InvalidDataException("Cluster genesis requires an empty data volume. Start with a fresh data directory.");
+    }
+
+    private async Task PublishAsync(CatalogGenesisFile genesis, CancellationToken cancellationToken)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
+        if (bytes.Length > MaximumBytes)
+            throw new InvalidDataException("Cluster genesis file length is invalid.");
+
+        var published = false;
+        try
+        {
+            using (var handle = FileEx.OpenPrivate(_tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                await RandomAccess.WriteAsync(handle, bytes, 0, cancellationToken).ConfigureAwait(false);
+                RandomAccess.FlushToDisk(handle);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = FileEx.PublishFile(_tempPath, _path, TimeProvider.System);
+            published = true;
+        }
+        finally
+        {
+            if (!published)
+                _ = FileEx.TryDeleteFile(_tempPath);
+        }
+    }
+}
