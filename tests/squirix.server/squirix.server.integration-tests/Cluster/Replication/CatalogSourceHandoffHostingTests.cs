@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -108,11 +109,17 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         using var destination = CreateBinaryChannel(targetIsFirst ? native.First : native.Second);
         var sourceFollower = (firstIsLeader ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
         _ = await Assert.That(sourceFollower.TryGetLog(source.GroupId, out var exportReplica)).IsTrue();
-        var clients = (Source: client, Target: new CacheWireClient(destination));
-        var activated = await VerifyActivationAsync(metadata, (source, targetLeader, exportReplica!), freeze, removed, clients, token);
+        var destinationClient = new CacheWireClient(destination);
+        var activated = await VerifyActivationAsync(
+            metadata,
+            (source, targetLeader, exportReplica!),
+            freeze,
+            removed,
+            (client, destinationClient, serving.Item2),
+            token);
         var targetFollower = (targetIsFirst ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
         _ = await Assert.That(targetFollower.TryGetLog(targetLeader.GroupId, out var reverseExport)).IsTrue();
-        await Reverse.VerifyAsync(metadata, (targetLeader, source, reverseExport!), freeze, activated, (clients.Target, clients.Source), token);
+        await Reverse.VerifyAsync(metadata, (targetLeader, source, reverseExport!), freeze, activated, (destinationClient, client), token);
     }
 
     private static async Task<HandoffLogPosition?> FreezeRemotelyAsync(
@@ -164,9 +171,23 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target, IFollowerLog ExportReplica) groups,
         ReplicaSourceHandoffRecord prior,
         GroupIdempotencyRecord removed,
-        (CacheWireClient Source, CacheWireClient Target) clients,
+        (CacheWireClient Source, CacheWireClient Target, Uri SourceAddress) clients,
         CancellationToken token)
     {
+        const string delayedKey = "a{handoff}";
+        var upstream = new IPEndPoint(IPAddress.Loopback, clients.SourceAddress.Port);
+        await using var proxy = TcpPartitionProxy.StartListening(upstream, token);
+        using var delayedChannel = CreateBinaryChannel(new UriBuilder(clients.SourceAddress) { Port = proxy.ListenEndPoint.Port }.Uri);
+        var delayedClient = new CacheWireClient(delayedChannel);
+        var read = new GetValueAsyncRequest { CacheName = "default", Key = delayedKey };
+        _ = await Assert.That((await delayedClient.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("catalog-ready");
+
+        proxy.Hold(ProxyDirection.UpstreamToClient);
+        var delayedWrite = SetDelayedWriteAsync(delayedClient, delayedKey, token);
+        await proxy.WaitUntilHeldAsync(ProxyDirection.UpstreamToClient, token);
+        _ = await Assert.That(delayedWrite.IsCompleted).IsFalse();
+        _ = await Assert.That((await clients.Source.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("delayed-source");
+
         var move = new CatalogTransferClaim(prior.Intent.Slot, prior.Intent.Source, prior.Intent.Target, prior.Intent.Epoch, prior.Intent.ClaimIndex);
         var leaders = (groups.Source, groups.Target);
         var first = await StartIntervalAsync(metadata, leaders, move, prior.Intent.Upper, prior.ClusterId, token);
@@ -174,6 +195,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var prefix = await ActivateAsync(metadata, leaders, first, initial, token);
         _ = await Assert.That(prefix.Slots!.Find(first.Intent.Slot).GroupId).IsEqualTo(first.Intent.Source);
         await WaitCatalogAsync(groups.Target, prefix.Revision, token);
+        _ = await Assert.That((await clients.Target.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("delayed-source");
 
         var boundary = HandoffBoundary.FromKey("default", "t{handoff}"u8);
         var middle = await StartIntervalAsync(metadata, leaders, prefix.Transfers[0], boundary, prior.ClusterId, token);
@@ -191,7 +213,18 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var active = activated.Slots!.Find(last.Intent.Slot);
         _ = await Assert.That(active.GroupId).IsEqualTo(last.Intent.Target);
         await VerifyMovedValuesAsync(clients.Target, removed.OperationId, token);
+        _ = await Assert.That(delayedWrite.IsCompleted).IsFalse();
+        proxy.Release(ProxyDirection.UpstreamToClient);
+        await delayedWrite;
+        _ = await Assert.That((await clients.Target.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("catalog-ready");
         return active;
+    }
+
+    private static async Task SetDelayedWriteAsync(CacheWireClient client, string key, CancellationToken token)
+    {
+        var request = CreateWrite(key);
+        request.Entry = request.Entry.GetValueOrDefault() with { Value = new CacheValue { StringValue = "delayed-source" } };
+        _ = await client.SetEntryAsync(request, cancellationToken: token);
     }
 
     private static async Task<ReplicaSourceHandoffRecord> StartIntervalAsync(
