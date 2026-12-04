@@ -17,14 +17,34 @@ env:
     MSBuildEnableWorkloadResolver: false
 
 jobs:
+    revision:
+        name: Select performance candidate
+        runs-on: ubuntu-latest
+        outputs:
+            commit: ${{ steps.checkout.outputs.commit }}
+        steps:
+            -   id: checkout
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
+                    persist-credentials: false
+            -   name: Record candidate and baseline revisions
+                run: |
+                    echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+                    for manifest in performance-ci-baseline journal-batching-baseline pipelined-fill-baseline; do
+                        baseline=$(jq -er '.baselineCommit' "benchmarks/baselines/$manifest.json")
+                        echo "$manifest: $baseline" >> "$GITHUB_STEP_SUMMARY"
+                    done
+
     resp-pipelines:
+        needs: revision
         name: RESP pipelines (Ubuntu / Net10.0)
         runs-on: ubuntu-latest
         timeout-minutes: 30
         steps:
             -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
-                    ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                    ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
             -   uses: ./.github/actions/setup-sdk
                 with:
@@ -46,6 +66,7 @@ jobs:
                     if-no-files-found: error
 
     performance-guard:
+        needs: revision
         name: Nightly Performance Guard (Ubuntu / Net10.0)
         runs-on: ubuntu-latest
         timeout-minutes: 120
@@ -58,6 +79,7 @@ jobs:
             -   name: Checkout
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
+                    ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
                     fetch-depth: 0
 
@@ -104,6 +126,7 @@ jobs:
                     if-no-files-found: warn
 
     pinned-performance:
+        needs: revision
         name: ${{ matrix.name }}
         strategy:
             fail-fast: false
@@ -126,7 +149,7 @@ jobs:
             -   name: Checkout
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
-                    ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                    ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
                     fetch-depth: 0
 
@@ -167,13 +190,14 @@ jobs:
                     if-no-files-found: error
 
     graceful-failover:
+        needs: revision
         runs-on: ubuntu-latest
         timeout-minutes: 150
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with:
-                  ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                  ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
 
             - name: Setup .NET
