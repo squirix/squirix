@@ -210,13 +210,13 @@ internal sealed class ReplicaGroupElection
         // belongs to the owner of the group alone, so the first election is for term two.
         var term = Math.Max(status.CurrentTerm + 1, 2UL);
         _state.BecomePreCandidate();
-        var (granted, highest) = await _round
+        var (_, highest, hasQuorum) = await _round
             .RunAsync(true, _header with { Term = term, TransferSource = source }, status.CurrentTerm, (status.LastLogIndex, status.LastLogTerm), cancellationToken)
             .ConfigureAwait(false);
         return true switch
         {
             _ when highest > status.CurrentTerm => await FollowAsync(highest, cancellationToken).ConfigureAwait(false),
-            _ when IsMajority(granted) => await VoteAsync(term, cancellationToken).ConfigureAwait(false),
+            _ when hasQuorum => await VoteAsync(term, cancellationToken).ConfigureAwait(false),
             _ => Lose(ElectionEvent.PreVoteLost, status.CurrentTerm),
         };
     }
@@ -236,8 +236,6 @@ internal sealed class ReplicaGroupElection
         Arm();
         return durable == 0 ? new ElectionOutcome(ElectionEvent.TermNotDurable, term) : new ElectionOutcome(ElectionEvent.TermObserved, durable);
     }
-
-    private bool IsMajority(int granted) => granted * 2 > _replicaCount;
 
     /// <summary>Leads a won term: the leadership commits its leader-term entry, and authority follows once it is committed.</summary>
     /// <param name="term">The won term.</param>
@@ -512,7 +510,7 @@ internal sealed class ReplicaGroupElection
         }
 
         _state.BecomeCandidate(term);
-        var (granted, highest) = await _round
+        var (_, highest, hasQuorum) = await _round
             .RunAsync(false, _header with { Term = term }, term, (current.LastLogIndex, current.LastLogTerm), cancellationToken)
             .ConfigureAwait(false);
         return true switch
@@ -523,8 +521,8 @@ internal sealed class ReplicaGroupElection
             _ when _state.HighestObservedTerm > term => await FollowAsync(_state.HighestObservedTerm, cancellationToken).ConfigureAwait(false),
 
             // The own vote is durable by now, so the term stays; a node that cannot apply what it won does not promote.
-            _ when IsMajority(granted) && _state.ApplyBlock.IsBlocked => Lose(ElectionEvent.Denied, term, FailoverDenial.ApplyBlocked),
-            _ when IsMajority(granted) => await LeadAsync(term, cancellationToken).ConfigureAwait(false),
+            _ when hasQuorum && _state.ApplyBlock.IsBlocked => Lose(ElectionEvent.Denied, term, FailoverDenial.ApplyBlocked),
+            _ when hasQuorum => await LeadAsync(term, cancellationToken).ConfigureAwait(false),
             _ => Lose(ElectionEvent.VoteLost, term),
         };
     }
