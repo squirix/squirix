@@ -1,0 +1,99 @@
+using System;
+using System.IO;
+using System.Runtime.CompilerServices;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Transport.Wire.Codec;
+using static Squirix.Server.Runtime.Contracts.HandoffFields;
+
+namespace Squirix.Server.Cluster.Transport;
+
+/// <summary>A bounded request for one step of the current interval named by the metadata catalog.</summary>
+internal sealed class HandoffPeerRequest : WireMessage
+{
+    internal const int Limit = 32 * 1024;
+
+    internal static WireParser<HandoffPeerRequest> Parser { get; } = new(Read);
+
+    internal required HandoffPeerStep Step { get; init; }
+
+    internal required Guid Cluster { get; init; }
+
+    internal required HandoffInterval Intent { get; init; }
+
+    internal HandoffLogPosition? Freeze { get; init; }
+
+    internal HandoffLogPosition? Ready { get; init; }
+
+    internal HandoffLogPosition? Activation { get; init; }
+
+    internal ulong Decision { get; init; }
+
+    internal int Sequence { get; init; }
+
+    internal string? Digest { get; init; }
+
+    internal ReadOnlyMemory<byte> Bytes { get; init; }
+
+    internal bool ForSource => Step is HandoffPeerStep.Freeze or HandoffPeerStep.Capture or HandoffPeerStep.ReadChunk or
+        HandoffPeerStep.Retire or HandoffPeerStep.Release or HandoffPeerStep.AbortSource;
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.Byte(Unsafe.BitCast<HandoffPeerStep, byte>(Step));
+        WriteGuid(ref writer, Cluster);
+        WriteIntent(ref writer, Intent);
+        WriteOptionalPosition(ref writer, Freeze);
+        WriteOptionalPosition(ref writer, Ready);
+        WriteOptionalPosition(ref writer, Activation);
+        writer.Unsigned(Decision);
+        writer.Unsigned(ulong.CreateChecked(Sequence));
+        writer.Text(Digest ?? string.Empty);
+        writer.Bytes(Bytes);
+    }
+
+    private static HandoffPeerRequest Read(ref WireReader reader)
+    {
+        var request = new HandoffPeerRequest
+        {
+            Step = WireEnum(ref reader),
+            Cluster = ReadGuid(ref reader),
+            Intent = ReadIntent(ref reader),
+            Freeze = ReadOptionalPosition(ref reader),
+            Ready = ReadOptionalPosition(ref reader),
+            Activation = ReadOptionalPosition(ref reader),
+            Decision = reader.Unsigned(),
+            Sequence = int.CreateChecked(reader.Unsigned()),
+            Digest = reader.Text(),
+            Bytes = reader.Bytes(out _),
+        };
+        return request.IsValid() ? request : throw new InvalidDataException("Invalid handoff participant request.");
+    }
+
+    private static HandoffPeerStep WireEnum(ref WireReader reader)
+    {
+        var step = Unsafe.BitCast<byte, HandoffPeerStep>(reader.Byte());
+        return step is >= HandoffPeerStep.Freeze and <= HandoffPeerStep.InspectTarget
+            ? step
+            : throw new InvalidDataException("Unknown handoff participant action.");
+    }
+
+    private bool IsValid() => Cluster != Guid.Empty && Intent.IsValid() && Freeze?.IsValid() != false && Ready?.IsValid() != false &&
+        Activation?.IsValid() != false && Bytes.Length <= Limit && (Digest is not { Length: not 0 } || HasDigest()) && Step switch
+        {
+            HandoffPeerStep.Freeze or HandoffPeerStep.InspectTarget => WithoutContent() && Freeze == null && Ready == null && Activation == null && Decision == 0,
+            HandoffPeerStep.Capture => WithoutContent() && Freeze != null && Ready == null && Activation == null && Decision == 0,
+            HandoffPeerStep.ReadChunk => Bytes.IsEmpty && !HasDigest() && Freeze != null && Ready != null && Activation == null && Decision == 0,
+            HandoffPeerStep.StageChunk => !Bytes.IsEmpty && !HasDigest() && Freeze != null && Ready == null && Activation == null && Decision == 0,
+            HandoffPeerStep.SealTarget => Bytes.IsEmpty && HasDigest() && Freeze != null && Ready == null && Activation == null && Decision == 0,
+            HandoffPeerStep.Activate or HandoffPeerStep.Release => Bytes.IsEmpty && HasDigest() && Freeze != null && Ready != null &&
+                Activation == null && Decision > Intent.AttemptIndex,
+            HandoffPeerStep.Retire => WithoutContent() && Freeze != null && Ready != null && Activation != null && Decision > Intent.AttemptIndex,
+            HandoffPeerStep.AbortSource or HandoffPeerStep.AbortTarget => WithoutContent() && Freeze == null && Ready == null && Activation == null &&
+                Decision > Intent.AttemptIndex,
+            _ => false,
+        };
+
+    private bool WithoutContent() => Bytes.IsEmpty && !HasDigest() && Sequence == 0;
+
+    private bool HasDigest() => Digest is { Length: 64 } && HandoffBoundary.IsHex(Digest);
+}

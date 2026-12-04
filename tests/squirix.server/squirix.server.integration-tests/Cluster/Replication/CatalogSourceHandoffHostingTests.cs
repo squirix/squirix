@@ -4,8 +4,10 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
@@ -83,7 +85,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var freeze = new ReplicaSourceHandoffRecord(1, cluster, default, ReplicaSourceHandoffAction.Freeze, intent);
         await WaitCatalogAsync(source, intent.AttemptIndex, token);
         await RefuseInventedCommandsAsync(source, freeze, token);
-        var barrier = await source.CommitSourceHandoffAsync(freeze, token);
+        var barrier = await FreezeRemotelyAsync(firstIsLeader ? (hosts.Second, hosts.First) : (hosts.First, hosts.Second), freeze, token);
         _ = await Assert.That(barrier).IsNotNull();
         var targetGroup = target.ToString("N");
         var (targetLeader, targetIsFirst) = await AuthorizedAsync(leaders, targetGroup, token);
@@ -98,6 +100,17 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var sourceFollower = (firstIsLeader ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
         _ = await Assert.That(sourceFollower.TryGetLog(source.GroupId, out var exportReplica)).IsTrue();
         await VerifyActivationAsync(metadata, (source, targetLeader, exportReplica!), freeze, removed, (client, new CacheWireClient(destination)), token);
+    }
+
+    private static async Task<HandoffLogPosition?> FreezeRemotelyAsync(
+        (ServerApplication Caller, ServerApplication Leader) hosts, ReplicaSourceHandoffRecord freeze, CancellationToken token)
+    {
+        var pool = hosts.Caller.Services.Require<ServerClientPool>();
+        var leader = hosts.Leader.Services.Require<CatalogHostState>().LocalNodeId;
+        using var channel = pool.LeaseChannel(leader, token);
+        var request = new HandoffPeerRequest { Cluster = freeze.ClusterId, Intent = freeze.Intent, Step = HandoffPeerStep.Freeze };
+        var receipt = await channel.Client.SendAsync(PeerOperation.SlotHandoff, request, HandoffPeerReceipt.Parser, channel.Token);
+        return receipt.Position;
     }
 
     private static async Task RefuseInventedCommandsAsync(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze, CancellationToken token)

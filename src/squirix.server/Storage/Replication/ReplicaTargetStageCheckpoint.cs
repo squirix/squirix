@@ -7,7 +7,7 @@ using System.Text;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Codec;
-using static Squirix.Server.Storage.Replication.HandoffWalFields;
+using static Squirix.Server.Runtime.Contracts.HandoffFields;
 
 namespace Squirix.Server.Storage.Replication;
 

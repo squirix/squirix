@@ -1,0 +1,184 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Binary;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>Runs handoff steps only for authenticated catalog voters and the locally committed exact interval.</summary>
+internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
+{
+    private readonly CatalogHostState _catalog;
+    private readonly ReplicaGroupCommitters _committers;
+
+    internal CatalogHandoffParticipant(CatalogHostState catalog, ReplicaGroupCommitters committers)
+    {
+        _catalog = catalog;
+        _committers = committers;
+    }
+
+    public async Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken)
+    {
+        if (!_catalog.IsMetadataVoter(peer))
+            throw new ServerCallException(FrameStatus.PermissionDenied, "Only metadata voters can request slot handoff actions.");
+
+        var catalog = _catalog.Current;
+        if (catalog?.ClusterId != request.Cluster || CatalogTransferLedger.Find(catalog.Transfers, request.Intent.Slot)?.Names(request.Intent) != true)
+            return null;
+
+        var owner = request.ForSource ? request.Intent.Source : request.Intent.Target;
+        var local = _committers.FindAuthorized(owner.ToString("N"));
+        return local == null || !local.Registry.TryGetLog(local.GroupId, out var log)
+            ? null
+            : await DispatchAsync(local, log, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static Task<HandoffPeerReceipt?> DispatchAsync(ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CancellationToken token) =>
+        request.ForSource ? SourceAsync(local, log, request, token) : TargetAsync(local, log, request, token);
+
+    private static async Task<HandoffPeerReceipt?> SourceAsync(
+        ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CancellationToken token)
+    {
+        switch (request.Step)
+        {
+            case HandoffPeerStep.Freeze:
+                var froze = await local.CommitSourceHandoffAsync(Source(request, ReplicaSourceHandoffAction.Freeze), token).ConfigureAwait(false);
+                return Receipt(froze);
+            case HandoffPeerStep.Capture:
+                var freeze = Source(request, ReplicaSourceHandoffAction.Freeze) with { Position = request.Freeze!.Value };
+                return Receipt(await local.SourceImageCopy!.CaptureAsync(local, freeze, token).ConfigureAwait(false));
+            case HandoffPeerStep.ReadChunk:
+                return await ReadChunkAsync(log, request, token).ConfigureAwait(false);
+            case HandoffPeerStep.Retire:
+                return await FinishSourceAsync(local, request, ReplicaSourceHandoffAction.Retire, token).ConfigureAwait(false);
+            case HandoffPeerStep.Release:
+                return Receipt(await local.CommitSourceImageAsync(Stage(request, ReplicaTargetStageAction.ReleaseSource), token).ConfigureAwait(false));
+            case HandoffPeerStep.AbortSource:
+                var cleared = await local.CommitSourceImageAsync(Stage(request, ReplicaTargetStageAction.Abort), token).ConfigureAwait(false);
+                cleared ??= await InspectAsync(log, request.Intent, token).ConfigureAwait(false);
+                return cleared?.AbortIndex == request.Decision
+                    ? await FinishSourceAsync(local, request, ReplicaSourceHandoffAction.Abort, token).ConfigureAwait(false)
+                    : null;
+            case HandoffPeerStep.StageChunk:
+            case HandoffPeerStep.SealTarget:
+            case HandoffPeerStep.Activate:
+            case HandoffPeerStep.AbortTarget:
+            case HandoffPeerStep.InspectTarget:
+                return null;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(request), request.Step, "Unknown handoff participant action.");
+        }
+    }
+
+    private static async Task<HandoffPeerReceipt?> TargetAsync(
+        ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CancellationToken token)
+    {
+        switch (request.Step)
+        {
+            case HandoffPeerStep.InspectTarget:
+                return Receipt(await InspectAsync(log, request.Intent, token).ConfigureAwait(false)) ?? new HandoffPeerReceipt();
+            case HandoffPeerStep.StageChunk:
+                return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.Chunk), token).ConfigureAwait(false));
+            case HandoffPeerStep.SealTarget:
+                var sealedStage = await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.Seal), token).ConfigureAwait(false);
+                sealedStage ??= await InspectAsync(log, request.Intent, token).ConfigureAwait(false);
+                var matches = sealedStage?.Ready != null && sealedStage.ChunkCount == request.Sequence && sealedStage.SourceFreeze == request.Freeze &&
+                              string.Equals(sealedStage.Digest, request.Digest, StringComparison.Ordinal);
+                return matches ? Receipt(sealedStage) : null;
+            case HandoffPeerStep.Activate:
+                return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.Activate), token).ConfigureAwait(false));
+            case HandoffPeerStep.AbortTarget:
+                var aborted = await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.Abort), token).ConfigureAwait(false);
+                aborted ??= await InspectAsync(log, request.Intent, token).ConfigureAwait(false);
+                return aborted?.AbortIndex == request.Decision ? Receipt(aborted) : null;
+            case HandoffPeerStep.Freeze:
+            case HandoffPeerStep.Capture:
+            case HandoffPeerStep.ReadChunk:
+            case HandoffPeerStep.Retire:
+            case HandoffPeerStep.Release:
+            case HandoffPeerStep.AbortSource:
+                return null;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(request), request.Step, "Unknown handoff participant action.");
+        }
+    }
+
+    private static async Task<HandoffPeerReceipt?> FinishSourceAsync(
+        ReplicaGroupCommitter local, HandoffPeerRequest request, ReplicaSourceHandoffAction action, CancellationToken token)
+    {
+        var position = await local.CommitSourceHandoffAsync(Source(request, action), token).ConfigureAwait(false);
+        if (position != null)
+            return Receipt(position);
+
+        var history = local.Applier.SourceAuthority!.Read(request.Intent.Slot);
+        if (history is not { Frozen: null } || history.Epoch != request.Intent.Epoch || history.AttemptIndex != request.Intent.AttemptIndex)
+            return null;
+
+        var retired = history.RetiredUpper == request.Intent.Upper && history.RetiredAll == (request.Intent.Upper == null);
+        return retired == (action == ReplicaSourceHandoffAction.Retire) ? Receipt(history.LastPosition) : null;
+    }
+
+    private static async Task<HandoffPeerReceipt?> ReadChunkAsync(IFollowerLog log, HandoffPeerRequest request, CancellationToken token)
+    {
+        var stage = await InspectAsync(log, request.Intent, token).ConfigureAwait(false);
+        if (stage?.IsTerminal != false || stage.Ready != request.Ready || stage.SourceFreeze != request.Freeze || request.Sequence >= stage.ChunkCount)
+            return null;
+
+        var bytes = await ReplicaHandoffImageReader.ReadChunkAsync(log, stage, request.Sequence, token).ConfigureAwait(false);
+        return new HandoffPeerReceipt { Position = stage.Ready, Freeze = stage.SourceFreeze, Bytes = bytes };
+    }
+
+    private static async Task<ReplicaTargetStageState?> InspectAsync(IFollowerLog log, HandoffInterval intent, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        var stage = await log.ReadTargetStageAsync(intent.Slot, status.CommitIndex, token).ConfigureAwait(false);
+        return stage?.Intent == intent ? stage : null;
+    }
+
+    private static ReplicaSourceHandoffRecord Source(HandoffPeerRequest request, ReplicaSourceHandoffAction action) =>
+        new(
+            1,
+            request.Cluster,
+            default,
+            action,
+            request.Intent,
+            request.Decision,
+            action == ReplicaSourceHandoffAction.Retire ? request.Freeze : null,
+            request.Ready,
+            request.Activation);
+
+    private static ReplicaTargetStageRecord Stage(HandoffPeerRequest request, ReplicaTargetStageAction action) =>
+        new(
+            1,
+            request.Cluster,
+            default,
+            action,
+            request.Intent,
+            request.Freeze,
+            request.Sequence,
+            request.Bytes,
+            request.Digest is { Length: > 0 } ? request.Digest : null,
+            action == ReplicaTargetStageAction.Abort ? request.Decision : 0,
+            action is ReplicaTargetStageAction.Activate or ReplicaTargetStageAction.ReleaseSource ? request.Decision : 0,
+            request.Ready);
+
+    private static HandoffPeerReceipt? Receipt(HandoffLogPosition? position) =>
+        position is { } value ? new HandoffPeerReceipt { Position = value } : null;
+
+    private static HandoffPeerReceipt? Receipt(ReplicaTargetStageState? staged) =>
+        staged == null
+            ? null
+            : new HandoffPeerReceipt
+            {
+                Position = staged.LastPosition,
+                Ready = staged.Ready,
+                Freeze = staged.SourceFreeze,
+                Chunks = staged.ChunkCount,
+                Digest = staged.Digest,
+            };
+}

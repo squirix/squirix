@@ -1,11 +1,10 @@
 using System;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire.Codec;
 
-namespace Squirix.Server.Storage.Replication;
+namespace Squirix.Server.Runtime.Contracts;
 
-/// <summary>The shared encoding of provenance and interval bounds in the participant WALs.</summary>
-internal static class HandoffWalFields
+/// <summary>The shared encoding of provenance and interval bounds used by participant logs and messages.</summary>
+internal static class HandoffFields
 {
     internal static void WriteGuid(ref WireWriter writer, Guid value)
     {

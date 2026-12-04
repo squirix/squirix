@@ -41,6 +41,17 @@ internal sealed class CatalogHostState
 
     internal CatalogCheckpoint? Current => State?.Current ?? Joined?.Current;
 
+    internal bool IsMetadataVoter(string nodeId)
+    {
+        foreach (var voter in _manifest.Voters)
+        {
+            if (string.Equals(voter.NodeId, nodeId, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
     internal bool? AuthorizesPeer(string nodeId) =>
         string.Equals(nodeId, LocalNodeId, StringComparison.Ordinal) ? false : Current?.Membership?.Contains(nodeId);
 

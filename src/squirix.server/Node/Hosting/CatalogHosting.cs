@@ -121,6 +121,7 @@ internal static class CatalogHosting
     internal static void RegisterBootstrap(NodeServices services, string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined)
     {
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined));
+        _ = services.Own<IHandoffPeerHandler>(static sp => new CatalogHandoffParticipant(sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>()));
         _ = services.Own(static sp => new CatalogJoinService(
             sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<VerifiedPeerCertificates>(), sp.Require<TimeProvider>()));
         _ = services.Own(static sp => new CatalogLearnerProofObserver(

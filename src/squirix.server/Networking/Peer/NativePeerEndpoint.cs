@@ -216,11 +216,25 @@ internal sealed class NativePeerEndpoint
 
         if (!_replication)
             return new BinaryResponse(FrameStatus.Unimplemented);
+        if (frame.Operation == PeerOperation.SlotHandoff)
+            return await HandoffAsync(peer, body, cancellationToken).ConfigureAwait(false);
+
         var context = new PeerCallContext { ClientCertificate = certificate, InternalListener = true, LocalPort = _port, RequestAborted = cancellationToken };
         using var activity = ServerCallCorrelation.StartActivity(fullPath, parent, state);
         var response = await ReplicationDispatch.DispatchAsync(frame.Operation, body, context, _services.Require<SquirixReplicationServiceAdapter>()).ConfigureAwait(false);
         var correlation = _services.Require<ServerCallCorrelation>();
         correlation.LogResult(correlation.CreateLogScope(fullPath, activity), response.Status);
         return response;
+    }
+
+    private async Task<BinaryResponse> HandoffAsync(string peer, ReadOnlyMemory<byte> body, CancellationToken token)
+    {
+        var handler = _services.Find<IHandoffPeerHandler>();
+        if (handler == null)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+
+        var request = HandoffPeerRequest.Parser.ParseBorrowed(body);
+        var receipt = await handler.ExecuteAsync(peer, request, token).ConfigureAwait(false);
+        return receipt == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, receipt);
     }
 }
