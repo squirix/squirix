@@ -292,6 +292,15 @@ jobs:
                   cp tools/chaos/start.sh "$CHAOS_ROOT/bundle/start.sh"
                   docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$CHAOS_ROOT/bundle"
 
+            - name: Verify dynamic RF3 and RF5 handoff on Linux
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
+              run: |
+                  mkdir -p "$CHAOS_ROOT/dynamic-handoff"
+                  docker run --rm --entrypoint bash \
+                    --mount "type=bind,source=$GITHUB_WORKSPACE/tools/chaos/run-dynamic-process.sh,target=/app/run-dynamic-process.sh,readonly" \
+                    --mount "type=bind,source=$CHAOS_ROOT/dynamic-handoff,target=/results" \
+                    squirix-chaos:local /app/run-dynamic-process.sh "$(git rev-parse HEAD)"
+
             - name: Verify disk-full write refusal and recovery
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
               run: |
@@ -324,6 +333,7 @@ jobs:
                   retention-days: 30
                   if-no-files-found: error
                   path: |
+                      ${{ runner.temp }}/squirix-chaos/dynamic-handoff/**
                       ${{ runner.temp }}/squirix-chaos/dns-loss/run.json
                       ${{ runner.temp }}/squirix-chaos/dns-loss/*.log
                       ${{ runner.temp }}/squirix-chaos/dns-loss/control/**

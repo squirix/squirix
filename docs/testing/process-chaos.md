@@ -155,6 +155,11 @@ after the leader exits. The `native-handoff.trx` and matching `*.timing.json` re
 successful reads and writes before join, during join, after cutover and after recovery. They record per-key p99, acknowledged write throughput
 and time to the first successful native read after the process exits.
 
+The Linux process-chaos image also runs the RF3 and RF5 dynamic handoff cases with separate server processes and private volumes.
+Its `dynamic-handoff/` evidence contains Native histories before and after a disk-preserving seedless restart, RESP measurements
+after the target leader exits and one offline replay result per Native history. The rotating partition and disk scenarios use
+their listed static layouts.
+
 ## Nightly graceful-stop measurements
 
 The performance workflow runs 30 graceful stops per configuration on the same runner with the product election timing.

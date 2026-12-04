@@ -207,6 +207,9 @@ internal sealed class ServerProcess : IAsyncDisposable
 
     private static string FindHostPath()
     {
+        if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_SERVER_HOST") is { } published)
+            return File.Exists(published) ? published : throw new FileNotFoundException("The published server host was not found.", published);
+
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory != null && !File.Exists(Path.Join(directory.FullName, "squirix.slnx")))
             directory = directory.Parent;

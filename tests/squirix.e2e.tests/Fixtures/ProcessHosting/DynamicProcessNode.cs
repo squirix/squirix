@@ -60,6 +60,12 @@ internal sealed class DynamicProcessNode : IDisposable
                 start.Environment["SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT"] = _peer.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CERT_PFX_PATH"] = path;
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CA_PATH"] = Path.Join(directory, "ca.pem");
+                if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_LOCALHOST_TLS_PFX") is { } localCertificate)
+                {
+                    start.Environment["SQUIRIX_TLS_CERTIFICATE_PATH"] = localCertificate;
+                    start.Environment["SQUIRIX_TLS_CERTIFICATE_PASSWORD"] = "dynamic-process-test";
+                }
+
                 start.ArgumentList.Add("--metrics");
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
