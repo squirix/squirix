@@ -265,8 +265,10 @@ internal sealed class SquirixReplicationServiceAdapter
         RefusalCode = RefusalCodes.NotReady,
     };
 
-    private bool TransferTopologyMatches(EnvelopeHeader h) =>
-        TransferEnabled && h.ConfigurationGeneration == _configurationGeneration && h.TopologyFingerprint.Span.SequenceEqual(_topologyFingerprint.Bytes);
+    private bool TransferTopologyMatches(EnvelopeHeader h) => TransferEnabled && TopologyIdentityMatches(h);
+
+    private bool TopologyIdentityMatches(EnvelopeHeader header) =>
+        header.ConfigurationGeneration == _configurationGeneration && header.TopologyFingerprint.Span.SequenceEqual(_topologyFingerprint.Bytes);
 
     /// <summary>Checks whether votes for a group are refused before storage is reached.</summary>
     /// <param name="groupId">Replica group identifier of the vote.</param>
@@ -288,8 +290,11 @@ internal sealed class SquirixReplicationServiceAdapter
 
         _ = PeerAuth.EnsureTrustedPeer(context, _mtlsOptions, _peers, header.SenderNodeId, requireLeader ? header.LeaderNodeId : null);
 
-        const string m = "Unsupported replication envelope schema version.";
-        return header.SchemaVersion != EnvelopeSchema.Version ? throw new ServerCallException(FrameStatus.InvalidArgument, m) : header;
+        const string unsupported = "Unsupported replication envelope schema version.";
+        var checkedHeader = header.SchemaVersion == EnvelopeSchema.Version ? header : throw new ServerCallException(FrameStatus.InvalidArgument, unsupported);
+        return !_dynamic || TopologyIdentityMatches(checkedHeader)
+            ? checkedHeader
+            : throw new ServerCallException(FrameStatus.FailedPrecondition, "Replication envelope does not match the configured dynamic cluster identity.");
     }
 
     /// <summary>Enforces internal-listener + mTLS NodeId binding for closed replication RPCs.</summary>
