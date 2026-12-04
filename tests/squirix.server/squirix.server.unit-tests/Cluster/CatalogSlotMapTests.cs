@@ -34,6 +34,26 @@ public sealed class CatalogSlotMapTests
         _ = await Assert.That(original.Find(slot).GroupId).IsEqualTo(Source);
     }
 
+    /// <summary>Adjacent slots moved to the same owner and epoch share one range without absorbing a different epoch.</summary>
+    [Test]
+    public async Task AdjacentMovesShareOneRange()
+    {
+        var map = new CatalogSlotMap(
+            3,
+            [
+                new CatalogSlotRange(0, 10, Target, 8),
+                new CatalogSlotRange(10, 11, Source, 7),
+                new CatalogSlotRange(11, 20, Target, 8),
+                new CatalogSlotRange(20, 16384, Target, 9),
+            ]);
+        var moved = map.Move(10, map.Find(10), Target, 4);
+        map.ValidateSuccessor(moved);
+
+        _ = await Assert.That(moved.Ranges.Length).IsEqualTo(2);
+        _ = await Assert.That(moved.Find(10)).IsEqualTo(new CatalogSlotRange(0, 20, Target, 8));
+        _ = await Assert.That(moved.Find(20)).IsEqualTo(new CatalogSlotRange(20, 16384, Target, 9));
+    }
+
     /// <summary>Rejects overlap and gap in a completed serving map.</summary>
     /// <param name="nextStart">The invalid start of the next range.</param>
     [Test]

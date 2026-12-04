@@ -60,11 +60,18 @@ internal sealed class CatalogSlotMap
         var result = ImmutableArray.CreateBuilder<CatalogSlotRange>(Ranges.Length + 2);
         result.AddRange(Ranges.AsSpan()[..index]);
         if (current.Start < slot)
-            result.Add(current with { End = slot });
-        result.Add(new CatalogSlotRange(slot, slot + 1, target, checked(current.Epoch + 1)));
+            AppendAdjacent(result, current with { End = slot });
+        AppendAdjacent(result, new CatalogSlotRange(slot, slot + 1, target, checked(current.Epoch + 1)));
         if (slot + 1 < current.End)
-            result.Add(current with { Start = slot + 1 });
-        result.AddRange(Ranges.AsSpan()[(index + 1)..]);
+            AppendAdjacent(result, current with { Start = slot + 1 });
+
+        var tail = Ranges.AsSpan()[(index + 1)..];
+        if (!tail.IsEmpty)
+        {
+            AppendAdjacent(result, in tail[0]);
+            result.AddRange(tail[1..]);
+        }
+
         return new CatalogSlotMap(committedRevision, result.DrainToImmutable());
     }
 
@@ -90,6 +97,21 @@ internal sealed class CatalogSlotMap
             if (Ranges[previousIndex].End == nextRange.End)
                 previousIndex++;
         }
+    }
+
+    private static void AppendAdjacent(ImmutableArray<CatalogSlotRange>.Builder ranges, in CatalogSlotRange range)
+    {
+        if (ranges.Count > 0)
+        {
+            var previous = ranges[^1];
+            if (previous.End == range.Start && previous.GroupId == range.GroupId && previous.Epoch == range.Epoch)
+            {
+                ranges[^1] = previous with { End = range.End };
+                return;
+            }
+        }
+
+        ranges.Add(range);
     }
 
     private int FindRange(int slot)
