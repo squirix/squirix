@@ -73,10 +73,21 @@ internal sealed class CatalogCheckpointStore
         var membershipRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[MembershipRevisionOffset..]);
         var slotBytes = count * RangeSize;
         var slots = ReadSlots(bytes.Slice(HeaderSize, slotBytes), slotRevision, count);
-        var (membership, groups, transfers) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision);
+        var (membership, groups, transfers, voting) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision);
 
-        var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership) { Groups = groups, Transfers = transfers };
+        var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership) { Groups = groups, Transfers = transfers, MetadataVoting = voting };
         checkpoint.Validate();
+        return checkpoint;
+    }
+
+    internal static CatalogCheckpoint DecodeSnapshot(GenesisManifest manifest, in GroupSnapshot snapshot)
+    {
+        var checkpoint = Decode(snapshot.CatalogImage.Span);
+        if (checkpoint.Revision != snapshot.LastIncludedIndex || checkpoint.Membership == null ||
+            !CatalogVotingProjection.Matches(checkpoint.MetadataVoting, snapshot.VotingConfiguration))
+            throw new InvalidDataException("The metadata catalog image does not match the Raft snapshot boundary or voter set.");
+
+        manifest.ValidateMembers(checkpoint.Membership);
         return checkpoint;
     }
 
@@ -217,7 +228,7 @@ internal sealed class CatalogCheckpointStore
     private static byte[] EncodeState(CatalogCheckpoint checkpoint)
     {
         var state = checkpoint.Membership is { } membership
-            ? JsonSerializer.SerializeToUtf8Bytes(new CatalogCheckpointPayload(membership.Admissions, checkpoint.Groups?.Placements ?? [], checkpoint.Transfers), CatalogCheckpointJsonContext.Default.Payload)
+            ? JsonSerializer.SerializeToUtf8Bytes(new CatalogCheckpointPayload(membership.Admissions, checkpoint.Groups?.Placements ?? [], checkpoint.Transfers, checkpoint.MetadataVoting), CatalogCheckpointJsonContext.Default.Payload)
             : [];
         return state.Length <= MaximumStateBytes ? state : throw new InvalidDataException("Catalog state exceeds the checkpoint limit.");
     }
@@ -270,11 +281,11 @@ internal sealed class CatalogCheckpointStore
         return new CatalogSlotMap(revision, ranges.MoveToImmutable());
     }
 
-    private static (CatalogMembership? Membership, CatalogGroupDirectory? Groups, ImmutableArray<CatalogTransferClaim> Transfers) ReadState(
+    private static (CatalogMembership? Membership, CatalogGroupDirectory? Groups, ImmutableArray<CatalogTransferClaim> Transfers, CatalogMetadataVoting? MetadataVoting) ReadState(
         ReadOnlySpan<byte> bytes, Guid cluster, ulong membershipRevision, ulong revision)
     {
         if (bytes.IsEmpty)
-            return membershipRevision == 0 ? (null, null, []) : throw new InvalidDataException("Catalog checkpoint is missing its membership.");
+            return membershipRevision == 0 ? (null, null, [], null) : throw new InvalidDataException("Catalog checkpoint is missing its membership.");
         if (bytes.Length > MaximumStateBytes)
             throw new InvalidDataException("Catalog state exceeds the checkpoint limit.");
 
@@ -286,7 +297,7 @@ internal sealed class CatalogCheckpointStore
 
             var membership = new CatalogMembership(cluster, membershipRevision, payload.Admissions);
             var groups = payload.Groups.IsEmpty ? null : new CatalogGroupDirectory(payload.Groups, membership, revision);
-            return (membership, groups, payload.Transfers.IsDefault ? [] : payload.Transfers);
+            return (membership, groups, payload.Transfers.IsDefault ? [] : payload.Transfers, payload.MetadataVoting);
         }
         catch (JsonException exception)
         {
@@ -328,11 +339,7 @@ internal sealed class CatalogCheckpointStore
         if (durable is not { CatalogImage.IsEmpty: false } snapshot || snapshot.LastIncludedIndex != index)
             throw new InvalidDataException("The metadata snapshot does not match the retained log boundary.");
 
-        var checkpoint = Decode(snapshot.CatalogImage.Span);
-        if (checkpoint.Revision != index || checkpoint.Membership == null)
-            throw new InvalidDataException("The metadata catalog image does not cover the snapshot index.");
-
-        manifest.ValidateMembers(checkpoint.Membership);
+        var checkpoint = DecodeSnapshot(manifest, in snapshot);
         await WriteAsync(checkpoint, token).ConfigureAwait(false);
         return checkpoint;
     }

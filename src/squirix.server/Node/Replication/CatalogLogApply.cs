@@ -11,7 +11,9 @@ internal static class CatalogLogApply
 {
     internal static CatalogCheckpoint? Apply(CatalogCheckpoint? state, CatalogGenesisFile genesis, in FollowerLogEntry entry)
     {
-        if (IsRaftControl(in entry))
+        if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan))
+            return ApplyVoting(state, genesis.Manifest, in entry);
+        if (ReplicaEntryPolicy.IsLeaderNoop(in entry))
             return state ?? new CatalogCheckpoint(genesis.Manifest.ClusterId, entry.LogIndex, null, null);
 
         var command = CatalogLogCodec.Decode(in entry);
@@ -73,16 +75,29 @@ internal static class CatalogLogApply
             ? state with { Slots = groups.CreateInitialMap(command.InitialOwners, command.Index) }
             : state;
 
-    private static bool IsRaftControl(in FollowerLogEntry entry)
+    private static CatalogCheckpoint ApplyVoting(CatalogCheckpoint? state, GenesisManifest genesis, in FollowerLogEntry entry)
     {
-        var payload = entry.PayloadSpan;
-        var index = entry.LogIndex;
-        var term = entry.Term;
-        return ReplicaVotingRecordCodec.HasMarker(payload) switch
+        var voting = DecodeVoting(in entry);
+        var projection = CatalogVotingProjection.Create(voting);
+        if (voting.Index > 1)
         {
-            true when ReplicaVotingRecordCodec.TryDecode(payload, out var voting) && voting.Index == index && voting.Term == term => true,
-            true => throw new InvalidDataException("Catalog log holds a malformed voting record."),
-            false => ReplicaEntryPolicy.IsLeaderNoop(in entry),
-        };
+            projection.Validate(state?.Membership, voting.Index);
+            return state! with { MetadataVoting = projection };
+        }
+
+        foreach (var voter in projection.Voters)
+        {
+            if (!genesis.IsVoter(voter))
+                throw new InvalidDataException("The initial metadata voting record disagrees with the authorized genesis.");
+        }
+
+        return state ?? new CatalogCheckpoint(genesis.ClusterId, entry.LogIndex, null, null);
+    }
+
+    private static ReplicaVotingRecord DecodeVoting(in FollowerLogEntry entry)
+    {
+        return ReplicaVotingRecordCodec.TryDecode(entry.PayloadSpan, out var voting) && voting.Index == entry.LogIndex && voting.Term == entry.Term
+            ? voting
+            : throw new InvalidDataException("Catalog log holds a malformed voting record.");
     }
 }

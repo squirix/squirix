@@ -662,7 +662,7 @@ internal static class ServerHostingComposition
                 QuorumReads = cluster.QuorumReadsEnabled && LeadsByElection(cluster),
                 EntryPolicy = genesis == null ? default : new ReplicaEntryPolicy(genesis.ClusterId),
                 ExplicitMetadataGenesis = genesis != null,
-                MetadataGenesisVoters = genesis == null ? [] : [.. sp.Require<IReplicaGroupLocator>().GetReplicaMembers(CatalogLogCommand.GroupId)],
+                MetadataGenesisVoters = genesis == null ? [] : sp.Require<CatalogReplicaLocator>().InitialMetadataVoters,
             };
         }
 

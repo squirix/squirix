@@ -8,8 +8,10 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="Admissions">Committed peer admissions.</param>
 /// <param name="Groups">Committed group placements.</param>
 /// <param name="Transfers">The active committed slot transfers.</param>
+/// <param name="MetadataVoting">The exact committed metadata voting record after a change from genesis.</param>
 [Immutable]
 internal sealed record CatalogCheckpointPayload(
     ImmutableArray<CatalogAdmission> Admissions,
     ImmutableArray<CatalogGroupPlacement> Groups,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<CatalogTransferClaim> Transfers = default);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<CatalogTransferClaim> Transfers = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CatalogMetadataVoting? MetadataVoting = null);

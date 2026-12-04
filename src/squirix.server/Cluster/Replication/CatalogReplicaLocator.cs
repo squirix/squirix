@@ -10,17 +10,19 @@ namespace Squirix.Server.Cluster.Replication;
 internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMembership
 {
     private readonly string[] _members;
-    private readonly Func<CatalogGroupDirectory?> _groups;
+    private readonly Func<CatalogCheckpoint?> _current;
 
-    internal CatalogReplicaLocator(GenesisManifest manifest, Func<CatalogGroupDirectory?> groups)
+    internal CatalogReplicaLocator(GenesisManifest manifest, Func<CatalogCheckpoint?> current)
     {
-        _groups = groups;
+        _current = current;
         _members = new string[manifest.Voters.Length];
         for (var i = 0; i < _members.Length; i++)
             _members[i] = manifest.Voters[i].NodeId;
     }
 
     public int ReplicaCount => _members.Length;
+
+    internal ImmutableArray<string> InitialMetadataVoters => [.. _members];
 
     public void GetReplicaGroup(string originalOwnerNodeId, Span<string> destination)
     {
@@ -35,18 +37,18 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
 
     public bool IsMember(string groupId, string nodeId) =>
         string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
-            ? _members.AsSpan().Contains(nodeId)
+            ? _current()?.MetadataVoting?.CanVote(nodeId) ?? _members.AsSpan().Contains(nodeId)
             : FindPlacement(groupId)?.IsAssigned(nodeId) == true;
 
     internal string? PreferredCandidate(string groupId) => FindPlacement(groupId)?.PreferredVoter;
 
     private CatalogGroupPlacement? FindPlacement(string groupId) =>
-        Guid.TryParseExact(groupId, "N", out var id) ? _groups()?.FindPlacement(id) : null;
+        Guid.TryParseExact(groupId, "N", out var id) ? _current()?.Groups?.FindPlacement(id) : null;
 
     private ReadOnlySpan<string> Find(string groupId)
     {
         if (string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
-            return _members;
+            return _current()?.MetadataVoting is { } voting ? voting.Voters.AsSpan() : _members;
 
         ImmutableArray<string> voters = FindPlacement(groupId)?.EffectiveVoters ?? [];
         return voters.AsSpan();

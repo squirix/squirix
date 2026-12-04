@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
@@ -164,6 +165,97 @@ public sealed class CatalogLogReplayTests
         _ = await Assert.That(catalog.Membership.Contains("e")).IsTrue();
         _ = await Assert.That(catalog.Membership.Contains("f")).IsFalse();
         _ = await Assert.That((await restarted.GetStatusAsync(token)).LastAppliedIndex).IsEqualTo(3UL);
+    }
+
+    /// <summary>Projects only the committed metadata voters through replay and a durable checkpoint round trip.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task MetadataRoutingUsesCommittedVoting(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-voting-replay");
+        var genesis = await CreateGenesisAsync(directory, token);
+        var store = new CatalogCheckpointStore(directory);
+        await using var log = OpenLog(directory);
+        await log.OpenSeededAsync(token);
+        var stable = ReplicaVotingConfiguration.Stable(3);
+        var jointVoting = new ReplicaVotingConfiguration(4, 0b0111, 0b1011);
+        var finalVoting = new ReplicaVotingConfiguration(4, 0b1011, 0b1011);
+        var joint = new ReplicaVotingRecord(4, 1, ["a", "b", "c", "d"], in jointVoting);
+        var final = new ReplicaVotingRecord(5, 1, ["a", "b", "c", "d"], in finalVoting);
+        await AppendVotingAsync(log, new ReplicaVotingRecord(1, 1, ["a", "b", "c"], in stable), token);
+        await AppendAsync(log, Genesis(genesis, 2), 1, token);
+        await AppendAsync(log, Admission(3, "d", 4), 2, token);
+        _ = await log.AdvanceCommitAsync(3, token);
+        await AppendVotingAsync(log, joint, token);
+
+        var current = await store.ReplayCommittedAsync(log, genesis, token);
+        var locator = new CatalogReplicaLocator(genesis.Manifest, () => current);
+        _ = await Assert.That(locator.GetReplicaMembers(CatalogLogCommand.GroupId).AsSpan().SequenceEqual(["a", "b", "c"])).IsTrue();
+
+        _ = await log.AdvanceCommitAsync(joint.Index, token);
+        current = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(Matches(current!.MetadataVoting, joint)).IsTrue();
+        _ = await Assert.That(locator.GetReplicaMembers(CatalogLogCommand.GroupId).AsSpan().SequenceEqual(["a", "b", "c", "d"])).IsTrue();
+        await AppendVotingAsync(log, final, token);
+        current = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(Matches(current!.MetadataVoting, joint)).IsTrue();
+
+        _ = await log.AdvanceCommitAsync(final.Index, token);
+        current = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(Matches(current!.MetadataVoting, final)).IsTrue();
+        current = await new CatalogCheckpointStore(directory).ReadAsync(token);
+        _ = await Assert.That(Matches(current!.MetadataVoting, final)).IsTrue();
+        _ = await Assert.That(locator.GetReplicaMembers(CatalogLogCommand.GroupId).AsSpan().SequenceEqual(["a", "b", "d"])).IsTrue();
+        _ = await Assert.That(locator.IsMember(CatalogLogCommand.GroupId, "c")).IsFalse();
+        _ = await Assert.That(locator.IsMember(CatalogLogCommand.GroupId, "d")).IsTrue();
+        current = await RestoreMetadataAsync((store, genesis, directory), log, final.Index, token);
+        _ = await Assert.That(Matches(current!.MetadataVoting, final)).IsTrue();
+    }
+
+    private static async Task<CatalogCheckpoint?> RestoreMetadataAsync(
+        (CatalogCheckpointStore Store, CatalogGenesisFile Genesis, string Directory) files,
+        FollowerLog log,
+        ulong index,
+        CancellationToken token)
+    {
+        await CompactMetadataAsync(new CatalogReplicaState(files.Store, files.Genesis, log), log, index, token);
+        File.Delete(Path.Join(files.Directory, CatalogCheckpointStore.FirstName));
+        File.Delete(Path.Join(files.Directory, CatalogCheckpointStore.SecondName));
+        await log.DisposeAsync();
+        await using var restarted = OpenLog(files.Directory);
+        await restarted.OpenAsync(token);
+        return await files.Store.ReplayCommittedAsync(restarted, files.Genesis, token);
+    }
+
+    private static async Task CompactMetadataAsync(CatalogReplicaState replica, FollowerLog log, ulong index, CancellationToken token)
+    {
+        await replica.RecoverAsync(token);
+        var (outcome, cut) = await log.CaptureCompactionAsync(index, token);
+        _ = await Assert.That(outcome).IsEqualTo(GroupCompactionOutcome.Compacted);
+        var capture = cut!.Value;
+        var initial = capture.Snapshot;
+        var complete = replica.AttachImage(in initial)!.Value;
+        _ = await Assert.That(replica.ValidatesImage(in complete)).IsTrue();
+        var current = replica.Current!;
+        var conflicting = current with { MetadataVoting = current.MetadataVoting! with { Digest = new string('A', 64) } };
+        var invalid = complete with { CatalogImage = CatalogCheckpointStore.Pack(conflicting) };
+        _ = await Assert.That(replica.ValidatesImage(in invalid)).IsFalse();
+
+        capture = capture with { Snapshot = complete };
+        using var publication = (await log.PrepareCompactionAsync(capture, token))!;
+        _ = await Assert.That(await log.CompactPreparedAsync(capture, publication, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+    }
+
+    private static bool Matches(CatalogMetadataVoting? actual, ReplicaVotingRecord expected) =>
+        actual is { } observed && observed.Index == expected.Index && observed.Term == expected.Term &&
+        string.Equals(observed.Digest, Convert.ToHexString(SHA256.HashData(ReplicaVotingRecordCodec.Encode(expected))), StringComparison.Ordinal);
+
+    private static async Task AppendVotingAsync(FollowerLog log, ReplicaVotingRecord configuration, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token);
+        var entry = new FollowerLogEntry(configuration.Index, configuration.Term, ReplicaVotingRecordCodec.Encode(configuration));
+        var request = new FollowerLogAppendRequest("a", configuration.Term, status.LastLogIndex, status.LastLogTerm, status.CommitIndex, new[] { entry });
+        _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
     }
 
     private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken)

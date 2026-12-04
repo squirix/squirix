@@ -19,6 +19,7 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
     }
 
     internal CatalogGroupDirectory? Groups { get; init; }
+    internal CatalogMetadataVoting? MetadataVoting { get; init; }
 
     internal ImmutableArray<CatalogTransferClaim> Transfers { get; init; } = [];
 
@@ -30,6 +31,8 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
 
         if (Groups != null && Membership == null)
             throw new InvalidDataException("Catalog group placements require durable membership.");
+
+        MetadataVoting?.Validate(Membership, Revision);
 
         if (Slots != null)
             Groups?.ValidateSlots(Slots);
@@ -48,6 +51,8 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
                 throw new InvalidDataException("Catalog checkpoint lost the durable membership.");
             Membership.ValidateSuccessor(next.Membership);
         }
+
+        CatalogMetadataVoting.ValidateSuccessor(MetadataVoting, next.MetadataVoting, Revision);
 
         if (Groups == null)
             next.Groups?.ValidateFirstAfter(Revision);

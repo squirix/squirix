@@ -73,13 +73,5 @@ internal sealed class CatalogReplicaState
         Volatile.Write(ref _current, applied);
     }
 
-    private CatalogCheckpoint DecodeImage(in GroupSnapshot snapshot)
-    {
-        var installed = CatalogCheckpointStore.Decode(snapshot.CatalogImage.Span);
-        if (installed.Revision != snapshot.LastIncludedIndex || installed.Membership == null)
-            throw new InvalidDataException("The catalog image does not match the Raft snapshot boundary.");
-
-        _genesis.Manifest.ValidateMembers(installed.Membership);
-        return installed;
-    }
+    private CatalogCheckpoint DecodeImage(in GroupSnapshot snapshot) => CatalogCheckpointStore.DecodeSnapshot(_genesis.Manifest, in snapshot);
 }
