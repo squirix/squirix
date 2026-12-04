@@ -85,7 +85,7 @@ public sealed class DynamicProcessTests
             var processes = await Task.WhenAll(starting);
             await VerifyMetadataGroupsAsync(processes, token);
             if (expand)
-                await VerifyJoinAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[3]), token);
+                await VerifyJoinAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[3]), processes, token);
             else
                 await VerifyRecoveryAsync(processes, token);
         }
@@ -114,7 +114,7 @@ public sealed class DynamicProcessTests
         }
     }
 
-    private static async Task VerifyJoinAsync(string directory, Guid clusterId, (DynamicProcessNode Inspection, DynamicProcessNode Seed) nodes, CancellationToken token)
+    private static async Task VerifyJoinAsync(string directory, Guid clusterId, (DynamicProcessNode Inspection, DynamicProcessNode Seed) nodes, ServerProcess[] processes, CancellationToken token)
     {
         const string key = "process4193";
         const string value = "before-candidate";
@@ -134,6 +134,7 @@ public sealed class DynamicProcessTests
         _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
         var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That(read.Value).IsEqualTo(value);
+        await DynamicRouteMetrics.VerifyDirectReadAsync([.. processes, joined], null, (cache, key, value), token);
 
         await joined.StopAsync(token);
         await using var restored = await candidate.StartAsync(directory, clusterId, null, 5, token);
@@ -151,7 +152,14 @@ public sealed class DynamicProcessTests
         await using var client = await SquirixClient.ConnectAsync(options, tls, token);
         var cache = await client.GetCacheAsync<string>("dynamic-process", token);
         await cache.SetAsync(key, "confirmed", cancellationToken: token);
-        _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("confirmed");
+        await DynamicRouteMetrics.VerifyDirectReadAsync(processes, null, (cache, key, "confirmed"), token);
+        var follower = processes[0] == initial ? processes[1] : processes[0];
+        await using (var legacy = await LoopbackConnect.ConnectAsync(follower.Uri, token))
+        {
+            var legacyCache = await legacy.GetCacheAsync<string>("dynamic-process", token);
+            await DynamicRouteMetrics.VerifyLegacyForwardAsync(follower, (legacyCache, key, "confirmed"), token);
+        }
+
         await initial.StopAsync(token);
         var read = await Eventually.SucceedsAsync(
             (Cache: cache, Key: key),
@@ -161,7 +169,7 @@ public sealed class DynamicProcessTests
             token);
         _ = await Assert.That(read.Value).IsEqualTo("confirmed");
         await cache.SetAsync(key, "after-election", cancellationToken: token);
-        _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("after-election");
+        await DynamicRouteMetrics.VerifyDirectReadAsync(processes, initial, (cache, key, "after-election"), token);
     }
 
     private static ServerProcess FindProcess(ServerProcess[] processes, Uri leader)

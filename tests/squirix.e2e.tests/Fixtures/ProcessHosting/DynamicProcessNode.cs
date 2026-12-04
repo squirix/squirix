@@ -59,6 +59,7 @@ internal sealed class DynamicProcessNode : IDisposable
                 start.Environment["SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT"] = _peer.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CERT_PFX_PATH"] = path;
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CA_PATH"] = Path.Join(directory, "ca.pem");
+                start.ArgumentList.Add("--metrics");
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 var settings = Settings(directory, clusterId, manifest, replicaCount, join);
@@ -89,6 +90,13 @@ internal sealed class DynamicProcessNode : IDisposable
         if (join != null)
             options["Join"] = join;
 
-        return new JsonObject { ["Squirix"] = new JsonObject { ["Cluster"] = options } };
+        return new JsonObject
+        {
+            ["Squirix"] = new JsonObject
+            {
+                ["Cluster"] = options,
+                ["PrometheusMetrics"] = new JsonObject { ["Enabled"] = true },
+            },
+        };
     }
 }

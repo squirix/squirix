@@ -91,6 +91,7 @@ internal sealed class OwnerRouter
 
     internal IRoutedKeyContext? KeyContext { get; init; }
     internal IClusterDirectAuthority? ClusterDirectAuthority { get; init; }
+    internal OwnerRouteMetrics? Routes { get; init; }
 
     internal void EnsureNotFenced() => _ringAgreement.EnsureNotFenced();
 
@@ -142,6 +143,7 @@ internal sealed class OwnerRouter
             if (ClusterDirectAuthority == null)
                 throw new ServerCallException(FrameStatus.Unimplemented, "Direct cluster routing is disabled.");
 
+            Routes?.DirectRequests?.Add(1);
             ClusterDirectAuthority.EnsureLocal(canonicalName, key, groupId, in hint);
         }
 
@@ -186,7 +188,14 @@ internal sealed class OwnerRouter
         Func<TState, string, ServerDeadlineBudget?, CancellationToken, Task<TResponse>> forward,
         Func<TState, CancellationToken, ValueTask<TResponse>> local,
         ServerDeadlineBudget? deadlineBudget,
-        CancellationToken cancellationToken) => IsSelf(in route) ? local(state, cancellationToken) : new ValueTask<TResponse>(forward(state, route.NodeId, deadlineBudget, cancellationToken));
+        CancellationToken cancellationToken)
+    {
+        if (IsSelf(in route))
+            return local(state, cancellationToken);
+
+        Routes?.OwnerForwards?.Add(1);
+        return new ValueTask<TResponse>(forward(state, route.NodeId, deadlineBudget, cancellationToken));
+    }
 
     /// <summary>Tells whether this node leads a group without authority yet and has seen no higher term, so it may still get the authority.</summary>
     /// <param name="groupId">The group.</param>
