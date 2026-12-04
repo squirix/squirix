@@ -84,7 +84,11 @@ internal static class CatalogHosting
         _ = services.Own(static sp => new CatalogJoinService(
             sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<VerifiedPeerCertificates>(), sp.Require<TimeProvider>()));
         _ = services.RunService(static sp => new CatalogBootstrapService(
-            sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupRegistry>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<TimeProvider>()));
+            sp.Require<CatalogHostState>(),
+            sp.Require<ReplicaGroupRegistry>(),
+            sp.Require<ReplicaGroupCommitters>(),
+            sp.Require<ServerClientPool>(),
+            sp.Require<TimeProvider>()));
     }
 
     private sealed class ReadyMap : IReadinessCheck

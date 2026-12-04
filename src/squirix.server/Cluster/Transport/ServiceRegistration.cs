@@ -22,7 +22,7 @@ internal static class ServiceRegistration
         {
             _ = services.Own(sp => new ServerCallCorrelation(sp.Require<IServerLoggerFactory>().CreateLogger<ServerCallCorrelation>(), cluster.NodeId));
 
-            _ = services.Own<IServerClientPool>(sp =>
+            _ = services.Own(sp =>
             {
                 var certificate = sp.Require<MtlsCertificate>();
                 var mtlsOptions = sp.Require<MtlsOptions>();
@@ -51,6 +51,7 @@ internal static class ServiceRegistration
                     sp.Require<IServerLoggerFactory>().CreateLogger<PeerHandshakeVerifier>());
             });
 
+            _ = services.Own<IServerClientPool>(static sp => sp.Require<ServerClientPool>());
             return services;
         }
     }

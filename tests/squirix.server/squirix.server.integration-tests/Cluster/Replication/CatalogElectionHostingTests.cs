@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -109,6 +110,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(first.Services.Require<ReplicaGroupRegistry>().GroupIds.Count).IsEqualTo(4);
         await VerifyFirstWriteAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cancellationToken);
         await VerifyJoinAsync(identity, (first, second), peers, left.Genesis.Manifest.ClusterId, cancellationToken);
+        await VerifyExpansionAsync((first, second), slots.Revision, cancellationToken);
         return left.State.Current.Membership!.Revision;
     }
 
@@ -169,6 +171,33 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             static catalog => catalog.State!.Current?.Membership?.Contains("n4") == true,
             cancellationToken);
         _ = await Assert.That(hosts.First.Services.Require<CatalogHostState>().State!.Current!.Membership!.Contains("n5")).IsFalse();
+    }
+
+    private static async Task VerifyExpansionAsync(
+        (ServerApplication First, ServerApplication Second) hosts, ulong currentSlotRevision, CancellationToken cancellationToken)
+    {
+        var first = hosts.First.Services.Require<CatalogHostState>();
+        var second = hosts.Second.Services.Require<CatalogHostState>();
+        var candidate = CatalogInitialPlacement.GroupIdFor(first.Genesis!.Manifest.ClusterId, "n4");
+        var firstGroups = hosts.First.Services.Require<ReplicaGroupRegistry>();
+        var secondGroups = hosts.Second.Services.Require<ReplicaGroupRegistry>();
+        var storageId = candidate.ToString("N");
+        await (firstGroups, secondGroups, storageId).WaitUntilAsync(
+            static state => state.firstGroups.TryGetLog(state.storageId, out _) && state.secondGroups.TryGetLog(state.storageId, out _),
+            cancellationToken);
+
+        var placed = first.State!.Current!.Groups!.FindPlan(candidate)!;
+        var replicated = second.State!.Current!.Groups!.FindPlan(candidate)!;
+        _ = await Assert.That(placed.PreferredLeader).IsEqualTo("n4");
+        _ = await Assert.That(placed.Voters.Length).IsEqualTo(3);
+        var voters = new HashSet<string>(placed.Voters, StringComparer.Ordinal);
+        _ = await Assert.That(voters.Count).IsEqualTo(3);
+        _ = await Assert.That(voters.Contains("n4")).IsTrue();
+        _ = await Assert.That(placed.Voters.AsSpan().SequenceEqual(replicated.Voters.AsSpan())).IsTrue();
+        _ = await Assert.That(hosts.First.Services.Require<IServerClientPool>().ForNode("n4")).IsNotNull();
+        _ = await Assert.That(hosts.Second.Services.Require<IServerClientPool>().ForNode("n4")).IsNotNull();
+        _ = await Assert.That(first.State.Current.Slots!.Revision).IsEqualTo(currentSlotRevision);
+        _ = await Assert.That(second.State.Current.Slots!.Revision).IsEqualTo(currentSlotRevision);
     }
 
     private static async Task<ServerApplication> StartVoterAsync(

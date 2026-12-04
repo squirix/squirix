@@ -17,13 +17,18 @@ internal static class CatalogInitialPlacement
         var members = voters.MoveToImmutable();
         var groups = ImmutableArray.CreateBuilder<CatalogGroupPlan>(members.Length);
         foreach (var member in members)
-        {
-            var (groupId, operationId) = Ids(manifest.ClusterId, member);
-            groups.Add(new CatalogGroupPlan(operationId, groupId, member, members));
-        }
+            groups.Add(CreatePlan(manifest.ClusterId, member, members));
 
         return groups.MoveToImmutable();
     }
+
+    internal static CatalogGroupPlan CreatePlan(Guid clusterId, string preferred, ImmutableArray<string> members)
+    {
+        var (groupId, operationId) = Ids(clusterId, preferred);
+        return new CatalogGroupPlan(operationId, groupId, preferred, members);
+    }
+
+    internal static Guid GroupIdFor(Guid clusterId, string preferred) => Ids(clusterId, preferred).GroupId;
 
     private static (Guid GroupId, Guid OperationId) Ids(Guid clusterId, string member)
     {

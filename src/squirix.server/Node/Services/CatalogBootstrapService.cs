@@ -2,8 +2,10 @@ using System;
 using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
@@ -11,7 +13,7 @@ using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Node.Services;
 
-/// <summary>Reconciles committed genesis, placement and first serving slots.</summary>
+/// <summary>Reconciles committed membership with local placement and the initial serving slots.</summary>
 internal sealed class CatalogBootstrapService : NodeWorkerBase
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(200);
@@ -19,16 +21,36 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private readonly ReplicaGroupRegistry _registry;
     private readonly ReplicaGroupCommitters _committers;
     private readonly TimeProvider _clock;
+    private readonly ServerClientPool _peers;
 
-    internal CatalogBootstrapService(CatalogHostState catalog, ReplicaGroupRegistry registry, ReplicaGroupCommitters committers, TimeProvider clock)
+    internal CatalogBootstrapService(
+        CatalogHostState catalog, ReplicaGroupRegistry registry, ReplicaGroupCommitters committers, ServerClientPool peers, TimeProvider clock)
     {
         _catalog = catalog;
         _registry = registry;
         _committers = committers;
         _clock = clock;
+        _peers = peers;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await RunReconciliationAsync(stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // The host stopped this worker.
+        }
+    }
+
+    private static CatalogLogCommand? ExpansionCommand(CatalogLogCommand genesis, CatalogCheckpoint current, int replicaCount) =>
+        CatalogExpansionPlacement.FindNext(current, replicaCount) is { } plan
+            ? genesis with { Operation = CatalogOperation.DeclareGroup, GenesisDigest = null, Plan = plan }
+            : null;
+
+    private async Task RunReconciliationAsync(CancellationToken stoppingToken)
     {
         var genesis = _catalog.Genesis;
         var state = _catalog.State;
@@ -37,18 +59,25 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
         var request = new CatalogLogCommand(CatalogLogCommand.CurrentVersion, genesis.Manifest.ClusterId, 0, 0, CatalogOperation.Genesis, genesis.Digest, null, null);
         var plans = CatalogInitialPlacement.CreatePlans(genesis.Manifest);
+        var registeredMembership = 0UL;
         while (!stoppingToken.IsCancellationRequested)
         {
             var current = state.Current;
+            if (current?.Membership is { } membership && membership.Revision > registeredMembership)
+            {
+                RegisterAdmittedPeers(membership, genesis.LocalNodeId);
+                registeredMembership = membership.Revision;
+            }
+
             await OpenLocalGroupsAsync(genesis.LocalNodeId, current?.Groups, stoppingToken).ConfigureAwait(false);
-            if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer && current?.Slots == null)
-                await BootstrapAsync(committer, request, current, plans, stoppingToken).ConfigureAwait(false);
+            if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer)
+                await ReconcilePlacementAsync(committer, request, current, plans, stoppingToken).ConfigureAwait(false);
 
             await Task.Delay(RetryInterval, _clock, stoppingToken).ConfigureAwait(false);
         }
     }
 
-    private async Task BootstrapAsync(
+    private async Task ReconcilePlacementAsync(
         ReplicaGroupCommitter committer, CatalogLogCommand genesis, CatalogCheckpoint? current, ImmutableArray<CatalogGroupPlan> plans, CancellationToken token)
     {
         try
@@ -59,7 +88,9 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
                 return;
             }
 
-            var command = await NextPlacementAsync(genesis, current.Groups, plans, token).ConfigureAwait(false);
+            var command = current.Slots == null
+                ? await NextPlacementAsync(genesis, current.Groups, plans, token).ConfigureAwait(false)
+                : ExpansionCommand(genesis, current, plans.Length);
             if (command != null)
                 _ = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
         }
@@ -107,6 +138,16 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         return await _catalog.ObserveGroupAsync(plan.GroupId, log, status.CurrentTerm, token).ConfigureAwait(false);
     }
 
+    private void RegisterAdmittedPeers(CatalogMembership membership, string self)
+    {
+        foreach (var admission in membership.Admissions)
+        {
+            var peer = admission.Node;
+            if (!string.Equals(peer.NodeId, self, StringComparison.Ordinal))
+                _peers.AddAdmittedPeer(new ServerPeer { NodeId = peer.NodeId, Uri = peer.NativeAddress, InterNodeUri = peer.PeerAddress });
+        }
+    }
+
     private async Task OpenLocalGroupsAsync(string nodeId, CatalogGroupDirectory? groups, CancellationToken token)
     {
         if (groups == null)
@@ -115,7 +156,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         foreach (var placement in groups.Placements)
         {
             var plan = placement.Plan;
-            if (plan.Voters.AsSpan().Contains(nodeId) && !_registry.TryGetLog(plan.StorageId, out _))
+            if (plan.Voters.AsSpan().Contains(nodeId) && !_registry.TryGetLog(placement.StorageId, out _))
                 await _registry.AddCatalogGroupAsync(plan, token).ConfigureAwait(false);
         }
     }
