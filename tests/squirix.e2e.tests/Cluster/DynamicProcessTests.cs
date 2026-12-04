@@ -13,6 +13,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -28,6 +29,7 @@ public sealed class DynamicProcessTests
         SeedAndLeaderLoss = 1,
         JoinAndTargetLoss = 2,
         MetadataQuorumLoss = 3,
+        DataQuorumLoss = 4,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -54,6 +56,12 @@ public sealed class DynamicProcessTests
     [Test]
     [Timeout(140_000)]
     public Task CatalogQuorumLossFencesAdmission(CancellationToken token) => RunAsync(5, Scenario.MetadataQuorumLoss, token);
+
+    /// <summary>Live catalog voters admit a node while the original data voters cannot serve a read.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(140_000)]
+    public Task DataQuorumLossKeepsCatalogAdmission(CancellationToken token) => RunAsync(5, Scenario.DataQuorumLoss, token);
 
     private static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
     {
@@ -107,6 +115,7 @@ public sealed class DynamicProcessTests
                 Scenario.JoinAndTargetLoss => VerifyJoinAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[^1]), processes, token),
                 Scenario.SeedAndLeaderLoss => VerifyRecoveryAsync(processes, token),
                 Scenario.MetadataQuorumLoss => VerifyMetadataQuorumLossAsync(directory, clusterId, nodes[^1], processes, token),
+                Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
                 _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
             });
         }
@@ -262,6 +271,68 @@ public sealed class DynamicProcessTests
         async Task AttemptJoinAsync()
         {
             await using var unexpected = await waiting.JoinAsync(directory, clusterId, seed, processes.Length, token);
+        }
+    }
+
+    private static async Task VerifyDataQuorumLossAsync(
+        string directory, Guid clusterId, (DynamicProcessNode[] Nodes, ServerProcess[] Processes) cluster, CancellationToken token)
+    {
+        var processes = cluster.Processes;
+        var leader = await DynamicRouteMetrics.FindMetadataLeaderAsync(processes, token);
+        var seed = cluster.Nodes[leader];
+        var (key, _) = await DynamicTopologyProbe.FindRouteAsync(seed.Uri, processes.Length, token);
+        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        options.Endpoints.Add(seed.Uri);
+        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        var cache = await client.GetCacheAsync<string>("dynamic-process", token);
+        await cache.SetAsync(key, "before-data-loss", cancellationToken: token);
+
+        await Task.WhenAll(processes[(leader + 1) % 3].StopAsync(token), processes[3].StopAsync(token), processes[4].StopAsync(token));
+        var failure = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(key, token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        _ = await Assert.That(failure.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded).IsTrue();
+
+        using var candidate = new DynamicProcessNode("admitted");
+        await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
+        await VerifyNewAdmissionAsync(directory, clusterId, (Candidate: candidate, Seed: seed, Replicas: processes.Length), token);
+        var missing = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(key + "-absent", token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        _ = await Assert.That(missing.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded).IsTrue();
+
+        await using var restored = await cluster.Nodes[3].StartAsync(directory, clusterId, null, processes.Length, token);
+        var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
+        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, "before-data-loss"));
+    }
+
+    private static async Task VerifyNewAdmissionAsync(
+        string directory, Guid clusterId, (DynamicProcessNode Candidate, DynamicProcessNode Seed, int Replicas) join, CancellationToken token)
+    {
+        var receipt = Path.Join(directory, join.Candidate.NodeId, "cluster-join-receipt");
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var started = StartCandidateAsync();
+        try
+        {
+            await (Started: started, Receipt: receipt).WaitUntilAsync(
+                static state => File.Exists(state.Receipt) || state.Started.IsCompleted,
+                TimeSpan.FromSeconds(25),
+                TimeProvider.System,
+                token);
+            _ = await Assert.That(File.Exists(receipt)).IsTrue();
+        }
+        finally
+        {
+            await stopping.CancelAsync();
+            try
+            {
+                await started;
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && stopping.IsCancellationRequested)
+            {
+                // Admission is durable even when data quorum keeps the joining process from becoming ready.
+            }
+        }
+
+        async Task StartCandidateAsync()
+        {
+            await using var admitted = await join.Candidate.JoinAsync(directory, clusterId, join.Seed, join.Replicas, stopping.Token);
         }
     }
 

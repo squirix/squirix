@@ -17,6 +17,36 @@ internal static class DynamicRouteMetrics
     internal static Task VerifyLegacyForwardAsync(ServerProcess entry, (ICache<string> Cache, string Key, string Value) expected, CancellationToken token) =>
         VerifyReadAsync([entry], null, expected, (0L, 1L), token);
 
+    internal static async Task<int> FindMetadataLeaderAsync(ServerProcess[] processes, CancellationToken token)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+        wait.CancelAfter(TimeSpan.FromSeconds(15));
+        while (true)
+        {
+            for (var index = 0; index < 3; index++)
+            {
+                var process = processes[index];
+                var body = await process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), wait.Token);
+                if (HasMetadataAuthority(body))
+                    return index;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, wait.Token);
+        }
+    }
+
+    private static bool HasMetadataAuthority(string content)
+    {
+        foreach (var line in content.AsSpan().EnumerateLines())
+        {
+            if (line.StartsWith("squirix_replication_leader_authority{") && line.Contains("group=\"cluster-catalog\"", StringComparison.Ordinal) &&
+                line.EndsWith(" 1"))
+                return true;
+        }
+
+        return false;
+    }
+
     private static async Task VerifyReadAsync(
         ServerProcess[] processes,
         ServerProcess? offline,

@@ -110,7 +110,7 @@ jobs:
               shell: pwsh
               run: |
                   $expected = @{
-                    'dynamic-process' = 6
+                    'dynamic-process' = 7
                     'dynamic-hosting' = 7
                   }
                   foreach ($suite in $expected.Keys) {
