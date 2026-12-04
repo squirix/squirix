@@ -13,7 +13,9 @@ using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Serialization.Wire;
+using Squirix.Server.Storage;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
@@ -153,7 +155,11 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         var first = hosts.First.Services.Require<IGroupLeaderTable>();
         var target = first.HasLocalAuthority(CatalogLogCommand.GroupId, out _) ? peers[0] : peers[1];
         var seed = (target.NodeId, target.InterNodeUri!);
-        var request = new CatalogJoinRequest(cluster, Id(90), CatalogMembership.AdmissionVersion, Voter(candidate, 4));
+        using var directory = new TempDirectory("catalog-candidate-identity");
+        using var directoryLock = DataDirectoryLock.Acquire(directory);
+        var store = new CatalogJoinStore(directory);
+        var identityToJoin = Voter(candidate, 4) with { Incarnation = Guid.Empty };
+        var request = await store.PrepareAsync(cluster, identityToJoin, cancellationToken);
         _ = await Assert.That(await CatalogSeedClient.RespondsToPeerPingAsync(seed, material, verifier, cancellationToken)).IsFalse();
 
         var mismatch = request with { Node = request.Node with { NodeId = "n5" } };
@@ -166,6 +172,9 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(accepted.Status).IsEqualTo(CatalogJoinStatus.Accepted);
         _ = await Assert.That(accepted.Admission!.Node.NodeId).IsEqualTo(candidate.NodeId);
         _ = await Assert.That(repeated.Admission).IsEqualTo(accepted.Admission);
+        var receipt = await store.CompleteAsync(repeated, cancellationToken);
+        var recovered = await new CatalogJoinStore(directory).ReadReceiptAsync(cancellationToken);
+        _ = await Assert.That(recovered!.Admission).IsEqualTo(receipt.Admission);
         _ = await Assert.That(await CatalogSeedClient.RespondsToPeerPingAsync(seed, material, verifier, cancellationToken)).IsTrue();
         await hosts.First.Services.Require<CatalogHostState>().WaitUntilAsync(
             static catalog => catalog.State!.Current?.Membership?.Contains("n4") == true,

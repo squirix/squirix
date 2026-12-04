@@ -10,4 +10,6 @@ namespace Squirix.Server.Cluster.Dynamic;
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(CatalogGenesisFile))]
 [JsonSerializable(typeof(GenesisManifest))]
+[JsonSerializable(typeof(CatalogJoinRequest))]
+[JsonSerializable(typeof(CatalogJoinReceipt))]
 internal sealed partial class CatalogGenesisJsonContext : JsonSerializerContext;

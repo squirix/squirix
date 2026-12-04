@@ -94,7 +94,9 @@ internal static class ServerHostingComposition
     {
         var genesis = await new CatalogGenesisStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
         var catalog = await new CatalogCheckpointStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (genesis != null || catalog != null)
+        if (genesis != null || catalog != null ||
+            System.IO.File.Exists(System.IO.Path.Join(persistence.DataDir, CatalogJoinStore.RequestName)) ||
+            System.IO.File.Exists(System.IO.Path.Join(persistence.DataDir, CatalogJoinStore.ReceiptName)))
             throw new InvalidOperationException("Data directory contains a dynamic cluster catalog. Start with its dynamic cluster configuration.");
         var cluster = services.Require<TopologyOptions>();
         if (cluster.ReplicaCount <= 1)
