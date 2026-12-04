@@ -30,12 +30,12 @@ public sealed class CatalogCheckpointStoreTests
 
         var first = Initial();
         await store.WriteAsync(first, cancellationToken);
-        var next = first.Slots.Move(5000, first.Slots.Find(5000), Target, 21);
+        var next = first.Slots!.Move(5000, first.Slots.Find(5000), Target, 21);
         await store.WriteAsync(new CatalogCheckpoint(Cluster, next), cancellationToken);
 
         var recovered = await new CatalogCheckpointStore(directory).ReadAsync(cancellationToken);
         _ = await Assert.That(recovered!.ClusterId).IsEqualTo(Cluster);
-        _ = await Assert.That(recovered.Slots.Revision).IsEqualTo(21UL);
+        _ = await Assert.That(recovered.Slots!.Revision).IsEqualTo(21UL);
         _ = await Assert.That(recovered.Slots.Ranges.AsSpan().SequenceEqual(next.Ranges.AsSpan())).IsTrue();
     }
 
@@ -55,7 +55,7 @@ public sealed class CatalogCheckpointStoreTests
         var original = await File.ReadAllBytesAsync(path, cancellationToken);
 
         var invalid = foreign
-            ? new CatalogCheckpoint(Target, first.Slots.Move(5000, first.Slots.Find(5000), Target, 21))
+            ? new CatalogCheckpoint(Target, first.Slots!.Move(5000, first.Slots.Find(5000), Target, 21))
             : first;
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(store.WriteAsync(invalid, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
 

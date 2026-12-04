@@ -95,7 +95,7 @@ public sealed class CatalogGenesisStoreTests
 
     private static GenesisManifest Manifest() => new(1, Id(10), [Voter("a", 1), Voter("b", 2), Voter("c", 3)]);
 
-    private static GenesisVoter Voter(string id, int incarnation) => new(
+    private static CatalogNodeIdentity Voter(string id, int incarnation) => new(
         id,
         Id(incarnation),
         new Uri($"https://{id}.example:5100"),

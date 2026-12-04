@@ -3,12 +3,15 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 
@@ -23,12 +26,17 @@ internal sealed class CatalogCheckpointStore
     internal const string SecondName = "cluster-catalog-checkpoint.1";
     internal const string TempName = "cluster-catalog-checkpoint" + FileExtensions.Temp;
 
-    private const int HeaderSize = sizeof(uint) + sizeof(ushort) + 16 + sizeof(ulong) + sizeof(int);
+    private const int SlotRevisionOffset = sizeof(uint) + sizeof(ushort) + 16 + sizeof(ulong);
+    private const int RangeCountOffset = SlotRevisionOffset + sizeof(ulong);
+    private const int MembershipRevisionOffset = RangeCountOffset + sizeof(int);
+    private const int HeaderSize = MembershipRevisionOffset + sizeof(ulong);
     private const int RangeSize = sizeof(int) + sizeof(int) + 16 + sizeof(ulong);
     private const int ChecksumSize = sizeof(uint);
-    private const int MaximumLength = HeaderSize + (RedisHashSlot.Count * RangeSize) + ChecksumSize;
+    private const int ReplayBatch = 64;
+    private const int MaximumMembershipBytes = 16 * 1024 * 1024;
+    private const int MaximumLength = HeaderSize + (RedisHashSlot.Count * RangeSize) + MaximumMembershipBytes + ChecksumSize;
     private const uint Magic = 0x43435153U;
-    private const ushort Version = 1;
+    private const ushort Version = 2;
 
     private readonly string _firstPath;
     private readonly string _secondPath;
@@ -48,24 +56,58 @@ internal sealed class CatalogCheckpointStore
         return checkpoint;
     }
 
-    internal async Task WriteAsync(CatalogCheckpoint checkpoint, CancellationToken cancellationToken)
+    internal async Task<CatalogCheckpoint?> ReplayCommittedAsync(IFollowerLog log, CatalogGenesisFile genesis, CancellationToken cancellationToken)
     {
-        if (checkpoint.ClusterId == Guid.Empty)
-            throw new InvalidDataException("Catalog checkpoint must identify its cluster.");
+        if (!string.Equals(log.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
+            throw new InvalidDataException("Catalog recovery requires the reserved metadata group.");
 
-        var (previous, latestPath) = await ReadLatestAsync(cancellationToken).ConfigureAwait(false);
-        if (previous != null)
+        var checkpoint = await ReadAsync(cancellationToken).ConfigureAwait(false);
+        var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        var position = ValidateReplayStart(checkpoint, genesis, in status);
+
+        if (position > status.LastAppliedIndex)
+            await AdvanceAppliedAsync(log, position, cancellationToken).ConfigureAwait(false);
+
+        while (position < status.CommitIndex)
         {
-            if (previous.ClusterId != checkpoint.ClusterId)
-                throw new InvalidDataException("Catalog checkpoint belongs to a different cluster.");
-            previous.Slots.ValidateSuccessor(checkpoint.Slots);
+            var entries = await log.GetCommittedEntriesAsync(position, ReplayBatch, cancellationToken).ConfigureAwait(false);
+            if (entries.Count == 0)
+                throw new InvalidDataException("Catalog log is missing part of its committed suffix.");
+
+            for (var i = 0; i < entries.Count && position < status.CommitIndex; i++)
+            {
+                var entry = entries[i];
+                if (entry.LogIndex != position + 1)
+                    throw new InvalidDataException("Catalog replay cannot cross a gap in the committed suffix.");
+
+                checkpoint = ApplyEntry(checkpoint, genesis, in entry);
+                position = entry.LogIndex;
+            }
+
+            if (checkpoint != null)
+                checkpoint = await PersistAppliedAsync(log, checkpoint with { Revision = position }, cancellationToken).ConfigureAwait(false);
         }
 
-        var length = HeaderSize + (checkpoint.Slots.Ranges.Length * RangeSize) + ChecksumSize;
+        return checkpoint;
+    }
+
+    internal async Task WriteAsync(CatalogCheckpoint checkpoint, CancellationToken cancellationToken)
+    {
+        checkpoint.Validate();
+        var (previous, latestPath) = await ReadLatestAsync(cancellationToken).ConfigureAwait(false);
+        previous?.ValidateSuccessor(checkpoint);
+
+        var members = checkpoint.Membership is { } membership
+            ? JsonSerializer.SerializeToUtf8Bytes(membership.Admissions, CatalogCheckpointJsonContext.Default.Admissions)
+            : [];
+        if (members.Length > MaximumMembershipBytes)
+            throw new InvalidDataException("Catalog membership exceeds the checkpoint limit.");
+
+        var length = HeaderSize + ((checkpoint.Slots?.Ranges.Length ?? 0) * RangeSize) + members.Length + ChecksumSize;
         var bytes = ArrayPool<byte>.Shared.Rent(length);
         try
         {
-            Encode(checkpoint, bytes.AsSpan(0, length));
+            Encode(checkpoint, bytes.AsSpan(0, length), members);
             using (var handle = FileEx.OpenPrivate(_tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
                 await RandomAccess.WriteAsync(handle, bytes.AsMemory(0, length), 0, cancellationToken).ConfigureAwait(false);
@@ -86,13 +128,66 @@ internal sealed class CatalogCheckpointStore
         }
     }
 
+    private static async Task AdvanceAppliedAsync(IFollowerLog log, ulong position, CancellationToken cancellationToken)
+    {
+        var applied = await log.AdvanceAppliedAsync(position, cancellationToken).ConfigureAwait(false);
+        if (!applied.Success)
+            throw new InvalidDataException("Catalog log refused to advance past its committed checkpoint.");
+    }
+
+    private static CatalogCheckpoint? ApplyEntry(CatalogCheckpoint? state, CatalogGenesisFile genesis, in FollowerLogEntry entry)
+    {
+        if (IsRaftControl(in entry))
+            return state;
+
+        var command = CatalogLogCodec.Decode(in entry);
+        return command.ClusterId == genesis.Manifest.ClusterId
+            ? command.Operation switch
+            {
+                CatalogOperation.Genesis => ApplyGenesis(state, genesis, command),
+                CatalogOperation.Admit => ApplyAdmission(state, command),
+                _ => throw new InvalidDataException("Catalog command kind is unsupported."),
+            }
+            : throw new InvalidDataException("Catalog command targets a different cluster.");
+    }
+
+    private static CatalogCheckpoint ApplyAdmission(CatalogCheckpoint? state, CatalogLogCommand command)
+    {
+        if (state?.Membership is not { } membership || command.Join == null || string.IsNullOrEmpty(command.AuthenticatedNode) || command.GenesisDigest != null)
+            throw new InvalidDataException("Catalog admission is malformed or precedes genesis.");
+
+        var (updated, _) = membership.ApplyAdmission(command.Join, command.AuthenticatedNode, command.Index);
+        return state with { Membership = updated };
+    }
+
+    private static CatalogCheckpoint ApplyGenesis(CatalogCheckpoint? state, CatalogGenesisFile genesis, CatalogLogCommand command) =>
+        string.Equals(command.GenesisDigest, genesis.Digest, StringComparison.Ordinal) && command.Join == null && command.AuthenticatedNode == null
+            ? state ?? new CatalogCheckpoint(command.ClusterId, command.Index, null, CatalogMembership.Bootstrap(genesis.Manifest, command.Index))
+            : throw new InvalidDataException("Catalog genesis command conflicts with the durable manifest.");
+
+    private static bool IsRaftControl(in FollowerLogEntry entry)
+    {
+        var payload = entry.PayloadSpan;
+        var index = entry.LogIndex;
+        var term = entry.Term;
+        return ReplicaVotingRecordCodec.HasMarker(payload) switch
+        {
+            true when ReplicaVotingRecordCodec.TryDecode(payload, out var voting) && voting.Index == index && voting.Term == term => true,
+            true => throw new InvalidDataException("Catalog log holds a malformed voting record."),
+            false => ReplicaLogCodec.DecodeBorrowed(entry.Payload) is { } record && record.LogIndex == index && record.Term == term &&
+                     string.Equals(record.RecordKind, GroupRecordKinds.LeaderTerm, StringComparison.Ordinal) &&
+                     string.Equals(record.OperationScope, ReplicaLeaderOperationId.OperationScope, StringComparison.Ordinal) &&
+                     record.KeyPayload.IsEmpty && record.MutationPayload.IsEmpty,
+        };
+    }
+
     private static async Task<CatalogCheckpoint?> ReadFileAsync(string path, CancellationToken cancellationToken)
     {
         try
         {
             using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
             var length = RandomAccess.GetLength(handle);
-            if (length is < HeaderSize + RangeSize + ChecksumSize or > MaximumLength)
+            if (length is < HeaderSize + ChecksumSize or > MaximumLength)
                 throw new InvalidDataException("Catalog checkpoint length is invalid.");
 
             var size = int.CreateChecked(length);
@@ -115,24 +210,31 @@ internal sealed class CatalogCheckpointStore
         }
     }
 
-    private static void Encode(CatalogCheckpoint checkpoint, Span<byte> bytes)
+    private static void Encode(CatalogCheckpoint checkpoint, Span<byte> bytes, ReadOnlySpan<byte> members)
     {
         BinaryPrimitives.WriteUInt32LittleEndian(bytes, Magic);
         BinaryPrimitives.WriteUInt16LittleEndian(bytes[4..], Version);
         _ = checkpoint.ClusterId.TryWriteBytes(bytes[6..], true, out _);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[22..], checkpoint.Slots.Revision);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes[30..], checkpoint.Slots.Ranges.Length);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[22..], checkpoint.Revision);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[SlotRevisionOffset..], checkpoint.Slots?.Revision ?? 0);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes[RangeCountOffset..], checkpoint.Slots?.Ranges.Length ?? 0);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[MembershipRevisionOffset..], checkpoint.Membership?.Revision ?? 0);
 
         var offset = HeaderSize;
-        foreach (var range in checkpoint.Slots.Ranges)
+        if (checkpoint.Slots is { } slots)
         {
-            BinaryPrimitives.WriteInt32LittleEndian(bytes[offset..], range.Start);
-            BinaryPrimitives.WriteInt32LittleEndian(bytes[(offset + 4)..], range.End);
-            _ = range.GroupId.TryWriteBytes(bytes[(offset + 8)..], true, out _);
-            BinaryPrimitives.WriteUInt64LittleEndian(bytes[(offset + 24)..], range.Epoch);
-            offset += RangeSize;
+            foreach (var range in slots.Ranges)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(bytes[offset..], range.Start);
+                BinaryPrimitives.WriteInt32LittleEndian(bytes[(offset + 4)..], range.End);
+                _ = range.GroupId.TryWriteBytes(bytes[(offset + 8)..], true, out _);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes[(offset + 24)..], range.Epoch);
+                offset += RangeSize;
+            }
         }
 
+        members.CopyTo(bytes[offset..]);
+        offset += members.Length;
         BinaryPrimitives.WriteUInt32LittleEndian(bytes[offset..], Crc32C.Compute(bytes[..offset]));
     }
 
@@ -141,8 +243,8 @@ internal sealed class CatalogCheckpointStore
         if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic || BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]) != Version)
             throw new InvalidDataException("Catalog checkpoint format is invalid or unsupported.");
 
-        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[30..]);
-        if (count is < 1 or > RedisHashSlot.Count || bytes.Length != HeaderSize + (count * RangeSize) + ChecksumSize)
+        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[RangeCountOffset..]);
+        if (count is < 0 or > RedisHashSlot.Count || bytes.Length < HeaderSize + (count * RangeSize) + ChecksumSize)
             throw new InvalidDataException("Catalog checkpoint range count does not match the file length.");
 
         var checksum = BinaryPrimitives.ReadUInt32LittleEndian(bytes[^ChecksumSize..]);
@@ -150,12 +252,25 @@ internal sealed class CatalogCheckpointStore
             throw new InvalidDataException("Catalog checkpoint checksum is invalid.");
 
         var cluster = new Guid(bytes.Slice(6, 16), true);
-        if (cluster == Guid.Empty)
-            throw new InvalidDataException("Catalog checkpoint must identify its cluster.");
-
         var revision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[22..]);
+        var slotRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[SlotRevisionOffset..]);
+        var membershipRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[MembershipRevisionOffset..]);
+        var slotBytes = count * RangeSize;
+        var slots = ReadSlots(bytes.Slice(HeaderSize, slotBytes), slotRevision, count);
+        var membership = ReadMembership(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision);
+
+        var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership);
+        checkpoint.Validate();
+        return checkpoint;
+    }
+
+    private static CatalogSlotMap? ReadSlots(ReadOnlySpan<byte> bytes, ulong revision, int count)
+    {
+        if (count == 0)
+            return revision == 0 ? null : throw new InvalidDataException("Catalog checkpoint is missing its serving map.");
+
         var ranges = ImmutableArray.CreateBuilder<CatalogSlotRange>(count);
-        var offset = HeaderSize;
+        var offset = 0;
         for (var i = 0; i < count; i++)
         {
             ranges.Add(new CatalogSlotRange(
@@ -166,7 +281,43 @@ internal sealed class CatalogCheckpointStore
             offset += RangeSize;
         }
 
-        return new CatalogCheckpoint(cluster, new CatalogSlotMap(revision, ranges.MoveToImmutable()));
+        return new CatalogSlotMap(revision, ranges.MoveToImmutable());
+    }
+
+    private static CatalogMembership? ReadMembership(ReadOnlySpan<byte> bytes, Guid cluster, ulong revision)
+    {
+        if (bytes.IsEmpty)
+            return revision == 0 ? null : throw new InvalidDataException("Catalog checkpoint is missing its membership.");
+        if (bytes.Length > MaximumMembershipBytes)
+            throw new InvalidDataException("Catalog membership exceeds the checkpoint limit.");
+
+        try
+        {
+            var admissions = JsonSerializer.Deserialize(bytes, CatalogCheckpointJsonContext.Default.Admissions);
+            return new CatalogMembership(cluster, revision, admissions);
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("Catalog checkpoint membership format is invalid.", exception);
+        }
+    }
+
+    private static ulong ValidateReplayStart(CatalogCheckpoint? checkpoint, CatalogGenesisFile genesis, in FollowerLogStatus status)
+    {
+        if (checkpoint != null && checkpoint.ClusterId != genesis.Manifest.ClusterId)
+            throw new InvalidDataException("Catalog checkpoint belongs to a different genesis.");
+
+        var position = checkpoint?.Revision ?? 0;
+        return position >= status.LastAppliedIndex && position <= status.CommitIndex
+            ? position
+            : throw new InvalidDataException("Catalog checkpoint does not match the durable log boundary.");
+    }
+
+    private async Task<CatalogCheckpoint> PersistAppliedAsync(IFollowerLog log, CatalogCheckpoint checkpoint, CancellationToken cancellationToken)
+    {
+        await WriteAsync(checkpoint, cancellationToken).ConfigureAwait(false);
+        await AdvanceAppliedAsync(log, checkpoint.Revision, cancellationToken).ConfigureAwait(false);
+        return checkpoint;
     }
 
     private async Task<(CatalogCheckpoint? Checkpoint, string? Path)> ReadLatestAsync(CancellationToken cancellationToken)
@@ -178,16 +329,13 @@ internal sealed class CatalogCheckpointStore
         if (first == null)
             return (second, _secondPath);
 
-        if (first.ClusterId != second.ClusterId)
-            throw new InvalidDataException("Catalog checkpoint slots belong to different clusters.");
-
-        if (first.Slots.Revision > second.Slots.Revision)
+        if (first.Revision > second.Revision)
         {
-            second.Slots.ValidateSuccessor(first.Slots);
+            second.ValidateSuccessor(first);
             return (first, _firstPath);
         }
 
-        first.Slots.ValidateSuccessor(second.Slots);
+        first.ValidateSuccessor(second);
         return (second, _secondPath);
     }
 }

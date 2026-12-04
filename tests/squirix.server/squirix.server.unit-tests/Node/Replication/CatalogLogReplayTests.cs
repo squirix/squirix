@@ -1,0 +1,157 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Replication;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Node.Replication;
+
+/// <summary>Runs committed catalog replay against a dedicated on-disk Raft log.</summary>
+public sealed class CatalogLogReplayTests
+{
+    private static readonly Guid Cluster = Id(21);
+
+    /// <summary>Genesis remains unavailable until committed and a restart applies only the committed admission suffix.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReplayAppliesOnlyCommittedSuffix(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-raft-replay");
+        var genesis = await CreateGenesisAsync(directory, cancellationToken);
+        var store = new CatalogCheckpointStore(directory);
+        await using (var log = OpenLog(directory))
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            await AppendAsync(log, Genesis(genesis, 1), 0, cancellationToken);
+            _ = await Assert.That(await store.ReplayCommittedAsync(log, genesis, cancellationToken)).IsNull();
+
+            _ = await log.AdvanceCommitAsync(1, cancellationToken);
+            var seeded = await store.ReplayCommittedAsync(log, genesis, cancellationToken);
+            _ = await Assert.That(seeded!.Membership!.Admissions.Length).IsEqualTo(3);
+            _ = await Assert.That(seeded.Slots).IsNull();
+
+            await AppendAsync(log, Admission(2, "d", 4), 1, cancellationToken);
+            _ = await log.AdvanceCommitAsync(2, cancellationToken);
+            await AppendAsync(log, Admission(3, "e", 5), 2, cancellationToken);
+        }
+
+        await using var restarted = OpenLog(directory);
+        await restarted.OpenAsync(cancellationToken);
+        var catalog = await new CatalogCheckpointStore(directory).ReplayCommittedAsync(restarted, genesis, cancellationToken);
+        var status = await restarted.GetStatusAsync(cancellationToken);
+
+        _ = await Assert.That((status.CommitIndex, status.LastAppliedIndex, status.LastLogIndex)).IsEqualTo((2UL, 2UL, 3UL));
+        _ = await Assert.That(catalog!.Membership!.Contains("d")).IsTrue();
+        _ = await Assert.That(catalog.Membership.Contains("e")).IsFalse();
+        _ = await Assert.That(catalog.Membership.Admissions.Length).IsEqualTo(4);
+    }
+
+    /// <summary>Recovery repairs the applied marker when the checkpoint was already published before interruption.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task PublishedCheckpointRepairsApplyMarker(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-repair-applied");
+        var genesis = await CreateGenesisAsync(directory, cancellationToken);
+        var store = new CatalogCheckpointStore(directory);
+        await using (var log = OpenLog(directory))
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            await AppendAsync(log, Genesis(genesis, 1), 0, cancellationToken);
+            _ = await log.AdvanceCommitAsync(1, cancellationToken);
+            var membership = CatalogMembership.Bootstrap(genesis.Manifest, 1);
+            await store.WriteAsync(new CatalogCheckpoint(Cluster, 1, null, membership), cancellationToken);
+        }
+
+        await using var restarted = OpenLog(directory);
+        await restarted.OpenAsync(cancellationToken);
+        _ = await Assert.That((await restarted.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
+
+        var catalog = await store.ReplayCommittedAsync(restarted, genesis, cancellationToken);
+        _ = await Assert.That(catalog!.Revision).IsEqualTo(1UL);
+        _ = await Assert.That((await restarted.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(1UL);
+    }
+
+    /// <summary>Replay fails closed when a committed genesis differs from the disk-bound manifest.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReplayRefusesConflictingGenesis(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-conflicting-replay");
+        var genesis = await CreateGenesisAsync(directory, cancellationToken);
+        var store = new CatalogCheckpointStore(directory);
+        await using var log = OpenLog(directory);
+        await log.OpenSeededAsync(cancellationToken);
+        await AppendAsync(log, Genesis(genesis, 1) with { GenesisDigest = "another-genesis" }, 0, cancellationToken);
+        _ = await log.AdvanceCommitAsync(1, cancellationToken);
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            store.ReplayCommittedAsync(log, genesis, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(await store.ReadAsync(cancellationToken)).IsNull();
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(0UL);
+    }
+
+    /// <summary>A conflicting committed join preserves the admitted identity and allows subsequent joins to apply.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReplayRejectsConflictingJoinAndContinues(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-conflicting-join");
+        var genesis = await CreateGenesisAsync(directory, cancellationToken);
+        var store = new CatalogCheckpointStore(directory);
+        await using var log = OpenLog(directory);
+        await log.OpenSeededAsync(cancellationToken);
+        await AppendAsync(log, Genesis(genesis, 1), 0, cancellationToken);
+        await AppendAsync(log, Admission(2, "d", 4), 1, cancellationToken);
+        await AppendAsync(log, Admission(3, "d", 5), 2, cancellationToken);
+        await AppendAsync(log, Admission(4, "e", 5), 3, cancellationToken);
+        _ = await log.AdvanceCommitAsync(4, cancellationToken);
+
+        var catalog = await store.ReplayCommittedAsync(log, genesis, cancellationToken);
+        _ = await Assert.That(catalog!.Revision).IsEqualTo(4UL);
+        _ = await Assert.That(catalog.Membership!.Admissions.Length).IsEqualTo(5);
+        _ = await Assert.That(catalog.Membership.Admissions[3].Node.Incarnation).IsEqualTo(Id(4));
+        _ = await Assert.That(catalog.Membership.Admissions[4].Node.NodeId).IsEqualTo("e");
+        _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(4UL);
+    }
+
+    private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken)
+    {
+        var manifest = new GenesisManifest(1, Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]);
+        return new CatalogGenesisStore(directory).AuthorizeAsync("a", manifest, cancellationToken);
+    }
+
+    private static FollowerLog OpenLog(string directory) =>
+        new(directory, CatalogLogCommand.GroupId, GroupComposition.Create(CatalogLogCommand.GroupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+
+    private static CatalogLogCommand Genesis(CatalogGenesisFile genesis, ulong index) =>
+        new(1, Cluster, index, 1, CatalogOperation.Genesis, genesis.Digest, null, null);
+
+    private static CatalogLogCommand Admission(ulong index, string name, int node) =>
+        new(1, Cluster, index, 1, CatalogOperation.Admit, null, new CatalogJoinRequest(Cluster, Id(100 + node), 1, Node(name, node)), name);
+
+    private static async Task AppendAsync(FollowerLog log, CatalogLogCommand command, ulong commit, CancellationToken cancellationToken)
+    {
+        var entry = new FollowerLogEntry(command.Index, command.Term, CatalogLogCodec.Encode(command));
+        var request = new FollowerLogAppendRequest("a", command.Term, command.Index - 1, command.Index == 1 ? 0UL : 1UL, commit, new[] { entry });
+        _ = await Assert.That((await log.AppendAsync(request, cancellationToken)).Success).IsTrue();
+    }
+
+    private static CatalogNodeIdentity Node(string name, int incarnation) => new(
+        name,
+        Id(incarnation),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"tcp://{name}.example:6000"),
+        new Uri($"rediss://{name}.example:7200"));
+
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
