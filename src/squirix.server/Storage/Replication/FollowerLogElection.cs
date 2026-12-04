@@ -103,8 +103,7 @@ internal static class FollowerLogElection
     private static bool ConflictsWithVotingConfiguration(FollowerLogJournal journal, IFollowerLogContext owner, in ElectionVoteRequest request) =>
         request.EffectiveVoting is { } proposed &&
         (!proposed.CanVote(request.CandidateId) || !proposed.IsAtOrBefore(request.LastLogIndex, request.LastLogTerm) ||
-         (journal.Voting.At(proposed.Index) is { } known && known.Index == proposed.Index &&
-          (known.Term == proposed.Term || proposed.Index <= owner.Meta.CommitIndex) && !known.SameConfiguration(proposed)));
+         journal.Voting.ConflictsWith(proposed, owner.Meta.CommitIndex));
 
     /// <summary>Persists a vote record mirrored into both slots and makes it the metadata of the log once its first copy is durable.</summary>
     /// <param name="journal">The storage surface.</param>

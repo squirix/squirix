@@ -143,6 +143,45 @@ public sealed class FollowerVotingLogTests
         _ = await Assert.That((pre.Granted, vote.Granted, status.CurrentTerm, status.VotedFor)).IsEqualTo((true, true, 2UL, "b"));
     }
 
+    /// <summary>An authenticated append carrying a different membership for a known committed identity cannot change the follower term.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConflictingAppendLeavesTermUnchanged(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("voter-conflicting-append");
+        await using var log = Create(directory);
+        await log.OpenSeededAsync(cancellationToken);
+        await AppendAndCommitAsync(log, Configuration(1, Abc, Abc), cancellationToken);
+
+        var request = new FollowerLogAppendRequest("b", 2, 1, 1, 1, ReadOnlyMemory<FollowerLogEntry>.Empty)
+        {
+            EffectiveVoting = Configuration(1, Abd, Abd),
+        };
+        var result = await log.AppendAsync(request, ReadOnlyMemory<byte>.Empty, 0, cancellationToken);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((result.Success, result.RefusalCode, status.CurrentTerm, status.CommitIndex))
+                        .IsEqualTo((false, FollowerLogRefusal.TopologyMismatch, 1UL, 1UL));
+    }
+
+    /// <summary>A leader may advertise a joint identity that the follower is learning in this append.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AppendCarriesNewJointConfiguration(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("voter-joint-append");
+        await using var log = Create(directory);
+        await log.OpenSeededAsync(cancellationToken);
+        await AppendAndCommitAsync(log, Configuration(1, Abc, Abc), cancellationToken);
+
+        var next = Configuration(2, Abc, Abd);
+        var request = Append(next, 1) with { EffectiveVoting = next };
+        var accepted = await log.AppendAsync(request, ReadOnlyMemory<byte>.Empty, 0, cancellationToken);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That(accepted.Success).IsTrue();
+        _ = await Assert.That(status.VotingConfiguration!.SameConfiguration(next)).IsTrue();
+        _ = await Assert.That(status.CommitIndex).IsEqualTo(1UL);
+    }
+
     private static FollowerLog Create(string directory, string nodeId = "a") => new(
         directory,
         Group,

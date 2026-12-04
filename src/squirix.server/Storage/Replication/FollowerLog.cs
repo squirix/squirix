@@ -307,7 +307,9 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
 
         using (lockGuard)
         {
-            return CaptureStatus().IsTopologyMismatch(topologyFingerprint, configurationGeneration)
+            var conflicts = request.EffectiveVoting is { } voting &&
+                            (voting.Term > request.CurrentTerm || !voting.CanVote(request.LeaderNodeId) || _journal.Voting.ConflictsWith(voting, _meta.CommitIndex));
+            return conflicts || CaptureStatus().IsTopologyMismatch(topologyFingerprint, configurationGeneration)
                 ? new FollowerLogAppendResult(false, FollowerLogRefusal.TopologyMismatch, _meta.CurrentTerm, _lastLogIndex)
                 : await AppendLockedAsync(request, cancellationToken, enforceVoting: true).ConfigureAwait(false);
         }

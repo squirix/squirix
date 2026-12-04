@@ -87,6 +87,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
     internal static AppendReplicaEntriesRequest MapRequest(in ReplicaRpcHeader header, in FollowerBatch batch) => new()
     {
         Header = MapHeader(in header),
+        EffectiveVoting = header.AppendVoting,
         PrevLogIndex = batch.PrevLogIndex,
         PrevLogTerm = batch.PrevLogTerm,
         LeaderCommitIndex = batch.LeaderCommitIndex,

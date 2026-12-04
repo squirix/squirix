@@ -84,6 +84,30 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         _ = await Assert.That(request.Header.TopologyFingerprint.Equals(fingerprint)).IsTrue().Because("The fingerprint must be wrapped, not copied.");
     }
 
+    /// <summary>Maps the leader identity through the append wire request and leaves older static requests unchanged.</summary>
+    [Test]
+    public async Task AppendRoundTripsEffectiveVoting()
+    {
+        var stable = ReplicaVotingConfiguration.Stable(3);
+        var configuration = new ReplicaVotingRecord(1, 1, [PeerNodeId, "n1", "n2"], in stable);
+        var header = Header();
+        var plain = ReplicaRpcGateway.MapRequest(in header, Batch());
+        var staticBytes = new byte[plain.CalculateSize()];
+        plain.WriteTo(staticBytes);
+
+        var dynamicHeader = header with { AppendVoting = ReplicaVotingRecordCodec.Encode(configuration) };
+        var request = ReplicaRpcGateway.MapRequest(in dynamicHeader, Batch());
+        var bytes = new byte[request.CalculateSize()];
+        request.WriteTo(bytes);
+        var parsed = AppendReplicaEntriesRequest.Parser.ParseFrom(bytes, 0, bytes.Length);
+        var batch = SquirixReplicationServiceAdapter.BuildFollowerBatch(parsed, parsed.Header!);
+        _ = await Assert.That(batch.EffectiveVoting!.SameConfiguration(configuration)).IsTrue();
+        _ = await Assert.That((parsed.PrevLogIndex, parsed.PrevLogTerm, parsed.LeaderCommitIndex)).IsEqualTo((plain.PrevLogIndex, plain.PrevLogTerm, plain.LeaderCommitIndex));
+        _ = await Assert.That((staticBytes[0] & 32) == 0).IsTrue();
+        _ = await Assert.That((bytes[0] & 32) != 0).IsTrue();
+        _ = await Assert.That(AppendReplicaEntriesRequest.Parser.ParseFrom(staticBytes, 0, staticBytes.Length).EffectiveVoting.IsEmpty).IsTrue();
+    }
+
     /// <summary>Disposing the pool cancels a replication call in flight, which fails, and disposes the call's client only after that.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

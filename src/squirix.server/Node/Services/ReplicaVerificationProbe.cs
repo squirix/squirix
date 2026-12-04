@@ -116,8 +116,11 @@ internal sealed class ReplicaVerificationProbe
     /// <summary>Builds the group members and the replication envelope identity for a term.</summary>
     /// <param name="term">The leader's current term.</param>
     /// <returns>The members in slot order, this node at <see cref="LeaderReplicaIndex" />, and the envelope header naming this node as leader and sender.</returns>
-    internal (string[] Members, ReplicaRpcHeader Header) BuildMembership(ulong term) =>
-        (Volatile.Read(ref _table).Members, new ReplicaRpcHeader(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId));
+    internal (string[] Members, ReplicaRpcHeader Header) BuildMembership(ulong term)
+    {
+        var table = Volatile.Read(ref _table);
+        return (table.Members, HeaderFor(table, term));
+    }
 
     internal void ConfigureVoting(ReplicaVotingRecord configuration)
     {
@@ -182,7 +185,7 @@ internal sealed class ReplicaVerificationProbe
             return new ReplicaVerificationSnapshot(ReplicaVerification.AllReady);
 
         var members = table.Members;
-        var header = new ReplicaRpcHeader(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId);
+        var header = HeaderFor(table, term);
         var answersNeeded = untilMajority ? eligibility.AnswersForMajority(LeaderReplicaIndex) : int.MaxValue;
         var probed = await ProbeFollowersAsync(ReplicaReadinessProbe.NonReadyFollowers(eligibility, LeaderReplicaIndex), members, in header, in status, answersNeeded, cancellationToken)
                                                .ConfigureAwait(false);
@@ -281,6 +284,9 @@ internal sealed class ReplicaVerificationProbe
         return false;
     }
 
+    private ReplicaRpcHeader HeaderFor(MemberTable table, ulong term) =>
+        new(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId) { AppendVoting = table.AppendVoting };
+
     /// <summary>A leader tail that cannot be committed yet: it holds no entry of the current term, or a static leader's log moved past term one.</summary>
     /// <param name="LastIndex">The last index of the tail; zero for a static leader's log past term one, which is reported once per term.</param>
     /// <param name="Term">The leader's current term, or the log term a static leader cannot lead.</param>
@@ -290,6 +296,8 @@ internal sealed class ReplicaVerificationProbe
 
     private sealed record MemberTable(string[] Members, int SelfSlot, ReplicaVotingRecord? Configuration)
     {
+        internal ReadOnlyMemory<byte> AppendVoting { get; } = Configuration == null ? default : ReplicaVotingRecordCodec.Encode(Configuration);
+
         internal bool Matches(ReplicaVotingRecord? voting, int width) =>
             Members.Length == width && (voting == null || Configuration?.SameConfiguration(voting) == true);
     }

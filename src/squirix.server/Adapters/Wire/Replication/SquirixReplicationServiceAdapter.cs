@@ -4,6 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.MemoryPressure;
@@ -19,6 +20,7 @@ namespace Squirix.Server.Adapters.Wire.Replication;
 internal sealed class SquirixReplicationServiceAdapter
 {
     private readonly ulong _configurationGeneration;
+    private readonly bool _dynamic;
     private readonly ReplicaFollower? _follower;
     private readonly MtlsOptions _mtlsOptions;
     private readonly ICriticalMemoryPressureReader? _memoryPressure;
@@ -63,8 +65,9 @@ internal sealed class SquirixReplicationServiceAdapter
         _votesEnabled = cluster.AutomaticFailoverEnabled;
         _nodeId = cluster.NodeId;
 
-        _topologyFingerprint = groups is { ExplicitMetadataGenesis: true }
-            ? TopologyFingerprint.FromDigest(groups.TopologyFingerprint.Span)
+        _dynamic = groups is { ExplicitMetadataGenesis: true };
+        _topologyFingerprint = _dynamic
+            ? TopologyFingerprint.FromDigest(groups!.TopologyFingerprint.Span)
             : TopologyFingerprint.CreateFromTopology(cluster, _mtlsOptions);
         _configurationGeneration = cluster.ConfigurationGeneration;
     }
@@ -75,8 +78,18 @@ internal sealed class SquirixReplicationServiceAdapter
     /// <param name="request">The append request.</param>
     /// <param name="header">Validated replication envelope identity.</param>
     /// <returns>The follower batch to append.</returns>
-    internal static FollowerBatch BuildFollowerBatch(AppendReplicaEntriesRequest request, EnvelopeHeader header) =>
-        new(request.Entries, header.LeaderNodeId, header.Term, request.PrevLogIndex, request.PrevLogTerm, request.LeaderCommitIndex);
+    /// <exception cref="ServerCallException">The request has a malformed voting configuration.</exception>
+    internal static FollowerBatch BuildFollowerBatch(AppendReplicaEntriesRequest request, EnvelopeHeader header)
+    {
+        ReplicaVotingRecord? voting = null;
+        var parsed = request.EffectiveVoting.IsEmpty || ReplicaVotingRecordCodec.TryDecode(request.EffectiveVoting.Span, out voting);
+        return parsed
+            ? new FollowerBatch(request.Entries, header.LeaderNodeId, header.Term, request.PrevLogIndex, request.PrevLogTerm, request.LeaderCommitIndex)
+            {
+                EffectiveVoting = voting,
+            }
+            : throw new ServerCallException(FrameStatus.InvalidArgument, "Append carries an invalid voting configuration.");
+    }
 
     internal async Task<AppendReplicaEntriesResponse> AppendReplicaEntriesAsync(AppendReplicaEntriesRequest request, PeerCallContext context)
     {
@@ -85,6 +98,9 @@ internal sealed class SquirixReplicationServiceAdapter
             return StubAppendRefusal(header);
 
         var batch = BuildFollowerBatch(request, header);
+        if (_dynamic && batch.EffectiveVoting == null && !string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
+            throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic data append requires the effective voting configuration.");
+
         var result = await _follower.AppendAsync(header.GroupId, header.TopologyFingerprint, header.ConfigurationGeneration, batch, context.RequestAborted)
                                     .ConfigureAwait(false);
         return new AppendReplicaEntriesResponse

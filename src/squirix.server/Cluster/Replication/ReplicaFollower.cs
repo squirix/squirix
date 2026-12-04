@@ -113,7 +113,10 @@ internal sealed class ReplicaFollower
             batch.PrevLogIndex,
             batch.PrevLogTerm,
             batch.LeaderCommitIndex,
-            new ReadOnlyMemory<FollowerLogEntry>(entries));
+            new ReadOnlyMemory<FollowerLogEntry>(entries))
+        {
+            EffectiveVoting = batch.EffectiveVoting,
+        };
         var result = await log.AppendAsync(request, fingerprint, generation, cancellationToken).ConfigureAwait(false);
         NotifyApplyWhen(result.Success, groupId);
 
