@@ -8,6 +8,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
@@ -78,6 +79,8 @@ internal sealed class ReplicaGroupApplier
     /// A committer that leads its own group statically never takes it: no apply loop runs for that group.
     /// </remarks>
     internal ReplicaDriverLease DriverLease { get; } = new();
+
+    internal CatalogReplicaState? Catalog { get; init; }
 
     /// <summary>Gets the identifier of the replica group whose entries this applier applies.</summary>
     internal string GroupId { get; }
@@ -254,6 +257,13 @@ internal sealed class ReplicaGroupApplier
         GroupIdempotencyRecord outcome = default;
         try
         {
+            if (Catalog is { } catalog)
+            {
+                await catalog.ApplyAsync(logIndex, canonicalPayload, cancellationToken).ConfigureAwait(false);
+                _advanced.Notify(logIndex);
+                return;
+            }
+
             if (ReplicaVotingRecordCodec.HasMarker(canonicalPayload.Span))
             {
                 if (!ReplicaVotingRecordCodec.TryDecode(canonicalPayload.Span, out var configuration) || configuration.Index != logIndex)

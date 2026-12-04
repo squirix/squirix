@@ -21,7 +21,7 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
 
     internal void Validate()
     {
-        if (ClusterId == Guid.Empty || Revision == 0 || (Slots == null && Membership == null) || Slots?.Revision > Revision ||
+        if (ClusterId == Guid.Empty || Revision == 0 || Slots?.Revision > Revision ||
             (Membership != null && (Membership.ClusterId != ClusterId || Membership.Revision > Revision)))
             throw new InvalidDataException("Catalog checkpoint contains incoherent committed state.");
 

@@ -45,8 +45,8 @@ internal sealed record PreparedReplicaMutation
 
     internal string GroupId { get; }
 
-    /// <summary>Gets a value indicating whether the entry is a durable voting configuration without a client outcome.</summary>
-    internal bool IsVotingConfiguration { get; init; }
+    /// <summary>Gets a value indicating whether the entry is a durable control record without a client outcome.</summary>
+    internal bool IsControlRecord { get; init; }
 
     internal ulong LogIndex { get; }
 

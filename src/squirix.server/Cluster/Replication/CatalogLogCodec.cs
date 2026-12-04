@@ -14,6 +14,8 @@ internal static class CatalogLogCodec
 
     private static ReadOnlySpan<byte> Marker => "SQCL"u8;
 
+    internal static bool HasMarker(ReadOnlySpan<byte> bytes) => bytes.StartsWith(Marker);
+
     internal static byte[] Encode(CatalogLogCommand command)
     {
         var data = JsonSerializer.SerializeToUtf8Bytes(command, CatalogCheckpointJsonContext.Default.Command);
@@ -31,7 +33,7 @@ internal static class CatalogLogCodec
     {
         command = null;
         var data = entry.PayloadSpan;
-        if (!data.StartsWith(Marker) || data.Length - Marker.Length > MaximumPayloadBytes)
+        if (!HasMarker(data) || data.Length - Marker.Length > MaximumPayloadBytes)
             return false;
 
         try

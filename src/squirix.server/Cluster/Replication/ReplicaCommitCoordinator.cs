@@ -398,7 +398,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     {
         foreach (var entry in run)
         {
-            if (GroupRecordKinds.FromScope(entry.OperationScope) == GroupRecordKind.UserMutation)
+            if (!entry.IsControlRecord && GroupRecordKinds.FromScope(entry.OperationScope) == GroupRecordKind.UserMutation)
                 continue;
             await Pipeline.AdvanceCommitIndexAsync(index, cancellationToken).ConfigureAwait(false);
             return true;

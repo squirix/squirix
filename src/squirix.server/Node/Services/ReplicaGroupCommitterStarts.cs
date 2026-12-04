@@ -132,6 +132,12 @@ internal static class ReplicaGroupCommitterStarts
         {
             try
             {
+                if (committer.Applier.Catalog != null)
+                {
+                    log.Idempotency.MarkOutcomesRebuilt();
+                    return;
+                }
+
                 var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, committer.Clock, cancellationToken).ConfigureAwait(false);
                 ReplicaCommitLog.ReplicaOutcomesRestored(committer.Log, committer.GroupId, restored);
             }

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
@@ -66,8 +67,8 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <inheritdoc />
     public PreparedReplicaMutation Rebuild(FollowerLogEntry entry)
     {
-        if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan))
-            return RebuildVoting(in entry);
+        if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan) || CatalogLogCodec.HasMarker(entry.PayloadSpan))
+            return RebuildControl(in entry);
 
         var record = DecodeRecord(entry.Payload, entry.LogIndex);
         if (record.LogIndex != entry.LogIndex || record.Term != entry.Term)
@@ -78,6 +79,15 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var identity = new ReplicaOperationIdentity(_groupId, record.OperationScope, record.OperationId, record.OperationFingerprint);
         var payload = new ReplicaMutationPayload(entry.Payload, record.OutcomePayload, Crc32C.Compute(entry.PayloadSpan));
         return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload);
+    }
+
+    internal PreparedReplicaMutation PrepareCatalog(CatalogLogCommand command)
+    {
+        if (command.Term != _term)
+            throw new InvalidOperationException("Catalog command belongs to a different leadership term.");
+
+        var entry = new FollowerLogEntry(command.Index, command.Term, CatalogLogCodec.Encode(command));
+        return RebuildControl(in entry);
     }
 
     /// <summary>Prepares an adapter access against the authoritative entry inside the group commit gate.</summary>
@@ -412,15 +422,15 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
             throw new ServerCallException(FrameStatus.ResourceExhausted, "The distributed renewal record exceeds the replication message budget.");
     }
 
-    private PreparedReplicaMutation RebuildVoting(in FollowerLogEntry entry)
+    private PreparedReplicaMutation RebuildControl(in FollowerLogEntry entry)
     {
         if (!EntryPolicy.IsDynamic || !EntryPolicy.IsWellFormed(_groupId, in entry))
-            throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries an invalid voting configuration.");
+            throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries an invalid control record.");
 
         var identity = new ReplicaOperationIdentity(
-            _groupId, "squirix:voting", ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), SHA256.HashData(entry.PayloadSpan));
+            _groupId, "squirix:control", ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), SHA256.HashData(entry.PayloadSpan));
         var payload = new ReplicaMutationPayload(entry.Payload, ReadOnlyMemory<byte>.Empty, Crc32C.Compute(entry.PayloadSpan));
-        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload) { IsVotingConfiguration = true };
+        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload) { IsControlRecord = true };
     }
 
     private PreparedReplicaMutation BuildUpdate(

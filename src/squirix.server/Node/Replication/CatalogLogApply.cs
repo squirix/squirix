@@ -12,7 +12,7 @@ internal static class CatalogLogApply
     internal static CatalogCheckpoint? Apply(CatalogCheckpoint? state, CatalogGenesisFile genesis, in FollowerLogEntry entry)
     {
         if (IsRaftControl(in entry))
-            return state;
+            return state ?? new CatalogCheckpoint(genesis.Manifest.ClusterId, entry.LogIndex, null, null);
 
         var command = CatalogLogCodec.Decode(in entry);
         return command.ClusterId == genesis.Manifest.ClusterId && command.HasShape()
@@ -45,8 +45,13 @@ internal static class CatalogLogApply
 
     private static CatalogCheckpoint ApplyGenesis(CatalogCheckpoint? state, CatalogGenesisFile genesis, CatalogLogCommand command) =>
         string.Equals(command.GenesisDigest, genesis.Digest, StringComparison.Ordinal)
-            ? state ?? new CatalogCheckpoint(command.ClusterId, command.Index, null, CatalogMembership.Bootstrap(genesis.Manifest, command.Index))
+            ? PublishGenesis(state, genesis, command)
             : throw new InvalidDataException("Catalog genesis command conflicts with the durable manifest.");
+
+    private static CatalogCheckpoint PublishGenesis(CatalogCheckpoint? state, CatalogGenesisFile genesis, CatalogLogCommand command) =>
+        state?.Membership != null
+            ? state
+            : new CatalogCheckpoint(command.ClusterId, command.Index, null, CatalogMembership.Bootstrap(genesis.Manifest, command.Index));
 
     private static CatalogCheckpoint DeclareGroup(CatalogCheckpoint state, CatalogMembership membership, CatalogLogCommand command)
     {

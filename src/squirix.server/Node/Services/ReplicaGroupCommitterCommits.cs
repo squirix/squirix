@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -66,6 +67,27 @@ internal static class ReplicaGroupCommitterCommits
             }
 
             return decode(await committer.SubmitAsync(request, cancellationToken).ConfigureAwait(false));
+        }
+
+        /// <summary>Commits a metadata command under the elected leader's normal admission and quorum gate.</summary>
+        /// <param name="command">The command to stamp with the current term and log position.</param>
+        /// <param name="cancellationToken">Cancellation token for admission before the commit is prepared.</param>
+        /// <returns>The durable catalog at the applied command's revision.</returns>
+        /// <exception cref="InvalidOperationException">The group has no catalog applier or failed to publish the committed revision.</exception>
+        internal async Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, CancellationToken cancellationToken)
+        {
+            if (committer.Applier.Catalog is not { } catalog || committer.Election == null)
+                throw new InvalidOperationException("A catalog command requires an elected metadata group committer.");
+
+            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            var stamped = command with { Term = committer.Tenure!.Term, Index = committer.PeekNextIndex() };
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.PrepareCatalog(stamped)).ConfigureAwait(false);
+            return await catalog.ReadAsync(CancellationToken.None).ConfigureAwait(false) is { } published && published.Revision >= stamped.Index
+                ? published
+                : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");
         }
 
         /// <summary>Runs the expiry of several keys under one hold of the commit gate: decides each on the leader clock and commits the tombstones of the expired entries as one run.</summary>

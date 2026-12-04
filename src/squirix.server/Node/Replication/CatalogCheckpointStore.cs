@@ -63,7 +63,10 @@ internal sealed class CatalogCheckpointStore
             : null;
     }
 
-    internal async Task<CatalogCheckpoint?> ReplayCommittedAsync(IFollowerLog log, CatalogGenesisFile genesis, CancellationToken cancellationToken)
+    internal Task<CatalogCheckpoint?> ReplayCommittedAsync(IFollowerLog log, CatalogGenesisFile genesis, CancellationToken cancellationToken) =>
+        ReplayThroughAsync(log, genesis, ulong.MaxValue, cancellationToken);
+
+    internal async Task<CatalogCheckpoint?> ReplayThroughAsync(IFollowerLog log, CatalogGenesisFile genesis, ulong through, CancellationToken cancellationToken)
     {
         if (!string.Equals(log.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
             throw new InvalidDataException("Catalog recovery requires the reserved metadata group.");
@@ -75,13 +78,14 @@ internal sealed class CatalogCheckpointStore
         if (position > status.LastAppliedIndex)
             await AdvanceAppliedAsync(log, position, cancellationToken).ConfigureAwait(false);
 
-        while (position < status.CommitIndex)
+        var target = Math.Min(through, status.CommitIndex);
+        while (position < target)
         {
             var entries = await log.GetCommittedEntriesAsync(position, ReplayBatch, cancellationToken).ConfigureAwait(false);
             if (entries.Count == 0)
                 throw new InvalidDataException("Catalog log is missing part of its committed suffix.");
 
-            for (var i = 0; i < entries.Count && position < status.CommitIndex; i++)
+            for (var i = 0; i < entries.Count && position < target; i++)
             {
                 var entry = entries[i];
                 if (entry.LogIndex != position + 1)
