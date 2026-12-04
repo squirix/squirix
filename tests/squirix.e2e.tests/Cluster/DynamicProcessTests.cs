@@ -70,7 +70,7 @@ public sealed class DynamicProcessTests
     [Test]
     [Arguments(3)]
     [Arguments(5)]
-    [Timeout(170_000)]
+    [Timeout(210_000)]
     public Task RegisterHandoffKeepsLegalHistory(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.RegisterHandoff, token);
 
     private static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
@@ -126,7 +126,7 @@ public sealed class DynamicProcessTests
                 Scenario.SeedAndLeaderLoss => VerifyRecoveryAsync(processes, token),
                 Scenario.MetadataQuorumLoss => VerifyMetadataQuorumLossAsync(directory, clusterId, nodes[^1], processes, token),
                 Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
-                Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[^1]), processes, token),
+                Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, nodes, processes, token),
                 _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
             });
         }

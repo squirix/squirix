@@ -130,16 +130,22 @@ jobs:
                   $replicaCounts = @(3, 5)
                   foreach ($replicas in $replicaCounts) {
                     $prefix = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-handoff"
-                    if (!(Test-Path "$prefix.history.json") -or !(Test-Path "$prefix.fault.json")) {
-                      throw "Missing dynamic handoff evidence for RF$replicas."
+                    if (!(Test-Path "$prefix.fault.json")) {
+                      throw "Missing dynamic handoff fault evidence for RF$replicas."
                     }
-                    $env:SQUIRIX_CHAOS_HISTORY = "$prefix.history.json"
-                    dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
-                      --treenode-filter '/*/*/ProcessChaosTests/SavedHistoryHasLegalOrder' `
-                      --minimum-expected-tests 1 --zero-tests-policy strict `
-                      --results-directory TestResults --report-trx --report-trx-filename "dynamic-history-rf$replicas-replay.trx"
-                    if ($LASTEXITCODE -ne 0) {
-                      throw "Dynamic handoff history replay failed for RF$replicas."
+                    $histories = [ordered]@{ "before-restart" = "$prefix.before-restart.history.json"; "after-restart" = "$prefix.history.json" }
+                    foreach ($replay in $histories.GetEnumerator()) {
+                      if (!(Test-Path $replay.Value)) {
+                        throw "Missing dynamic handoff history for RF$replicas ($($replay.Key))."
+                      }
+                      $env:SQUIRIX_CHAOS_HISTORY = $replay.Value
+                      dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                        --treenode-filter '/*/*/ProcessChaosTests/SavedHistoryHasLegalOrder' `
+                        --minimum-expected-tests 1 --zero-tests-policy strict `
+                        --results-directory TestResults --report-trx --report-trx-filename "dynamic-history-rf$replicas-$($replay.Key)-replay.trx"
+                      if ($LASTEXITCODE -ne 0) {
+                        throw "Dynamic handoff history replay failed for RF$replicas ($($replay.Key))."
+                      }
                     }
                   }
 
