@@ -54,7 +54,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, resp: manifest.Voters[0].RespAddress);
             await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, resp: manifest.Voters[1].RespAddress);
             await VerifyHandoffAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
-            await RespCutover.VerifyAsync((first, second), cluster, token);
+            await RespCutover.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
         }
         finally
         {
@@ -480,10 +480,14 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
     private static class RespCutover
     {
         private const string Key = "a{resp-move}";
-        private const string FrozenKey = "z{resp-move}";
+        private const string FrozenKey = "q{resp-move}";
+        private const string UntouchedKey = "z{resp-move}";
 
         internal static async Task VerifyAsync(
-            (ServerApplication First, ServerApplication Second) hosts, Guid cluster, CancellationToken token)
+            (ServerApplication First, ServerApplication Second) hosts,
+            (Uri First, Uri Second) native,
+            Guid cluster,
+            CancellationToken token)
         {
             var slot = RedisHashSlot.GetSlot(Key);
             var catalog = hosts.First.Services.Require<CatalogHostState>().Current!;
@@ -498,20 +502,35 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             await using var oldClient = await RespSocketProbe.ConnectAsync(sourceUri, token);
             await using var newClient = await RespSocketProbe.ConnectAsync(targetUri, token);
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", Key, "shifted")).IsEqualTo("+OK");
+            _ = await Assert.That(await oldClient.SendAsync(token, "SET", FrozenKey, "frozen-value")).IsEqualTo("+OK");
+            _ = await Assert.That(await oldClient.SendAsync(token, "SET", UntouchedKey, "untouched-value")).IsEqualTo("+OK");
 
             var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, destination, owner.Epoch);
             var planned = (await metadata.CommitCatalogAsync(Command(cluster, claim), token)).Transfers[0];
             var replica = (sourceFirst ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
             _ = await Assert.That(replica.TryGetLog(source.GroupId, out var export)).IsTrue();
             var peers = (Source: source, Target: target, ExportReplica: export!);
-            var connections = (Source: oldClient, Target: newClient);
             var wrongCatalog = (targetFirst ? hosts.Second : hosts.First).Services.Require<CatalogHostState>();
             var endpoints = (Target: targetUri, Wrong: Endpoint(hosts, !targetFirst), WrongCatalog: wrongCatalog);
+            var sourceHost = sourceFirst ? hosts.First : hosts.Second;
+            var targetHost = targetFirst ? hosts.First : hosts.Second;
+            var direct = (
+                Source: (Endpoint: sourceFirst ? native.First : native.Second, Hint: DirectHint(sourceHost, source, planned.Epoch)),
+                Target: (Endpoint: targetFirst ? native.First : native.Second, Hint: DirectHint(targetHost, target, planned.Epoch) with { Asking = true }));
+            var connections = (Resp: (Source: oldClient, Target: newClient), Direct: direct);
             await VerifySplitThenMovedAsync(metadata, peers, planned, cluster, endpoints, connections, token);
         }
 
         private static Uri Endpoint((ServerApplication First, ServerApplication Second) hosts, bool first) =>
             (first ? hosts.First : hosts.Second).Services.Require<NativeClientService>().RespUri!;
+
+        private static ClusterDirectHint DirectHint(ServerApplication host, ReplicaGroupCommitter owner, ulong epoch)
+        {
+            var leaders = host.Services.Require<IGroupLeaderTable>();
+            return leaders.HasLocalAuthority(owner.GroupId, out var term)
+                ? new ClusterDirectHint(owner.GroupId, epoch, term)
+                : throw new InvalidOperationException("The data group leader lost authority before the handoff.");
+        }
 
         private static async Task VerifySplitThenMovedAsync(
             ReplicaGroupCommitter metadata,
@@ -519,7 +538,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             CatalogTransferClaim planned,
             Guid cluster,
             (Uri Target, Uri Wrong, CatalogHostState WrongCatalog) endpoints,
-            (RespSocketProbe Source, RespSocketProbe Target) clients,
+            ((RespSocketProbe Source, RespSocketProbe Target) Resp,
+                ((Uri Endpoint, ClusterDirectHint Hint) Source, (Uri Endpoint, ClusterDirectHint Hint) Target) Direct) clients,
             CancellationToken token)
         {
             var leaders = (peers.Source, peers.Target);
@@ -529,11 +549,16 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var partial = await ActivateAsync(metadata, leaders, next, first, token);
             await WaitCatalogAsync(leaders.Source, partial.Revision, token);
             await WaitCatalogAsync(leaders.Target, partial.Revision, token);
-            await VerifyAskingAsync(clients, endpoints.Target, planned.Slot, token);
+            await VerifyAskingAsync(clients.Resp, endpoints.Target, planned.Slot, token);
 
-            var last = await StartIntervalAsync(metadata, leaders, partial.Transfers[0], null, cluster, token);
-            var refused = await clients.Source.SendAsync(token, "GET", FrozenKey);
-            _ = await Assert.That(refused).StartsWith("-TRYAGAIN", StringComparison.Ordinal);
+            var middleBoundary = HandoffBoundary.FromKey("resp", "t{resp-move}"u8);
+            var middle = await StartIntervalAsync(metadata, leaders, partial.Transfers[0], middleBoundary, cluster, token);
+            await VerifyHeldRespAsync(clients.Resp, token);
+            await VerifyHeldNativeAsync(clients.Direct, token);
+            var middleImage = await CopyFrozenImageAsync(peers, middle, token);
+            var nextPartial = await ActivateAsync(metadata, leaders, middle, middleImage, token);
+
+            var last = await StartIntervalAsync(metadata, leaders, nextPartial.Transfers[0], null, cluster, token);
             var final = await CopyFrozenImageAsync(peers, last, token);
             var complete = await ActivateAsync(metadata, leaders, last, final, token);
             await WaitCatalogAsync(leaders.Source, complete.Revision, token);
@@ -544,7 +569,58 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             await using var obsolete = await RespSocketProbe.ConnectAsync(endpoints.Wrong, token);
             var moved = string.Create(CultureInfo.InvariantCulture, $"-MOVED {planned.Slot} {endpoints.Target.Host}:{endpoints.Target.Port}");
             _ = await Assert.That(await obsolete.SendAsync(token, "GET", Key)).IsEqualTo(moved);
-            _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo("shifted");
+            _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", Key)).IsEqualTo("moved-native");
+            _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", FrozenKey)).IsEqualTo("frozen-value");
+            _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", UntouchedKey)).IsEqualTo("untouched-native");
+        }
+
+        private static async Task VerifyHeldRespAsync((RespSocketProbe Source, RespSocketProbe Target) clients, CancellationToken token)
+        {
+            var moved = await clients.Target.SendPipelineAsync([["ASKING"], ["GET", Key], ["ASKING"], ["SET", Key, "moved-resp"]], token);
+            _ = await Assert.That((moved[0], moved[1], moved[2], moved[3])).IsEqualTo(("+OK", "shifted", "+OK", "+OK"));
+            _ = await Assert.That(await clients.Source.SendAsync(token, "GET", FrozenKey)).StartsWith("-TRYAGAIN", StringComparison.Ordinal);
+            _ = await Assert.That(await clients.Source.SendAsync(token, "SET", FrozenKey, "refused-resp")).StartsWith("-TRYAGAIN", StringComparison.Ordinal);
+            _ = await Assert.That(await clients.Source.SendAsync(token, "GET", UntouchedKey)).IsEqualTo("untouched-value");
+            _ = await Assert.That(await clients.Source.SendAsync(token, "SET", UntouchedKey, "untouched-resp")).IsEqualTo("+OK");
+        }
+
+        private static async Task VerifyHeldNativeAsync(
+            ((Uri Endpoint, ClusterDirectHint Hint) Source, (Uri Endpoint, ClusterDirectHint Hint) Target) direct,
+            CancellationToken token)
+        {
+            using var source = CreateBinaryChannel(direct.Source.Endpoint);
+            using var target = CreateBinaryChannel(direct.Target.Endpoint);
+            var moved = await ReadDirectAsync(target, in direct.Target.Hint, Key, token);
+            _ = await Assert.That(Encoding.UTF8.GetString(moved.Value!.BinaryValue.Span)).IsEqualTo("moved-resp");
+            _ = await WriteDirectAsync(target, in direct.Target.Hint, Key, "moved-native", token);
+
+            var timeout = TimeSpan.FromSeconds(10);
+            var read = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                ReadDirectAsync(source, in direct.Source.Hint, FrozenKey, token), timeout, TimeProvider.System, token);
+            var write = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                WriteDirectAsync(source, in direct.Source.Hint, FrozenKey, "refused-native", token), timeout, TimeProvider.System, token);
+            _ = await Assert.That((read.StatusCode, read.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.Retry));
+            _ = await Assert.That((write.StatusCode, write.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.Retry));
+
+            var untouched = await ReadDirectAsync(source, in direct.Source.Hint, UntouchedKey, token);
+            _ = await Assert.That(Encoding.UTF8.GetString(untouched.Value!.BinaryValue.Span)).IsEqualTo("untouched-resp");
+            _ = await WriteDirectAsync(source, in direct.Source.Hint, UntouchedKey, "untouched-native", token);
+        }
+
+        private static Task<GetValueAsyncResponse> ReadDirectAsync(PublicBinaryChannel channel, in ClusterDirectHint hint, string key, CancellationToken token)
+        {
+            var read = new GetValueAsyncRequest { CacheName = "resp", Key = key };
+            var direct = new ClusterDirectCall { Operation = BinaryOperation.GetValue, Hint = hint, PayloadMessage = read };
+            return channel.ExchangeAsync(BinaryOperation.ClusterCall, direct, GetValueAsyncResponse.Parser, null, token);
+        }
+
+        private static Task<SetAsyncResponse> WriteDirectAsync(PublicBinaryChannel channel, in ClusterDirectHint hint, string key, string value, CancellationToken token)
+        {
+            var write = CreateWrite(key);
+            write.CacheName = "resp";
+            write.Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = Encoding.UTF8.GetBytes(value) } };
+            var direct = new ClusterDirectCall { Operation = BinaryOperation.SetEntry, Hint = hint, PayloadMessage = write };
+            return channel.ExchangeAsync(BinaryOperation.ClusterCall, direct, SetAsyncResponse.Parser, null, token);
         }
 
         private static async Task VerifyAskingAsync(
