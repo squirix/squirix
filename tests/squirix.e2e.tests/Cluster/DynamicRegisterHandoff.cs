@@ -120,6 +120,8 @@ internal static class DynamicRegisterHandoff
             ["targetGroup"] = targetGroup,
             ["targetEpoch"] = targetEpoch,
             ["voters"] = voterIds,
+            ["joinedEndpoint"] = cluster.Joined.Uri.AbsoluteUri,
+            ["joinedWasVictim"] = victim == cluster.Joined.Uri,
             ["cutoverAt"] = cutoverAt,
             ["faultAt"] = faultAt,
             ["victim"] = victim.AbsoluteUri,

@@ -20,6 +20,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Server.Utils;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Cache;
@@ -534,6 +535,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         private const string FrozenKey = "q{resp-move}";
         private const string UntouchedKey = "z{resp-move}";
         private const string BlockedWriteKey = "r{resp-move}";
+        private const string BeforeRaceKey = "x-before{resp-move}";
+        private const string AfterRaceKey = "x-after{resp-move}";
         private const int FrozenValueBytes = (2 * ReplicaTargetStageRecord.MaximumChunkBytes) + 17;
         private const string IsolatedCache = "isolated";
 
@@ -546,11 +549,13 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var slot = RedisHashSlot.GetSlot(Key);
             var catalog = hosts.First.Services.Require<CatalogHostState>().Current!;
             var owner = catalog.Slots!.Find(slot);
-            var destination = OtherGroup(catalog.Groups!, owner.GroupId);
             var registries = (hosts.First.Services.Require<ReplicaGroupCommitters>(), hosts.Second.Services.Require<ReplicaGroupCommitters>());
             var (metadata, _) = await AuthorizedAsync(registries, CatalogLogCommand.GroupId, token);
             var (source, sourceFirst) = await AuthorizedAsync(registries, owner.GroupId.ToString("N"), token);
-            var (target, targetFirst) = await AuthorizedAsync(registries, destination.ToString("N"), token);
+            var targetFirst = !sourceFirst;
+            var opposite = sourceFirst ? registries.Item2 : registries.Item1;
+            var target = await SelectTargetAsync(catalog.Groups!, owner.GroupId, opposite, token);
+            var destination = Guid.ParseExact(target.GroupId, "N");
             var sourceUri = Endpoint(hosts, sourceFirst);
             var targetUri = Endpoint(hosts, targetFirst);
             await using var oldClient = await RespSocketProbe.ConnectAsync(sourceUri, token);
@@ -558,6 +563,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", Key, "shifted")).IsEqualTo("+OK");
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", FrozenKey, new string('v', FrozenValueBytes))).IsEqualTo("+OK");
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", UntouchedKey, "untouched-value")).IsEqualTo("+OK");
+            await VerifyConditionalOwnersAsync((oldClient, newClient), false, token);
 
             var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, destination, owner.Epoch);
             var planned = (await metadata.CommitCatalogAsync(Command(cluster, claim), token)).Transfers[0];
@@ -667,6 +673,48 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(recovered.AsSpan().SequenceEqual(new string('v', FrozenValueBytes))).IsTrue();
             _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", UntouchedKey)).IsEqualTo("untouched-native");
             _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", BlockedWriteKey)).IsEqualTo("$-1");
+            _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", BeforeRaceKey)).IsEqualTo("source");
+            await VerifyConditionalOwnersAsync(clients.Resp, true, token);
+        }
+
+        private static async Task<ReplicaGroupCommitter> SelectTargetAsync(
+            CatalogGroupDirectory groups, Guid owner, ReplicaGroupCommitters opposite, CancellationToken token)
+        {
+            await (groups, owner, opposite).WaitUntilAsync(
+                static state => FindOppositeLeader(state.groups, state.owner, state.opposite) != null,
+                TimeSpan.FromSeconds(15),
+                TimeProvider.System,
+                token);
+            return ThrowHelper.Required(FindOppositeLeader(groups, owner, opposite), "The destination lost authority during test setup.");
+        }
+
+        private static ReplicaGroupCommitter? FindOppositeLeader(CatalogGroupDirectory groups, Guid owner, ReplicaGroupCommitters opposite)
+        {
+            foreach (var placement in groups.Placements)
+            {
+                if (placement.Plan.GroupId != owner && opposite.FindAuthorized(placement.Plan.StorageId) is { } leader)
+                    return leader;
+            }
+
+            return null;
+        }
+
+        private static async Task VerifyConditionalOwnersAsync(
+            (RespSocketProbe Source, RespSocketProbe Target) clients, bool targetOwns, CancellationToken token)
+        {
+            var key = targetOwns ? AfterRaceKey : BeforeRaceKey;
+            var source = clients.Source.SendAsync(token, "SET", key, "source", "NX");
+            var target = clients.Target.SendPipelineAsync([["ASKING"], ["SET", key, "target", "NX"]], token);
+            await Task.WhenAll(source, target);
+            var targetReplies = await target;
+            var sourceReply = await source;
+            _ = await Assert.That(targetReplies[0]).IsEqualTo("+OK");
+            var winner = targetOwns ? targetReplies[1] : sourceReply;
+            var refused = targetOwns ? sourceReply : targetReplies[1];
+            _ = await Assert.That(winner).IsEqualTo("+OK");
+            _ = await Assert.That(refused).StartsWith("-MOVED", StringComparison.Ordinal);
+            var reader = targetOwns ? clients.Target : clients.Source;
+            _ = await Assert.That(await reader.SendAsync(token, "GET", key)).IsEqualTo(targetOwns ? "target" : "source");
         }
 
         private static async Task VerifyFrozenOwnersAsync((RespSocketProbe Source, RespSocketProbe Target) clients, CancellationToken token)
