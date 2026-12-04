@@ -122,6 +122,26 @@ jobs:
                     "$suite passed $($counters.passed) tests" >> $env:GITHUB_STEP_SUMMARY
                   }
 
+            - name: Run a recorded metadata quorum loss schedule
+              shell: pwsh
+              env:
+                  CHAOS_REPLICAS: '5'
+                  SQUIRIX_FAULT_SEED: ${{ inputs.seed }}
+              run: |
+                  $seed = dotnet run --file tools/chaos/run.cs -- --ci-seed
+                  if ($LASTEXITCODE -ne 0 -or $seed -notmatch '^-?\d+$') {
+                    throw "The dynamic quorum-loss seed could not be resolved."
+                  }
+                  $env:SQUIRIX_DYNAMIC_TEST_SEED = $seed
+                  $revision = Get-Content -Raw TestResults/revision.json | ConvertFrom-Json
+                  $revision | Add-Member -NotePropertyName quorumLossSeed -NotePropertyValue $seed
+                  $revision | ConvertTo-Json | Set-Content TestResults/revision.json
+                  "Dynamic metadata quorum-loss seed $seed" >> $env:GITHUB_STEP_SUMMARY
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicProcessTests/CatalogQuorumLossFencesAdmission' `
+                    --minimum-expected-tests 1 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-quorum-loss-rotation.trx
+
             - name: Upload dynamic cluster revision and results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

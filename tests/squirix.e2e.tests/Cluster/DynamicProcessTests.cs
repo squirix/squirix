@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -227,7 +228,11 @@ public sealed class DynamicProcessTests
     private static async Task VerifyMetadataQuorumLossAsync(
         string directory, Guid clusterId, DynamicProcessNode seed, ServerProcess[] processes, CancellationToken token)
     {
-        var endpoint = processes[0].Uri;
+        var configuredSeed = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_SEED");
+        var survivingVoter = configuredSeed == null ? 2 : (int)(BigInteger.Abs(BigInteger.Parse(configuredSeed, CultureInfo.InvariantCulture)) % 3);
+        var firstVictim = (survivingVoter + 1) % 3;
+        var secondVictim = (survivingVoter + 2) % 3;
+        var endpoint = processes[firstVictim].Uri;
         var (key, _) = await DynamicTopologyProbe.FindRouteAsync(endpoint, processes.Length, token);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(endpoint);
@@ -235,7 +240,9 @@ public sealed class DynamicProcessTests
         var cache = await client.GetCacheAsync<string>("dynamic-process", token);
         await cache.SetAsync(key, "before-metadata-loss", cancellationToken: token);
 
-        await Task.WhenAll(processes[0].StopAsync(token), processes[1].StopAsync(token));
+        var schedule = string.Create(CultureInfo.InvariantCulture, $"Metadata loss seed={configuredSeed ?? "fixed"} survivingVoter={survivingVoter + 1} victims={firstVictim + 1},{secondVictim + 1}");
+        await Console.Out.WriteLineAsync(schedule.AsMemory(), token);
+        await Task.WhenAll(processes[firstVictim].StopAsync(token), processes[secondVictim].StopAsync(token));
         var read = await Eventually.SucceedsAsync(
             (Cache: cache, Key: key),
             static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping),
@@ -244,7 +251,7 @@ public sealed class DynamicProcessTests
             token);
         _ = await Assert.That(read.Value).IsEqualTo("before-metadata-loss");
         await cache.SetAsync(key, "data-quorum-still-serving", cancellationToken: token);
-        await DynamicRouteMetrics.VerifyDirectReadAsync(processes[2..], null, (cache, key, "data-quorum-still-serving"), token);
+        await DynamicRouteMetrics.VerifyDirectReadAsync([processes[survivingVoter], processes[3], processes[4]], null, (cache, key, "data-quorum-still-serving"), token);
 
         using var waiting = new DynamicProcessNode("waiting");
         await File.WriteAllBytesAsync(Path.Join(directory, waiting.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(waiting.NodeId), token);
