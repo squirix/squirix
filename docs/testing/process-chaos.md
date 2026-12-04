@@ -138,6 +138,10 @@ the same checker again on each saved history without starting any servers. Use t
 The nightly also repeats the RF5 metadata-quorum-loss scenario with a recorded seed. Supply the same workflow dispatch seed to choose the same victim pair.
 Compare `quorumLossSeed` in `revision.json` and the actual victim list in `dynamic-quorum-loss-rotation.trx`.
 
+The RF3 large-transfer case moves 66 MiB of acknowledged payloads in one slot. It verifies all values and their remaining TTL
+before and after physically stopping the destination leader. The artifact contains `dynamic-large-transfer.trx` and
+`dynamic-histories/rf3-large-transfer.json` with the observed ownership epoch, victim, replacement and recovery time.
+
 The separate `dynamic-cluster-balance` matrix runs the RF3 and RF5 expansions to completion. It checks all 16,384 slots and reads values
 acknowledged before the join. The four RF3 groups each receive 4,096 slots. The six RF5 groups receive 2,730 or 2,731 slots each.
 Each `dynamic-cluster-balance-rf*-attempt-*` artifact includes the tested revision, TRX with progress observations and the final `rf*-whole-balance.json`.

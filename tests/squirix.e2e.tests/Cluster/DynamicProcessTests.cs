@@ -33,6 +33,7 @@ public sealed class DynamicProcessTests
         RegisterHandoff = 5,
         WholeBalance = 6,
         RespHandoff = 7,
+        LargeTransfer = 8,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -85,6 +86,8 @@ public sealed class DynamicProcessTests
     public Task RespClientRecoversAfterSlotMove(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.RespHandoff, token);
 
     internal static Task RunWholeBalanceAsync(int replicas, CancellationToken token) => RunAsync(replicas, Scenario.WholeBalance, token);
+
+    internal static Task RunLargeTransferAsync(CancellationToken token) => RunAsync(3, Scenario.LargeTransfer, token);
 
     private static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
     {
@@ -141,6 +144,7 @@ public sealed class DynamicProcessTests
                 Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
                 Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, nodes, processes, token),
                 Scenario.RespHandoff => DynamicRespHandoff.RunAsync(directory, clusterId, nodes, processes, token),
+                Scenario.LargeTransfer => DynamicLargeTransferTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.WholeBalance => DynamicWholeBalanceTests.VerifyAsync(directory, clusterId, (nodes[0], nodes[^1]), nodes.Length, token),
                 _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
             });
