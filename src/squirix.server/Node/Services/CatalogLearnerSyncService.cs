@@ -57,8 +57,7 @@ internal sealed class CatalogLearnerSyncService : NodeWorkerBase
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, tenure.Token, budget.Token);
         try
         {
-            var prefix = await _transfers.CatchUpLearnerAsync(committer, learner.Plan.CandidateNodeId, tenure.Term, attempt.Token).ConfigureAwait(false);
-            await committer.ReconcileVotingAsync(learner, prefix, tenure.Term, attempt.Token).ConfigureAwait(false);
+            await _transfers.SyncLearnerAsync(committer, learner, tenure.Term, attempt.Token).ConfigureAwait(false);
         }
         catch (SquirixException exception) when (exception.Code is SquirixErrorCode.TooManyRequests or SquirixErrorCode.CommitOutcomeUnknown)
         {

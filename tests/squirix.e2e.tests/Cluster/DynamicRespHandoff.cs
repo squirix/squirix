@@ -263,7 +263,10 @@ internal static class DynamicRespHandoff
 
     private static bool IsTransition(Exception error) =>
         error is RedisConnectionException or RedisTimeoutException ||
-        (error is RedisServerException && error.Message.StartsWith("TRYAGAIN", StringComparison.Ordinal));
+        (error is RedisServerException &&
+         (error.Message.StartsWith("TRYAGAIN", StringComparison.Ordinal) ||
+          (error.Message.StartsWith("Key has MOVED to Endpoint ", StringComparison.Ordinal) &&
+           error.Message.Contains("CommandFlags.NoRedirect", StringComparison.Ordinal))));
 
     private static ServerProcess ThrowUnknownLeader() =>
         throw new InvalidOperationException("The moved slot leader was not provisioned.");

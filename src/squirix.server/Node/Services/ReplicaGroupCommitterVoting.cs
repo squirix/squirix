@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
@@ -11,7 +12,11 @@ internal static class ReplicaGroupCommitterVoting
 {
     extension(ReplicaGroupCommitter committer)
     {
-        internal async Task ReconcileVotingAsync(CatalogLearnerAssignment learner, ulong? verifiedPrefix, ulong term, CancellationToken cancellationToken)
+        internal async Task ReconcileVotingAsync(
+            CatalogLearnerAssignment learner,
+            (ReplicaEntryCatchUpSession Session, ReplicaFollowerCatchUp Lease, ulong HeldThrough)? verified,
+            ulong term,
+            CancellationToken cancellationToken)
         {
             if (learner.Proof == null || committer.Election is not { } election)
                 return;
@@ -33,8 +38,16 @@ internal static class ReplicaGroupCommitterVoting
                 return;
             }
 
-            if (ReplicaVotingChange.Next(learner, in status, self) is not { } next ||
-                (!status.VotingConfiguration!.IsJoint && (verifiedPrefix == null || verifiedPrefix < status.CommitIndex || verifiedPrefix < learner.Proof.CommitIndex)))
+            if (ReplicaVotingChange.Next(learner, in status, self) is not { } next)
+                return;
+
+            var requiredPrefix = Math.Max(status.CommitIndex, learner.Proof.CommitIndex);
+            if (!status.VotingConfiguration!.IsJoint &&
+                !await EnsureLearnerPrefixAsync(verified, requiredPrefix, committer.BudgetTimeProvider, cancellationToken).ConfigureAwait(false))
+                return;
+
+            view = election.ReadRoute();
+            if (!view.HasAuthority || view.Term != term || committer.IsRetiring)
                 return;
 
             // Fence read-index rounds and close the old coordinator before the new voting record is durable.
@@ -53,5 +66,22 @@ internal static class ReplicaGroupCommitterVoting
             // Recover the durable control entry in a coordinator whose quorum is the configuration just appended.
             await committer.StartAsync(cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static async Task<bool> EnsureLearnerPrefixAsync(
+        (ReplicaEntryCatchUpSession Session, ReplicaFollowerCatchUp Lease, ulong HeldThrough)? verified,
+        ulong requiredPrefix,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
+    {
+        if (verified is not { } copy)
+            return false;
+
+        if (copy.HeldThrough >= requiredPrefix)
+            return true;
+
+        // Writes may have advanced the prefix during bulk catch-up. The admission gates hold it still for this bounded check.
+        var result = await copy.Session.FinalizeAsync(copy.Lease, (ReplicaVerificationProbe.ProbeTimeout, clock), cancellationToken).ConfigureAwait(false);
+        return result.Outcome == ReplicaCatchUpOutcome.CaughtUp && result.HeldThrough >= requiredPrefix;
     }
 }

@@ -75,16 +75,19 @@ internal sealed class CatalogLearnerProofObserver
     {
         var header = Header(group.StorageId);
         var statuses = await ReadGroupAsync(group, learner.CandidateNodeId, in header, token).ConfigureAwait(false);
-        if (statuses[0] is not { Ready: true, MemberState: GroupMemberState.Complete, Leads: false } copy || !MatchesTopology(in copy, in header))
+        if (statuses[0] is not { Ready: true, MemberState: GroupMemberState.Complete, Leads: false, CommitIndex: >= 2 } copy ||
+            !MatchesTopology(in copy, in header) || copy.CommitIndex > copy.LastLogIndex)
             return null;
 
         for (var i = 1; i < statuses.Length; i++)
         {
             if (statuses[i] is { Leads: true, Ready: true, MemberState: GroupMemberState.Complete, Term: >= 2, CommitIndex: >= 2 } leader &&
-                MatchesTopology(in leader, in header) && leader.CommitIndex <= leader.LastLogIndex &&
-                leader.Term == copy.Term && leader.LastLogIndex == copy.LastLogIndex && leader.LastLogTerm == copy.LastLogTerm &&
-                copy.CommitIndex >= leader.CommitIndex && copy.CommitIndex <= copy.LastLogIndex)
-                return new CatalogLearnerProof(group.GroupId, learner.OperationId, leader.Term, leader.CommitIndex);
+                MatchesTopology(in leader, in header) && leader.CommitIndex <= leader.LastLogIndex && leader.Term == copy.Term)
+            {
+                // Both authenticated members have committed this prefix in the same group. Their uncommitted tails can move independently.
+                var sharedCommit = Math.Min(leader.CommitIndex, copy.CommitIndex);
+                return new CatalogLearnerProof(group.GroupId, learner.OperationId, leader.Term, sharedCommit);
+            }
         }
 
         return null;

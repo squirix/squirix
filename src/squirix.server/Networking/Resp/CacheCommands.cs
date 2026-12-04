@@ -94,7 +94,7 @@ internal sealed partial class CacheCommands
         }
         catch (ServerCallException error)
         {
-            return FromStatus(error.StatusCode, error.Error.Detail);
+            return FromStatus(error.StatusCode, error.Error.Detail, _authority != null);
         }
         catch (IOException)
         {
@@ -107,7 +107,7 @@ internal sealed partial class CacheCommands
         }
     }
 
-    private static Response FromStatus(FrameStatus status, string? detail = null) => status switch
+    private static Response FromStatus(FrameStatus status, string? detail = null, bool dynamicCluster = false) => status switch
     {
         FrameStatus.Unauthenticated => Response.NoAuth,
         FrameStatus.PermissionDenied => PermissionDenied,
@@ -116,8 +116,17 @@ internal sealed partial class CacheCommands
         FrameStatus.ResourceExhausted => Response.Busy,
         FrameStatus.Unavailable when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(detail) => CommitOutcomeUnknown,
         FrameStatus.Unavailable when string.Equals(detail, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal) => RetrySlot,
+        FrameStatus.Unavailable when dynamicCluster && IsRetryableDuringElection(detail) => RetrySlot,
         _ => Unavailable,
     };
+
+    private static bool IsRetryableDuringElection(string? detail) =>
+        string.Equals(detail, ServerOpContract.LeaderChangedDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.NoWriteMajorityDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.ReadQuorumUnconfirmedDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.ReadIndexUnappliedDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.ExpirationPendingDetail, StringComparison.Ordinal);
 
     private static Response Redirect(in RespSlotRoute route)
     {
@@ -128,9 +137,6 @@ internal sealed partial class CacheCommands
         var message = string.Create(CultureInfo.InvariantCulture, $"-{kind} {route.Slot} {target.Host}:{target.Port}\r\n");
         return Response.Encoded(Encoding.UTF8.GetBytes(message));
     }
-
-    private static Response FromBinaryResult(RequestReader request, BinaryResponse result) =>
-        result.Status == FrameStatus.Ok ? ValueReply(request, result.Payload) : FromStatus(result.Status, (result.Payload as BinaryCallError)?.Detail);
 
     private static Response ValueReply(RequestReader request, WireMessage? payload) => payload switch
     {
@@ -172,6 +178,11 @@ internal sealed partial class CacheCommands
             return null;
         }
     }
+
+    private Response FromBinaryResult(RequestReader request, BinaryResponse result) =>
+        result.Status == FrameStatus.Ok
+            ? ValueReply(request, result.Payload)
+            : FromStatus(result.Status, (result.Payload as BinaryCallError)?.Detail, _authority != null);
 
     private async ValueTask<FrameStatus> AuthorizeAsync(BinaryOperation operation, AuthenticatedConnection? identity, CacheRequestContext call)
     {
