@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -94,6 +95,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     internal ReplicaEntryPolicy EntryPolicy { get; init; }
 
     internal bool ExplicitMetadataGenesis { get; init; }
+    internal ImmutableArray<string> MetadataGenesisVoters { get; init; }
 
     internal string? LocalNodeId => _options.LocalNodeId;
 
@@ -288,13 +290,6 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     [DoesNotReturn]
     private static FrozenDictionary<string, GroupState> ThrowNotOpened() => throw new InvalidOperationException("Replica group registry is not opened.");
 
-    private static async Task CompleteAuthorizedGenesisAsync(FollowerLog log, CancellationToken cancellationToken)
-    {
-        var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        if (status.MemberState == GroupMemberState.Unseeded)
-            await log.CompleteBootstrapAsync(cancellationToken).ConfigureAwait(false);
-    }
-
     private static void ValidateGroupIds(IReadOnlyList<string> groupIds)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -323,10 +318,13 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
             // Refused before the committer applies anything from the log.
             await log.AdoptTopologyAsync(TopologyFingerprint, _generation, cancellationToken).ConfigureAwait(false);
-            if (plan != null && !learner)
-                await CatalogDataGroupLog.SeedAsync(log, plan, cancellationToken).ConfigureAwait(false);
-            else if (ExplicitMetadataGenesis && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
-                await CompleteAuthorizedGenesisAsync(log, cancellationToken).ConfigureAwait(false);
+            var metadata = ExplicitMetadataGenesis && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal);
+            if (metadata || (plan != null && !learner))
+            {
+                var voters = plan?.Voters ?? MetadataGenesisVoters;
+                var origin = plan?.PreferredLeader ?? voters[0];
+                await ReplicaGroupGenesis.SeedAsync(log, voters, origin, cancellationToken).ConfigureAwait(false);
+            }
 
             await PinRecoveredTailAsync(log, groupId, cancellationToken).ConfigureAwait(false);
             var replicaCount = plan?.Voters.Length ?? _replicaCount;
@@ -344,7 +342,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                     _ = eligibility.TryMarkReady(r, in zero);
             }
 
-            var election = new ReplicaGroupState(replicaCount, Election, ElectionClock, plan == null ? null : PolicyOptions.MaxReplicaCount + 1)
+            var election = new ReplicaGroupState(replicaCount, Election, ElectionClock, plan != null || metadata ? PolicyOptions.MaxReplicaCount + 1 : null)
             {
                 PreferredInitialLeader = plan?.PreferredLeader,
             };

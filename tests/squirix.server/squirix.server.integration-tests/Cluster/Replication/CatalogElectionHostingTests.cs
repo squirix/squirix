@@ -68,6 +68,14 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             var recovered = resumed.Services.Require<CatalogHostState>();
             _ = await Assert.That(recovered.Genesis!.Manifest.ClusterId).IsEqualTo(manifest.ClusterId);
             _ = await Assert.That(recovered.State!.Current!.Membership!.Revision).IsEqualTo(durableRevision);
+            var registry = resumed.Services.Require<ReplicaGroupRegistry>();
+            _ = await Assert.That(registry.TryGetLog(CatalogLogCommand.GroupId, out var metadata)).IsTrue();
+            var status = await metadata!.GetStatusAsync(cancellationToken);
+            var voting = status.VotingConfiguration;
+            _ = await Assert.That(voting).IsNotNull();
+            _ = await Assert.That((voting!.Index, voting.Term, voting.IsJoint)).IsEqualTo((1UL, 1UL, false));
+            _ = await Assert.That(voting.Members.AsSpan().SequenceEqual([nodes[0].NodeId, nodes[1].NodeId, nodes[2].NodeId])).IsTrue();
+            _ = await Assert.That(status.CommitIndex).IsGreaterThanOrEqualTo(voting.Index);
         }
         finally
         {

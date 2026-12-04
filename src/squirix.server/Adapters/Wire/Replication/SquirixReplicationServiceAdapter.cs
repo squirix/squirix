@@ -4,7 +4,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.MemoryPressure;
@@ -98,8 +97,8 @@ internal sealed class SquirixReplicationServiceAdapter
             return StubAppendRefusal(header);
 
         var batch = BuildFollowerBatch(request, header);
-        if (_dynamic && batch.EffectiveVoting == null && !string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
-            throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic data append requires the effective voting configuration.");
+        if (_dynamic && batch.EffectiveVoting == null)
+            throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic append requires the effective voting configuration.");
 
         var result = await _follower.AppendAsync(header.GroupId, header.TopologyFingerprint, header.ConfigurationGeneration, batch, context.RequestAborted)
                                     .ConfigureAwait(false);
@@ -207,14 +206,14 @@ internal sealed class SquirixReplicationServiceAdapter
 
     internal async Task<TransferReplicaStateResponse> TransferReplicaStateAsync(TransferReplicaStateRequest request, PeerCallContext context)
     {
-        var header = EnsureHeader(request.Header, context, true);
+        _ = EnsureHeader(request.Header, context, true);
         if (_transfers == null)
             return new TransferReplicaStateResponse { Term = 0, Success = false, RefusalCode = RefusalCodes.NotReady };
 
         var missingVoting = _dynamic && request.StepCase == TransferReplicaStateRequest.StepOneofCase.Begin &&
-                            request.Begin.EffectiveVoting == null && !string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal);
+                            request.Begin.EffectiveVoting == null;
         return missingVoting
-            ? throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic data transfer requires the effective voting configuration.")
+            ? throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic transfer requires the effective voting configuration.")
             : await ReplicaTransferWire.ApplyAsync(_transfers, request, context.RequestAborted).ConfigureAwait(false);
     }
 

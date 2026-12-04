@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
 using TUnit.Assertions;
@@ -30,7 +29,7 @@ public sealed class ReplicaPreferredElectionTests
         string[] members = ["n1", "n2", "n3"];
         var votes = new ScriptedVotes(static call => new FollowerLogVoteResult(true, string.Empty, call.PreVote ? 1 : call.Term));
         await using var scope = await OpenAsync(group, members.Length, votes, preferredInitialLeader: preferred);
-        await CatalogDataGroupLog.SeedAsync(scope.Log, new CatalogGroupPlan(Guid.NewGuid(), Guid.NewGuid(), preferred, [.. members]), token);
+        await ReplicaGroupGenesis.SeedAsync(scope.Log, [.. members], preferred, token);
         _ = await scope.Log.ObserveTermAsync(term, token);
         var election = CreateElection(scope, members);
         _ = await election.StepAsync(token);
