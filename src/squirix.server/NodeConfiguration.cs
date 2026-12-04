@@ -18,11 +18,13 @@ internal static class NodeConfiguration
         CancellationToken cancellationToken)
     {
         var persistenceOptions = ResolvePersistenceOptions(options);
+        var genesis = await CatalogHosting.ReadStartupManifestAsync(options, persistenceOptions, cancellationToken).ConfigureAwait(false);
         await ServerHostingComposition.ConfigureBuilderAsync(
             services,
             Configurator.ToClusterConfig(options),
             args =>
             {
+                args.DynamicGenesis = genesis;
                 args.Eviction = options.Eviction;
                 if (options.ExpirationSweepIntervalMilliseconds > 0)
                     args.ExpirationSweepInterval = TimeSpan.FromMilliseconds(options.ExpirationSweepIntervalMilliseconds);

@@ -43,6 +43,9 @@ internal sealed class CatalogGenesisStore
         return Convert.ToHexString(digest);
     }
 
+    internal static Task<GenesisManifest> ReadExplicitManifestAsync(string path, CancellationToken cancellationToken) =>
+        ReadFileAsync(FilePathValidator.ResolveValidatedFilePath(path), static bytes => DecodeExplicit(bytes.Span), cancellationToken);
+
     internal async Task<CatalogGenesisFile> AuthorizeAsync(
         string localNodeId,
         GenesisManifest? explicitGenesis,
@@ -67,28 +70,46 @@ internal sealed class CatalogGenesisStore
     {
         try
         {
-            using var handle = File.OpenHandle(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.SequentialScan);
-            var length = RandomAccess.GetLength(handle);
-            if (length is <= 0 or > MaximumBytes)
-                throw new InvalidDataException("Cluster genesis file length is invalid.");
-
-            var count = int.CreateChecked(length);
-            var bytes = ArrayPool<byte>.Shared.Rent(count);
-            try
-            {
-                var read = await HandleEx.ReadExactAsync(handle, bytes.AsMemory(0, count), 0, cancellationToken).ConfigureAwait(false);
-                return read != null
-                    ? Decode(bytes.AsSpan(0, count))
-                    : throw new InvalidDataException("Cluster genesis file was truncated.");
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.ReturnCleared(bytes);
-            }
+            return await ReadFileAsync(_path, static bytes => Decode(bytes.Span), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
+        }
+    }
+
+    private static async Task<T> ReadFileAsync<T>(string path, Func<ReadOnlyMemory<byte>, T> decode, CancellationToken cancellationToken)
+    {
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
+        var size = RandomAccess.GetLength(handle);
+        if (size is <= 0 or > MaximumBytes)
+            throw new InvalidDataException("Cluster genesis file length is invalid.");
+
+        var count = int.CreateChecked(size);
+        var bytes = ArrayPool<byte>.Shared.Rent(count);
+        try
+        {
+            var read = await HandleEx.ReadExactAsync(handle, bytes.AsMemory(0, count), 0, cancellationToken).ConfigureAwait(false);
+            return read != null
+                ? decode(bytes.AsMemory(0, count))
+                : throw new InvalidDataException("Cluster genesis file was truncated.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.ReturnCleared(bytes);
+        }
+    }
+
+    private static GenesisManifest DecodeExplicit(ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            var manifest = JsonSerializer.Deserialize(bytes, CatalogGenesisJsonContext.Default.GenesisManifest);
+            return manifest != null ? manifest.Canonicalize() : throw new InvalidDataException("Explicit genesis manifest is empty.");
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("Explicit genesis manifest format is invalid.", exception);
         }
     }
 

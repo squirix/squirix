@@ -62,6 +62,12 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public TimeSpan ForwardConnectTimeout { get; set; } = TopologyOptions.DefaultForwardConnectTimeout;
 
+    /// <summary>Gets or sets a value indicating whether the node uses a persisted dynamic cluster catalog.</summary>
+    public bool DynamicClusterEnabled { get; set; }
+
+    /// <summary>Gets or sets the file authorizing a fresh metadata voter. A returning voter can restore its manifest from disk.</summary>
+    public string? GenesisManifestPath { get; set; }
+
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
     public SquirixServerJournalOptions Journal { get; set; } = new();
@@ -201,8 +207,15 @@ public sealed class SquirixServerOptions
         ArgumentNullException.ThrowIfNull(options);
 
         var topology = BuildTopology(options);
+        var dynamicFailure = ValidateDynamicOptions(options);
+        if (dynamicFailure != null)
+        {
+            errors = [dynamicFailure];
+            return false;
+        }
 
-        if (!TopologyValidator.TryValidate(topology, options.PersistenceEnabled, options.DataDirectory, out errors))
+        var validated = options.DynamicClusterEnabled ? LocalTopology(topology) : topology;
+        if (!TopologyValidator.TryValidate(validated, options.PersistenceEnabled, options.DataDirectory, out errors))
             return false;
 
         var groupIdFailures = new List<string>();
@@ -230,6 +243,29 @@ public sealed class SquirixServerOptions
         errors = activationFailures;
         return false;
     }
+
+    private static TopologyOptions LocalTopology(TopologyOptions topology) =>
+        new(new ServerPeer { NodeId = topology.NodeId, Uri = topology.Uri })
+        {
+            ClusterId = topology.ClusterId,
+            NodeId = topology.NodeId,
+            Uri = topology.Uri,
+            ForwardConnectTimeout = topology.ForwardConnectTimeout,
+        };
+
+    private static string? ValidateDynamicOptions(SquirixServerOptions options) => options switch
+    {
+        { DynamicClusterEnabled: false, GenesisManifestPath: not null } => "GenesisManifestPath requires DynamicClusterEnabled.",
+        { DynamicClusterEnabled: false } => null,
+        { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
+        { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
+            "Dynamic clustering requires replication, automatic failover and quorum reads.",
+        { ReplicaCount: not 3 } => "Dynamic metadata bootstrap requires ReplicaCount=3.",
+        { Peers.Count: > 0 } or { VirtualNodes: not 128 } or { ConfigurationGeneration: not 1 } =>
+            "Dynamic clustering takes peer addresses and voting identities from the genesis manifest. Remove static Peers, VirtualNodes and ConfigurationGeneration.",
+        { GenesisManifestPath.Length: 0 } => "GenesisManifestPath must identify the explicit genesis file when supplied.",
+        _ => null,
+    };
 
     private static string? ValidateSections(SquirixServerOptions options)
     {

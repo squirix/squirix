@@ -2,7 +2,6 @@ using System;
 using System.Security.Cryptography.X509Certificates;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Hosting;
@@ -21,8 +20,6 @@ internal sealed class NodeHostStartOptions
     internal MtlsCertificate? Certificate { get; init; }
 
     internal bool ConsoleLogging { get; init; } = true;
-
-    internal GenesisManifest? DynamicGenesis { get; init; }
 
     /// <summary>Gets the election timing registered for the node before <see cref="ServicesConfigure" /> runs; the product defaults when not set.</summary>
     internal TestElectionTiming? ElectionTiming { get; init; }

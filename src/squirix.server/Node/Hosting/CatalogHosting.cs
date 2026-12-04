@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
@@ -6,7 +7,9 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Storage;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -19,6 +22,9 @@ internal static class CatalogHosting
             return cluster;
 
         _ = manifest.RequireVoter(cluster.NodeId);
+        if (!string.Equals(cluster.ClusterId, "cluster", StringComparison.Ordinal) &&
+            (!Guid.TryParse(cluster.ClusterId, out var configured) || configured != manifest.ClusterId))
+            throw new InvalidOperationException("Configured ClusterId must match the dynamic genesis manifest.");
         if (cluster is not { ReplicaCount: 3, ReplicationEnabled: true, AutomaticFailoverEnabled: true, QuorumReadsEnabled: true })
             throw new InvalidOperationException("Dynamic metadata voters require durable RF3 replication, automatic failover and quorum reads.");
 
@@ -40,6 +46,27 @@ internal static class CatalogHosting
             AutomaticFailoverEnabled = true,
             QuorumReadsEnabled = true,
         };
+    }
+
+    internal static async Task<GenesisManifest?> ReadStartupManifestAsync(
+        SquirixServerOptions options, PersistenceOptions? persistence, CancellationToken cancellationToken)
+    {
+        if (!options.DynamicClusterEnabled)
+            return null;
+
+        if (options.GenesisManifestPath is { } file)
+        {
+            var directory = options.SettingsFilePath is { } settings ? Path.GetDirectoryName(settings)! : Directory.GetCurrentDirectory();
+            return await CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(file, directory), cancellationToken).ConfigureAwait(false);
+        }
+
+        if (persistence == null)
+            throw new InvalidOperationException("Dynamic metadata startup requires persistence.");
+
+        var previous = await new CatalogGenesisStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
+        return previous is { } identity
+            ? identity.Manifest
+            : throw new InvalidDataException("A fresh metadata voter requires an explicit GenesisManifestPath.");
     }
 
     internal static void RegisterRoutes(NodeServices services, GenesisManifest manifest)
