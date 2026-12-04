@@ -138,7 +138,7 @@ public sealed class DynamicProcessTests
             await VerifyMetadataGroupsAsync(processes, token);
             await (scenario switch
             {
-                Scenario.JoinAndTargetLoss => VerifyJoinAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[^1]), processes, token),
+                Scenario.JoinAndTargetLoss => VerifyJoinAsync(directory, clusterId, nodes, processes, token),
                 Scenario.SeedAndLeaderLoss => VerifyRecoveryAsync(processes, token),
                 Scenario.MetadataQuorumLoss => VerifyMetadataQuorumLossAsync(directory, clusterId, nodes[^1], processes, token),
                 Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
@@ -182,13 +182,13 @@ public sealed class DynamicProcessTests
         return false;
     }
 
-    private static async Task VerifyJoinAsync(string directory, Guid clusterId, (DynamicProcessNode Inspection, DynamicProcessNode Seed) nodes, ServerProcess[] processes, CancellationToken token)
+    private static async Task VerifyJoinAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
     {
         const string key = "process4193";
         const string value = "before-candidate";
-        var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes.Inspection.Uri, key, 1, token);
+        var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, key, 1, token);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
-        options.Endpoints.Add(nodes.Inspection.Uri);
+        options.Endpoints.Add(nodes[0].Uri);
         await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-process", token);
         await cache.SetAsync(key, value, cancellationToken: token);
@@ -199,7 +199,7 @@ public sealed class DynamicProcessTests
         var replicaCount = processes.Length;
         using var candidate = new DynamicProcessNode("candidate");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
-        await using var joined = await candidate.JoinAsync(directory, clusterId, nodes.Seed, replicaCount, token);
+        await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], replicaCount, token);
         var (ownerGroup, ownerEpoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, key, sourceEpoch + 1, token);
         _ = await Assert.That(ownerGroup).IsNotEqualTo(sourceGroup);
         _ = await Assert.That(voters.Length).IsEqualTo(replicaCount);
@@ -219,6 +219,8 @@ public sealed class DynamicProcessTests
         await using var restored = await candidate.StartAsync(directory, clusterId, null, replicaCount, token);
         var (recoveredGroup, recoveredEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(restored.Uri, key, ownerEpoch, token);
         _ = await Assert.That((recoveredGroup, recoveredEpoch)).IsEqualTo((ownerGroup, ownerEpoch));
+        await DynamicJoinedFollower.VerifyAsync(
+            (directory, clusterId), (nodes, processes, candidate, restored), (cache, sourceGroup), token);
     }
 
     private static async Task VerifyTargetLeaderLossAsync(
