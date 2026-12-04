@@ -111,7 +111,8 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
             var command = current.Slots == null
                 ? await NextPlacementAsync(genesis, current.Groups, plans, token).ConfigureAwait(false)
-                : ExpansionCommand(genesis, current, plans.Length) ?? await LearnerProgressAsync(genesis, current.Groups, token).ConfigureAwait(false);
+                : ExpansionCommand(genesis, current, plans.Length) ?? await ObserveNewGroupsAsync(genesis, current.Groups, token).ConfigureAwait(false) ??
+                  await LearnerProgressAsync(genesis, current.Groups, token).ConfigureAwait(false);
             if (command != null)
                 _ = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
         }
@@ -148,6 +149,20 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         }
 
         return pending with { Operation = CatalogOperation.PublishSlots, InitialOwners = owners.MoveToImmutable() };
+    }
+
+    private async Task<CatalogLogCommand?> ObserveNewGroupsAsync(CatalogLogCommand genesis, CatalogGroupDirectory? groups, CancellationToken token)
+    {
+        if (groups == null)
+            return null;
+
+        foreach (var placement in groups.Placements)
+        {
+            if (placement.Proof == null && await _learners.ObserveReadyAsync(placement.Plan, token).ConfigureAwait(false) is { } ready)
+                return genesis with { Operation = CatalogOperation.GroupReady, GenesisDigest = null, Proof = ready };
+        }
+
+        return null;
     }
 
     private async Task<CatalogLogCommand?> LearnerProgressAsync(CatalogLogCommand genesis, CatalogGroupDirectory? groups, CancellationToken token)

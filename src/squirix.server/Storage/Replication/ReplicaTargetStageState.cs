@@ -26,7 +26,7 @@ internal sealed record ReplicaTargetStageState(
     ulong AbortIndex = 0,
     ulong ActivationDecisionIndex = 0)
 {
-    internal ImmutableArray<ulong> ChunkIndexes { get; init; } = [];
+    internal ImmutableList<ulong> ChunkIndexes { get; init; } = [];
 
     internal bool IsAborted => AbortIndex != 0;
 

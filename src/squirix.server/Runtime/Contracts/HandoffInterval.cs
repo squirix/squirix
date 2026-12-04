@@ -33,7 +33,8 @@ internal sealed record HandoffInterval(
         return interval.Lower?.IsAfter(boundary) != true && interval.Upper?.IsAfter(boundary) != false;
     }
 
-    internal bool IsValid() => Slot is >= 0 and < RedisHashSlot.Count && Source != Guid.Empty && Target != Guid.Empty &&
-        Source != Target && Epoch is > 0 and < ulong.MaxValue && ClaimIndex != 0 && AttemptIndex > ClaimIndex &&
-        Lower?.IsValid() != false && (Upper == null || (Upper.IsValid() && Upper.IsAfter(Lower)));
+    internal bool HasClaim() => Slot is >= 0 and < RedisHashSlot.Count && Source != Guid.Empty && Target != Guid.Empty &&
+        Source != Target && Epoch is > 0 and < ulong.MaxValue && ClaimIndex != 0 && Lower?.IsValid() != false;
+
+    internal bool IsValid() => HasClaim() && AttemptIndex > ClaimIndex && (Upper == null || (Upper.IsValid() && Upper.IsAfter(Lower)));
 }

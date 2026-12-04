@@ -13,6 +13,12 @@ internal sealed record HandoffBoundary(string Namespace, string Key)
 {
     private static readonly SearchValues<char> Hex = SearchValues.Create("0123456789abcdef");
 
+    internal static int Compare(HandoffBoundary left, HandoffBoundary right)
+    {
+        var order = string.CompareOrdinal(left.Namespace, right.Namespace);
+        return order == 0 ? string.CompareOrdinal(left.Key, right.Key) : order;
+    }
+
     internal static HandoffBoundary FromKey(string cache, ReadOnlySpan<byte> key) =>
         new(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cache)), Convert.ToHexStringLower(key));
 
@@ -21,12 +27,5 @@ internal sealed record HandoffBoundary(string Namespace, string Key)
 
     internal bool IsValid() => IsHex(Namespace) && IsHex(Key);
 
-    internal bool IsAfter(HandoffBoundary? previous)
-    {
-        if (previous == null)
-            return true;
-
-        var order = string.CompareOrdinal(Namespace, previous.Namespace);
-        return order > 0 || (order == 0 && string.CompareOrdinal(Key, previous.Key) > 0);
-    }
+    internal bool IsAfter(HandoffBoundary? previous) => previous == null || Compare(this, previous) > 0;
 }

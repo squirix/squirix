@@ -28,7 +28,7 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
             throw new ServerCallException(FrameStatus.PermissionDenied, "Only metadata voters can request slot handoff actions.");
 
         var catalog = _catalog.Current;
-        if (catalog?.ClusterId != request.Cluster || CatalogTransferLedger.Find(catalog.Transfers, request.Intent.Slot)?.Names(request.Intent) != true)
+        if (catalog?.ClusterId != request.Cluster || !NamesCurrentClaim(catalog, request))
             return null;
 
         var owner = request.ForSource ? request.Intent.Source : request.Intent.Target;
@@ -36,6 +36,14 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
         return local == null || !local.Registry.TryGetLog(local.GroupId, out var log)
             ? null
             : await DispatchAsync(local, log, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool NamesCurrentClaim(CatalogCheckpoint catalog, HandoffPeerRequest request)
+    {
+        var claim = CatalogTransferLedger.Find(catalog.Transfers, request.Intent.Slot);
+        return request.Step == HandoffPeerStep.Plan
+            ? claim is { Batch: null } && claim.Owns(request.Intent)
+            : claim?.Names(request.Intent) == true;
     }
 
     private static Task<HandoffPeerReceipt?> DispatchAsync(ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CancellationToken token) =>
@@ -46,6 +54,11 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
     {
         switch (request.Step)
         {
+            case HandoffPeerStep.Plan:
+                var upper = await local.SourceImageCopy!.PlanUpperAsync(log, request.Intent, token).ConfigureAwait(false);
+                return new HandoffPeerReceipt { Boundary = upper };
+            case HandoffPeerStep.InspectSource:
+                return Receipt(await InspectAsync(log, request.Intent, token).ConfigureAwait(false)) ?? new HandoffPeerReceipt();
             case HandoffPeerStep.Freeze:
                 var froze = await local.CommitSourceHandoffAsync(Source(request, ReplicaSourceHandoffAction.Freeze), token).ConfigureAwait(false);
                 return Receipt(froze);
@@ -96,6 +109,8 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
                 var aborted = await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.Abort), token).ConfigureAwait(false);
                 aborted ??= await InspectAsync(log, request.Intent, token).ConfigureAwait(false);
                 return aborted?.AbortIndex == request.Decision ? Receipt(aborted) : null;
+            case HandoffPeerStep.Plan:
+            case HandoffPeerStep.InspectSource:
             case HandoffPeerStep.Freeze:
             case HandoffPeerStep.Capture:
             case HandoffPeerStep.ReadChunk:

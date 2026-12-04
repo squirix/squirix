@@ -138,6 +138,16 @@ internal static class CatalogHosting
             sp.Require<TimeProvider>(),
             joined == null ? null : new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>()),
             sp.Require<CatalogLearnerProofObserver>()));
+        if (joined == null)
+        {
+            _ = services.RunService(sp => new CatalogHandoffWorker(
+                sp.Require<CatalogHostState>(),
+                sp.Require<ReplicaGroupCommitters>(),
+                new CatalogHandoffPeerClient(
+                    localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
+                sp.Require<TimeProvider>()));
+        }
+
         _ = services.RunService(static sp => new CatalogLearnerSyncService(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupCommitters>(),

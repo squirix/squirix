@@ -13,6 +13,9 @@ internal sealed class ReplicaTargetStageHistory
     private ImmutableSortedDictionary<int, ReplicaTargetStageState> _baseline = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
     private SortedList<ulong, (ReplicaTargetStageRecord Record, string? ChunkDigest)>? _suffix;
     private ulong _baselineIndex;
+    private ImmutableSortedDictionary<int, ReplicaTargetStageState> _projected = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
+    private ulong _projectedIndex;
+    private int _projectedCount;
 
     internal void RestoreBaseline(SnapshotBaseline baseline)
     {
@@ -24,9 +27,14 @@ internal sealed class ReplicaTargetStageHistory
 
         _baselineIndex = baseline.LastIncludedIndex;
         _baseline = baseline.TerminalTargetStages;
+        ResetProjection();
     }
 
-    internal void ClearSuffix() => _suffix?.Clear();
+    internal void ClearSuffix()
+    {
+        _suffix?.Clear();
+        ResetProjection();
+    }
 
     internal void RemoveAbove(ulong index)
     {
@@ -35,6 +43,9 @@ internal sealed class ReplicaTargetStageHistory
             while (suffix.Count > 0 && suffix.Keys[^1] > index)
                 suffix.RemoveAt(suffix.Count - 1);
         }
+
+        if (index < _projectedIndex)
+            ResetProjection();
     }
 
     internal void Record(ulong index, ulong term, ReadOnlySpan<byte> payload)
@@ -48,14 +59,18 @@ internal sealed class ReplicaTargetStageHistory
         _suffix ??= [];
         var digest = record.Action == ReplicaTargetStageAction.Chunk ? ReplicaTargetStageDigest.Hash(record.Payload.Span) : null;
         _suffix[index] = (record with { Payload = default }, digest);
+        if (index <= _projectedIndex)
+            ResetProjection();
     }
 
     internal ImmutableSortedDictionary<int, ReplicaTargetStageState> At(ulong index)
     {
-        var state = _baseline;
+        var advances = index >= _projectedIndex;
+        var state = advances ? _projected : _baseline;
+        var offset = advances ? _projectedCount : 0;
         if (_suffix is { } suffix)
         {
-            for (var offset = 0; offset < suffix.Count && suffix.Keys[offset] <= index; offset++)
+            for (; offset < suffix.Count && suffix.Keys[offset] <= index; offset++)
             {
                 var (record, digest) = suffix.Values[offset];
                 var slot = record.Intent.Slot;
@@ -63,6 +78,13 @@ internal sealed class ReplicaTargetStageHistory
                 if (Apply(previous, record, digest) is { } next && next != previous)
                     state = state.SetItem(slot, next);
             }
+        }
+
+        if (advances)
+        {
+            _projected = state;
+            _projectedIndex = index;
+            _projectedCount = offset;
         }
 
         return state;
@@ -145,4 +167,11 @@ internal sealed class ReplicaTargetStageHistory
 
     private static ReplicaTargetStageState Aborted(ReplicaTargetStageRecord record) =>
         new(record.Intent, null, 0, record.Position, 0, ReplicaTargetStageDigest.Empty, null, record.AbortIndex);
+
+    private void ResetProjection()
+    {
+        _projected = _baseline;
+        _projectedIndex = _baselineIndex;
+        _projectedCount = 0;
+    }
 }

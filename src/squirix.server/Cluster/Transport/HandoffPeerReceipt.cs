@@ -23,6 +23,8 @@ internal sealed class HandoffPeerReceipt : WireMessage
 
     internal ReadOnlyMemory<byte> Bytes { get; init; }
 
+    internal HandoffBoundary? Boundary { get; init; }
+
     internal override void Encode(ref WireWriter writer)
     {
         WriteOptionalPosition(ref writer, Position);
@@ -31,6 +33,7 @@ internal sealed class HandoffPeerReceipt : WireMessage
         writer.Unsigned(ulong.CreateChecked(Chunks));
         writer.Text(Digest ?? string.Empty);
         writer.Bytes(Bytes);
+        WriteBoundary(ref writer, Boundary);
     }
 
     private static HandoffPeerReceipt Read(ref WireReader reader)
@@ -43,10 +46,11 @@ internal sealed class HandoffPeerReceipt : WireMessage
             Chunks = int.CreateChecked(reader.Unsigned()),
             Digest = reader.Text(),
             Bytes = reader.Bytes(out _),
+            Boundary = ReadBoundary(ref reader),
         };
         var invalidDigest = response.Digest is { Length: not 0 } digest && (digest.Length != 64 || !HandoffBoundary.IsHex(digest));
         var valid = response.Position?.IsValid() != false && response.Freeze?.IsValid() != false && response.Ready?.IsValid() != false &&
-                    response.Bytes.Length <= HandoffPeerRequest.Limit && !invalidDigest;
+                    response.Bytes.Length <= HandoffPeerRequest.Limit && !invalidDigest && response.Boundary?.IsValid() != false;
         return valid ? response : throw new InvalidDataException("Invalid handoff participant receipt.");
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,9 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Persists an exact source image before transferring its bytes to the target log.</summary>
 internal sealed class ReplicaSourceImageCopy
 {
+    private const int MaximumKeys = 64;
+    private const long MaximumImageBytes = 128 * 1024 * 1024;
+
     private readonly ILocalCacheSnapshotReader<StoredValue> _local;
 
     internal ReplicaSourceImageCopy(ILocalCacheSnapshotReader<StoredValue> local)
@@ -70,6 +74,18 @@ internal sealed class ReplicaSourceImageCopy
         return source.CommitSourceImageAsync(release, token);
     }
 
+    internal async Task<HandoffBoundary?> PlanUpperAsync(IFollowerLog log, HandoffInterval remaining, CancellationToken token)
+    {
+        var next = new SortedSet<HandoffBoundary>(Comparer<HandoffBoundary>.Create(HandoffBoundary.Compare));
+        await foreach (var key in _local.EnumerateLiveKeysAsync(token).ConfigureAwait(false))
+            AddCandidate(remaining, key.Namespace, Encoding.UTF8.GetBytes(key.Key), next);
+
+        foreach (var outcome in log.Idempotency.ExportResolved(out _))
+            AddCandidate(remaining, outcome.OperationScope, outcome.RoutingKey.Span, next);
+
+        return next.Count > MaximumKeys ? next.Max : null;
+    }
+
     internal async Task<ReplicaTargetStageState?> CaptureAsync(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze, CancellationToken token)
     {
         if (source.Applier.SourceAuthority?.Read(freeze.Intent.Slot)?.Frozen is not { } active || active.Intent != freeze.Intent ||
@@ -95,6 +111,16 @@ internal sealed class ReplicaSourceImageCopy
         }
 
         return await writer.SealAsync(token).ConfigureAwait(false);
+    }
+
+    private static void AddCandidate(HandoffInterval remaining, string cache, ReadOnlySpan<byte> key, SortedSet<HandoffBoundary> next)
+    {
+        if (key.IsEmpty || !HandoffInterval.Contains(remaining, cache, key))
+            return;
+
+        _ = next.Add(HandoffBoundary.FromKey(cache, key));
+        if (next.Count > MaximumKeys + 1)
+            _ = next.Remove(next.Max!);
     }
 
     private static async Task<ReplicaTargetStageState?> ReadStageAsync(IFollowerLog log, int slot, CancellationToken token)
@@ -139,6 +165,7 @@ internal sealed class ReplicaSourceImageCopy
         private readonly ReplicaTargetStageRecord _chunk;
         private string _digest = ReplicaTargetStageDigest.Empty;
         private int _sequence;
+        private long _bytes;
 
         internal Writer(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze)
         {
@@ -148,6 +175,10 @@ internal sealed class ReplicaSourceImageCopy
 
         internal async Task<bool> AppendAsync(ReadOnlyMemory<byte> bytes, CancellationToken token)
         {
+            if (bytes.Length > MaximumImageBytes - _bytes)
+                return false;
+
+            _bytes += bytes.Length;
             while (!bytes.IsEmpty)
             {
                 var length = Math.Min(bytes.Length, ReplicaTargetStageRecord.MaximumChunkBytes);

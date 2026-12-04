@@ -35,4 +35,10 @@ internal enum HandoffPeerStep : byte
 
     /// <summary>Reads the target position and staged digest.</summary>
     InspectTarget = 11,
+
+    /// <summary>Suggests the next exclusive boundary for a committed claim with no pending interval.</summary>
+    Plan = 12,
+
+    /// <summary>Reads the durable prefix of the current source export.</summary>
+    InspectSource = 13,
 }

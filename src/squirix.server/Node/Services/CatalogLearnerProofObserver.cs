@@ -32,6 +32,25 @@ internal sealed class CatalogLearnerProofObserver
         _clock = clock;
     }
 
+    internal async Task<CatalogGroupProof?> ObserveReadyAsync(CatalogGroupPlan group, CancellationToken token)
+    {
+        var header = Header(group.StorageId);
+        var reads = new Task<ReplicaMemberStatus?>[group.Voters.Length];
+        for (var i = 0; i < reads.Length; i++)
+            reads[i] = ReadAsync(group.Voters[i], header, token);
+
+        foreach (var status in await Task.WhenAll(reads).ConfigureAwait(false))
+        {
+            if (status is { Leads: true, Ready: true, MemberState: GroupMemberState.Complete, Term: >= 2, CommitIndex: >= 2, CommittedVoting: { IsJoint: false } voting } leader &&
+                leader.CommitIndex == leader.LastLogIndex && leader.Term == leader.LastLogTerm &&
+                voting.Index <= leader.CommitIndex && MatchesTopology(in leader, in header) &&
+                voting.Voting == ReplicaVotingConfiguration.Stable(group.Voters.Length) && voting.Members.AsSpan().SequenceEqual(group.Voters.AsSpan()))
+                return new CatalogGroupProof(group.GroupId, group.OperationId, leader.Term, leader.CommitIndex, voting.Index);
+        }
+
+        return null;
+    }
+
     internal async Task<CatalogLearnerProof?> ObserveAsync(CatalogGroupPlan group, CatalogLearnerPlan learner, CancellationToken token)
     {
         var header = Header(group.StorageId);

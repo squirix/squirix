@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -15,6 +16,7 @@ using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Replication;
@@ -98,7 +100,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), cancellationToken);
         try
         {
-            CatalogAdmission admitted;
+            (CatalogAdmission Admission, CatalogSlotRange Learner, int MovedSlot, Guid NewGroup) admitted;
             await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, cancellationToken))
             await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, cancellationToken))
                 admitted = await JoinCandidateAsync(ownedIdentity, (nodes[3], peers), (first, second), candidateDirectory, manifest.ClusterId, cancellationToken);
@@ -106,9 +108,10 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             await using var resumed = await StartVoterAsync(ownedIdentity, (nodes[3], peers), null, candidateDirectory, cancellationToken, (null, manifest.ClusterId));
             var recovered = resumed.Services.Require<CatalogHostState>();
             _ = await Assert.That(recovered.Current!.Membership!.Contains(nodes[3].NodeId)).IsTrue();
-            _ = await Assert.That((await new CatalogJoinStore(candidateDirectory).ReadReceiptAsync(cancellationToken))!.Admission).IsEqualTo(admitted);
+            _ = await Assert.That((await new CatalogJoinStore(candidateDirectory).ReadReceiptAsync(cancellationToken))!.Admission).IsEqualTo(admitted.Admission);
             _ = await Assert.That(resumed.Services.Require<ReplicaGroupRegistry>().TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
-            var range = recovered.Current.Slots!.Ranges[0];
+            _ = await Assert.That(recovered.Current.Slots!.Find(admitted.MovedSlot).GroupId).IsEqualTo(admitted.NewGroup);
+            var range = admitted.Learner;
             _ = await Assert.That(recovered.Current.Groups!.FindPlacement(range.GroupId)!.Learner!.Proof).IsNotNull();
             var registry = resumed.Services.Require<ReplicaGroupRegistry>();
             var groupId = range.GroupId.ToString("N");
@@ -196,12 +199,14 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     internal static CatalogNodeIdentity Voter(ServerPeer peer, int disk) =>
         new(peer.NodeId, Id(disk), peer.InterNodeUri!, peer.Uri, new UriBuilder("rediss", peer.Uri.Host, ListenPortPool.IntegrationTests.AllocatePort()).Uri);
 
-    private static async Task<CatalogAdmission> JoinCandidateAsync(
+    private static async Task<(CatalogAdmission Admission, CatalogSlotRange Learner, int MovedSlot, Guid NewGroup)> JoinCandidateAsync(
         ClusterIdentity identity, (ClusterNode Node, ServerPeer[] Peers) members, (ServerApplication First, ServerApplication Second) hosts, string directory, Guid cluster, CancellationToken token)
     {
         var seed = hosts.First.Services.Require<CatalogHostState>();
         await seed.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
-        var learnerRange = seed.Current!.Slots!.Ranges[0];
+        var initial = seed.Current!;
+        var learnerRange = initial.Slots!.Ranges[0];
+        var moved = await Rebalance.PrepareMoveAsync(initial, members.Peers[3].NodeId, hosts, (members.Peers[0].Uri, members.Peers[1].Uri), token);
         var snapshotKey = KeyInRange(in learnerRange, "snapshot");
         await WriteToLeaderAsync(hosts, (members.Peers[0].Uri, members.Peers[1].Uri), snapshotKey, token);
 
@@ -231,14 +236,17 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             TimeSpan.FromSeconds(25),
             token);
         _ = await Assert.That(groups.TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
-        _ = await Assert.That(catalog.Current!.Slots!.Ranges.AsSpan().SequenceEqual(seed.Current.Slots.Ranges.AsSpan())).IsTrue();
+        await Rebalance.VerifyPublishedGroupAsync(catalog, node.NodeId, cluster, token);
+        await Rebalance.VerifyAdmittedPeerDeniedAsync(candidate, hosts.First, moved.Move, cluster, token);
         using var channel = CreateBinaryChannel(members.Node.Uri);
-        await VerifyWriteAsync(new CacheWireClient(channel), "joining-entry-point{catalog}", token);
-        await VerifyLearnerAsync((hosts.First, candidate), (learnerRange, snapshotKey), new CacheWireClient(channel), token);
+        var client = new CacheWireClient(channel);
+        await VerifyWriteAsync(client, "joining-entry-point{catalog}", token);
+        await VerifyLearnerAsync((hosts.First, candidate), (learnerRange, snapshotKey), client, token);
+        await Rebalance.VerifyAutomaticMoveAsync(catalog, moved, client, token);
         var receipt = await new CatalogJoinStore(directory).ReadReceiptAsync(token);
         var requestBytes = await File.ReadAllBytesAsync(Path.Join(directory, CatalogJoinStore.RequestName), token);
         _ = await Assert.That(requestBytes.AsSpan().SequenceEqual(pendingOperation)).IsTrue();
-        return receipt!.Admission;
+        return (receipt!.Admission, learnerRange, moved.Move.Slot, moved.Move.Target);
     }
 
     private static async Task VerifyLearnerAsync(
@@ -341,7 +349,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 
     private static string KeyInRange(in CatalogSlotRange range, string purpose)
     {
-        for (var index = 0; index < RedisHashSlot.Count; index++)
+        for (var index = 0; index < RedisHashSlot.Count * 8; index++)
         {
             var key = $"{purpose}{{learner-{index}}}";
             var slot = RedisHashSlot.GetSlot(key);
@@ -525,4 +533,64 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     }
 
     private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    private static class Rebalance
+    {
+        internal static async Task<(CatalogSlotMove Move, string Key)> PrepareMoveAsync(
+            CatalogCheckpoint catalog,
+            string joiningNode,
+            (ServerApplication First, ServerApplication Second) hosts,
+            (Uri First, Uri Second) clients,
+            CancellationToken token)
+        {
+            var groups = ImmutableArray.CreateBuilder<Guid>();
+            foreach (var group in catalog.Groups!.Placements)
+                groups.Add(group.Plan.GroupId);
+
+            var target = CatalogInitialPlacement.GroupIdFor(catalog.ClusterId, joiningNode);
+            groups.Add(target);
+            var move = catalog.Slots!.PlanMoves(groups.DrainToImmutable(), [], 1)[0];
+            _ = await Assert.That(move.Target).IsEqualTo(target);
+            var only = new CatalogSlotRange(move.Slot, move.Slot + 1, move.Source, move.Epoch);
+            var key = KeyInRange(in only, "rebalance");
+            await WriteToLeaderAsync(hosts, clients, key, token);
+            return (move, key);
+        }
+
+        internal static async Task VerifyAutomaticMoveAsync(
+            CatalogHostState catalog, (CatalogSlotMove Move, string Key) moved, CacheWireClient client, CancellationToken token)
+        {
+            await (Catalog: catalog, Move: moved.Move).WaitUntilAsync(
+                static state => state.Catalog.Current?.Slots?.Find(state.Move.Slot).GroupId == state.Move.Target,
+                TimeSpan.FromSeconds(45),
+                TimeProvider.System,
+                token);
+            _ = await Assert.That(catalog.Current!.Slots!.Find(moved.Move.Slot).Epoch).IsEqualTo(moved.Move.Epoch + 1);
+            await VerifyReadAsync(client, moved.Key, token);
+        }
+
+        internal static async Task VerifyAdmittedPeerDeniedAsync(
+            ServerApplication candidate, ServerApplication seed, CatalogSlotMove move, Guid cluster, CancellationToken token)
+        {
+            var pool = candidate.Services.Require<IServerClientPool>();
+            var remote = seed.Services.Require<CatalogHostState>().LocalNodeId;
+            using var lease = pool.LeaseChannel(remote, token);
+            var intent = new HandoffInterval(move.Slot, move.Source, move.Target, move.Epoch, 1000, 1001, null, null);
+            var request = new HandoffPeerRequest { Intent = intent, Cluster = cluster, Step = HandoffPeerStep.Freeze };
+            var result = lease.Client.SendAsync(PeerOperation.SlotHandoff, request, HandoffPeerReceipt.Parser, lease.Token);
+            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(result, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
+        }
+
+        internal static async Task VerifyPublishedGroupAsync(CatalogHostState catalog, string owner, Guid cluster, CancellationToken token)
+        {
+            var group = CatalogInitialPlacement.GroupIdFor(cluster, owner);
+            await (Catalog: catalog, Group: group).WaitUntilAsync(
+                static state => state.Catalog.Current?.Groups?.HasProof(state.Group) == true,
+                token);
+            var placement = catalog.Current!.Groups!.FindPlacement(group)!;
+            _ = await Assert.That(placement.Proof!.OperationId).IsEqualTo(placement.Plan.OperationId);
+            _ = await Assert.That(placement.Proof.CommitIndex).IsGreaterThan(placement.Proof.ConfigurationIndex);
+        }
+    }
 }

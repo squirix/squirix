@@ -319,7 +319,9 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             .IsEqualTo((ready.Intent, ready.SourceFreeze, ready.FirstIndex, ready.LastPosition));
         _ = await Assert.That((replicated.ChunkCount, replicated.Digest, replicated.Ready))
             .IsEqualTo((ready.ChunkCount, ready.Digest, ready.Ready));
-        _ = await Assert.That(replicated.ChunkIndexes.AsSpan().SequenceEqual(ready.ChunkIndexes.AsSpan())).IsTrue();
+        _ = await Assert.That(replicated.ChunkIndexes.Count).IsEqualTo(ready.ChunkIndexes.Count);
+        for (var i = 0; i < ready.ChunkIndexes.Count; i++)
+            _ = await Assert.That(replicated.ChunkIndexes[i]).IsEqualTo(ready.ChunkIndexes[i]);
         var image = new ReplicaHandoffImageReader(log, replicated);
         var replayed = (await image.ReadAsync(token))!.Value.Outcome!.Value;
         _ = await Assert.That((replayed.OperationId, replayed.LogIndex, replayed.Term)).IsEqualTo((removed.OperationId, removed.LogIndex, removed.Term));

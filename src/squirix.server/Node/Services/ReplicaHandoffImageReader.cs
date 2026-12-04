@@ -96,7 +96,7 @@ internal sealed class ReplicaHandoffImageReader
 
     private async ValueTask<bool> NextChunkAsync(CancellationToken token)
     {
-        if (_sequence >= _stage.ChunkIndexes.Length)
+        if (_sequence >= _stage.ChunkIndexes.Count)
             return false;
 
         _chunk = await ReadChunkAsync(_log, _stage, _sequence, token).ConfigureAwait(false);
