@@ -35,7 +35,7 @@ internal static class DynamicRespHandoff
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var joinTraffic = await DynamicRouteMetrics.ReadRespTrafficAsync(processes, null, token);
         var joinAt = Stopwatch.GetTimestamp();
-        var observing = ObserveJoinAsync(cache, nodes[0].Uri, sourceEpoch, token);
+        var observing = ObserveJoinAsync(cache, processes[0], sourceEpoch, token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
         var ((targetGroup, targetEpoch, targetVoters), observedAt, during) = await observing;
         _ = await Assert.That(targetGroup).IsNotEqualTo(sourceGroup);
@@ -95,9 +95,10 @@ internal static class DynamicRespHandoff
     }
 
     private static async Task<((string GroupId, ulong Epoch, string[] Voters) Placement, long ObservedAt, JsonObject Samples)> ObserveJoinAsync(
-        IDatabase cache, Uri inspection, ulong epoch, CancellationToken token)
+        IDatabase cache, ServerProcess inspection, ulong epoch, CancellationToken token)
     {
-        var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection, Moving, epoch + 1, token);
+        var pace = ReadJoinPace();
+        var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection.Uri, Moving, epoch + 1, token);
         var reads = new List<double>();
         var writes = new List<double>();
         var stationaryPairs = 0;
@@ -121,9 +122,12 @@ internal static class DynamicRespHandoff
                 unavailable++;
             }
 
-            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, token);
+            await Task.Delay(pace, TimeProvider.System, token);
         }
         while (!placement.IsCompleted);
+
+        if (placement.IsCanceled && !token.IsCancellationRequested)
+            await ReportStalledPlacementAsync(inspection, (reads.Count, writes.Count, stationaryPairs), token);
 
         var moved = await placement;
         var observedAt = Stopwatch.GetTimestamp();
@@ -133,6 +137,7 @@ internal static class DynamicRespHandoff
         writes.Sort();
         var samples = new JsonObject
         {
+            ["paceMs"] = pace.TotalMilliseconds,
             ["movingReads"] = reads.Count,
             ["movingWrites"] = writes.Count,
             ["movingRetries"] = unavailable,
@@ -143,6 +148,23 @@ internal static class DynamicRespHandoff
             ["stationaryWrites"] = stationaryPairs,
         };
         return (moved, observedAt, samples);
+    }
+
+    private static TimeSpan ReadJoinPace()
+    {
+        var pace = int.Parse(Environment.GetEnvironmentVariable("SQUIRIX_RESP_JOIN_PACE_MS") ?? "100", CultureInfo.InvariantCulture);
+        return pace >= 0 ? TimeSpan.FromMilliseconds(pace) : throw new InvalidDataException("The join pace must be nonnegative.");
+    }
+
+    private static async Task ReportStalledPlacementAsync(
+        ServerProcess inspection, (int MovingReads, int MovingWrites, int StationaryPairs) work, CancellationToken token)
+    {
+        var layout = await DynamicTopologyProbe.DescribeAsync(inspection.Uri, Moving, token);
+        var workSummary = string.Create(
+            CultureInfo.InvariantCulture,
+            $"Moving GET={work.MovingReads}, SET={work.MovingWrites}, stationary pairs={work.StationaryPairs}.");
+        await Console.Out.WriteLineAsync(workSummary.AsMemory(), token);
+        await Console.Out.WriteLineAsync(layout.AsMemory(), token);
     }
 
     private static async Task AddJoinTrafficAsync(

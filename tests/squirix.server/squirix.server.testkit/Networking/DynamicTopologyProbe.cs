@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Transport.Binary;
@@ -14,6 +15,27 @@ namespace Squirix.Server.TestKit.Networking;
 /// <summary>Finds a key for the physical serving node by reading its public versioned native topology.</summary>
 internal static class DynamicTopologyProbe
 {
+    internal static async Task<string> DescribeAsync(Uri endpoint, string key, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var view = await new CacheWireClient(channel).ReadTopologyAsync(1, token).ConfigureAwait(false);
+        var placement = FindOwnership(view, RedisHashSlot.GetSlot(key), 0);
+        var report = new StringBuilder();
+        _ = report.AppendLine(
+            CultureInfo.InvariantCulture,
+            $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}, observed epoch {placement?.Epoch}.");
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            _ = report.Append(CultureInfo.InvariantCulture, $"Group {group.GroupId}, leader {group.LeaderNodeId}, term {group.LeaderTerm}, voters:");
+            foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
+                _ = report.Append(' ').Append(voter.NodeId);
+
+            _ = report.AppendLine();
+        }
+
+        return report.ToString();
+    }
+
     internal static async Task<(string Key, Uri Leader)> FindRouteAsync(Uri endpoint, int replicaCount, CancellationToken token)
     {
         using var channel = new PublicBinaryChannel(endpoint);

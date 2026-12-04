@@ -354,13 +354,13 @@ jobs:
                   if-no-files-found: error
 
 
-    resp-handoff-performance:
+    slot-handoff-performance:
         needs: revision
-        name: RESP handoff and abrupt recovery (Windows / Net10.0)
+        name: Slot handoff and abrupt recovery (Windows / Net10.0)
         runs-on: windows-latest
         timeout-minutes: 25
         env:
-            SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/resp-handoff
+            SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/slot-handoff
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -390,10 +390,26 @@ jobs:
                     }
                     "RF$replicas completed $($result.joinObservation.movingWrites) moving-key writes during join and recovered its first read in $([int]$result.recovery.firstSuccessfulReadMs) ms" >> $env:GITHUB_STEP_SUMMARY
                   }
-            - name: Upload RESP handoff measurements
+            - name: Measure the independent native SDK history
+              shell: pwsh
+              run: |
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicProcessTests/RegisterHandoffKeepsLegalHistory' `
+                    --minimum-expected-tests 2 --zero-tests-policy strict `
+                    --results-directory $env:SQUIRIX_DYNAMIC_TEST_RESULTS --report-trx --report-trx-filename native-handoff.trx
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  foreach ($replicas in @(3, 5)) {
+                    $evidence = Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS "$replicas-replicas-handoff.timing.json"
+                    $result = Get-Content -Raw $evidence | ConvertFrom-Json
+                    if ($result.duringJoin.moving.writes -le 0 -or $result.afterRecovery.moving.reads -le 0) {
+                      throw "Missing native handoff measurements for RF$replicas."
+                    }
+                    "RF$replicas native SDK first read after abrupt leader exit took $([int]$result.firstSuccessfulReadMs) ms" >> $env:GITHUB_STEP_SUMMARY
+                  }
+            - name: Upload slot handoff measurements
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
-                  name: resp-handoff-performance-attempt-${{ github.run_attempt }}
-                  path: TestResults/resp-handoff/**
+                  name: slot-handoff-performance-attempt-${{ github.run_attempt }}
+                  path: TestResults/slot-handoff/**
                   if-no-files-found: error
