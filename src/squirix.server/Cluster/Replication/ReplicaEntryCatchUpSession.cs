@@ -58,6 +58,8 @@ internal sealed class ReplicaEntryCatchUpSession
         _maxBackUps = maxBackUps;
     }
 
+    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
+
     /// <summary>Runs the session over <paramref name="lease" /> until the follower holds the leader's last index or a round ends it.</summary>
     /// <param name="lease">The catch-up lease of the follower's sender; the session sends only through it.</param>
     /// <param name="cancellationToken">Cancellation token; its cancellation ends the session by throwing.</param>
@@ -205,10 +207,11 @@ internal sealed class ReplicaEntryCatchUpSession
         if (!read.Retained)
             return read.PrevLogIndex > read.LastLogIndex ? ReplicaCatchUpOutcome.Diverged : ReplicaCatchUpOutcome.Compacted;
 
+        var groupId = EntryPolicy.IsDynamic ? _leaderLog.GroupId : string.Empty;
         for (var i = 0; i < read.Entries.Count; i++)
         {
             var entry = read.Entries[i];
-            if (!ReplicaLogCodec.IsWellFormed(entry.Payload.Span, entry.LogIndex, entry.Term))
+            if (!EntryPolicy.IsWellFormed(groupId, in entry))
                 return ReplicaCatchUpOutcome.Corrupt;
         }
 

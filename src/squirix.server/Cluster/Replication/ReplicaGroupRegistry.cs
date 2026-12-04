@@ -87,6 +87,8 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <returns>The group identifiers fixed at construction.</returns>
     internal IReadOnlyList<string> GroupIds => _groupIds;
 
+    internal ReplicaEntryPolicy EntryPolicy { get; init; }
+
     private FrozenDictionary<string, GroupState> OpenedGroups => _groups ?? ThrowNotOpened();
 
     /// <inheritdoc />

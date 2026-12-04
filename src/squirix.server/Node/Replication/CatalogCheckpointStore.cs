@@ -174,10 +174,7 @@ internal sealed class CatalogCheckpointStore
         {
             true when ReplicaVotingRecordCodec.TryDecode(payload, out var voting) && voting.Index == index && voting.Term == term => true,
             true => throw new InvalidDataException("Catalog log holds a malformed voting record."),
-            false => ReplicaLogCodec.DecodeBorrowed(entry.Payload) is { } record && record.LogIndex == index && record.Term == term &&
-                     string.Equals(record.RecordKind, GroupRecordKinds.LeaderTerm, StringComparison.Ordinal) &&
-                     string.Equals(record.OperationScope, ReplicaLeaderOperationId.OperationScope, StringComparison.Ordinal) &&
-                     record.KeyPayload.IsEmpty && record.MutationPayload.IsEmpty,
+            false => ReplicaEntryPolicy.IsLeaderNoop(in entry),
         };
     }
 

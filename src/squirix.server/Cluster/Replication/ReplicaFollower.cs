@@ -97,7 +97,7 @@ internal sealed class ReplicaFollower
         var entries = batch.Entries as FollowerLogEntry[] ?? [.. batch.Entries];
         for (var i = 0; i < entries.Length; i++)
         {
-            if (!ReplicaLogCodec.IsWellFormed(entries[i].Payload.Span, entries[i].LogIndex, entries[i].Term))
+            if (!_groups.EntryPolicy.IsWellFormed(groupId, in entries[i]))
                 return new FollowerLogAppendResult(false, RefusalCodes.ChecksumMismatch, 0, 0);
         }
 

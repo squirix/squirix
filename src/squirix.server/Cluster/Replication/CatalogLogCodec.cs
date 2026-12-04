@@ -1,10 +1,11 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text.Json;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Storage.Replication;
 
-namespace Squirix.Server.Node.Replication;
+namespace Squirix.Server.Cluster.Replication;
 
 /// <summary>Encodes metadata commands independently of data-group mutation records.</summary>
 internal static class CatalogLogCodec
@@ -21,24 +22,30 @@ internal static class CatalogLogCodec
             : throw new InvalidDataException("Catalog log command exceeds the maximum payload size.");
     }
 
-    internal static CatalogLogCommand Decode(in FollowerLogEntry entry)
+    internal static CatalogLogCommand Decode(in FollowerLogEntry entry) =>
+        TryDecode(in entry, out var command)
+            ? command
+            : throw new InvalidDataException("Catalog log command has an invalid format, position or version.");
+
+    internal static bool TryDecode(in FollowerLogEntry entry, [NotNullWhen(true)] out CatalogLogCommand? command)
     {
+        command = null;
         var data = entry.PayloadSpan;
         if (!data.StartsWith(Marker) || data.Length - Marker.Length > MaximumPayloadBytes)
-            throw new InvalidDataException("Catalog log entry does not carry a metadata command.");
+            return false;
 
-        CatalogLogCommand? command;
         try
         {
-            command = JsonSerializer.Deserialize(data[Marker.Length..], CatalogCheckpointJsonContext.Default.Command);
-        }
-        catch (JsonException exception)
-        {
-            throw new InvalidDataException("Catalog log command format is invalid.", exception);
-        }
+            var decoded = JsonSerializer.Deserialize(data[Marker.Length..], CatalogCheckpointJsonContext.Default.Command);
+            if (decoded is not { Version: CatalogLogCommand.CurrentVersion } || decoded.Index != entry.LogIndex || decoded.Term != entry.Term)
+                return false;
 
-        return command is { Version: CatalogLogCommand.CurrentVersion } && command.Index == entry.LogIndex && command.Term == entry.Term
-            ? command
-            : throw new InvalidDataException("Catalog log command does not match its position or version.");
+            command = decoded;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }

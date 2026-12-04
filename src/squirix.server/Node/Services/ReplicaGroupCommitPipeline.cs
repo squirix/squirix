@@ -77,6 +77,8 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         _commitIndex = status.CommitIndex;
     }
 
+    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
+
     /// <summary>Gets the group log index after the last entry this pipeline appended locally, or after the seeded status.</summary>
     /// <remarks>Read by the committer under its gate, between commits, once the commit that last appended has completed.</remarks>
     internal ulong NextLogIndex => _prevLogIndex + 1;
@@ -167,16 +169,18 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
         var count = mutations.Count;
         var first = mutations[0];
+        var groupId = EntryPolicy.IsDynamic ? _log.GroupId : string.Empty;
         var entries = new FollowerLogEntry[count];
         for (var i = 0; i < count; i++)
         {
             var mutation = mutations[i];
             if (mutation.Term != first.Term || mutation.LogIndex != _prevLogIndex + 1 + ulong.CreateChecked(i))
                 throw new InvalidOperationException("Prepared mutations must be a dense run of one term that follows the last appended entry.");
-            if (!ReplicaLogCodec.IsWellFormed(mutation.CanonicalPayload.Span, mutation.LogIndex, mutation.Term))
-                throw new InvalidOperationException("Prepared mutation carries an undecodable canonical payload.");
+            var entry = new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload);
+            if (!EntryPolicy.IsWellFormed(groupId, in entry))
+                throw new InvalidOperationException("Prepared mutation is not permitted by the group's record format.");
 
-            entries[i] = new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload);
+            entries[i] = entry;
         }
 
         var commitIndex = _commitIndex;

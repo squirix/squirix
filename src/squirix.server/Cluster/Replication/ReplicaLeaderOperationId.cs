@@ -20,6 +20,8 @@ internal static class ReplicaLeaderOperationId
     /// </remarks>
     internal const string OperationScope = "squirix:leader-term";
 
+    internal const string MutationKind = "leader-noop";
+
     private const string Domain = "squirix:leader-term:v1";
 
     /// <summary>Creates the operation identifier of the no-op of a term at a log index.</summary>

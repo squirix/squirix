@@ -108,10 +108,10 @@ internal static class ReplicaGroupCommitterStarts
             // An elected leader under quorum reads confirms the read index of a leader read with the replies its senders get in the led term;
             // otherwise the senders use the follower transport as it is.
             var rounds = committer is { Election: not null, Registry.QuorumReads: true } ? new ReplicaReadIndexRound(term, in voting, leaderIndex) : null;
-            var senders = committer.CreateSenders(members, leaderIndex, in status, in header, rounds);
-            var pipeline = new ReplicaGroupCommitPipeline(committer.Applier, log, senders, (header.LeaderNodeId, leaderIndex), lagging, in status, term)
+            var pipeline = new ReplicaGroupCommitPipeline(committer.Applier, log, committer.CreateSenders(members, leaderIndex, in status, in header, rounds), (header.LeaderNodeId, leaderIndex), lagging, in status, term)
             {
                 ReadIndex = rounds,
+                EntryPolicy = committer.Registry.EntryPolicy,
                 LocalAppends = committer.LocalAppends,
                 AllowEarlyReplication = tenure is { Term: > 1 },
                 Tenure = tenure,
