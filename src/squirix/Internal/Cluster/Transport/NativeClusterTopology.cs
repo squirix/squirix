@@ -1,0 +1,184 @@
+using System;
+using System.Collections.Frozen;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+using Squirix.Transport;
+using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Cache;
+
+namespace Squirix.Internal.Cluster.Transport;
+
+/// <summary>A validated, complete catalog and the data leader hints that were available when it was read.</summary>
+internal sealed class NativeClusterTopology
+{
+    private readonly ClusterTopologyRange[] _ranges;
+    private readonly FrozenDictionary<string, Group> _groups;
+    private readonly FrozenDictionary<string, Uri> _nodes;
+
+    private NativeClusterTopology(Guid cluster, ulong revision, ClusterTopologyRange[] ranges, FrozenDictionary<string, Group> groups, FrozenDictionary<string, Uri> nodes)
+    {
+        Cluster = cluster;
+        Revision = revision;
+        _ranges = ranges;
+        _groups = groups;
+        _nodes = nodes;
+    }
+
+    internal Guid Cluster { get; }
+    internal ulong Revision { get; }
+    internal ImmutableArray<Uri> Endpoints => _nodes.Values;
+
+    internal static NativeClusterTopology Parse(ClusterTopologyResponse response)
+    {
+        if (response.Version != 1 || !Guid.TryParseExact(response.ClusterId, "N", out var cluster) || cluster == Guid.Empty || response.Revision == 0)
+            throw InvalidTopology();
+
+        var nodes = ReadNodes(response.Nodes);
+        var groups = ReadGroups(response.Groups, nodes);
+        var ranges = new ClusterTopologyRange[response.Ranges.Count];
+        response.Ranges.CopyTo(ranges);
+        uint next = 0;
+        foreach (var range in ranges)
+        {
+            if (range.FirstSlot != next || range.EndSlot <= next || range.EndSlot > RedisHashSlot.Count || range.Epoch == 0 || !groups.ContainsKey(range.GroupId))
+                throw InvalidTopology();
+
+            next = range.EndSlot;
+        }
+
+        return next == RedisHashSlot.Count
+            ? new NativeClusterTopology(cluster, response.Revision, ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), nodes.ToFrozenDictionary(StringComparer.Ordinal))
+            : throw InvalidTopology();
+    }
+
+    internal NativeClusterRoute? RouteFor(int slot)
+    {
+        var range = Find(slot);
+        var group = _groups[range.GroupId];
+        return group.Leader is { } leader ? new NativeClusterRoute(leader, new ClusterDirectHint(range.GroupId, range.Epoch, group.Term)) : null;
+    }
+
+    internal bool AcceptsRedirect(int slot, in NativeClusterRoute source, ClusterNativeRedirect redirect)
+    {
+        var hint = redirect.Hint;
+        if (redirect.Slot != slot || hint.Epoch < source.Hint.Epoch || !_groups.TryGetValue(hint.GroupId, out var group) || hint.Term < group.Term)
+            return false;
+
+        var range = Find(slot);
+        if (hint.Epoch != range.Epoch || (!hint.Asking && !string.Equals(range.GroupId, hint.GroupId, StringComparison.Ordinal)))
+            return false;
+
+        foreach (var voter in group.Voters)
+        {
+            if (string.Equals(_nodes[voter].AbsoluteUri, redirect.Address, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal NativeClusterTopology WithLeader(in NativeClusterRoute route)
+    {
+        var group = _groups[route.Hint.GroupId];
+        if (group.Term == route.Hint.Term && group.Leader == route.Address)
+            return this;
+
+        var groups = new Dictionary<string, Group>(_groups, StringComparer.Ordinal)
+        {
+            [route.Hint.GroupId] = group with { Leader = route.Address, Term = route.Hint.Term },
+        };
+        return new NativeClusterTopology(Cluster, Revision, _ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes);
+    }
+
+    internal bool CanReplace(NativeClusterTopology prior)
+    {
+        if (prior.Cluster != Cluster || Revision < prior.Revision)
+            return false;
+
+        foreach (var (id, group) in prior._groups)
+        {
+            if (_groups.TryGetValue(id, out var known) && known.Term < group.Term)
+                return false;
+        }
+
+        foreach (var range in _ranges)
+            for (var slot = range.FirstSlot; slot < range.EndSlot;)
+            {
+                var previous = prior.Find(int.CreateChecked(slot));
+                if (previous.Epoch > range.Epoch ||
+                    (previous.Epoch == range.Epoch && !string.Equals(previous.GroupId, range.GroupId, StringComparison.Ordinal)))
+                    return false;
+
+                slot = previous.EndSlot;
+            }
+
+        return true;
+    }
+
+    private static Dictionary<string, Uri> ReadNodes(List<ClusterTopologyNode> entries)
+    {
+        var nodes = new Dictionary<string, Uri>(entries.Count, StringComparer.Ordinal);
+        var addresses = new HashSet<Uri>();
+        foreach (var node in CollectionsMarshal.AsSpan(entries))
+        {
+            if (node.NodeId.Length == 0 || !Uri.TryCreate(node.NativeAddress, UriKind.Absolute, out var address) ||
+                !string.Equals(address.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) || address.UserInfo.Length != 0 ||
+                address.AbsolutePath.Length != 1 || address.Query.Length != 0 || address.Fragment.Length != 0 ||
+                !addresses.Add(address) || !nodes.TryAdd(node.NodeId, address))
+                throw InvalidTopology();
+        }
+
+        return nodes;
+    }
+
+    private static Dictionary<string, Group> ReadGroups(List<ClusterTopologyGroup> entries, Dictionary<string, Uri> nodes)
+    {
+        var groups = new Dictionary<string, Group>(entries.Count, StringComparer.Ordinal);
+        foreach (var group in CollectionsMarshal.AsSpan(entries))
+        {
+            var voters = ReadVoters(group.Voters, nodes);
+
+            var leader = group.LeaderNodeId;
+            var leading = group.LeaderTerm >= 2 && voters.Contains(leader);
+            if (!Guid.TryParseExact(group.GroupId, "N", out var id) || id == Guid.Empty || voters.Count < 3 ||
+                (!leading && (leader.Length != 0 || group.LeaderTerm != 0)) ||
+                !groups.TryAdd(group.GroupId, new Group(leading ? nodes[leader] : null, group.LeaderTerm, voters)))
+                throw InvalidTopology();
+        }
+
+        return groups;
+    }
+
+    private static HashSet<string> ReadVoters(List<ClusterTopologyVoter> entries, Dictionary<string, Uri> nodes)
+    {
+        var voters = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var voter in CollectionsMarshal.AsSpan(entries))
+        {
+            if (!nodes.ContainsKey(voter.NodeId) || !voters.Add(voter.NodeId))
+                throw InvalidTopology();
+        }
+
+        return voters;
+    }
+
+    private static SquirixTransportException InvalidTopology() => new(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid native cluster topology."));
+
+    private ClusterTopologyRange Find(int slot)
+    {
+        var low = 0;
+        var high = _ranges.Length - 1;
+        while (low < high)
+        {
+            var middle = low + ((high - low) / 2);
+            if (_ranges[middle].EndSlot <= slot)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+
+        return _ranges[low];
+    }
+
+    private sealed record Group(Uri? Leader, ulong Term, HashSet<string> Voters);
+}

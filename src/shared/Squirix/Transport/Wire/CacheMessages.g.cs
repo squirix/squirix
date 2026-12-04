@@ -26,6 +26,7 @@ internal enum BinaryOperation
     GetDistributed = 12,
     RefreshDistributed = 13,
     ClusterTopology = 14,
+    ClusterCall = 15,
 }
 
 internal abstract class CacheMutationRequest : WireMessage

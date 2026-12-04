@@ -1,4 +1,5 @@
 using Squirix.Server.Core;
+using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.Runtime.Contracts;
 
@@ -8,6 +9,8 @@ internal interface ICacheRequestContext : IRoutedKeyContext
     bool Forwarded { get; }
 
     string? RequiredLocalGroup => null;
+
+    ClusterDirectHint? ClusterDirectHint => null;
 
     bool ReportUnknownMutationOutcome { get; }
 

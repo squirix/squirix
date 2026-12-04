@@ -1,0 +1,85 @@
+using System.Threading.Tasks;
+using Squirix.Internal.Cluster.Transport;
+using Squirix.TestKit;
+using Squirix.Transport;
+using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Cache;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.UnitTests;
+
+/// <summary>Protects versioned point routing from inconsistent cluster, epoch and term changes.</summary>
+public sealed class NativeClusterTopologyTests
+{
+    private const string Cluster = "00000000000000000000000000000001";
+    private const string Source = "00000000000000000000000000000002";
+    private const string Target = "00000000000000000000000000000003";
+    private const string First = "https://localhost:55212/";
+    private const string Second = "https://localhost:55213/";
+
+    /// <summary>The same slot can advance to a new group while stale epochs and leader terms cannot replace the current view.</summary>
+    [Test]
+    public async Task RejectsRegressedEpochAndTerm()
+    {
+        var before = NativeClusterTopology.Parse(Describe(Source, 3, 4));
+        var complete = NativeClusterTopology.Parse(Describe(Target, 4, 5));
+        var staleTerm = NativeClusterTopology.Parse(Describe(Target, 4, 3));
+        _ = await Assert.That(complete.CanReplace(before)).IsTrue();
+        _ = await Assert.That(before.CanReplace(complete)).IsFalse();
+        _ = await Assert.That(staleTerm.CanReplace(complete)).IsFalse();
+        var route = complete.RouteFor(RedisHashSlot.Count - 1);
+        _ = await Assert.That((route?.Address.AbsoluteUri, route?.Hint)).IsEqualTo((Second, new ClusterDirectHint(Target, 4, 5)));
+    }
+
+    /// <summary>A temporary redirect allows a current voter endpoint without replacing the slot's stable route.</summary>
+    [Test]
+    public async Task TemporaryRedirectRequiresVoter()
+    {
+        var topology = NativeClusterTopology.Parse(Describe(Source, 3, 4));
+        var source = topology.RouteFor(32)!.Value;
+        var redirect = new ClusterNativeRedirect
+        {
+            Slot = 32,
+            Address = Second,
+            Hint = new ClusterDirectHint(Target, 3, 4, true),
+        };
+        _ = await Assert.That(topology.AcceptsRedirect(32, in source, redirect)).IsTrue();
+        _ = await Assert.That(topology.AcceptsRedirect(31, in source, redirect)).IsFalse();
+        _ = await Assert.That(topology.RouteFor(32)).IsEqualTo(source);
+        var unadmitted = new ClusterNativeRedirect { Slot = redirect.Slot, Address = "https://localhost:55215/", Hint = redirect.Hint };
+        _ = await Assert.That(topology.AcceptsRedirect(32, in source, unadmitted)).IsFalse();
+    }
+
+    /// <summary>A map that omits even the last slot is rejected as malformed.</summary>
+    [Test]
+    public async Task RejectsSlotCoverageGap()
+    {
+        var response = Describe(Source, 3, 4);
+        response.Ranges[0].EndSlot = RedisHashSlot.Count - 1;
+        var error = ExceptionAssert.For<SquirixTransportException>().Throws(response, static value => _ = NativeClusterTopology.Parse(value));
+        _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.DataLoss);
+    }
+
+    private static ClusterTopologyResponse Describe(string owner, ulong epoch, ulong term)
+    {
+        var response = new ClusterTopologyResponse { Version = 1, ClusterId = Cluster, Revision = epoch };
+        response.Nodes.Add(new ClusterTopologyNode { NodeId = "n1", NativeAddress = First });
+        response.Nodes.Add(new ClusterTopologyNode { NodeId = "n2", NativeAddress = Second });
+        response.Nodes.Add(new ClusterTopologyNode { NodeId = "n3", NativeAddress = "https://localhost:55214/" });
+        response.Groups.Add(DescribeGroup(Source, "n1", term));
+        response.Groups.Add(DescribeGroup(Target, "n2", term));
+        response.Ranges.Add(new ClusterTopologyRange { GroupId = owner, Epoch = epoch, EndSlot = RedisHashSlot.Count });
+        return response;
+    }
+
+    private static ClusterTopologyGroup DescribeGroup(string id, string leader, ulong term)
+    {
+        var group = new ClusterTopologyGroup { GroupId = id, LeaderNodeId = leader, LeaderTerm = term };
+        group.Voters.Add(new ClusterTopologyVoter { NodeId = "n1" });
+        group.Voters.Add(new ClusterTopologyVoter { NodeId = "n2" });
+        group.Voters.Add(new ClusterTopologyVoter { NodeId = "n3" });
+        return group;
+    }
+}

@@ -165,5 +165,8 @@ internal static class RuntimeServiceRegistration
         sp.Require<IGroupLeaderTable>(),
         (sp.Find<ElectionTimerOptions>() ?? new ElectionTimerOptions()).LeaderWaitTimeout,
         sp.Require<TimeProvider>(),
-        sp.Require<IReplicaGroupLocator>());
+        sp.Require<IReplicaGroupLocator>())
+    {
+        ClusterDirectAuthority = sp.Find<IClusterDirectAuthority>(),
+    };
 }

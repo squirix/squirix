@@ -113,6 +113,8 @@ T:Squirix.Client.SquirixClientOptions
 M:Squirix.Client.SquirixClientOptions::.ctor()
 P:Squirix.Client.SquirixClientOptions::BearerTokenProvider:System.Func<System.Threading.CancellationToken,System.Threading.Tasks.ValueTask<System.String>>.get
 P:Squirix.Client.SquirixClientOptions::BearerTokenProvider:System.Func<System.Threading.CancellationToken,System.Threading.Tasks.ValueTask<System.String>>.set
+P:Squirix.Client.SquirixClientOptions::ClusterRoutingEnabled:System.Boolean.get
+P:Squirix.Client.SquirixClientOptions::ClusterRoutingEnabled:System.Boolean.set
 P:Squirix.Client.SquirixClientOptions::Endpoints:System.Collections.Generic.IList<System.Uri>.get
 P:Squirix.Client.SquirixClientOptions::JsonSerializerContexts:System.Collections.Generic.IList<System.Text.Json.Serialization.JsonSerializerContext>.get
 P:Squirix.Client.SquirixClientOptions::Serializer:Squirix.ISquirixSerializer.get

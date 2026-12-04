@@ -42,7 +42,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         if (_cached != null && view.Revision == _revision && _clock.GetElapsedTime(_readAt) < RefreshWindow)
             return _cached;
 
-        var topology = new ClusterTopologyResponse { Version = 1, ClusterId = view.ClusterId.ToString("N"), Revision = slots.Revision };
+        var topology = new ClusterTopologyResponse { Version = 1, ClusterId = view.ClusterId.ToString("N"), Revision = view.Revision };
         foreach (var member in members.Admissions)
         {
             var node = member.Node;

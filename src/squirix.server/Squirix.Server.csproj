@@ -40,6 +40,9 @@
         <Compile Include="..\shared\Squirix\Transport\Wire\GetDistributedAsyncResponse.cs" Link="Transport\Wire\GetDistributedAsyncResponse.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\GetValueAsyncResponse.cs" Link="Transport\Wire\GetValueAsyncResponse.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\BinaryTracedRequest.cs" Link="Transport\Wire\BinaryTracedRequest.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\ClusterNativeRedirect.cs" Link="Transport\Wire\ClusterNativeRedirect.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\ClusterDirectHint.cs" Link="Transport\Wire\ClusterDirectHint.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\ClusterDirectCall.cs" Link="Transport\Wire\ClusterDirectCall.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireMessage.cs" Link="Transport\Wire\Codec\WireMessage.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\Codec\IWireBody.cs" Link="Transport\Wire\Codec\IWireBody.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireTraceParent.cs" Link="Transport\Wire\Codec\WireTraceParent.cs"/>

@@ -4,6 +4,7 @@ using System.Threading;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.Adapters.Requests;
 
@@ -24,12 +25,13 @@ internal sealed class CacheRequestContext : ICacheRequestContext
     public bool Forwarded { get; internal set; }
 
     public string? RequiredLocalGroup { get; internal set; }
+    public ClusterDirectHint? ClusterDirectHint { get; internal set; }
 
     public bool ReportUnknownMutationOutcome { get; internal set; }
 
     public string? AdmissionClientId { get; internal set; }
 
-    internal required string Path { get; init; }
+    internal required string Path { get; set; }
 
     internal IServiceProvider? RequestServices { get; init; }
 

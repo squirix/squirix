@@ -22,13 +22,17 @@ internal static class RemoteClientSessionFactory
         Func<CancellationToken, ValueTask<string>>? bearerTokenProvider,
         ISquirixSerializer? serializer,
         SslClientAuthenticationOptions? tlsOptions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool clusterRoutingEnabled = false)
     {
         var normalizedEndpoints = NormalizeEndpoints(endpoints);
 
         var peers = new Peer[normalizedEndpoints.Length];
         for (var i = 0; i < normalizedEndpoints.Length; i++)
         {
+            if (clusterRoutingEnabled && !string.Equals(normalizedEndpoints[i].Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
+                throw new ArgumentException("Native cluster routing requires HTTPS bootstrap endpoints.", nameof(endpoints));
+
             peers[i] = new Peer
             {
                 NodeId = FormatEndpointNodeId(i),
@@ -49,7 +53,7 @@ internal static class RemoteClientSessionFactory
             var failover = new EndpointFailover(pool.BootstrapNodeIds, primaryNodeId, CallPolicyDefaults.OperationDeadline, TimeProvider.System);
             var connected = pool;
             pool = null;
-            return new RemoteClientSession(connected, failover, CreateSerializer(serializer));
+            return new RemoteClientSession(connected, failover, CreateSerializer(serializer), clusterRoutingEnabled ? (bearerTokenProvider, tlsOptions) : null);
         }
         finally
         {

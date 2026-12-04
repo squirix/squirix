@@ -83,9 +83,11 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var intent = await BeginAsync(metadata, cluster, slot, owner, target, token);
 
         var (source, firstIsLeader) = await AuthorizedAsync(leaders, owner.GroupId.ToString("N"), token);
-        using var channel = CreateBinaryChannel(firstIsLeader ? native.First : native.Second);
+        var serving = firstIsLeader ? (hosts.First, native.First) : (hosts.Second, native.Second);
+        var refused = firstIsLeader ? (hosts.Second, native.Second) : (hosts.First, native.First);
+        using var channel = CreateBinaryChannel(serving.Item2);
         var client = new CacheWireClient(channel);
-        await VerifyWriteAsync(client, frozenKey, token);
+        await NativeDirect.VerifyAsync((serving, refused), (frozenKey, slot, owner), token);
         var removed = await RetainRemovedKeyAsync(client, source, token);
         var freeze = new ReplicaSourceHandoffRecord(1, cluster, default, ReplicaSourceHandoffAction.Freeze, intent);
         await WaitCatalogAsync(source, intent.AttemptIndex, token);
@@ -380,6 +382,44 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+
+    private static class NativeDirect
+    {
+        internal static async Task VerifyAsync(
+            ((ServerApplication Host, Uri Endpoint) Serving, (ServerApplication Host, Uri Endpoint) Follower) hosts,
+            (string Key, int Slot, CatalogSlotRange Range) route,
+            CancellationToken token)
+        {
+            var group = route.Range.GroupId.ToString("N");
+            var table = hosts.Serving.Host.Services.Require<IGroupLeaderTable>();
+            _ = await Assert.That(table.HasLocalAuthority(group, out var term)).IsTrue();
+            var followerLeaders = hosts.Follower.Host.Services.Require<IGroupLeaderTable>();
+            await (followerLeaders, group, term).WaitUntilAsync(
+                static state => state.followerLeaders.TryGetLeader(state.group, out var candidate) && candidate.Term == state.term,
+                token);
+            var hint = new ClusterDirectHint(group, route.Range.Epoch, term);
+            using var follower = CreateBinaryChannel(hosts.Follower.Endpoint);
+            using var leader = CreateBinaryChannel(hosts.Serving.Endpoint);
+            var write = CreateWrite(route.Key);
+            var request = new ClusterDirectCall { Operation = BinaryOperation.SetEntry, Hint = hint, PayloadMessage = write };
+            var forwarded = follower.ExchangeAsync(BinaryOperation.ClusterCall, request, SetAsyncResponse.Parser, null, token);
+            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarded, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ClusterNativeRedirect.Detail));
+            _ = await Assert.That(error.Error.Trailers.Count).IsEqualTo(1);
+            var trailer = error.Error.Trailers[0];
+            _ = await Assert.That(trailer.Key).IsEqualTo(ClusterNativeRedirect.Trailer);
+            var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
+            _ = await Assert.That((redirect.Slot, redirect.Hint, redirect.Address)).IsEqualTo((uint.CreateChecked(route.Slot), hint, hosts.Serving.Endpoint.AbsoluteUri));
+
+            var readRequest = new GetValueAsyncRequest { CacheName = write.CacheName, Key = write.Key };
+            var client = new CacheWireClient(leader);
+            var missing = await client.GetValueAsync(readRequest, cancellationToken: token);
+            _ = await Assert.That(missing.Found).IsFalse();
+            _ = await leader.ExchangeAsync(BinaryOperation.ClusterCall, request, SetAsyncResponse.Parser, null, token);
+            var read = await client.GetValueAsync(readRequest, cancellationToken: token);
+            _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
+        }
+    }
 
     private static class RespCutover
     {

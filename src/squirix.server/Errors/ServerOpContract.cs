@@ -1,5 +1,6 @@
 using System;
 using Squirix.Transport.Binary;
+using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.Errors;
 
@@ -32,7 +33,7 @@ internal static class ServerOpContract
 
     internal const string RingMismatchDetail = "Cluster ring mismatch: the forwarding node and the key owner disagree on the peer list, ring settings or server version; nothing was executed.";
 
-    internal const string SlotTransferInProgressDetail = "slot_transfer_in_progress";
+    internal const string SlotTransferInProgressDetail = ClusterNativeRedirect.Retry;
 
     private const string EntryTagCountExceededDetail = "Entry tag count exceeds the maximum of 32.";
 

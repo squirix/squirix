@@ -8,6 +8,7 @@ internal static class CacheWritePayload
 {
     internal static int? Length(WireMessage request) => request switch
     {
+        ClusterDirectCall { PayloadMessage: { } inner } => Length(inner),
         SetEntryAsyncRequest set => ValueLength(set.Entry?.Value),
         TryAddEntryAsyncRequest add => ValueLength(add.Entry?.Value),
         UpdateAsyncRequest update => ValueLength(update.Entry?.Value),

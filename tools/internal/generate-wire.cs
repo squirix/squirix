@@ -163,7 +163,7 @@ static Task GenerateAsync(string[] schema, string messageNamespace, string path,
         output.AddRange(["internal enum NullValue : byte { NullValue }", string.Empty, "internal enum BinaryOperation", "{"]);
         string[] operations = [
             "Unspecified", "SetEntry", "GetEntry", "GetValue", "Remove", "TryAddEntry", "Touch", "RemoveExpiration", "Update",
-            "GetExpiration", "GetOrAdd", "SetDistributed", "GetDistributed", "RefreshDistributed", "ClusterTopology",
+            "GetExpiration", "GetOrAdd", "SetDistributed", "GetDistributed", "RefreshDistributed", "ClusterTopology", "ClusterCall",
         ];
         for (var i = 0; i < operations.Length; i++)
             output.Add(string.Create(CultureInfo.InvariantCulture, $"    {operations[i]} = {i},"));

@@ -115,15 +115,18 @@ internal static class SessionProtocol
         try
         {
             var call = CreateRequestContext(state.Connection, scope?.ServiceProvider, operationId, deadline.Token);
+            if (Unsafe.BitCast<int, BinaryOperation>(operationId) == BinaryOperation.ClusterCall && !TryUnwrapDirect(call, frame.Control, ref body, out operationId))
+                return new BinaryResponse(FrameStatus.InvalidArgument);
+
             var failure = state.Validator == null ? FrameStatus.Ok : await state.Validator.AuthorizeAsync(state.Connection.Identity!, call, deadline.Token).ConfigureAwait(false);
             deadline.Token.ThrowIfCancellationRequested();
             if (failure != FrameStatus.Ok)
                 return new BinaryResponse(failure);
 
-            if (!TryReadTrace(call, frame.Control, ref body))
+            if (call.ClusterDirectHint == null && !TryReadTrace(call, frame.Control, ref body))
                 return new BinaryResponse(FrameStatus.InvalidArgument);
 
-            var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, Names: state.Connection.Names);
+            var callContext = new CacheRequestDispatcher.Request(call, budget, predecessor, ValueBytes: frame.ValueBytes, ReportUnknownMutationOutcome: call.ClusterDirectHint != null, Names: state.Connection.Names);
             return await state.Operations.ExecuteAsync(Unsafe.BitCast<int, BinaryOperation>(operationId), body, in callContext).ConfigureAwait(false);
         }
         catch (ServerCallException error)
@@ -153,6 +156,20 @@ internal static class SessionProtocol
             RequestAborted = cancellationToken,
             Path = CacheOperationPaths.Get(operationId),
         };
+
+    private static bool TryUnwrapDirect(CacheRequestContext call, int control, ref ReadOnlyMemory<byte> body, out int operationId)
+    {
+        operationId = 0;
+        if (!TryReadTrace(call, control, ref body))
+            return false;
+
+        var direct = ClusterDirectCall.Parser.ParseBorrowed(body);
+        operationId = Unsafe.BitCast<BinaryOperation, int>(direct.Operation);
+        call.Path = CacheOperationPaths.Get(operationId);
+        call.ClusterDirectHint = direct.Hint;
+        body = direct.Body;
+        return true;
+    }
 
     private static bool TryReadTrace(CacheRequestContext call, int control, ref ReadOnlyMemory<byte> body)
     {

@@ -97,7 +97,7 @@ public sealed class SquirixClient : ISquirixClient
         ArgumentNullException.ThrowIfNull(options);
 
         RegisterSerializerContexts(options);
-        var session = await RemoteClientSessionFactory.ConnectAsync(options.Endpoints, options.BearerTokenProvider, options.Serializer, tlsOptions, cancellationToken)
+        var session = await RemoteClientSessionFactory.ConnectAsync(options.Endpoints, options.BearerTokenProvider, options.Serializer, tlsOptions, cancellationToken, options.ClusterRoutingEnabled)
                                                        .ConfigureAwait(false);
         return new SquirixClient(session);
     }

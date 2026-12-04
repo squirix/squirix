@@ -90,6 +90,7 @@ internal sealed class OwnerRouter
     internal bool HasSoleOwner => _soleOwner != null;
 
     internal IRoutedKeyContext? KeyContext { get; init; }
+    internal IClusterDirectAuthority? ClusterDirectAuthority { get; init; }
 
     internal void EnsureNotFenced() => _ringAgreement.EnsureNotFenced();
 
@@ -135,6 +136,15 @@ internal sealed class OwnerRouter
 
         var groupId = _soleOwner ?? _ownershipResolver.GetOwner(canonicalName, key);
         (request ?? KeyContext)?.RecordRoute(canonicalName, key, null, groupId);
+        var native = request?.ClusterDirectHint;
+        if (native is { } hint)
+        {
+            if (ClusterDirectAuthority == null)
+                throw new ServerCallException(FrameStatus.Unimplemented, "Direct cluster routing is disabled.");
+
+            ClusterDirectAuthority.EnsureLocal(canonicalName, key, groupId, in hint);
+        }
+
         if (_soleOwner != null)
             return local(state, cancellationToken);
 
@@ -146,9 +156,9 @@ internal sealed class OwnerRouter
 
         // An internal call is itself the single hop: it runs here or is refused. Elected right before it, this node may still wait for its own
         // authority. A static table never refutes a route, so a reroute could only repeat the refused attempt: one attempt, its refusal relayed.
-        return (Direct: expected != null, Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
+        return (Direct: expected != null || native != null, Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
         {
-            (true, _, _) when IsSelf(in route) => local(state, cancellationToken),
+            (true, _, _) when IsSelf(in route) && (native == null || native.Value.Term == route.Term) => local(state, cancellationToken),
             (true, _, _) => throw RefuseInternal(groupId, in route),
             (_, true, false) when !IsSelf(in route) && AwaitsAuthority(groupId) => AwaitAuthorityAsync(groupId, route, StartCall(deadlineBudget), state, local, cancellationToken),
             (_, true, _) when !IsSelf(in route) => throw RefuseInternal(groupId, in route),

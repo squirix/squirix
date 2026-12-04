@@ -63,16 +63,22 @@ internal static class BinaryClientProtocol
         return mutation.OperationId;
     }
 
-    internal static BinaryClientRequest PrepareRequest(BinaryOperation operation, WireMessage request, bool supportsMutationReplay, bool supportsExtendedFrames = true, byte[]? capture = null)
+    internal static BinaryClientRequest PrepareRequest(BinaryOperation operation, WireMessage request, bool supportsMutationReplay, bool supportsExtendedFrames = true, byte[]? capture = null, ClusterDirectHint? direct = null)
     {
-        var captured = Capture(operation, request, supportsMutationReplay);
+        var captured = Capture(operation, request, supportsMutationReplay, direct);
         return captured.Measure(supportsExtendedFrames, capture, capture);
     }
 
-    internal static BinaryClientRequest Capture(BinaryOperation operation, WireMessage request, bool supportsMutationReplay)
+    internal static BinaryClientRequest Capture(BinaryOperation operation, WireMessage request, bool supportsMutationReplay, ClusterDirectHint? direct = null)
     {
         // Freeze call-specific trace and mutation identity before handing the immutable request to the writer.
         var mutationOperationId = PrepareMutationIdentity(request, supportsMutationReplay);
+        if (direct is { } hint)
+        {
+            request = new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request };
+            operation = BinaryOperation.ClusterCall;
+        }
+
         var control = Unsafe.BitCast<BinaryOperation, int>(operation) << 16;
         if (Activity.Current is { IdFormat: ActivityIdFormat.W3C } activity)
         {
@@ -85,10 +91,15 @@ internal static class BinaryClientProtocol
         return new BinaryClientRequest(control, request, -1, mutationOperationId, 0, false);
     }
 
+    internal static bool RequiresConfirmedOutcome(BinaryOperation operation, bool supportsReplay, bool clusterDirect) =>
+        (!supportsReplay || clusterDirect) && operation is not (BinaryOperation.GetEntry or BinaryOperation.GetValue or BinaryOperation.GetExpiration or
+            BinaryOperation.GetDistributed or BinaryOperation.ClusterTopology);
+
     internal static bool IsOutcomeUnconfirmed(SquirixTransportException? failure) =>
         failure == null ||
         ((failure.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.Cancelled or CacheTransportStatusCode.Internal)
-         && !string.Equals(failure.Status.Detail, Frames.OwnerUnreachableDetail, StringComparison.Ordinal));
+         && !string.Equals(failure.Status.Detail, Frames.OwnerUnreachableDetail, StringComparison.Ordinal)
+         && !string.Equals(failure.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal));
 
     internal static SquirixTransportException UnknownOutcome(Exception? cause = null) =>
         new(new CallStatus(CacheTransportStatusCode.Unavailable, CommitOutcomeUnknownDetail.Value, cause));
@@ -240,6 +251,11 @@ internal static class BinaryClientProtocol
             if (string.Equals(trailer.Key, Frames.ErrorCodeTrailer, StringComparison.Ordinal) &&
                 string.Equals(trailer.Text, Frames.PayloadTooLargeCode, StringComparison.Ordinal))
                 return new SquirixTransportException(new CallStatus(code, error.Detail, PayloadTooLarge: true));
+
+            if (code == CacheTransportStatusCode.FailedPrecondition && trailer.ValueCase == BinaryCallError.Types.Trailer.ValueOneofCase.Binary &&
+                string.Equals(error.Detail, ClusterNativeRedirect.Detail, StringComparison.Ordinal) &&
+                string.Equals(trailer.Key, ClusterNativeRedirect.Trailer, StringComparison.Ordinal))
+                return new SquirixTransportException(new CallStatus(code, error.Detail, Redirect: ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary)));
         }
 
         return new SquirixTransportException(new CallStatus(code, error.Detail));
