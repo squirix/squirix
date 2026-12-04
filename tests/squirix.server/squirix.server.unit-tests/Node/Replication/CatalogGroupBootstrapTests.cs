@@ -92,6 +92,46 @@ public sealed class CatalogGroupBootstrapTests
         _ = await Assert.That(replayed.Slots).IsNull();
     }
 
+    /// <summary>A learner assignment requires a committed admission and leaves the existing voters and slot epoch intact.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task LearnerAssignmentRecoversWithoutVoting(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-learner-assignment");
+        var genesis = await CreateGenesisAsync(directory, token);
+        var store = new CatalogCheckpointStore(directory);
+        var learner = new CatalogLearnerPlan(Id(64), Group.GroupId, "n4", "n3");
+        var admission = new CatalogJoinRequest(Cluster, Id(63), CatalogMembership.AdmissionVersion, Node("n4", 4));
+        await using (var catalog = Open(directory, CatalogLogCommand.GroupId))
+        {
+            await catalog.OpenSeededAsync(token);
+            await AppendCatalogAsync(catalog, Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest }, token);
+            await AppendCatalogAsync(catalog, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, token);
+            _ = await catalog.AdvanceCommitAsync(2, token);
+            _ = await store.ReplayCommittedAsync(catalog, genesis, token);
+            var proof = await GetProofAsync(store, directory, token);
+            await AppendCatalogAsync(catalog, Command(3, CatalogOperation.GroupReady) with { Proof = proof }, token);
+            await AppendCatalogAsync(catalog, Command(4, CatalogOperation.PublishSlots) with { InitialOwners = [Group.GroupId] }, token);
+            await AppendCatalogAsync(catalog, Command(5, CatalogOperation.AssignLearner) with { Learner = learner }, token);
+            await AppendCatalogAsync(catalog, Command(6, CatalogOperation.Admit) with { Join = admission, AuthenticatedNode = "n4" }, token);
+            await AppendCatalogAsync(catalog, Command(7, CatalogOperation.AssignLearner) with { Learner = learner }, token);
+            _ = await catalog.AdvanceCommitAsync(6, token);
+            var beforeCommit = await store.ReplayCommittedAsync(catalog, genesis, token);
+            _ = await Assert.That(beforeCommit!.Groups!.Placements[0].Learner).IsNull();
+
+            await AppendCatalogAsync(catalog, Command(8, CatalogOperation.AssignLearner) with { Learner = learner with { ReplacedNodeId = "n2" } }, token);
+            _ = await catalog.AdvanceCommitAsync(8, token);
+        }
+
+        await using var restarted = Open(directory, CatalogLogCommand.GroupId);
+        await restarted.OpenAsync(token);
+        var recovered = await new CatalogCheckpointStore(directory).ReplayCommittedAsync(restarted, genesis, token);
+        var placement = recovered!.Groups!.Placements[0];
+        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 7));
+        _ = await Assert.That(placement.Plan.Voters.AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
+        _ = await Assert.That(recovered.Slots!.Revision).IsEqualTo(4UL);
+    }
+
     private static async Task<CatalogGroupProof> GetProofAsync(CatalogCheckpointStore store, string directory, CancellationToken cancellationToken)
     {
         await using var log = Open(directory, Group.StorageId);

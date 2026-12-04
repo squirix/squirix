@@ -17,6 +17,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="Plan">The authorized catalog group plan.</param>
 /// <param name="Proof">Readiness evidence for the group.</param>
 /// <param name="InitialOwners">Groups requested for the initial serving map.</param>
+/// <param name="Learner">The nonvoting learner assignment for an existing group.</param>
 [Immutable]
 internal sealed record CatalogLogCommand(
     int Version,
@@ -29,7 +30,8 @@ internal sealed record CatalogLogCommand(
     string? AuthenticatedNode,
     CatalogGroupPlan? Plan = null,
     CatalogGroupProof? Proof = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> InitialOwners = default)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> InitialOwners = default,
+    CatalogLearnerPlan? Learner = null)
 {
     internal const int CurrentVersion = 1;
     internal const string GroupId = "cluster-catalog";
@@ -38,13 +40,14 @@ internal sealed record CatalogLogCommand(
     {
         CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
         CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
-        CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, InitialOwners.IsDefault: true },
-        CatalogOperation.GroupReady => HasNoAdmission() && this is { Plan: null, Proof: not null, InitialOwners.IsDefault: true },
-        CatalogOperation.PublishSlots => HasNoAdmission() && Plan == null && Proof == null && !InitialOwners.IsDefaultOrEmpty,
+        CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, InitialOwners.IsDefault: true, Learner: null },
+        CatalogOperation.GroupReady => HasNoAdmission() && this is { Plan: null, Proof: not null, InitialOwners.IsDefault: true, Learner: null },
+        CatalogOperation.PublishSlots => HasNoAdmission() && Plan == null && Proof == null && Learner == null && !InitialOwners.IsDefaultOrEmpty,
+        CatalogOperation.AssignLearner => HasNoAdmission() && this is { Plan: null, Proof: null, InitialOwners.IsDefault: true, Learner: not null },
         _ => false,
     };
 
     private bool HasNoAdmission() => GenesisDigest == null && Join == null && AuthenticatedNode == null;
 
-    private bool HasNoPlacement() => Plan == null && Proof == null && InitialOwners.IsDefault;
+    private bool HasNoPlacement() => Plan == null && Proof == null && InitialOwners.IsDefault && Learner == null;
 }

@@ -25,6 +25,9 @@ internal sealed class CatalogGroupDirectory
         {
             if (!IsValid(placement, membership, revision) || !groups.TryAdd(placement.Plan.GroupId, placement) || !operations.Add(placement.Plan.OperationId))
                 throw new InvalidDataException("Catalog contains invalid or conflicting group placement.");
+
+            if (placement.Learner is { } learner && !operations.Add(learner.Plan.OperationId))
+                throw new InvalidDataException("Catalog repeats a learner assignment operation.");
         }
 
         Placements = placements;
@@ -54,6 +57,16 @@ internal sealed class CatalogGroupDirectory
 
         var ready = placement with { Proof = proof, ReadyRevision = revision };
         return new CatalogGroupDirectory(Placements.Replace(placement, ready), membership, revision);
+    }
+
+    internal CatalogGroupDirectory AssignLearner(CatalogLearnerPlan plan, CatalogMembership membership, ulong revision)
+    {
+        if (!_groups.TryGetValue(plan.GroupId, out var placement) || placement.Proof == null || placement.Learner != null ||
+            _operations.Contains(plan.OperationId) || !plan.Matches(placement.Plan, membership))
+            return this;
+
+        var assigned = placement with { Learner = new CatalogLearnerAssignment(plan, revision) };
+        return new CatalogGroupDirectory(Placements.Replace(placement, assigned), membership, revision);
     }
 
     internal CatalogSlotMap? CreateInitialMap(ImmutableArray<Guid> owners, ulong revision)
@@ -116,10 +129,13 @@ internal sealed class CatalogGroupDirectory
         placement.DeclaringRevision > 0 && placement.DeclaringRevision <= revision &&
         (placement.Proof == null
             ? placement.ReadyRevision == 0
-            : placement.ReadyRevision > placement.DeclaringRevision && placement.ReadyRevision <= revision && placement.Proof.Matches(plan));
+            : placement.ReadyRevision > placement.DeclaringRevision && placement.ReadyRevision <= revision && placement.Proof.Matches(plan)) &&
+        (placement.Learner == null || (placement.Learner is { Plan: { } learner, Revision: var assigned } &&
+         placement.Proof != null && assigned > placement.ReadyRevision && assigned <= revision && learner.Matches(plan, membership)));
 
     private static bool IsSuccessor(CatalogGroupPlacement current, CatalogGroupPlacement next, ulong previousRevision) =>
         current.DeclaringRevision == next.DeclaringRevision && current.Plan.Matches(next.Plan) &&
+        (current.Learner == null ? next.Learner == null || next.Learner.Revision > previousRevision : current.Learner == next.Learner) &&
         (current.Proof == null
             ? next.Proof == null || next.ReadyRevision > previousRevision
             : current.Proof == next.Proof && current.ReadyRevision == next.ReadyRevision);

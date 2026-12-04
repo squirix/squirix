@@ -17,4 +17,7 @@ internal enum CatalogOperation
 
     /// <summary>Publishes the complete initial serving map.</summary>
     PublishSlots = 5,
+
+    /// <summary>Authorizes a nonvoting learner to catch up to an existing group.</summary>
+    AssignLearner = 6,
 }
