@@ -54,7 +54,7 @@ internal sealed class ReplicaGroupAppliers
         {
             Owners = owners,
             SourceAuthority = registry.EntryPolicy.IsDynamic && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
-                ? new ReplicaSourceAuthority()
+                ? new ReplicaSourceAuthority(owners as ISlotEpochAuthority, groupId)
                 : null,
             TargetActivation = registry.EntryPolicy.IsDynamic && snapshot != null
                 ? new ReplicaTargetActivation(local, snapshot, LocalApplied)

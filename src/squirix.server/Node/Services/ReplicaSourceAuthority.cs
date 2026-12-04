@@ -14,7 +14,15 @@ namespace Squirix.Server.Node.Services;
 [ThreadSafe]
 internal sealed class ReplicaSourceAuthority
 {
+    private readonly ISlotEpochAuthority? _epochs;
+    private readonly string? _group;
     private View _current = new([]);
+
+    internal ReplicaSourceAuthority(ISlotEpochAuthority? epochs = null, string? group = null)
+    {
+        _epochs = epochs;
+        _group = group;
+    }
 
     internal void Restore(ImmutableArray<ReplicaSourceHandoffSlot> fences) => Volatile.Write(ref _current, new View(fences));
 
@@ -38,7 +46,13 @@ internal sealed class ReplicaSourceAuthority
     internal bool Blocks(string cacheName, string key)
     {
         var view = Volatile.Read(ref _current);
-        if (view.Fences.IsEmpty || !view.BySlot.TryGetValue(RedisHashSlot.GetSlot(key), out var fence))
+        if (view.Fences.IsEmpty)
+            return false;
+
+        var slot = RedisHashSlot.GetSlot(key);
+        if (!view.BySlot.TryGetValue(slot, out var fence))
+            return false;
+        if (_group != null && _epochs?.ServesAfter(_group, cacheName, key, slot, fence.Epoch) == true)
             return false;
 
         if (fence.RetiredAll)

@@ -106,7 +106,11 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         using var destination = CreateBinaryChannel(targetIsFirst ? native.First : native.Second);
         var sourceFollower = (firstIsLeader ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
         _ = await Assert.That(sourceFollower.TryGetLog(source.GroupId, out var exportReplica)).IsTrue();
-        await VerifyActivationAsync(metadata, (source, targetLeader, exportReplica!), freeze, removed, (client, new CacheWireClient(destination)), token);
+        var clients = (Source: client, Target: new CacheWireClient(destination));
+        var activated = await VerifyActivationAsync(metadata, (source, targetLeader, exportReplica!), freeze, removed, clients, token);
+        var targetFollower = (targetIsFirst ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
+        _ = await Assert.That(targetFollower.TryGetLog(targetLeader.GroupId, out var reverseExport)).IsTrue();
+        await Reverse.VerifyAsync(metadata, (targetLeader, source, reverseExport!), freeze, activated, (clients.Target, clients.Source), token);
     }
 
     private static async Task<HandoffLogPosition?> FreezeRemotelyAsync(
@@ -153,7 +157,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(reopened.Slots!.Find(intent.Slot)).IsEqualTo(owner);
     }
 
-    private static async Task VerifyActivationAsync(
+    private static async Task<CatalogSlotRange> VerifyActivationAsync(
         ReplicaGroupCommitter metadata,
         (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target, IFollowerLog ExportReplica) groups,
         ReplicaSourceHandoffRecord prior,
@@ -182,8 +186,10 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var tail = await CopyFrozenImageAsync(groups, last, token);
         var activated = await ActivateAsync(metadata, leaders, last, tail, token);
         await WaitCatalogAsync(groups.Target, activated.Revision, token);
-        _ = await Assert.That(activated.Slots!.Find(last.Intent.Slot).GroupId).IsEqualTo(last.Intent.Target);
+        var active = activated.Slots!.Find(last.Intent.Slot);
+        _ = await Assert.That(active.GroupId).IsEqualTo(last.Intent.Target);
         await VerifyMovedValuesAsync(clients.Target, removed.OperationId, token);
+        return active;
     }
 
     private static async Task<ReplicaSourceHandoffRecord> StartIntervalAsync(
@@ -382,6 +388,41 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+
+    private static class Reverse
+    {
+        internal static async Task VerifyAsync(
+            ReplicaGroupCommitter metadata,
+            (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target, IFollowerLog ExportReplica) groups,
+            ReplicaSourceHandoffRecord old,
+            CatalogSlotRange from,
+            (CacheWireClient Source, CacheWireClient Target) clients,
+            CancellationToken token)
+        {
+            const string key = "a{handoff}";
+            const string value = "after-first-activation";
+            var replacement = CreateWrite(key);
+            replacement.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = value } };
+            _ = await clients.Source.SetEntryAsync(replacement, cancellationToken: token);
+            _ = await Assert.That(groups.Target.Applier.SourceAuthority!.Read(old.Intent.Slot)!.RetiredAll).IsTrue();
+
+            var cluster = old.ClusterId;
+            var reverse = new CatalogTransferCommand(CatalogTransferAction.Claim, old.Intent.Slot, 0, 0, from.GroupId, old.Intent.Source, from.Epoch);
+            var claimed = (await metadata.CommitCatalogAsync(Command(cluster, reverse), token)).Transfers[0];
+            var leaders = (groups.Source, groups.Target);
+            var freeze = await StartIntervalAsync(metadata, leaders, claimed, null, cluster, token);
+            var copy = await CopyFrozenImageAsync(groups, freeze, token);
+            var complete = await ActivateAsync(metadata, leaders, freeze, copy, token);
+            var owner = complete.Slots!.Find(old.Intent.Slot);
+            _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((old.Intent.Source, from.Epoch + 1));
+            await WaitCatalogAsync(groups.Target, complete.Revision, token);
+
+            _ = await Assert.That(await groups.Target.CommitSourceHandoffAsync(old, token)).IsNull();
+            var restored = await clients.Target.GetValueAsync(new GetValueAsyncRequest { CacheName = replacement.CacheName, Key = key }, cancellationToken: token);
+            _ = await Assert.That(restored.Value!.StringValue).IsEqualTo(value);
+            await VerifyWriteAsync(clients.Target, key, token);
+        }
+    }
 
     private static class NativeDirect
     {
