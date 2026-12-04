@@ -250,7 +250,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target) groups,
         ReplicaSourceHandoffRecord freeze,
         (ReplicaTargetStageState Source, ReplicaTargetStageState Target) staged,
-        CancellationToken token)
+        CancellationToken token,
+        Func<CancellationToken, Task>? beforeApply = null)
     {
         var ready = staged.Target;
         var intent = freeze.Intent;
@@ -272,6 +273,12 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var decided = await metadata.CommitCatalogAsync(Command(cluster, decide), token);
         var decisionIndex = decided.Transfers[0].Batch!.DecisionIndex;
         await WaitCatalogAsync(groups.Target, decisionIndex, token);
+        if (beforeApply != null)
+        {
+            await WaitCatalogAsync(groups.Source, decisionIndex, token);
+            await beforeApply(token);
+        }
+
         var command = uncommitted with { ActivationDecisionIndex = decisionIndex };
         var applied = (await groups.Target.CommitTargetStageAsync(command, token))!;
         _ = await Assert.That(applied.ActivationDecisionIndex).IsEqualTo(decisionIndex);
@@ -482,6 +489,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         private const string Key = "a{resp-move}";
         private const string FrozenKey = "q{resp-move}";
         private const string UntouchedKey = "z{resp-move}";
+        private const string BlockedWriteKey = "r{resp-move}";
 
         internal static async Task VerifyAsync(
             (ServerApplication First, ServerApplication Second) hosts,
@@ -555,8 +563,12 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var middle = await StartIntervalAsync(metadata, leaders, partial.Transfers[0], middleBoundary, cluster, token);
             await VerifyHeldRespAsync(clients.Resp, token);
             await VerifyHeldNativeAsync(clients.Direct, token);
+            await VerifyFrozenOwnersAsync(clients.Resp, token);
             var middleImage = await CopyFrozenImageAsync(peers, middle, token);
-            var nextPartial = await ActivateAsync(metadata, leaders, middle, middleImage, token);
+            _ = await Assert.That(middleImage.Target.Ready).IsNotNull();
+            await VerifyFrozenOwnersAsync(clients.Resp, token);
+            var nextPartial = await ActivateAsync(
+                metadata, leaders, middle, middleImage, token, stopping => VerifyFrozenOwnersAsync(clients.Resp, stopping));
 
             var last = await StartIntervalAsync(metadata, leaders, nextPartial.Transfers[0], null, cluster, token);
             var final = await CopyFrozenImageAsync(peers, last, token);
@@ -572,7 +584,27 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", Key)).IsEqualTo("moved-native");
             _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", FrozenKey)).IsEqualTo("frozen-value");
             _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", UntouchedKey)).IsEqualTo("untouched-native");
+            _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", BlockedWriteKey)).IsEqualTo("$-1");
         }
+
+        private static async Task VerifyFrozenOwnersAsync((RespSocketProbe Source, RespSocketProbe Target) clients, CancellationToken token)
+        {
+            var source = clients.Source.SendPipelineAsync([["GET", FrozenKey], ["SET", BlockedWriteKey, "source", "NX"]], token);
+            var target = clients.Target.SendPipelineAsync([["ASKING"], ["GET", FrozenKey], ["ASKING"], ["SET", BlockedWriteKey, "target", "NX"]], token);
+            _ = await Task.WhenAll(source, target);
+            var sourceReplies = await source;
+            _ = await Assert.That(sourceReplies[0]).StartsWith("-TRYAGAIN", StringComparison.Ordinal);
+            _ = await Assert.That(sourceReplies[1]).StartsWith("-TRYAGAIN", StringComparison.Ordinal);
+
+            var targetReplies = await target;
+            _ = await Assert.That((targetReplies[0], targetReplies[2])).IsEqualTo(("+OK", "+OK"));
+            _ = await Assert.That(IsFrozenOrRedirected(targetReplies[1])).IsTrue();
+            _ = await Assert.That(IsFrozenOrRedirected(targetReplies[3])).IsTrue();
+        }
+
+        private static bool IsFrozenOrRedirected(string? response) =>
+            response?.StartsWith("-TRYAGAIN", StringComparison.Ordinal) == true ||
+            response?.StartsWith("-MOVED", StringComparison.Ordinal) == true;
 
         private static async Task VerifyHeldRespAsync((RespSocketProbe Source, RespSocketProbe Target) clients, CancellationToken token)
         {
