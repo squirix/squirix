@@ -49,6 +49,44 @@ internal sealed class CatalogCheckpointStore
         _tempPath = PathEx.Combine(directory, TempName);
     }
 
+    internal static CatalogCheckpoint Decode(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length is < HeaderSize + ChecksumSize or > MaximumLength)
+            throw new InvalidDataException("Catalog checkpoint length is invalid.");
+
+        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic || BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]) != Version)
+            throw new InvalidDataException("Catalog checkpoint format is invalid or unsupported.");
+
+        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[RangeCountOffset..]);
+        if (count is < 0 or > RedisHashSlot.Count || bytes.Length < HeaderSize + (count * RangeSize) + ChecksumSize)
+            throw new InvalidDataException("Catalog checkpoint range count does not match the file length.");
+
+        var checksum = BinaryPrimitives.ReadUInt32LittleEndian(bytes[^ChecksumSize..]);
+        if (checksum != Crc32C.Compute(bytes[..^ChecksumSize]))
+            throw new InvalidDataException("Catalog checkpoint checksum is invalid.");
+
+        var cluster = new Guid(bytes.Slice(6, 16), true);
+        var revision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[22..]);
+        var slotRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[SlotRevisionOffset..]);
+        var membershipRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[MembershipRevisionOffset..]);
+        var slotBytes = count * RangeSize;
+        var slots = ReadSlots(bytes.Slice(HeaderSize, slotBytes), slotRevision, count);
+        var (membership, groups) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision);
+
+        var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership) { Groups = groups };
+        checkpoint.Validate();
+        return checkpoint;
+    }
+
+    internal static byte[] Pack(CatalogCheckpoint checkpoint)
+    {
+        checkpoint.Validate();
+        var state = EncodeState(checkpoint);
+        var bytes = GC.AllocateUninitializedArray<byte>(LengthOf(checkpoint, state.Length));
+        Encode(checkpoint, bytes, state);
+        return bytes;
+    }
+
     internal async Task<CatalogCheckpoint?> ReadAsync(CancellationToken cancellationToken)
     {
         var (checkpoint, _) = await ReadLatestAsync(cancellationToken).ConfigureAwait(false);
@@ -108,13 +146,8 @@ internal sealed class CatalogCheckpointStore
         var (previous, latestPath) = await ReadLatestAsync(cancellationToken).ConfigureAwait(false);
         previous?.ValidateSuccessor(checkpoint);
 
-        var state = checkpoint.Membership is { } membership
-            ? JsonSerializer.SerializeToUtf8Bytes(new CatalogCheckpointPayload(membership.Admissions, checkpoint.Groups?.Placements ?? []), CatalogCheckpointJsonContext.Default.Payload)
-            : [];
-        if (state.Length > MaximumStateBytes)
-            throw new InvalidDataException("Catalog state exceeds the checkpoint limit.");
-
-        var length = HeaderSize + ((checkpoint.Slots?.Ranges.Length ?? 0) * RangeSize) + state.Length + ChecksumSize;
+        var state = EncodeState(checkpoint);
+        var length = LengthOf(checkpoint, state.Length);
         var bytes = ArrayPool<byte>.Shared.Rent(length);
         try
         {
@@ -175,6 +208,17 @@ internal sealed class CatalogCheckpointStore
         }
     }
 
+    private static int LengthOf(CatalogCheckpoint checkpoint, int stateLength) =>
+        HeaderSize + ((checkpoint.Slots?.Ranges.Length ?? 0) * RangeSize) + stateLength + ChecksumSize;
+
+    private static byte[] EncodeState(CatalogCheckpoint checkpoint)
+    {
+        var state = checkpoint.Membership is { } membership
+            ? JsonSerializer.SerializeToUtf8Bytes(new CatalogCheckpointPayload(membership.Admissions, checkpoint.Groups?.Placements ?? []), CatalogCheckpointJsonContext.Default.Payload)
+            : [];
+        return state.Length <= MaximumStateBytes ? state : throw new InvalidDataException("Catalog state exceeds the checkpoint limit.");
+    }
+
     private static void Encode(CatalogCheckpoint checkpoint, Span<byte> bytes, ReadOnlySpan<byte> state)
     {
         BinaryPrimitives.WriteUInt32LittleEndian(bytes, Magic);
@@ -201,32 +245,6 @@ internal sealed class CatalogCheckpointStore
         state.CopyTo(bytes[offset..]);
         offset += state.Length;
         BinaryPrimitives.WriteUInt32LittleEndian(bytes[offset..], Crc32C.Compute(bytes[..offset]));
-    }
-
-    private static CatalogCheckpoint Decode(ReadOnlySpan<byte> bytes)
-    {
-        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic || BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]) != Version)
-            throw new InvalidDataException("Catalog checkpoint format is invalid or unsupported.");
-
-        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[RangeCountOffset..]);
-        if (count is < 0 or > RedisHashSlot.Count || bytes.Length < HeaderSize + (count * RangeSize) + ChecksumSize)
-            throw new InvalidDataException("Catalog checkpoint range count does not match the file length.");
-
-        var checksum = BinaryPrimitives.ReadUInt32LittleEndian(bytes[^ChecksumSize..]);
-        if (checksum != Crc32C.Compute(bytes[..^ChecksumSize]))
-            throw new InvalidDataException("Catalog checkpoint checksum is invalid.");
-
-        var cluster = new Guid(bytes.Slice(6, 16), true);
-        var revision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[22..]);
-        var slotRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[SlotRevisionOffset..]);
-        var membershipRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[MembershipRevisionOffset..]);
-        var slotBytes = count * RangeSize;
-        var slots = ReadSlots(bytes.Slice(HeaderSize, slotBytes), slotRevision, count);
-        var (membership, groups) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision);
-
-        var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership) { Groups = groups };
-        checkpoint.Validate();
-        return checkpoint;
     }
 
     private static CatalogSlotMap? ReadSlots(ReadOnlySpan<byte> bytes, ulong revision, int count)

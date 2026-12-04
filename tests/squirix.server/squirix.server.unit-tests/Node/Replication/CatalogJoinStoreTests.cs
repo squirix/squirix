@@ -75,6 +75,40 @@ public sealed class CatalogJoinStoreTests
         _ = await Assert.That(await store.PrepareAsync(manifest.ClusterId, configured, token)).IsEqualTo(pending);
     }
 
+    /// <summary>A joined replica installs committed views durably, ignores reordered pushes, and rejects a corrupt newer view.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task CheckpointCannotRegressAfterRestart(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-joined-checkpoint");
+        using var held = DataDirectoryLock.Acquire(directory);
+        var manifest = Manifest().Canonicalize();
+        var identityStore = new CatalogJoinStore(directory);
+        var request = await identityStore.PrepareAsync(manifest.ClusterId, Node("d", Guid.Empty), token);
+        var genesis = CatalogMembership.Bootstrap(manifest, 3);
+        var (membership, receipt) = genesis.ApplyAdmission(request, request.Node.NodeId, 7);
+        var reply = new CatalogJoinReply(CatalogJoinStatus.Accepted, receipt, manifest);
+        var identity = await identityStore.CompleteAsync(reply, token);
+
+        var first = new CatalogCheckpoint(manifest.ClusterId, 7, null, membership);
+        var next = first with { Revision = 9 };
+        var staleReply = reply with { Checkpoint = CatalogCheckpointStore.Pack(first) };
+        var nextReply = reply with { Checkpoint = CatalogCheckpointStore.Pack(next) };
+        var replica = new CatalogJoinedReplica(new CatalogCheckpointStore(directory), identity);
+        await replica.InstallAsync(staleReply, token);
+        await replica.InstallAsync(nextReply, token);
+
+        var reopened = new CatalogJoinedReplica(new CatalogCheckpointStore(directory), identity);
+        await reopened.RestoreAsync(token);
+        await reopened.InstallAsync(staleReply, token);
+        var corrupt = CatalogCheckpointStore.Pack(next with { Revision = 10 });
+        corrupt[^1] ^= 1;
+        await RejectAsync(reopened.InstallAsync(reply with { Checkpoint = corrupt }, token), token);
+        _ = await Assert.That(reopened.Current!.Revision).IsEqualTo(9UL);
+        _ = await Assert.That(reopened.Current.Membership!.FindReceipt(request, request.Node.NodeId)).IsEqualTo(receipt);
+        _ = await Assert.That((await new CatalogCheckpointStore(directory).ReadAsync(token))!.Revision).IsEqualTo(9UL);
+    }
+
     private static async Task RejectAsync(Task attempt, CancellationToken token) =>
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(attempt, TimeSpan.FromSeconds(10), TimeProvider.System, token);
 

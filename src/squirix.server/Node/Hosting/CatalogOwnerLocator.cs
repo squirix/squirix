@@ -16,7 +16,7 @@ internal sealed class CatalogOwnerLocator : INodeLocator
 
     public string GetOwner(string cacheName, string key)
     {
-        var catalog = _catalog.State?.Current;
+        var catalog = _catalog.Current;
         return catalog is { Slots: { } slots, Groups: { } groups }
             ? groups.StorageIdFor(slots.Find(RedisHashSlot.GetSlot(key)).GroupId)
             : throw ServerOpContract.NoLeaderAuthority();

@@ -31,6 +31,31 @@ public sealed class CatalogSettingsTests
         _ = await Assert.That(copied.Peers.Count).IsEqualTo(0);
     }
 
+    /// <summary>Advertised endpoints and seed identities survive copying without aliasing mutable settings.</summary>
+    [Test]
+    public async Task CopiesJoinSettings()
+    {
+        var options = Bootstrap();
+        options.ClusterId = "00000000-0000-0000-0000-000000000001";
+        var seed = new SquirixServerPeerOptions { NodeId = "seed", Uri = new Uri("https://seed.example:5010") };
+        options.Join = new SquirixServerJoinOptions
+        {
+            PeerAddress = new Uri("https://joiner.example:5010"),
+            NativeAddress = new Uri("tcp://joiner.example:6100"),
+            RespAddress = new Uri("rediss://joiner.example:7200"),
+            Seeds = [seed],
+        };
+        options.Validate();
+
+        var copied = new SquirixServerOptions();
+        Configurator.CopyOptions(options, copied);
+        seed.Uri = new Uri("https://other.example:5010");
+        _ = await Assert.That(copied.Join!.Seeds[0].Uri).IsEqualTo(new Uri("https://seed.example:5010"));
+        _ = await Assert.That(copied.Join.PeerAddress).IsEqualTo(options.Join.PeerAddress);
+        _ = await Assert.That(copied.Join.NativeAddress).IsEqualTo(options.Join.NativeAddress);
+        _ = await Assert.That(copied.Join.RespAddress).IsEqualTo(options.Join.RespAddress);
+    }
+
     /// <summary>Rejects static ring settings and durability or election options that are incompatible with bootstrap.</summary>
     /// <param name="fault">The incompatible configuration field.</param>
     /// <exception cref="InvalidOperationException">The requested fixture is unknown.</exception>
@@ -88,7 +113,7 @@ public sealed class CatalogSettingsTests
         using var directory = new TempDirectory("catalog-no-explicit-genesis");
         var options = Bootstrap();
         var failure = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
-            CatalogHosting.ReadStartupManifestAsync(options, new PersistenceOptions { DataDir = directory }, cancellationToken),
+            CatalogHosting.ReadStartupIdentityAsync(options, new PersistenceOptions { DataDir = directory }, cancellationToken),
             TimeSpan.FromSeconds(10),
             TimeProvider.System,
             cancellationToken);

@@ -104,7 +104,7 @@ internal sealed class CatalogJoinStore
 
     private static void ValidateRequest(CatalogJoinRequest request)
     {
-        if (request.ClusterId == Guid.Empty || request.OperationId == Guid.Empty || request.ProtocolVersion != CatalogMembership.AdmissionVersion ||
+        if (request.ClusterId == Guid.Empty || request.OperationId == Guid.Empty || request.ProtocolVersion != CatalogMembership.AdmissionVersion || request.KnownRevision != 0 ||
             request.Node?.TryAddAddresses([]) != true)
             throw new InvalidDataException("The cluster join request is invalid.");
     }

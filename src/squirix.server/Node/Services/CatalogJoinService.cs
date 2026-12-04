@@ -8,6 +8,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Replication;
 using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Node.Services;
@@ -53,6 +54,9 @@ internal sealed class CatalogJoinService
         await CatalogJoinWire.WriteReplyAsync(stream, reply, token).ConfigureAwait(false);
     }
 
+    private static CatalogJoinReply BuildReply(CatalogJoinRequest request, CatalogCheckpoint current, CatalogAdmission admission, GenesisManifest manifest) =>
+        new(CatalogJoinStatus.Accepted, admission, manifest, current.Revision > request.KnownRevision ? CatalogCheckpointStore.Pack(current) : null);
+
     private async Task<CatalogJoinReply> AdmitAsync(CatalogJoinRequest request, string authenticatedNode, CancellationToken token)
     {
         var genesis = _catalog.Genesis;
@@ -60,7 +64,10 @@ internal sealed class CatalogJoinService
             request.OperationId == Guid.Empty || !string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal))
             return Rejected;
 
-        if (_catalog.State?.Current?.Membership == null || _committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } committer)
+        var current = _catalog.State?.Current;
+        if (current?.Membership?.FindReceipt(request, authenticatedNode) is { } previous)
+            return BuildReply(request, current, previous, genesis.Manifest);
+        if (current?.Membership == null || _committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } committer)
             return Unavailable;
 
         try
@@ -68,7 +75,7 @@ internal sealed class CatalogJoinService
             var command = new CatalogLogCommand(CatalogLogCommand.CurrentVersion, request.ClusterId, 0, 0, CatalogOperation.Admit, null, request, authenticatedNode);
             var published = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
             return published.Membership?.FindReceipt(request, authenticatedNode) is { } admitted
-                ? new CatalogJoinReply(CatalogJoinStatus.Accepted, admitted, genesis.Manifest)
+                ? BuildReply(request, published, admitted, genesis.Manifest)
                 : Rejected;
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)

@@ -22,15 +22,17 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private readonly ReplicaGroupCommitters _committers;
     private readonly TimeProvider _clock;
     private readonly ServerClientPool _peers;
+    private readonly CatalogSeedClient? _seedClient;
 
     internal CatalogBootstrapService(
-        CatalogHostState catalog, ReplicaGroupRegistry registry, ReplicaGroupCommitters committers, ServerClientPool peers, TimeProvider clock)
+        CatalogHostState catalog, ReplicaGroupRegistry registry, ReplicaGroupCommitters committers, ServerClientPool peers, TimeProvider clock, CatalogSeedClient? seedClient)
     {
         _catalog = catalog;
         _registry = registry;
         _committers = committers;
         _clock = clock;
         _peers = peers;
+        _seedClient = seedClient;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -53,24 +55,28 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private async Task RunReconciliationAsync(CancellationToken stoppingToken)
     {
         var genesis = _catalog.Genesis;
-        var state = _catalog.State;
-        if (genesis == null || state == null)
-            throw new InvalidOperationException("The catalog bootstrap worker requires open metadata storage.");
+        var joined = _catalog.Joined;
+        if (genesis == null && (joined == null || _seedClient == null))
+            throw new InvalidOperationException("The catalog bootstrap worker requires an open metadata log or joined replica.");
 
-        var request = new CatalogLogCommand(CatalogLogCommand.CurrentVersion, genesis.Manifest.ClusterId, 0, 0, CatalogOperation.Genesis, genesis.Digest, null, null);
-        var plans = CatalogInitialPlacement.CreatePlans(genesis.Manifest);
+        var request = genesis == null
+            ? null
+            : new CatalogLogCommand(CatalogLogCommand.CurrentVersion, genesis.Manifest.ClusterId, 0, 0, CatalogOperation.Genesis, genesis.Digest, null, null);
+        var plans = genesis == null ? [] : CatalogInitialPlacement.CreatePlans(genesis.Manifest);
         var registeredMembership = 0UL;
         while (!stoppingToken.IsCancellationRequested)
         {
-            var current = state.Current;
+            var current = _catalog.Current;
             if (current?.Membership is { } membership && membership.Revision > registeredMembership)
             {
-                RegisterAdmittedPeers(membership, genesis.LocalNodeId);
+                RegisterAdmittedPeers(membership, _catalog.LocalNodeId);
                 registeredMembership = membership.Revision;
             }
 
-            await OpenLocalGroupsAsync(genesis.LocalNodeId, current?.Groups, stoppingToken).ConfigureAwait(false);
-            if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer)
+            await OpenLocalGroupsAsync(_catalog.LocalNodeId, current?.Groups, stoppingToken).ConfigureAwait(false);
+            if (joined != null)
+                await joined.SynchronizeAsync(_seedClient!, stoppingToken).ConfigureAwait(false);
+            else if (request != null && _committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer)
                 await ReconcilePlacementAsync(committer, request, current, plans, stoppingToken).ConfigureAwait(false);
 
             await Task.Delay(RetryInterval, _clock, stoppingToken).ConfigureAwait(false);

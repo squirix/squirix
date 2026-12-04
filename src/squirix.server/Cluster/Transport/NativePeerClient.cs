@@ -95,18 +95,12 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         where T : WireMessage =>
         ExchangeAsync(operation, request, parser, replyBudget, null, cancellationToken);
 
-    internal static SslClientAuthenticationOptions CreateTlsOptions(string host, string peer, MtlsCertificate material, PeerHandshakeVerifier verifier)
-    {
-        var cert = material.NodeCertificate!;
-        return new SslClientAuthenticationOptions
-        {
-            TargetHost = host,
-            ClientCertificates = [cert],
-            ClientCertificateContext = OperatingSystem.IsWindows() ? null : SslStreamCertificateContext.Create(cert, null, true),
-            ApplicationProtocols = [PeerFrames.Protocol],
-            RemoteCertificateValidationCallback = (_, presented, _, _) => presented is X509Certificate2 certificate && verifier.VerifyExpectedPeer(certificate, peer),
-        };
-    }
+    internal static SslClientAuthenticationOptions CreateTlsOptions(string host, string peer, MtlsCertificate material, PeerHandshakeVerifier verifier) =>
+        PeerClientTls.Create(
+            host,
+            material,
+            PeerFrames.Protocol,
+            (_, presented, _, _) => presented is X509Certificate2 certificate && verifier.VerifyExpectedPeer(certificate, peer));
 
     internal static async Task<T> ReadReplyAsync<T>(Stream stream, WireParser<T> parser, Memory<byte> header, CancellationToken cancellationToken)
         where T : WireMessage

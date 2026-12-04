@@ -68,6 +68,9 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the file authorizing a fresh metadata voter. A returning voter can restore its manifest from disk.</summary>
     public string? GenesisManifestPath { get; set; }
 
+    /// <summary>Gets or sets settings for joining an existing dynamic cluster. Fresh candidates require a cluster UUID and reachable seed.</summary>
+    public SquirixServerJoinOptions? Join { get; set; }
+
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
     public SquirixServerJournalOptions Journal { get; set; } = new();
@@ -256,6 +259,7 @@ public sealed class SquirixServerOptions
     private static string? ValidateDynamicOptions(SquirixServerOptions options) => options switch
     {
         { DynamicClusterEnabled: false, GenesisManifestPath: not null } => "GenesisManifestPath requires DynamicClusterEnabled.",
+        { DynamicClusterEnabled: false, Join: not null } => "Join requires DynamicClusterEnabled.",
         { DynamicClusterEnabled: false } => null,
         { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
         { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
@@ -263,6 +267,9 @@ public sealed class SquirixServerOptions
         { ReplicaCount: not 3 } => "Dynamic metadata bootstrap requires ReplicaCount=3.",
         { Peers.Count: > 0 } or { VirtualNodes: not 128 } or { ConfigurationGeneration: not 1 } =>
             "Dynamic clustering takes peer addresses and voting identities from the genesis manifest. Remove static Peers, VirtualNodes and ConfigurationGeneration.",
+        { GenesisManifestPath: not null, Join: not null } => "Choose explicit genesis or an existing cluster to join.",
+        { Join: not null } when !Guid.TryParse(options.ClusterId, out var clusterId) || clusterId == Guid.Empty =>
+            "Joining an existing cluster requires its nonempty ClusterId UUID.",
         { GenesisManifestPath.Length: 0 } => "GenesisManifestPath must identify the explicit genesis file when supplied.",
         _ => null,
     };

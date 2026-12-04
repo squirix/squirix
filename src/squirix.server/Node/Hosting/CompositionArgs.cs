@@ -20,6 +20,10 @@ internal sealed class CompositionArgs
 
     internal GenesisManifest? DynamicGenesis { get; set; }
 
+    internal SquirixServerJoinOptions? DynamicJoin { get; set; }
+
+    internal CatalogJoinReceipt? DynamicJoinReceipt { get; set; }
+
     /// <summary>Gets or sets a value indicating whether the closed replication peer service is mapped for foundation tests.</summary>
     internal bool FoundationOnly { get; set; }
 

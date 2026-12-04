@@ -5,7 +5,6 @@ using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.Storage;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server;
 
@@ -18,13 +17,15 @@ internal static class NodeConfiguration
         CancellationToken cancellationToken)
     {
         var persistenceOptions = ResolvePersistenceOptions(options);
-        var genesis = await CatalogHosting.ReadStartupManifestAsync(options, persistenceOptions, cancellationToken).ConfigureAwait(false);
+        var (genesis, joined) = await CatalogHosting.ReadStartupIdentityAsync(options, persistenceOptions, cancellationToken).ConfigureAwait(false);
         await ServerHostingComposition.ConfigureBuilderAsync(
             services,
             Configurator.ToClusterConfig(options),
             args =>
             {
                 args.DynamicGenesis = genesis;
+                args.DynamicJoin = options.Join;
+                args.DynamicJoinReceipt = joined;
                 args.Eviction = options.Eviction;
                 if (options.ExpirationSweepIntervalMilliseconds > 0)
                     args.ExpirationSweepInterval = TimeSpan.FromMilliseconds(options.ExpirationSweepIntervalMilliseconds);
@@ -51,7 +52,8 @@ internal static class NodeConfiguration
             return null;
 
         var opt = options.Journal.ToPersistenceOptions();
-
-        return string.IsNullOrWhiteSpace(options.DataDirectory) ? opt : opt with { DataDir = FilePathValidator.ResolveValidatedDirectoryPath(options.DataDirectory) };
+        return options.DynamicClusterEnabled || !string.IsNullOrWhiteSpace(options.DataDirectory)
+            ? opt with { DataDir = Configurator.ResolveEffectiveDataDirectory(options) }
+            : opt;
     }
 }
