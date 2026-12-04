@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Immutable;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -14,6 +15,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
@@ -46,7 +48,7 @@ internal sealed class ReplicaGroupApplier
 
     /// <summary>Whether the applied index was seeded from the durable one; read and written only by the serialized caller of the catch-up.</summary>
     private bool _seeded;
-    private ReplicaSourceAuthority? _recoveryFences;
+    private ImmutableArray<ReplicaSourceHandoffRecord> _recoveryRetirements;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupApplier" /> class.</summary>
     /// <param name="local">Local cache pipeline the entries are applied to.</param>
@@ -168,7 +170,7 @@ internal sealed class ReplicaGroupApplier
             {
                 source.Restore(await log.ReadSourceFencesAsync(durableAppliedIndex, cancellationToken).ConfigureAwait(false));
                 if (durableAppliedIndex < commitIndex)
-                    _recoveryFences = await ReadRecoveryFencesAsync(log, commitIndex, cancellationToken).ConfigureAwait(false);
+                    _recoveryRetirements = await log.ReadSourceRetirementsAsync(durableAppliedIndex, commitIndex, cancellationToken).ConfigureAwait(false);
             }
 
             _advanced.Notify(durableAppliedIndex);
@@ -185,7 +187,7 @@ internal sealed class ReplicaGroupApplier
 
         if (AppliedIndex >= commitIndex)
         {
-            _recoveryFences = null;
+            _recoveryRetirements = [];
             return;
         }
 
@@ -202,7 +204,7 @@ internal sealed class ReplicaGroupApplier
         }
 
         await reapply.ConfigureAwait(false);
-        _recoveryFences = null;
+        _recoveryRetirements = [];
     }
 
     /// <summary>Sets the applied index to the index a state transfer installed, in either direction, without logging a gap.</summary>
@@ -211,7 +213,7 @@ internal sealed class ReplicaGroupApplier
     internal void ResetTo(ulong index)
     {
         _advanced.Notify(index);
-        _recoveryFences = null;
+        _recoveryRetirements = [];
         _seeded = SourceAuthority == null;
         _ = Interlocked.Increment(ref _reseeds);
     }
@@ -243,20 +245,18 @@ internal sealed class ReplicaGroupApplier
             throw new InvalidOperationException($"Local group applied advance was refused: {result.RefusalCode}.");
     }
 
-    private static async Task<ReplicaSourceAuthority?> ReadRecoveryFencesAsync(IFollowerLog log, ulong commitIndex, CancellationToken token)
+    private static bool RetiredDuringRecovery(
+        ImmutableArray<ReplicaSourceHandoffRecord> retirements, ulong mutationIndex, string cacheName, ReadOnlySpan<byte> key)
     {
-        var fences = await log.ReadSourceFencesAsync(commitIndex, token).ConfigureAwait(false);
-        foreach (var fence in fences)
+        var slot = RedisHashSlot.GetSlot(key);
+        for (var index = retirements.Length - 1; index >= 0 && retirements[index].Position.Index > mutationIndex; index--)
         {
-            if (fence.RetiredAll || fence.RetiredUpper != null)
-            {
-                var recovery = new ReplicaSourceAuthority();
-                recovery.Restore(fences);
-                return recovery;
-            }
+            var retirement = retirements[index];
+            if (retirement.Intent.Slot == slot && HandoffInterval.Contains(retirement.Intent, cacheName, key))
+                return true;
         }
 
-        return null;
+        return false;
     }
 
     /// <summary>Builds the outcome a committed record carries, refusing a record of another position.</summary>
@@ -336,12 +336,11 @@ internal sealed class ReplicaGroupApplier
 
     private Task ExecuteEffectAsync(
         in ReplicaLogRecord record, ReplicaEffectKind effect, NodeCacheEntry<StoredValue>? entry, int? encodedLength, CancellationToken token) =>
-        _recoveryFences is { } retired
-            ? ExecuteRecoveredEffectAsync(retired, record, effect, entry, encodedLength, token)
-            : ReplicaCacheApplier.ExecuteAsync(_local, record, effect, entry, encodedLength, true, token);
+        _recoveryRetirements.IsDefaultOrEmpty
+            ? ReplicaCacheApplier.ExecuteAsync(_local, record, effect, entry, encodedLength, true, token)
+            : ExecuteRecoveredEffectAsync(record, effect, entry, encodedLength, token);
 
     private async Task ExecuteRecoveredEffectAsync(
-        ReplicaSourceAuthority retired,
         ReplicaLogRecord record,
         ReplicaEffectKind effect,
         NodeCacheEntry<StoredValue>? entry,
@@ -349,11 +348,11 @@ internal sealed class ReplicaGroupApplier
         CancellationToken token)
     {
         var victim = record.EvictedKey;
-        if (victim != null && retired.RetiresReplay(record.LogIndex, record.CacheName, Encoding.UTF8.GetBytes(victim)))
+        if (victim != null && RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, Encoding.UTF8.GetBytes(victim)))
             victim = null;
 
         // The target already installed the retired prefix. A source replay can still owe an effect on a different, retained key.
-        if (retired.RetiresReplay(record.LogIndex, record.CacheName, record.KeyPayload.Span))
+        if (RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, record.KeyPayload.Span))
         {
             if (victim != null)
                 _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, record.OperationId, record.CacheName, victim, token).ConfigureAwait(false);

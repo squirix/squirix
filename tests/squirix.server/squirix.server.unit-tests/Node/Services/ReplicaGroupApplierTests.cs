@@ -176,9 +176,12 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     /// <summary>A committed source retirement prevents replay over a value already installed by the colocated target.</summary>
+    /// <param name="laterFreeze">Whether another ownership generation also has a committed source freeze.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task CatchUpKeepsColocatedTargetValue(CancellationToken token)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CatchUpKeepsColocatedTargetValue(bool laterFreeze, CancellationToken token)
     {
         const string moved = "a{replay}";
         const string stays = "z{replay}";
@@ -190,19 +193,19 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         var scope = new HandoffInterval(RedisHashSlot.GetSlot(moved), source, Guid.NewGuid(), 1, 3, 4, null, HandoffBoundary.FromKey("cache", "m{replay}"u8));
         var cache = new StubCache();
         await cache.SetEntryAsync(NewOperationId(), "cache", moved, Entry("latest-on-target"), token);
-        await AppendRetiredPrefixAsync(log, scope, (moved, stays), token);
+        var through = await AppendRetiredPrefixAsync(log, scope, (moved, stays), laterFreeze, token);
 
         var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, group, "n1") { SourceAuthority = new ReplicaSourceAuthority() };
-        await applier.CatchUpAsync(log, 0, 4, token);
+        await applier.CatchUpAsync(log, 0, through, token);
         var imported = await cache.GetEntryAsync("cache", moved, token);
         var retained = await cache.GetEntryAsync("cache", stays, token);
         _ = await Assert.That((Encoding.UTF8.GetString(imported!.Value.Memory.Span), Encoding.UTF8.GetString(retained!.Value.Memory.Span)))
             .IsEqualTo(("latest-on-target", "unmoved-source"));
-        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(4UL);
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(through);
     }
 
-    private static async Task AppendRetiredPrefixAsync(
-        FollowerLog log, HandoffInterval scope, (string Moved, string Stays) keys, CancellationToken token)
+    private static async Task<ulong> AppendRetiredPrefixAsync(
+        FollowerLog log, HandoffInterval scope, (string Moved, string Stays) keys, bool laterFreeze, CancellationToken token)
     {
         var cluster = Guid.NewGuid();
         var factory = new ReplicaMutationFactory(new StubCache(), "n1", 1UL, TimeProvider.System, NullLogger.Instance);
@@ -217,9 +220,18 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
             new(3, 1, ReplicaSourceHandoffCodec.Encode(freeze)),
             new(4, 1, ReplicaSourceHandoffCodec.Encode(retire)),
         ];
+        if (laterFreeze)
+        {
+            var returned = scope with { Target = Guid.NewGuid(), Epoch = 3, ClaimIndex = 8, AttemptIndex = 9 };
+            var newer = freeze with { Position = new(5, 1), Intent = returned };
+            entries = [.. entries, new(5, 1, ReplicaSourceHandoffCodec.Encode(newer))];
+        }
+
         var append = new FollowerLogAppendRequest("n1", 1, 0, 0, 0, entries);
         _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
-        _ = await Assert.That((await log.AdvanceCommitAsync(4, token)).Success).IsTrue();
+        var through = ulong.CreateChecked(entries.Length);
+        _ = await Assert.That((await log.AdvanceCommitAsync(through, token)).Success).IsTrue();
+        return through;
     }
 
     private static string Key(ulong logIndex) => $"k{logIndex.ToString(CultureInfo.InvariantCulture)}";

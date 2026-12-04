@@ -44,6 +44,14 @@ internal interface IFollowerLog : IAsyncDisposable
     ValueTask<ImmutableArray<ReplicaSourceHandoffSlot>> ReadSourceFencesAsync(ulong index, CancellationToken cancellationToken) =>
         ValueTask.FromResult(ImmutableArray<ReplicaSourceHandoffSlot>.Empty);
 
+    /// <summary>Reads completed source retirements after the applied boundary and through the committed recovery boundary.</summary>
+    /// <param name="appliedIndex">The start of the unapplied suffix, exclusive.</param>
+    /// <param name="commitIndex">The end of the committed suffix, inclusive.</param>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The retired ranges in log order.</returns>
+    ValueTask<ImmutableArray<ReplicaSourceHandoffRecord>> ReadSourceRetirementsAsync(ulong appliedIndex, ulong commitIndex, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ImmutableArray<ReplicaSourceHandoffRecord>.Empty);
+
     /// <summary>Reads one invisible staging attempt at a known committed log boundary.</summary>
     /// <param name="slot">The affected slot.</param>
     /// <param name="index">The retained committed index that identifies the requested view.</param>

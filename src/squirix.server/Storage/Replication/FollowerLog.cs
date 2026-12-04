@@ -494,6 +494,17 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     }
 
     /// <inheritdoc />
+    async ValueTask<ImmutableArray<ReplicaSourceHandoffRecord>> IFollowerLog.ReadSourceRetirementsAsync(
+        ulong appliedIndex, ulong commitIndex, CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        ArgumentOutOfRangeException.ThrowIfLessThan(appliedIndex, _journal.SnapshotBaseline.LastIncludedIndex);
+        ArgumentOutOfRangeException.ThrowIfLessThan(commitIndex, appliedIndex);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(commitIndex, _meta.CommitIndex);
+        return _journal.SourceHandoff.RetiredBetween(appliedIndex, commitIndex);
+    }
+
+    /// <inheritdoc />
     async ValueTask<ReplicaTargetStageState?> IFollowerLog.ReadTargetStageAsync(int slot, ulong index, CancellationToken cancellationToken)
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);

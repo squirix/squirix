@@ -48,6 +48,26 @@ internal sealed class ReplicaSourceHandoffHistory
         _suffix[index] = record;
     }
 
+    internal ImmutableArray<ReplicaSourceHandoffRecord> RetiredBetween(ulong appliedIndex, ulong commitIndex)
+    {
+        if (_suffix is not { } suffix)
+            return [];
+
+        var state = _baseline;
+        ImmutableArray<ReplicaSourceHandoffRecord>.Builder? retired = null;
+        for (var offset = 0; offset < suffix.Count && suffix.Keys[offset] <= commitIndex; offset++)
+        {
+            var record = suffix.Values[offset];
+            var next = ReplicaSourceHandoffState.Apply(state, record);
+            if (record.Position.Index > appliedIndex && record.Action == ReplicaSourceHandoffAction.Retire && !state.Equals(next))
+                (retired ??= ImmutableArray.CreateBuilder<ReplicaSourceHandoffRecord>()).Add(record);
+
+            state = next;
+        }
+
+        return retired?.DrainToImmutable() ?? [];
+    }
+
     internal ImmutableArray<ReplicaSourceHandoffSlot> At(ulong index)
     {
         var state = _baseline;
