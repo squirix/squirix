@@ -42,6 +42,9 @@ internal sealed class ReplicaVotingRecord
 
     internal bool IsJoint => Voting.OldVoters != Voting.NewVoters;
 
+    internal static bool Matches(ReplicaVotingRecord? expected, ReplicaVotingRecord? received) =>
+        expected == null ? received == null : received != null && expected.SameConfiguration(received);
+
     internal bool IsAtOrBefore(ulong index, ulong term) => Index <= index && Term <= term && (Index != index || Term == term);
 
     internal bool CanVote(string node) => HasIdentity(Voting.Voters, node);

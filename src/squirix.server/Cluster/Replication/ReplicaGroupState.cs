@@ -576,7 +576,7 @@ internal sealed class ReplicaGroupState
     {
         private readonly ReplicaGroupState _state;
         private ulong _acceptedTransferTerm;
-        private string? _pendingTransfer;
+        private (string Source, ReplicaVotingRecord? Voting)? _pendingTransfer;
 
         internal TransferState(ReplicaGroupState state)
         {
@@ -593,7 +593,7 @@ internal sealed class ReplicaGroupState
             }
         }
 
-        internal bool AcceptTransfer(string source, ulong term)
+        internal bool AcceptTransfer(string source, ulong term, ReplicaVotingRecord? voting = null)
         {
             lock (_state._sync)
             {
@@ -601,20 +601,22 @@ internal sealed class ReplicaGroupState
                     return false;
 
                 _acceptedTransferTerm = term;
-                _pendingTransfer = source;
+                _pendingTransfer = (source, voting);
             }
 
             _state._wake.Notify();
             return true;
         }
 
-        internal string? TakeTransfer(ulong durableTerm)
+        internal string? TakeTransfer(ulong durableTerm, ReplicaVotingRecord? voting = null)
         {
             lock (_state._sync)
             {
-                var source = _pendingTransfer;
+                var (source, acceptedVoting) = _pendingTransfer.GetValueOrDefault();
                 _pendingTransfer = null;
-                return source != null && _acceptedTransferTerm == durableTerm && FollowsSourceLocked(source, durableTerm) ? source : null;
+                var valid = source != null && _acceptedTransferTerm == durableTerm && FollowsSourceLocked(source, durableTerm) &&
+                            ReplicaVotingRecord.Matches(voting, acceptedVoting);
+                return valid ? source : null;
             }
         }
 

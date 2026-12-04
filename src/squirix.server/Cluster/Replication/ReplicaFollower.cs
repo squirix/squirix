@@ -269,9 +269,10 @@ internal sealed class ReplicaFollower
             return false;
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        return MayAnswerBallot(header.GroupId, header.SenderNodeId, in status) &&
+        return ReplicaVotingRecord.Matches(status.VotingConfiguration, header.EffectiveVoting) &&
+               MayAnswerBallot(header.GroupId, header.SenderNodeId, in status) &&
                !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status.MemberState == GroupMemberState.Complete && status.Readiness == FollowerLogReadiness.Ready &&
-               _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term);
+               _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term, status.VotingConfiguration);
     }
 
     /// <summary>Completes a copy that holds an offer before the log serves the call of a member, and refuses the call while the copy is not complete.</summary>

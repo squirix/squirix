@@ -1,6 +1,7 @@
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -43,6 +44,40 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
         h.Term--;
         _ = await Assert.That(await AcceptAsync("node")).IsTrue();
         _ = await Assert.That(await AcceptAsync("node")).IsFalse();
+    }
+
+    /// <summary>A delayed hint without the current voting identity cannot consume the one accelerated campaign in its term.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task HintRequiresDurableVotingIdentity(CancellationToken token)
+    {
+        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync("group", true, null, null, token, true);
+        var h = follower.Header;
+        _ = await Assert.That(follower.Registry.TryGetLog(h.GroupId, out var log)).IsTrue();
+        var voting = ReplicaVotingConfiguration.Stable(3);
+        var record = new ReplicaVotingRecord(1, h.Term, [h.SenderNodeId, "node", "node-b"], in voting);
+        var entry = new FollowerLogEntry(1, h.Term, ReplicaVotingRecordCodec.Encode(record));
+        var initial = new FollowerLogAppendRequest(h.SenderNodeId, h.Term, 0, 0, 0, new[] { entry });
+        _ = await Assert.That((await log!.AppendAsync(initial, token)).Success).IsTrue();
+        var append = await follower.Adapter.AppendReplicaEntriesAsync(new AppendReplicaEntriesRequest { Header = h }, follower.Context);
+        _ = await Assert.That(append.Success).IsTrue();
+        var state = follower.Registry.StateFor(h.GroupId);
+        state.SetElectionDriven(true);
+        state.BecomeFollower(h.Term, false);
+        state.ApplyBlock.Assess();
+
+        var staleHint = new LeadershipTransferRequest { Header = h, Target = "node" };
+        _ = await Assert.That((await follower.Adapter.TransferLeadershipAsync(staleHint, follower.Context)).Granted).IsFalse();
+
+        var changed = new ReplicaVotingRecord(record.Index, record.Term, [h.SenderNodeId, "node", "node-c"], in voting);
+        var wrongHint = new LeadershipTransferRequest { Header = h, Target = "node", EffectiveVoting = ReplicaVotingRecordCodec.Encode(changed) };
+        _ = await Assert.That((await follower.Adapter.TransferLeadershipAsync(wrongHint, follower.Context)).Granted).IsFalse();
+
+        var hint = new LeadershipTransferRequest { Header = h, Target = "node", EffectiveVoting = ReplicaVotingRecordCodec.Encode(record) };
+        var bytes = new byte[hint.CalculateSize()];
+        hint.WriteTo(bytes);
+        var parsed = LeadershipTransferRequest.Parser.ParseFrom(bytes, 0, bytes.Length);
+        _ = await Assert.That((await follower.Adapter.TransferLeadershipAsync(parsed, follower.Context)).Granted).IsTrue();
     }
 
     /// <summary>Only the transfer opcode with the matching context waives recent contact.</summary>

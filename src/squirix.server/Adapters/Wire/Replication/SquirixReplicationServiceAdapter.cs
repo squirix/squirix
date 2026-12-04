@@ -174,7 +174,14 @@ internal sealed class SquirixReplicationServiceAdapter
         if (RefusesVotes(h.GroupId) || !TransferTopologyMatches(h) || !string.Equals(request.Target, _nodeId, StringComparison.Ordinal) || string.Equals(h.SenderNodeId, _nodeId, StringComparison.Ordinal))
             return StubVoteRefusal();
 
-        var header = new ReplicaRpcHeader(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, h.Term, h.LeaderNodeId, h.SenderNodeId);
+        ReplicaVotingRecord? voting = null;
+        if (!request.EffectiveVoting.IsEmpty && !ReplicaVotingRecordCodec.TryDecode(request.EffectiveVoting.Span, out voting))
+            return StubVoteRefusal();
+
+        var header = new ReplicaRpcHeader(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, h.Term, h.LeaderNodeId, h.SenderNodeId)
+        {
+            EffectiveVoting = voting,
+        };
         var accepted = await _follower.AcceptTransferAsync(header, context.RequestAborted).ConfigureAwait(false);
         return new ReplicaVoteResponse { Granted = accepted };
     }

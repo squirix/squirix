@@ -35,7 +35,12 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
     public async Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
     {
         using var lease = _pool.LeaseChannel(target, cancellationToken);
-        var request = new LeadershipTransferRequest { Header = MapHeader(in header), Target = target };
+        var request = new LeadershipTransferRequest
+        {
+            Header = MapHeader(in header),
+            Target = target,
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
+        };
         _ = await lease.Client.SendAsync(PeerOperation.TransferLeadership, request, ReplicaVoteResponse.Parser, lease.Token).ConfigureAwait(false);
     }
 

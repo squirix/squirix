@@ -149,7 +149,7 @@ internal sealed class ReplicaGroupElection
         return true switch
         {
             _ when _state.HighestObservedTerm > status.CurrentTerm => await FollowAsync(_state.HighestObservedTerm, cancellationToken).ConfigureAwait(false),
-            _ when _state.Transfers.TakeTransfer(status.CurrentTerm) is { } source => (await CampaignAsync(status, cancellationToken, source).ConfigureAwait(false)) with { TransferSourceTerm = status.CurrentTerm },
+            _ when _state.Transfers.TakeTransfer(status.CurrentTerm, status.VotingConfiguration) is { } source => (await CampaignAsync(status, cancellationToken, source).ConfigureAwait(false)) with { TransferSourceTerm = status.CurrentTerm },
             _ when TimeLeft() > TimeSpan.Zero => new ElectionOutcome(ElectionEvent.None, status.CurrentTerm),
             _ => await CampaignAsync(status, cancellationToken).ConfigureAwait(false),
         };
@@ -548,15 +548,17 @@ internal sealed class ReplicaGroupElection
             if (term == 0 || election._replicaCount is < 3 or > TopologyConstraints.MaxReplicaCount)
                 return;
 
-            var target = SelectSuccessor(election);
-            if (target == null)
-                return;
-
             using var budget = new CancellationTokenSource(election._state.Options.VoteRpcTimeout, election._state.Clock);
             try
             {
+                var status = await election._log.GetStatusAsync(budget.Token).ConfigureAwait(false);
+                var voting = status.VotingConfiguration;
+                var target = SelectSuccessor(election, voting);
+                if (target == null || status.CurrentTerm != term)
+                    return;
+
                 if (await election._leadership.FenceTransferAsync(election.GroupId, term, budget.Token).ConfigureAwait(false) && election._state.HighestObservedTerm == term)
-                    await election._votes.SendTransferAsync(election._members[target.Value], election._header with { Term = term, LeaderNodeId = election._header.SenderNodeId }, budget.Token).ConfigureAwait(false);
+                    await election._votes.SendTransferAsync(target, election._header with { Term = term, LeaderNodeId = election._header.SenderNodeId, EffectiveVoting = voting }, budget.Token).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is OperationCanceledException or Squirix.Transport.Binary.ServerCallException or IOException or System.Net.Http.HttpRequestException or TimeoutException or InvalidOperationException)
             {
@@ -564,18 +566,22 @@ internal sealed class ReplicaGroupElection
             }
         }
 
-        private static int? SelectSuccessor(ReplicaGroupElection election)
+        private static string? SelectSuccessor(ReplicaGroupElection election, ReplicaVotingRecord? voting)
         {
-            int? target = null;
+            var members = voting == null ? election._members.AsSpan() : voting.Members.AsSpan();
+            string? target = null;
             ulong freshest = 0;
-            for (var slot = 0; slot < election._members.Length; slot++)
+            for (var slot = 0; slot < members.Length; slot++)
             {
-                if (slot == election._selfSlot || !election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout))
+                var member = members[slot];
+                if (string.Equals(member, election._header.SenderNodeId, StringComparison.Ordinal) ||
+                    voting?.CanVoteInNewConfiguration(member) == false ||
+                    !election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout))
                     continue;
 
                 if (election._leadership.MatchIndex(election.GroupId, slot) is { } matched && (target == null || matched > freshest))
                 {
-                    target = slot;
+                    target = member;
                     freshest = matched;
                 }
             }
