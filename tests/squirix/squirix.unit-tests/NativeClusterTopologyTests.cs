@@ -1,3 +1,4 @@
+using System;
 using System.Threading.Tasks;
 using Squirix.Internal.Cluster.Transport;
 using Squirix.TestKit;
@@ -50,6 +51,24 @@ public sealed class NativeClusterTopologyTests
         _ = await Assert.That(topology.RouteFor(32)).IsEqualTo(source);
         var unadmitted = new ClusterNativeRedirect { Slot = redirect.Slot, Address = "https://localhost:55215/", Hint = redirect.Hint };
         _ = await Assert.That(topology.AcceptsRedirect(32, in source, unadmitted)).IsFalse();
+    }
+
+    /// <summary>Only a new committed revision can replace a known endpoint.</summary>
+    [Test]
+    public async Task EndpointChangesRequireNewerRevision()
+    {
+        var original = NativeClusterTopology.Parse(Describe(Source, 3, 4));
+        var update = Describe(Source, 3, 5);
+        const string replacement = "https://localhost:55821/";
+        update.Nodes[0].NativeAddress = replacement;
+        var equivocation = NativeClusterTopology.Parse(update);
+        _ = await Assert.That(equivocation.CanReplace(original)).IsFalse();
+
+        update.Revision = 4;
+        var committed = NativeClusterTopology.Parse(update);
+        _ = await Assert.That(committed.CanReplace(original)).IsTrue();
+        _ = await Assert.That(committed.ContainsEndpoint(new Uri(First))).IsFalse();
+        _ = await Assert.That(committed.RouteFor(0)?.Address.AbsoluteUri).IsEqualTo(replacement);
     }
 
     /// <summary>A map that omits even the last slot is rejected as malformed.</summary>

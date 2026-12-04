@@ -15,14 +15,22 @@ internal sealed class NativeClusterTopology
     private readonly ClusterTopologyRange[] _ranges;
     private readonly FrozenDictionary<string, Group> _groups;
     private readonly FrozenDictionary<string, Uri> _nodes;
+    private readonly FrozenSet<Uri> _endpoints;
 
-    private NativeClusterTopology(Guid cluster, ulong revision, ClusterTopologyRange[] ranges, FrozenDictionary<string, Group> groups, FrozenDictionary<string, Uri> nodes)
+    private NativeClusterTopology(
+        Guid cluster,
+        ulong revision,
+        ClusterTopologyRange[] ranges,
+        FrozenDictionary<string, Group> groups,
+        FrozenDictionary<string, Uri> nodes,
+        FrozenSet<Uri> endpoints)
     {
         Cluster = cluster;
         Revision = revision;
         _ranges = ranges;
         _groups = groups;
         _nodes = nodes;
+        _endpoints = endpoints;
     }
 
     internal Guid Cluster { get; }
@@ -48,9 +56,12 @@ internal sealed class NativeClusterTopology
         }
 
         return next == RedisHashSlot.Count
-            ? new NativeClusterTopology(cluster, response.Revision, ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), nodes.ToFrozenDictionary(StringComparer.Ordinal))
+            ? new NativeClusterTopology(
+                cluster, response.Revision, ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), nodes.ToFrozenDictionary(StringComparer.Ordinal), nodes.Values.ToFrozenSet())
             : throw InvalidTopology();
     }
+
+    internal bool ContainsEndpoint(Uri address) => _endpoints.Contains(address);
 
     internal NativeClusterRoute? RouteFor(int slot)
     {
@@ -88,7 +99,7 @@ internal sealed class NativeClusterTopology
         {
             [route.Hint.GroupId] = group with { Leader = route.Address, Term = route.Hint.Term },
         };
-        return new NativeClusterTopology(Cluster, Revision, _ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes);
+        return new NativeClusterTopology(Cluster, Revision, _ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints);
     }
 
     internal bool CanReplace(NativeClusterTopology prior)
@@ -102,18 +113,7 @@ internal sealed class NativeClusterTopology
                 return false;
         }
 
-        foreach (var range in _ranges)
-            for (var slot = range.FirstSlot; slot < range.EndSlot;)
-            {
-                var previous = prior.Find(int.CreateChecked(slot));
-                if (previous.Epoch > range.Epoch ||
-                    (previous.Epoch == range.Epoch && !string.Equals(previous.GroupId, range.GroupId, StringComparison.Ordinal)))
-                    return false;
-
-                slot = previous.EndSlot;
-            }
-
-        return true;
+        return (Revision != prior.Revision || HasSameMembers(prior)) && KeepsSlotOrder(prior);
     }
 
     private static Dictionary<string, Uri> ReadNodes(List<ClusterTopologyNode> entries)
@@ -163,6 +163,43 @@ internal sealed class NativeClusterTopology
     }
 
     private static SquirixTransportException InvalidTopology() => new(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid native cluster topology."));
+
+    private bool HasSameMembers(NativeClusterTopology prior)
+    {
+        if (_nodes.Count != prior._nodes.Count || _groups.Count != prior._groups.Count)
+            return false;
+
+        foreach (var (id, address) in prior._nodes)
+        {
+            if (!_nodes.TryGetValue(id, out var known) || known != address)
+                return false;
+        }
+
+        foreach (var (id, group) in prior._groups)
+        {
+            if (!_groups.TryGetValue(id, out var known) || !known.Voters.SetEquals(group.Voters))
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool KeepsSlotOrder(NativeClusterTopology prior)
+    {
+        foreach (var range in _ranges)
+            for (var slot = range.FirstSlot; slot < range.EndSlot;)
+            {
+                var previous = prior.Find(int.CreateChecked(slot));
+                if (previous.Epoch > range.Epoch ||
+                    (previous.Epoch != range.Epoch && Revision == prior.Revision) ||
+                    (previous.Epoch == range.Epoch && !string.Equals(previous.GroupId, range.GroupId, StringComparison.Ordinal)))
+                    return false;
+
+                slot = previous.EndSlot;
+            }
+
+        return true;
+    }
 
     private ClusterTopologyRange Find(int slot)
     {
