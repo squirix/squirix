@@ -140,6 +140,34 @@ public sealed class CatalogJoinStoreTests
         _ = await Assert.That(restarted.Current.MetadataVoting.SameConfiguration(active)).IsTrue();
     }
 
+    /// <summary>A mirrored node reads from current metadata voters using their committed, admitted peer addresses.</summary>
+    [Test]
+    public async Task MirrorFollowsCommittedMetadataSeeds()
+    {
+        var manifest = Manifest().Canonicalize();
+        var self = new CatalogJoinRequest(manifest.ClusterId, Id(21), CatalogMembership.AdmissionVersion, Node("d", Id(12)));
+        var voter = new CatalogJoinRequest(manifest.ClusterId, Id(22), CatalogMembership.AdmissionVersion, Node("e", Id(13)));
+        var (admitted, _) = CatalogMembership.Bootstrap(manifest, 3).ApplyAdmission(self, self.Node.NodeId, 7);
+        var (members, _) = admitted.ApplyAdmission(voter, voter.Node.NodeId, 8);
+        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 11, null, members);
+        (string NodeId, Uri Address)[] seeds =
+            [("a", manifest.Voters[0].PeerAddress), ("b", manifest.Voters[1].PeerAddress), ("c", manifest.Voters[2].PeerAddress)];
+        var genesis = CatalogJoinedReplica.SynchronizationSeeds(seeds, checkpoint, self.Node.NodeId);
+        _ = await Assert.That(genesis.Count).IsEqualTo(seeds.Length);
+        _ = await Assert.That(genesis[2]).IsEqualTo(seeds[2]);
+
+        var joint = new CatalogMetadataVoting(9, 3, ["a", "b", "c", "e"], new string('A', 64));
+        var jointSeeds = CatalogJoinedReplica.SynchronizationSeeds(seeds, checkpoint with { MetadataVoting = joint }, self.Node.NodeId);
+        _ = await Assert.That(jointSeeds.Count).IsEqualTo(4);
+        _ = await Assert.That(jointSeeds[3]).IsEqualTo(("e", voter.Node.PeerAddress));
+
+        var final = new CatalogMetadataVoting(10, 3, ["a", "b", "e"], new string('B', 64));
+        var finalSeeds = CatalogJoinedReplica.SynchronizationSeeds(seeds, checkpoint with { MetadataVoting = final }, "a");
+        _ = await Assert.That(finalSeeds.Count).IsEqualTo(2);
+        _ = await Assert.That(finalSeeds[0]).IsEqualTo(("b", manifest.Voters[1].PeerAddress));
+        _ = await Assert.That(finalSeeds[1]).IsEqualTo(("e", voter.Node.PeerAddress));
+    }
+
     /// <summary>A new join attempt leaves no identity files in a legacy volume before a lock is taken.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -45,6 +46,22 @@ internal sealed class CatalogJoinedReplica
 
     internal CatalogCheckpoint? Current => Volatile.Read(ref _current);
 
+    internal static IReadOnlyList<(string NodeId, Uri Address)> SynchronizationSeeds(
+        IReadOnlyList<(string NodeId, Uri Address)> genesis, CatalogCheckpoint? checkpoint, string self)
+    {
+        if (checkpoint is not { MetadataVoting: { } voting, Membership: { } membership })
+            return genesis;
+
+        var seeds = new List<(string NodeId, Uri Address)>(voting.Voters.Length);
+        foreach (var nodeId in voting.Voters)
+        {
+            if (!string.Equals(nodeId, self, StringComparison.Ordinal) && membership.FindNode(nodeId) is { } node)
+                seeds.Add((nodeId, node.PeerAddress));
+        }
+
+        return seeds;
+    }
+
     internal async Task RestoreAsync(CancellationToken token)
     {
         var checkpoint = await _store.ReadAsync(token).ConfigureAwait(false);
@@ -56,7 +73,9 @@ internal sealed class CatalogJoinedReplica
 
     internal async Task SynchronizeAsync(CatalogSeedClient client, CancellationToken token)
     {
-        var reply = await client.JoinAnyAsync(_seeds, _request with { KnownRevision = Current?.Revision ?? 0 }, token).ConfigureAwait(false);
+        var checkpoint = Current;
+        var seeds = SynchronizationSeeds(_seeds, checkpoint, _request.Node.NodeId);
+        var reply = await client.JoinAnyAsync(seeds, _request with { KnownRevision = checkpoint?.Revision ?? 0 }, token).ConfigureAwait(false);
         if (reply is { Status: CatalogJoinStatus.Accepted, Checkpoint.Length: > 0 })
             await InstallAsync(reply, token).ConfigureAwait(false);
     }
