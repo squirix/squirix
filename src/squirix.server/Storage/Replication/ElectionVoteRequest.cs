@@ -8,4 +8,7 @@ namespace Squirix.Server.Storage.Replication;
 /// <param name="LastLogIndex">The candidate durable last log index.</param>
 /// <param name="LastLogTerm">The term at the candidate durable last log index.</param>
 [Immutable]
-internal readonly record struct ElectionVoteRequest(string CandidateId, ulong Term, ulong LastLogIndex, ulong LastLogTerm);
+internal readonly record struct ElectionVoteRequest(string CandidateId, ulong Term, ulong LastLogIndex, ulong LastLogTerm)
+{
+    internal ReplicaVotingRecord? EffectiveVoting { get; init; }
+}

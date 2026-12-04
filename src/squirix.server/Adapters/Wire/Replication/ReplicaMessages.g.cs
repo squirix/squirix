@@ -403,6 +403,7 @@ internal sealed class ReplicaVoteRequest : WireMessage
     internal EnvelopeHeader? Header { get; set; }
     internal ulong LastLogIndex { get; set; }
     internal ulong LastLogTerm { get; set; }
+    internal ReadOnlyMemory<byte> EffectiveVoting { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -411,6 +412,8 @@ internal sealed class ReplicaVoteRequest : WireMessage
             Header.Encode(ref writer);
         writer.Unsigned(LastLogIndex);
         writer.Unsigned(LastLogTerm);
+        if (!EffectiveVoting.IsEmpty)
+            writer.Bytes(EffectiveVoting);
     }
 
     internal static ReplicaVoteRequest Read(ref WireReader reader)
@@ -421,6 +424,8 @@ internal sealed class ReplicaVoteRequest : WireMessage
             message.Header = EnvelopeHeader.Read(ref reader);
         message.LastLogIndex = reader.Unsigned();
         message.LastLogTerm = reader.Unsigned();
+        if (reader.Remaining != 0)
+            message.EffectiveVoting = reader.Bytes(out _);
         return message;
     }
 }

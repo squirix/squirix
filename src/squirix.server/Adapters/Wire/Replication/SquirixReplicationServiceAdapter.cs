@@ -201,8 +201,15 @@ internal sealed class SquirixReplicationServiceAdapter
     /// <param name="header">Validated replication envelope identity.</param>
     /// <param name="request">The vote request.</param>
     /// <returns>The ballot for the follower.</returns>
-    private static ElectionVoteRequest Ballot(EnvelopeHeader header, ReplicaVoteRequest request) =>
-        new(header.SenderNodeId, header.Term, request.LastLogIndex, request.LastLogTerm);
+    /// <exception cref="ServerCallException">The supplied voting configuration cannot be decoded.</exception>
+    private static ElectionVoteRequest Ballot(EnvelopeHeader header, ReplicaVoteRequest request)
+    {
+        ReplicaVotingRecord? voting = null;
+        var parsed = request.EffectiveVoting.IsEmpty || ReplicaVotingRecordCodec.TryDecode(request.EffectiveVoting.Span, out voting);
+        return parsed
+            ? new ElectionVoteRequest(header.SenderNodeId, header.Term, request.LastLogIndex, request.LastLogTerm) { EffectiveVoting = voting }
+            : throw new ServerCallException(FrameStatus.InvalidArgument, "Ballot carries an invalid voting configuration.");
+    }
 
     private static ReplicaVoteResponse MapVote(in FollowerLogVoteResult result) => new()
     {

@@ -108,6 +108,41 @@ public sealed class FollowerVotingLogTests
                         .IsEqualTo((FollowerLogRefusal.NotMember, FollowerLogRefusal.NotMember, 1UL, string.Empty));
     }
 
+    /// <summary>A conflicting configuration at a committed ballot position cannot raise the receiver term or count toward a quorum.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConflictingBallotLeavesTermUnchanged(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("voter-conflicting-ballot");
+        await using var log = Create(directory);
+        await log.OpenSeededAsync(cancellationToken);
+        await AppendAndCommitAsync(log, Configuration(1, Abc, Abc), cancellationToken);
+
+        var request = new ElectionVoteRequest("b", 2, 1, 1) { EffectiveVoting = Configuration(1, Abd, Abd) };
+        var pre = await log.CheckPreVoteAsync(request, cancellationToken);
+        var vote = await log.RequestVoteAsync(request, cancellationToken);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((pre.RefusalCode, vote.RefusalCode, status.CurrentTerm, status.VotedFor))
+                        .IsEqualTo((FollowerLogRefusal.TopologyMismatch, FollowerLogRefusal.TopologyMismatch, 1UL, string.Empty));
+    }
+
+    /// <summary>A voter with the preceding configuration can still respond to an up-to-date candidate carrying the joint entry.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OlderVoterCanGrantJointBallot(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("voter-ahead-ballot");
+        await using var log = Create(directory);
+        await log.OpenSeededAsync(cancellationToken);
+        await AppendAndCommitAsync(log, Configuration(1, Abc, Abc), cancellationToken);
+
+        var request = new ElectionVoteRequest("b", 2, 2, 1) { EffectiveVoting = Configuration(2, Abc, Abd) };
+        var pre = await log.CheckPreVoteAsync(request, cancellationToken);
+        var vote = await log.RequestVoteAsync(request, cancellationToken);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((pre.Granted, vote.Granted, status.CurrentTerm, status.VotedFor)).IsEqualTo((true, true, 2UL, "b"));
+    }
+
     private static FollowerLog Create(string directory, string nodeId = "a") => new(
         directory,
         Group,

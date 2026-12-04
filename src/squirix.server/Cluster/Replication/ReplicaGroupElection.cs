@@ -500,8 +500,8 @@ internal sealed class ReplicaGroupElection
         FollowerLogVoteResult self;
         try
         {
-            self = await _log.RequestVoteAsync(new ElectionVoteRequest(_header.SenderNodeId, term, current.LastLogIndex, current.LastLogTerm), cancellationToken)
-                             .ConfigureAwait(false);
+            var ballot = new ElectionVoteRequest(_header.SenderNodeId, term, current.LastLogIndex, current.LastLogTerm) { EffectiveVoting = current.VotingConfiguration };
+            self = await _log.RequestVoteAsync(ballot, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -591,7 +591,7 @@ internal sealed class ReplicaGroupElection
             var configuration = status.VotingConfiguration;
             var round = configuration == null ? election._round : CreateRound(election, configuration);
             var ownTerm = preVote ? status.CurrentTerm : header.Term;
-            var (_, highest, hasQuorum) = await round.RunAsync(preVote, header, ownTerm, (status.LastLogIndex, status.LastLogTerm), cancellationToken).ConfigureAwait(false);
+            var (_, highest, hasQuorum) = await round.RunAsync(preVote, header with { EffectiveVoting = configuration }, ownTerm, (status.LastLogIndex, status.LastLogTerm), cancellationToken).ConfigureAwait(false);
 
             if (!hasQuorum || configuration == null)
                 return (highest, hasQuorum);

@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Binary;
@@ -18,6 +19,22 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 [Immutable]
 public sealed class SquirixReplicationVoteAdapterTests : ServerUnitTestBase
 {
+    /// <summary>Preserves the unconfigured ballot bytes and round-trips the optional durable configuration.</summary>
+    [Test]
+    public async Task OptionalConfigurationKeepsLegacyBytes()
+    {
+        var message = new ReplicaVoteRequest { LastLogIndex = 3, LastLogTerm = 2 };
+        await SequenceAssert.EqualAsync(new byte[] { 0, 3, 2 }, message.ToByteArray());
+
+        var voting = new ReplicaVotingConfiguration(3, 0b111, 0b111);
+        var expected = new ReplicaVotingRecord(2, 2, ["node-a", "node-b", "node-c"], in voting);
+        message.EffectiveVoting = ReplicaVotingRecordCodec.Encode(expected);
+        var decoded = ReplicaVoteRequest.Parser.ParseBorrowed(message.ToByteArray());
+        _ = await Assert.That((decoded.LastLogIndex, decoded.LastLogTerm)).IsEqualTo((3UL, 2UL));
+        _ = await Assert.That(ReplicaVotingRecordCodec.TryDecode(decoded.EffectiveVoting.Span, out var actual)).IsTrue();
+        _ = await Assert.That(actual!.SameConfiguration(expected)).IsTrue();
+    }
+
     /// <summary>Verifies that PreVote without a group registry refuses with term zero.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

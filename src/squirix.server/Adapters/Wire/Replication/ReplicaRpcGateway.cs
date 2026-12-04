@@ -110,6 +110,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
             },
             LastLogIndex = lastLogIndex,
             LastLogTerm = lastLogTerm,
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
         };
     }
 

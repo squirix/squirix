@@ -35,6 +35,8 @@ internal static class FollowerLogElection
             _ when request.Term < owner.Meta.CurrentTerm => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, owner.Meta.CurrentTerm),
             _ when journal.Voting.At(owner.LastLogIndex)?.CanVote(request.CandidateId) == false =>
                 new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, owner.Meta.CurrentTerm),
+            _ when ConflictsWithVotingConfiguration(journal, owner, in request) =>
+                new FollowerLogVoteResult(false, FollowerLogRefusal.TopologyMismatch, owner.Meta.CurrentTerm),
             _ when request.Term == owner.Meta.CurrentTerm && owner.Meta.VotedFor.Length != 0 &&
                    !string.Equals(owner.Meta.VotedFor, request.CandidateId, StringComparison.Ordinal) => new FollowerLogVoteResult(
                 false,
@@ -58,6 +60,8 @@ internal static class FollowerLogElection
 
         if (journal.Voting.At(owner.LastLogIndex)?.CanVote(request.CandidateId) == false)
             return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, owner.Meta.CurrentTerm);
+        if (ConflictsWithVotingConfiguration(journal, owner, in request))
+            return new FollowerLogVoteResult(false, FollowerLogRefusal.TopologyMismatch, owner.Meta.CurrentTerm);
 
         // The checks run against the state a higher term would step to, before anything is written: the step clears the previous vote, so a
         // higher term can never be refused as already voted, and a grant at a higher term stores the term and the vote as one record.
@@ -89,6 +93,18 @@ internal static class FollowerLogElection
         await StoreAsync(journal, owner, owner.Meta with { CurrentTerm = request.Term, VotedFor = request.CandidateId }, cancellationToken).ConfigureAwait(false);
         return new FollowerLogVoteResult(true, string.Empty, owner.Meta.CurrentTerm);
     }
+
+    /// <summary>Compares a candidate's configuration when the voter knows the same entry or a committed entry it would contradict.</summary>
+    /// <param name="journal">The voter log and its effective configuration history.</param>
+    /// <param name="owner">The voter log state guarded by the caller.</param>
+    /// <param name="request">The candidate's ballot and its effective configuration.</param>
+    /// <returns>Whether the configuration disagrees with the ballot or with a known durable identity.</returns>
+    /// <remarks>Other positions remain subject to the log freshness check and the candidate's quorum.</remarks>
+    private static bool ConflictsWithVotingConfiguration(FollowerLogJournal journal, IFollowerLogContext owner, in ElectionVoteRequest request) =>
+        request.EffectiveVoting is { } proposed &&
+        (!proposed.CanVote(request.CandidateId) || !proposed.IsAtOrBefore(request.LastLogIndex, request.LastLogTerm) ||
+         (journal.Voting.At(proposed.Index) is { } known && known.Index == proposed.Index &&
+          (known.Term == proposed.Term || proposed.Index <= owner.Meta.CommitIndex) && !known.SameConfiguration(proposed)));
 
     /// <summary>Persists a vote record mirrored into both slots and makes it the metadata of the log once its first copy is durable.</summary>
     /// <param name="journal">The storage surface.</param>
