@@ -101,7 +101,7 @@ Reconnect with a renewed JWT when the token expires.
 | Purpose | Commands |
 | --- | --- |
 | Session | `PING`, `ECHO`, `HELLO 2`, `HELLO 3`, `AUTH`, `SELECT 0` |
-| Metadata | `INFO`, `CLIENT ID`, `CLIENT GETNAME`, `CLIENT SETNAME`, `CLIENT SETINFO` |
+| Metadata | `INFO`, `CLIENT ID`, `CLIENT GETNAME`, `CLIENT SETNAME`, `CLIENT SETINFO`, `CLUSTER KEYSLOT key` |
 | Read and remove | `GET key`, `EXISTS key`, `DEL key`, `UNLINK key` |
 | Write | `SET key value [EX seconds \| PX milliseconds] [NX \| XX]`, `SETEX`, `PSETEX`, `SETNX` |
 | Expiration | `EXPIRE`, `PEXPIRE`, `TTL`, `PTTL`, `PERSIST` |
@@ -111,6 +111,10 @@ A connection executes
 pipelined commands and returns replies in request order. Separate connections can run concurrently.
 `UNLINK` removes the single key through the same path as `DEL`.
 
+`CLUSTER KEYSLOT key` returns the Redis Cluster hash slot from 0 to 16,383. It accepts arbitrary key bytes.
+A nonempty tag between the first opening brace and its next closing brace supplies the bytes to hash.
+An empty tag or an unmatched opening brace selects the whole key.
+
 Database 0 maps to the named Squirix cache `resp`. Use that exact cache name to read its binary
 values through the Squirix SDK. Keys must be valid UTF-8 and satisfy the [Squirix key rules](api.md#cache-keys).
 Values can contain arbitrary bytes. The listener accepts up to eight arguments per request, 1 MiB per bulk string,
@@ -119,7 +123,7 @@ request takes more than two minutes to arrive. The existing cache admission limi
 `byte[]` as JSON, which RESP `GET` returns as `WRONGTYPE`. Use RESP writes for opaque bytes when sharing this cache
 with the SDK. See the [Squirix value encoding rules](api.md#value-encoding).
 
-Hash commands, multi-key commands, expiry condition flags, additional `SET` options, Redis Cluster, Pub/Sub,
+Hash commands, multi-key commands, expiry condition flags, additional `SET` options, Redis Cluster discovery and redirects, Pub/Sub,
 and scripting are outside the supported command set.
 
 ## Docker
