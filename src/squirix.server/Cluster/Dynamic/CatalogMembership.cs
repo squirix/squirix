@@ -43,8 +43,8 @@ internal sealed class CatalogMembership
                 throw new InvalidDataException("Catalog membership repeats an admission operation ID.");
         }
 
-        if (genesisCount != 3)
-            throw new InvalidDataException("Catalog membership must retain its three initial voter identities.");
+        if (genesisCount is < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount)
+            throw new InvalidDataException("Catalog membership must retain its initial member identities.");
 
         ClusterId = clusterId;
         Revision = revision;
@@ -64,8 +64,8 @@ internal sealed class CatalogMembership
     internal static CatalogMembership Bootstrap(GenesisManifest manifest, ulong committedIndex)
     {
         var canonical = manifest.Canonicalize();
-        var admissions = ImmutableArray.CreateBuilder<CatalogAdmission>(canonical.Voters.Length);
-        foreach (var voter in canonical.Voters)
+        var admissions = ImmutableArray.CreateBuilder<CatalogAdmission>(canonical.DataReplicaCount);
+        foreach (var voter in canonical.Members)
             admissions.Add(new CatalogAdmission(voter, Guid.Empty, committedIndex));
 
         return new CatalogMembership(manifest.ClusterId, committedIndex, admissions.MoveToImmutable());
@@ -91,6 +91,9 @@ internal sealed class CatalogMembership
         IsAuthenticated(request, authenticatedNode) && TryFind(request, out var admission) && admission.Node == request.Node
             ? admission
             : null;
+
+    internal CatalogAdmission? FindGenesisAdmission(CatalogNodeIdentity node) =>
+        _byNode.TryGetValue(node.NodeId, out var entry) && entry.OperationId == Guid.Empty && entry.Node == node ? entry : null;
 
     internal CatalogNodeIdentity? FindNode(string nodeId) => _byNode.GetValueOrDefault(nodeId)?.Node;
 

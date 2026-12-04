@@ -10,8 +10,8 @@ internal static class CatalogInitialPlacement
 {
     internal static ImmutableArray<CatalogGroupPlan> CreatePlans(GenesisManifest manifest)
     {
-        var voters = ImmutableArray.CreateBuilder<string>(manifest.Voters.Length);
-        foreach (var voter in manifest.Voters)
+        var voters = ImmutableArray.CreateBuilder<string>(manifest.DataReplicaCount);
+        foreach (var voter in manifest.Members)
             voters.Add(voter.NodeId);
 
         var members = voters.MoveToImmutable();

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
@@ -264,7 +265,7 @@ public sealed class SquirixServerOptions
         { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
         { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
             "Dynamic clustering requires replication, automatic failover and quorum reads.",
-        { ReplicaCount: not 3 } => "Dynamic metadata bootstrap requires ReplicaCount=3.",
+        { ReplicaCount: < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount } => "Dynamic data replicas require ReplicaCount between 3 and 5.",
         { Peers.Count: > 0 } or { VirtualNodes: not 128 } or { ConfigurationGeneration: not 1 } =>
             "Dynamic clustering takes peer addresses and voting identities from the genesis manifest. Remove static Peers, VirtualNodes and ConfigurationGeneration.",
         { GenesisManifestPath: not null, Join: not null } => "Choose explicit genesis or an existing cluster to join.",

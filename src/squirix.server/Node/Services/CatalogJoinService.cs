@@ -57,14 +57,24 @@ internal sealed class CatalogJoinService
     private static CatalogJoinReply BuildReply(CatalogJoinRequest request, CatalogCheckpoint current, CatalogAdmission admission, GenesisManifest manifest) =>
         new(CatalogJoinStatus.Accepted, admission, manifest, current.Revision > request.KnownRevision ? CatalogCheckpointStore.Pack(current) : null);
 
+    private static CatalogJoinReply ReadGenesisMember(CatalogJoinRequest request, GenesisManifest manifest, CatalogCheckpoint? current) =>
+        current switch
+        {
+            { Membership: { } membership } when membership.FindGenesisAdmission(request.Node) is { } admission => BuildReply(request, current, admission, manifest),
+            { Membership: not null } => Rejected,
+            _ => Unavailable,
+        };
+
     private async Task<CatalogJoinReply> AdmitAsync(CatalogJoinRequest request, string authenticatedNode, CancellationToken token)
     {
         var genesis = _catalog.Genesis;
         if (genesis == null || request.ClusterId != genesis.Manifest.ClusterId || request.ProtocolVersion != CatalogMembership.AdmissionVersion ||
-            request.OperationId == Guid.Empty || !string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal))
+            !string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal))
             return Rejected;
 
         var current = _catalog.State?.Current;
+        if (request.OperationId == Guid.Empty)
+            return ReadGenesisMember(request, genesis.Manifest, current);
         if (current?.Membership?.FindReceipt(request, authenticatedNode) is { } previous)
             return BuildReply(request, current, previous, genesis.Manifest);
         if (current?.Membership == null || _committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } committer)

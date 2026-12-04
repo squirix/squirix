@@ -644,14 +644,14 @@ internal static class ServerHostingComposition
             for (var i = 0; i < peerIds.Length; i++)
                 peerIds[i] = cluster.Peers[i].NodeId;
 
-            var metadataGroups = mode.Joined ? Array.Empty<string>() : [CatalogLogCommand.GroupId];
+            var metadataGroups = !mode.Joined && genesis?.IsVoter(cluster.NodeId) == true ? new[] { CatalogLogCommand.GroupId } : [];
             var groups = genesis == null
                 ? ReplicaGroupMembership.GroupsServedBy(sp.Require<IReplicaGroupLocator>(), peerIds, cluster.NodeId)
                 : metadataGroups;
             return new ReplicaGroupRegistry(
                 dataDir,
                 groups,
-                cluster.ReplicaCount,
+                genesis == null ? cluster.ReplicaCount : GenesisManifest.MetadataVoters,
                 activation.FingerprintBytes.AsMemory(),
                 cluster.ConfigurationGeneration,
                 sp.Require<IServerLoggerFactory>(),

@@ -69,8 +69,8 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
     private async Task RunReconciliationAsync(CancellationToken stoppingToken)
     {
-        var genesis = _catalog.Genesis;
         var joined = _catalog.Joined;
+        var genesis = joined == null ? _catalog.Genesis : null;
         if (genesis == null && (joined == null || _seedClient == null))
             throw new InvalidOperationException("The catalog bootstrap worker requires an open metadata log or joined replica.");
 

@@ -627,7 +627,7 @@ internal sealed class ReplicaGroupState
         }
 
         private bool FollowsSourceLocked(string source, ulong term) =>
-            _state.ReplicaCount is 3 or 5 && _state._driven && _state._role == ReplicaGroupRole.Follower && term is > 0 and < ulong.MaxValue &&
+            _state.ReplicaCount is >= 3 and <= TopologyConstraints.MaxReplicaCount && _state._driven && _state._role == ReplicaGroupRole.Follower && term is > 0 and < ulong.MaxValue &&
             _state._term == term && _state._highestObservedTerm == term && _state._knownLeaderTerm == term &&
             source.Length > 0 && string.Equals(_state._knownLeader, source, StringComparison.Ordinal);
     }

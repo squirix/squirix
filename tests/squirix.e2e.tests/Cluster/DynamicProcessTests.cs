@@ -1,5 +1,7 @@
 using System;
+using System.Globalization;
 using System.IO;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,26 +22,60 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class DynamicProcessTests
 {
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
+    /// <param name="replicaCount">The number of data members per group.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Arguments(3)]
+    [Arguments(4)]
+    [Arguments(5)]
     [Timeout(100_000)]
-    public async Task ClientRecoversAfterSeedAndLeaderExit(CancellationToken token)
+    public async Task ClientRecoversAfterSeedAndLeaderExit(int replicaCount, CancellationToken token)
     {
         using var directory = new TempDirectory("native-dynamic-process");
-        using var first = new DynamicProcessNode("n1");
-        using var second = new DynamicProcessNode("n2");
-        using var third = new DynamicProcessNode("n3");
+        var nodes = new DynamicProcessNode[replicaCount];
+        try
+        {
+            for (var index = 0; index < nodes.Length; index++)
+                nodes[index] = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"));
+
+            await RunClusterAsync(directory, nodes, token);
+        }
+        finally
+        {
+            foreach (var node in nodes)
+                node?.Dispose();
+        }
+    }
+
+    private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, CancellationToken token)
+    {
         var clusterId = Guid.NewGuid();
         var path = Path.Join(directory, "genesis.json");
-        var genesis = new JsonObject { ["Version"] = 1, ["ClusterId"] = clusterId, ["Voters"] = new JsonArray(first.Describe(), second.Describe(), third.Describe()) };
+        var voters = new JsonArray();
+        var replicas = new JsonArray();
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            JsonNode member = nodes[i].Describe();
+            (i < 3 ? voters : replicas).Add(member);
+        }
+
+        var genesis = new JsonObject { ["Version"] = 1, ["ClusterId"] = clusterId, ["Voters"] = voters };
+        if (replicas.Count > 0)
+            genesis["DataMembers"] = replicas;
+
         await File.WriteAllTextAsync(path, genesis.ToJsonString(), token);
         await File.WriteAllTextAsync(Path.Join(directory, "ca.pem"), SharedClusterCertificates.ClusterAuthority.ExportCertificatePem(), token);
-        foreach (var node in new[] { first, second, third })
+        foreach (var node in nodes)
             await File.WriteAllBytesAsync(Path.Join(directory, node.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(node.NodeId), token);
-        var starting = new[] { first.StartAsync(directory, clusterId, path, token), second.StartAsync(directory, clusterId, path, token), third.StartAsync(directory, clusterId, path, token) };
+
+        var starting = new Task<ServerProcess>[nodes.Length];
+        for (var i = 0; i < starting.Length; i++)
+            starting[i] = nodes[i].StartAsync(directory, clusterId, path, nodes.Length, token);
+
         try
         {
             var processes = await Task.WhenAll(starting);
+            await VerifyMetadataGroupsAsync(processes, token);
             await VerifyRecoveryAsync(processes, token);
         }
         finally
@@ -52,9 +88,24 @@ public sealed class DynamicProcessTests
         }
     }
 
+    private static async Task VerifyMetadataGroupsAsync(ServerProcess[] processes, CancellationToken token)
+    {
+        for (var i = 0; i < processes.Length; i++)
+        {
+            var process = processes[i];
+            await using var stream = await process.HttpClient.GetStreamAsync(new Uri(process.ManagementUri, "/health/ready/details"), token);
+            using var details = await JsonDocument.ParseAsync(stream, cancellationToken: token);
+            var hasMetadata = false;
+            foreach (var group in details.RootElement.GetProperty("replicaGroups").EnumerateArray())
+                hasMetadata |= string.Equals(group.GetProperty("groupId").GetString(), "cluster-catalog", StringComparison.Ordinal);
+
+            _ = await Assert.That(hasMetadata).IsEqualTo(i < 3);
+        }
+    }
+
     private static async Task VerifyRecoveryAsync(ServerProcess[] processes, CancellationToken token)
     {
-        var (key, leader) = await DynamicTopologyProbe.FindRouteAsync(processes[0].Uri, token);
+        var (key, leader) = await DynamicTopologyProbe.FindRouteAsync(processes[0].Uri, processes.Length, token);
         var initial = FindProcess(processes, leader);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(initial.Uri);

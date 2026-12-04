@@ -39,7 +39,7 @@ internal sealed class DynamicProcessNode : IDisposable
         ["RespAddress"] = new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri.AbsoluteUri,
     };
 
-    internal Task<ServerProcess> StartAsync(string directory, Guid clusterId, string? manifest, CancellationToken token)
+    internal Task<ServerProcess> StartAsync(string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token)
     {
         var path = Path.Join(directory, NodeId + ".pfx");
         return ServerProcess.StartAsync(
@@ -52,7 +52,7 @@ internal sealed class DynamicProcessNode : IDisposable
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CA_PATH"] = Path.Join(directory, "ca.pem");
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
-                var settings = Settings(directory, clusterId, manifest);
+                var settings = Settings(directory, clusterId, manifest, replicaCount);
                 await File.WriteAllTextAsync(Path.Join(start.WorkingDirectory, "appsettings.json"), settings.ToJsonString(), stopping);
                 _peer.ReleaseForStart();
                 _resp.ReleaseForStart();
@@ -60,14 +60,14 @@ internal sealed class DynamicProcessNode : IDisposable
             _native);
     }
 
-    private JsonObject Settings(string directory, Guid clusterId, string? manifest)
+    private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount)
     {
         var options = new JsonObject
         {
             ["ClusterId"] = clusterId.ToString("D"),
             [nameof(NodeId)] = NodeId,
             [nameof(Uri)] = _native.Uri.AbsoluteUri,
-            ["ReplicaCount"] = 3,
+            ["ReplicaCount"] = replicaCount,
             ["DynamicClusterEnabled"] = true,
             ["PersistenceEnabled"] = true,
             ["ReplicationEnabled"] = true,

@@ -107,14 +107,14 @@ internal sealed class CatalogGenesisStore
             return Restore(previous, localNodeId, explicitGenesis);
 
         if (explicitGenesis == null)
-            throw new InvalidDataException("A fresh metadata voter requires an explicit genesis manifest.");
+            throw new InvalidDataException("A fresh cluster member requires an explicit genesis manifest.");
 
         EnsureFreshDirectory(_directory);
         if (File.Exists(Path.Join(_directory, CatalogJoinStore.RequestName)) || File.Exists(Path.Join(_directory, CatalogJoinStore.ReceiptName)))
             throw new InvalidDataException("The volume already has a durable cluster join identity.");
 
         var manifest = explicitGenesis.Canonicalize();
-        var voter = manifest.RequireVoter(localNodeId);
+        var voter = manifest.RequireMember(localNodeId);
         var genesis = new CatalogGenesisFile(voter.NodeId, voter.Incarnation, manifest, ComputeDigest(manifest));
         var bytes = JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
         await PublishIdentityFileAsync(_tempPath, _path, bytes, cancellationToken).ConfigureAwait(false);
@@ -175,7 +175,7 @@ internal sealed class CatalogGenesisStore
             throw new InvalidDataException("Cluster genesis file is empty.");
 
         var manifest = genesis.Manifest.Canonicalize();
-        var voter = manifest.RequireVoter(genesis.LocalNodeId);
+        var voter = manifest.RequireMember(genesis.LocalNodeId);
         return voter.Incarnation == genesis.LocalIncarnation && string.Equals(genesis.Digest, ComputeDigest(manifest), StringComparison.Ordinal)
             ? genesis with { Manifest = manifest }
             : throw new InvalidDataException("Local voter identity or manifest digest differs from the committed genesis.");

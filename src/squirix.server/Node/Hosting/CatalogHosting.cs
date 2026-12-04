@@ -25,18 +25,19 @@ internal static class CatalogHosting
             return cluster;
 
         if (joined == null)
-            _ = manifest.RequireVoter(cluster.NodeId);
+            _ = manifest.RequireMember(cluster.NodeId);
         else if (!string.Equals(cluster.NodeId, joined.Admission.Node.NodeId, StringComparison.Ordinal))
             throw new InvalidDataException("The configured node differs from the durable join identity.");
         if (!string.Equals(cluster.ClusterId, "cluster", StringComparison.Ordinal) &&
             (!Guid.TryParse(cluster.ClusterId, out var configured) || configured != manifest.ClusterId))
             throw new InvalidOperationException("Configured ClusterId must match the dynamic genesis manifest.");
-        if (cluster is not { ReplicaCount: 3, ReplicationEnabled: true, AutomaticFailoverEnabled: true, QuorumReadsEnabled: true })
-            throw new InvalidOperationException("Dynamic metadata voters require durable RF3 replication, automatic failover and quorum reads.");
+        if (cluster is not { ReplicationEnabled: true, AutomaticFailoverEnabled: true, QuorumReadsEnabled: true } || cluster.ReplicaCount != manifest.DataReplicaCount)
+            throw new InvalidOperationException("Dynamic genesis membership must match the configured data replica count, with durable replication, automatic failover and quorum reads.");
 
-        var peers = new ServerPeer[manifest.Voters.Length + (joined == null ? 0 : 1)];
-        for (var i = 0; i < manifest.Voters.Length; i++)
-            peers[i] = ToTopologyPeer(cluster, manifest.Voters[i]);
+        var members = manifest.Members;
+        var peers = new ServerPeer[members.Length + (joined == null ? 0 : 1)];
+        for (var i = 0; i < members.Length; i++)
+            peers[i] = ToTopologyPeer(cluster, members[i]);
         if (joined != null)
             peers[^1] = ToTopologyPeer(cluster, joined.Admission.Node);
 
@@ -122,6 +123,7 @@ internal static class CatalogHosting
     internal static void RegisterBootstrap(NodeServices services, string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined)
     {
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined));
+        var voter = joined == null && manifest.IsVoter(localNodeId);
         _ = services.Own<IHandoffPeerHandler>(static sp => new CatalogHandoffParticipant(sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>()));
         _ = services.Own(static sp => new CatalogJoinService(
             sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<VerifiedPeerCertificates>(), sp.Require<TimeProvider>()));
@@ -142,9 +144,9 @@ internal static class CatalogHosting
             sp.Require<ReplicaGroupCommitters>(),
             sp.Require<ServerClientPool>(),
             sp.Require<TimeProvider>(),
-            joined == null ? null : new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>()),
+            voter ? null : new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>()),
             sp.Require<CatalogLearnerProofObserver>()));
-        if (joined == null)
+        if (voter)
         {
             _ = services.RunService(sp => new CatalogHandoffWorker(
                 sp.Require<CatalogHostState>(),

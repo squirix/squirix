@@ -27,8 +27,12 @@ internal sealed class CatalogHostState
         _manifest = manifest;
         _joined = joined;
         LocalNodeId = localNodeId;
-        if (joined != null)
-            Joined = new CatalogJoinedReplica(_checkpointStore, joined);
+        Joined = joined switch
+        {
+            not null => new CatalogJoinedReplica(_checkpointStore, joined),
+            _ when manifest.IsVoter(localNodeId) => null,
+            _ => new CatalogJoinedReplica(_checkpointStore, manifest, manifest.RequireMember(localNodeId)),
+        };
     }
 
     internal CatalogGenesisFile? Genesis { get; private set; }
@@ -41,33 +45,20 @@ internal sealed class CatalogHostState
 
     internal CatalogCheckpoint? Current => State?.Current ?? Joined?.Current;
 
-    internal bool IsMetadataVoter(string nodeId)
-    {
-        foreach (var voter in _manifest.Voters)
-        {
-            if (string.Equals(voter.NodeId, nodeId, StringComparison.Ordinal))
-                return true;
-        }
-
-        return false;
-    }
+    internal bool IsMetadataVoter(string nodeId) => _manifest.IsVoter(nodeId);
 
     internal bool? AuthorizesPeer(string nodeId) =>
         string.Equals(nodeId, LocalNodeId, StringComparison.Ordinal) ? false : Current?.Membership?.Contains(nodeId);
 
     internal async Task AuthorizeAsync(CancellationToken cancellationToken)
     {
-        if (Joined == null)
-        {
+        if (_joined == null)
             Genesis = await _genesisStore.AuthorizeAsync(LocalNodeId, _manifest, cancellationToken).ConfigureAwait(false);
-            return;
-        }
+        else
+            await ConfirmJoinIdentityAsync(cancellationToken).ConfigureAwait(false);
 
-        var loaded = await _joinStore.ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
-        if (loaded == null || loaded.Admission != _joined!.Admission || !string.Equals(loaded.Digest, _joined.Digest, StringComparison.Ordinal))
-            throw new InvalidDataException("Catalog startup requires the originally admitted joining volume.");
-
-        await Joined.RestoreAsync(cancellationToken).ConfigureAwait(false);
+        if (Joined != null)
+            await Joined.RestoreAsync(cancellationToken).ConfigureAwait(false);
     }
 
     internal Task<CatalogGroupProof?> ObserveGroupAsync(Guid groupId, IFollowerLog log, ulong electedTerm, CancellationToken cancellationToken) =>
@@ -85,5 +76,12 @@ internal sealed class CatalogHostState
         log.Idempotency.MarkOutcomesRebuilt();
         appliers.For(CatalogLogCommand.GroupId).Catalog = state;
         State = state;
+    }
+
+    private async Task ConfirmJoinIdentityAsync(CancellationToken cancellationToken)
+    {
+        var loaded = await _joinStore.ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
+        if (loaded == null || loaded.Admission != _joined!.Admission || !string.Equals(loaded.Digest, _joined.Digest, StringComparison.Ordinal))
+            throw new InvalidDataException("Catalog startup requires the originally admitted joining volume.");
     }
 }

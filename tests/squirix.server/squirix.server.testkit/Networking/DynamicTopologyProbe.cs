@@ -12,7 +12,7 @@ namespace Squirix.Server.TestKit.Networking;
 /// <summary>Finds a key for the physical serving node by reading its public versioned native topology.</summary>
 internal static class DynamicTopologyProbe
 {
-    internal static async Task<(string Key, Uri Leader)> FindRouteAsync(Uri endpoint, CancellationToken token)
+    internal static async Task<(string Key, Uri Leader)> FindRouteAsync(Uri endpoint, int replicaCount, CancellationToken token)
     {
         using var channel = new PublicBinaryChannel(endpoint);
         var client = new CacheWireClient(channel);
@@ -20,7 +20,7 @@ internal static class DynamicTopologyProbe
         while (true)
         {
             deadline.Token.ThrowIfCancellationRequested();
-            var route = await ReadRouteAsync(client, deadline.Token).ConfigureAwait(false);
+            var route = await ReadRouteAsync(client, replicaCount, deadline.Token).ConfigureAwait(false);
             if (route is { } ready)
                 return ready;
 
@@ -28,7 +28,7 @@ internal static class DynamicTopologyProbe
         }
     }
 
-    private static async Task<(string Key, Uri Leader)?> ReadRouteAsync(CacheWireClient client, CancellationToken token)
+    private static async Task<(string Key, Uri Leader)?> ReadRouteAsync(CacheWireClient client, int replicaCount, CancellationToken token)
     {
         ClusterTopologyResponse view;
         try
@@ -42,6 +42,8 @@ internal static class DynamicTopologyProbe
 
         foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
         {
+            if (group.Voters.Count != replicaCount)
+                throw new InvalidOperationException("The data group does not have the requested replication width.");
             if (group.LeaderTerm >= 2 && FindNode(view, group.LeaderNodeId) is { } leader && FindKey(view, group.GroupId) is { } key)
                 return (key, leader);
         }

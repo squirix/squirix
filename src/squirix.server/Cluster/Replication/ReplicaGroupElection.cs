@@ -536,7 +536,7 @@ internal sealed class ReplicaGroupElection
         internal static async Task StopAndTransferAsync(ReplicaGroupElection election)
         {
             var term = election._state.Transfers.StopForTransfer();
-            if (term == 0 || election._replicaCount is not (3 or 5))
+            if (term == 0 || election._replicaCount is < 3 or > TopologyConstraints.MaxReplicaCount)
                 return;
 
             var target = SelectSuccessor(election);
