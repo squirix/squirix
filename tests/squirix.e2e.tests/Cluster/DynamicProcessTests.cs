@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
@@ -21,6 +22,13 @@ namespace Squirix.E2ETests.Cluster;
 [Property("Suite", "Smoke")]
 public sealed class DynamicProcessTests
 {
+    private enum Scenario
+    {
+        SeedAndLeaderLoss = 1,
+        JoinAndTargetLoss = 2,
+        MetadataQuorumLoss = 3,
+    }
+
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
     /// <param name="replicaCount">The number of data members per group.</param>
     /// <param name="token">The test cancellation token.</param>
@@ -29,7 +37,7 @@ public sealed class DynamicProcessTests
     [Arguments(4)]
     [Arguments(5)]
     [Timeout(100_000)]
-    public Task ClientRecoversAfterSeedAndLeaderExit(int replicaCount, CancellationToken token) => RunAsync(replicaCount, false, token);
+    public Task ClientRecoversAfterSeedAndLeaderExit(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.SeedAndLeaderLoss, token);
 
     /// <summary>A moved slot retains its acknowledged overwrite after its observed leader exits and the candidate restarts.</summary>
     /// <param name="replicaCount">The number of data members per group.</param>
@@ -38,9 +46,15 @@ public sealed class DynamicProcessTests
     [Arguments(3)]
     [Arguments(5)]
     [Timeout(165_000)]
-    public Task CandidateRestoresMovedSlot(int replicaCount, CancellationToken token) => RunAsync(replicaCount, true, token);
+    public Task CandidateRestoresMovedSlot(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.JoinAndTargetLoss, token);
 
-    private static async Task RunAsync(int replicaCount, bool expand, CancellationToken token)
+    /// <summary>Three data voters continue serving the committed map when only one of the metadata voters survives.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(140_000)]
+    public Task CatalogQuorumLossFencesAdmission(CancellationToken token) => RunAsync(5, Scenario.MetadataQuorumLoss, token);
+
+    private static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
     {
         using var directory = new TempDirectory("native-dynamic-process");
         var nodes = new DynamicProcessNode[replicaCount];
@@ -49,7 +63,7 @@ public sealed class DynamicProcessTests
             for (var index = 0; index < nodes.Length; index++)
                 nodes[index] = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"));
 
-            await RunClusterAsync(directory, nodes, expand, token);
+            await RunClusterAsync(directory, nodes, scenario, token);
         }
         finally
         {
@@ -58,7 +72,7 @@ public sealed class DynamicProcessTests
         }
     }
 
-    private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, bool expand, CancellationToken token)
+    private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, Scenario scenario, CancellationToken token)
     {
         var clusterId = Guid.NewGuid();
         var path = Path.Join(directory, "genesis.json");
@@ -87,10 +101,13 @@ public sealed class DynamicProcessTests
         {
             var processes = await Task.WhenAll(starting);
             await VerifyMetadataGroupsAsync(processes, token);
-            if (expand)
-                await VerifyJoinAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[^1]), processes, token);
-            else
-                await VerifyRecoveryAsync(processes, token);
+            await (scenario switch
+            {
+                Scenario.JoinAndTargetLoss => VerifyJoinAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[^1]), processes, token),
+                Scenario.SeedAndLeaderLoss => VerifyRecoveryAsync(processes, token),
+                Scenario.MetadataQuorumLoss => VerifyMetadataQuorumLossAsync(directory, clusterId, nodes[^1], processes, token),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
+            });
         }
         finally
         {
@@ -205,6 +222,40 @@ public sealed class DynamicProcessTests
         _ = await Assert.That(read.Value).IsEqualTo("confirmed");
         await cache.SetAsync(key, "after-election", cancellationToken: token);
         await DynamicRouteMetrics.VerifyDirectReadAsync(processes, initial, (cache, key, "after-election"), token);
+    }
+
+    private static async Task VerifyMetadataQuorumLossAsync(
+        string directory, Guid clusterId, DynamicProcessNode seed, ServerProcess[] processes, CancellationToken token)
+    {
+        var endpoint = processes[0].Uri;
+        var (key, _) = await DynamicTopologyProbe.FindRouteAsync(endpoint, processes.Length, token);
+        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        options.Endpoints.Add(endpoint);
+        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        var cache = await client.GetCacheAsync<string>("dynamic-process", token);
+        await cache.SetAsync(key, "before-metadata-loss", cancellationToken: token);
+
+        await Task.WhenAll(processes[0].StopAsync(token), processes[1].StopAsync(token));
+        var read = await Eventually.SucceedsAsync(
+            (Cache: cache, Key: key),
+            static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping),
+            TimeSpan.FromSeconds(25),
+            [],
+            token);
+        _ = await Assert.That(read.Value).IsEqualTo("before-metadata-loss");
+        await cache.SetAsync(key, "data-quorum-still-serving", cancellationToken: token);
+        await DynamicRouteMetrics.VerifyDirectReadAsync(processes[2..], null, (cache, key, "data-quorum-still-serving"), token);
+
+        using var waiting = new DynamicProcessNode("waiting");
+        await File.WriteAllBytesAsync(Path.Join(directory, waiting.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(waiting.NodeId), token);
+        var refused = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(AttemptJoinAsync(), TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        _ = await Assert.That(refused.Message).Contains("No configured seed could reach the metadata leader", StringComparison.Ordinal);
+        _ = await Assert.That(File.Exists(Path.Join(directory, waiting.NodeId, "cluster-join-receipt"))).IsFalse();
+
+        async Task AttemptJoinAsync()
+        {
+            await using var unexpected = await waiting.JoinAsync(directory, clusterId, seed, processes.Length, token);
+        }
     }
 
     private static ServerProcess FindProcess(ServerProcess[] processes, Uri leader)
