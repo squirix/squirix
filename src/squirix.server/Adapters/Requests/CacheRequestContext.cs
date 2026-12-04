@@ -23,6 +23,8 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     public bool Forwarded { get; internal set; }
 
+    public string? RequiredLocalGroup { get; internal set; }
+
     public bool ReportUnknownMutationOutcome { get; internal set; }
 
     public string? AdmissionClientId { get; internal set; }

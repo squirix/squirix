@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -50,14 +51,18 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token);
-            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token);
+            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, resp: manifest.Voters[0].RespAddress);
+            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, resp: manifest.Voters[1].RespAddress);
             await VerifyHandoffAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
+            await RespCutover.VerifyAsync((first, second), cluster, token);
         }
         finally
         {
             foreach (var node in nodes)
                 ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+
+            foreach (var voter in manifest.Voters)
+                ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
         }
     }
 
@@ -375,4 +380,89 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+
+    private static class RespCutover
+    {
+        private const string Key = "a{resp-move}";
+        private const string FrozenKey = "z{resp-move}";
+
+        internal static async Task VerifyAsync(
+            (ServerApplication First, ServerApplication Second) hosts, Guid cluster, CancellationToken token)
+        {
+            var slot = RedisHashSlot.GetSlot(Key);
+            var catalog = hosts.First.Services.Require<CatalogHostState>().Current!;
+            var owner = catalog.Slots!.Find(slot);
+            var destination = OtherGroup(catalog.Groups!, owner.GroupId);
+            var registries = (hosts.First.Services.Require<ReplicaGroupCommitters>(), hosts.Second.Services.Require<ReplicaGroupCommitters>());
+            var (metadata, _) = await AuthorizedAsync(registries, CatalogLogCommand.GroupId, token);
+            var (source, sourceFirst) = await AuthorizedAsync(registries, owner.GroupId.ToString("N"), token);
+            var (target, targetFirst) = await AuthorizedAsync(registries, destination.ToString("N"), token);
+            var sourceUri = Endpoint(hosts, sourceFirst);
+            var targetUri = Endpoint(hosts, targetFirst);
+            await using var oldClient = await RespSocketProbe.ConnectAsync(sourceUri, token);
+            await using var newClient = await RespSocketProbe.ConnectAsync(targetUri, token);
+            _ = await Assert.That(await oldClient.SendAsync(token, "SET", Key, "shifted")).IsEqualTo("+OK");
+
+            var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, destination, owner.Epoch);
+            var planned = (await metadata.CommitCatalogAsync(Command(cluster, claim), token)).Transfers[0];
+            var replica = (sourceFirst ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
+            _ = await Assert.That(replica.TryGetLog(source.GroupId, out var export)).IsTrue();
+            var peers = (Source: source, Target: target, ExportReplica: export!);
+            var connections = (Source: oldClient, Target: newClient);
+            var wrongCatalog = (targetFirst ? hosts.Second : hosts.First).Services.Require<CatalogHostState>();
+            var endpoints = (Target: targetUri, Wrong: Endpoint(hosts, !targetFirst), WrongCatalog: wrongCatalog);
+            await VerifySplitThenMovedAsync(metadata, peers, planned, cluster, endpoints, connections, token);
+        }
+
+        private static Uri Endpoint((ServerApplication First, ServerApplication Second) hosts, bool first) =>
+            (first ? hosts.First : hosts.Second).Services.Require<NativeClientService>().RespUri!;
+
+        private static async Task VerifySplitThenMovedAsync(
+            ReplicaGroupCommitter metadata,
+            (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target, IFollowerLog ExportReplica) peers,
+            CatalogTransferClaim planned,
+            Guid cluster,
+            (Uri Target, Uri Wrong, CatalogHostState WrongCatalog) endpoints,
+            (RespSocketProbe Source, RespSocketProbe Target) clients,
+            CancellationToken token)
+        {
+            var leaders = (peers.Source, peers.Target);
+            var upper = HandoffBoundary.FromKey("resp", "m{resp-move}"u8);
+            var next = await StartIntervalAsync(metadata, leaders, planned, upper, cluster, token);
+            var first = await CopyFrozenImageAsync(peers, next, token);
+            var partial = await ActivateAsync(metadata, leaders, next, first, token);
+            await WaitCatalogAsync(leaders.Source, partial.Revision, token);
+            await WaitCatalogAsync(leaders.Target, partial.Revision, token);
+            await VerifyAskingAsync(clients, endpoints.Target, planned.Slot, token);
+
+            var last = await StartIntervalAsync(metadata, leaders, partial.Transfers[0], null, cluster, token);
+            var refused = await clients.Source.SendAsync(token, "GET", FrozenKey);
+            _ = await Assert.That(refused).StartsWith("-TRYAGAIN", StringComparison.Ordinal);
+            var final = await CopyFrozenImageAsync(peers, last, token);
+            var complete = await ActivateAsync(metadata, leaders, last, final, token);
+            await WaitCatalogAsync(leaders.Source, complete.Revision, token);
+            await WaitCatalogAsync(leaders.Target, complete.Revision, token);
+            await (endpoints.WrongCatalog, complete.Revision).WaitUntilAsync(
+                static state => state.WrongCatalog.Current?.Revision >= state.Revision,
+                token);
+            await using var obsolete = await RespSocketProbe.ConnectAsync(endpoints.Wrong, token);
+            var moved = string.Create(CultureInfo.InvariantCulture, $"-MOVED {planned.Slot} {endpoints.Target.Host}:{endpoints.Target.Port}");
+            _ = await Assert.That(await obsolete.SendAsync(token, "GET", Key)).IsEqualTo(moved);
+            _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo("shifted");
+        }
+
+        private static async Task VerifyAskingAsync(
+            (RespSocketProbe Source, RespSocketProbe Target) clients, Uri endpoint, int slot, CancellationToken token)
+        {
+            var ask = string.Create(CultureInfo.InvariantCulture, $"-ASK {slot} {endpoint.Host}:{endpoint.Port}");
+            _ = await Assert.That(await clients.Source.SendAsync(token, "GET", Key)).IsEqualTo(ask);
+            _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo(ask);
+            _ = await Assert.That(await clients.Target.SendAsync(token, "ASKING")).IsEqualTo("+OK");
+            _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo("shifted");
+            _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo(ask);
+            _ = await Assert.That(await clients.Target.SendAsync(token, "ASKING")).IsEqualTo("+OK");
+            _ = await Assert.That(await clients.Target.SendAsync(token, "PING")).IsEqualTo("+PONG");
+            _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo(ask);
+        }
+    }
 }

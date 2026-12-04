@@ -30,6 +30,7 @@ internal sealed partial class Session
         private readonly long _id;
         private readonly IClusterTopologyDiscovery? _topology;
         private readonly string _nodeId;
+        private bool _asking;
 
         internal Metadata(long id, IClusterTopologyDiscovery? topology, string nodeId)
         {
@@ -90,6 +91,22 @@ internal sealed partial class Session
                 (_, true) => Response.Bulk(ReadyInfo),
                 _ => Response.Unknown,
             };
+        }
+
+        internal bool TakeAsking()
+        {
+            var allowed = _asking;
+            _asking = false;
+            return allowed;
+        }
+
+        internal Response Asking(int arguments)
+        {
+            if (arguments != 1)
+                return Response.Arity;
+
+            _asking = true;
+            return Response.Ok;
         }
 
         internal Response Client(RequestReader request) => request.Count switch

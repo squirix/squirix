@@ -92,6 +92,8 @@ internal sealed class CatalogMembership
             ? admission
             : null;
 
+    internal CatalogNodeIdentity? FindNode(string nodeId) => _byNode.GetValueOrDefault(nodeId)?.Node;
+
     internal bool Contains(string nodeId) => _byNode.ContainsKey(nodeId);
 
     internal void ValidateSuccessor(CatalogMembership next)

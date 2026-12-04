@@ -131,6 +131,8 @@ internal static class CatalogHosting
             sp.Require<IReplicaBootstrapGateway>(),
             sp.Require<TopologyOptions>(),
             sp.Require<TimeProvider>()));
+        _ = services.Own<IRespSlotAuthority>(static sp => new CatalogRespSlotAuthority(
+            sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>()));
         _ = services.Own<IClusterTopologyDiscovery>(static sp => new CatalogTopologyDiscovery(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
         _ = services.RunService(sp => new CatalogBootstrapService(

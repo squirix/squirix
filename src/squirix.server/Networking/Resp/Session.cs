@@ -219,8 +219,9 @@ internal sealed partial class Session
 
     private async ValueTask<Response> ExecuteAsync(BinaryOperation operation, CancellationToken cancellationToken)
     {
+        var asking = _metadata.TakeAsking();
         if (operation != BinaryOperation.Unspecified)
-            return await _cache.ExecuteAsync(operation, _request, _connectionId, _identity, cancellationToken).ConfigureAwait(false);
+            return await _cache.ExecuteAsync(operation, _request, _connectionId, _identity, asking, cancellationToken).ConfigureAwait(false);
         if (_request.IsCommand(0, "AUTH"u8))
             return await ExecuteAuthAsync(cancellationToken).ConfigureAwait(false);
         if (_request.IsCommand(0, "HELLO"u8))
@@ -242,18 +243,23 @@ internal sealed partial class Session
         _ => Response.Arity,
     };
 
-    private Response ExecuteCommand() => _request.Count switch
+    private Response ExecuteCommand()
     {
-        1 when _request.IsCommand(0, "PING"u8) => Pong,
-        2 when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Bulk(_request[1]),
-        _ when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Arity,
-        2 when _request.IsCommand(0, "SELECT"u8) => _request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase,
-        _ when _request.IsCommand(0, "SELECT"u8) => Response.Arity,
-        _ when _request.IsCommand(0, "CLUSTER"u8) => Metadata.Cluster(_request),
-        _ when _request.IsCommand(0, "INFO"u8) => _metadata.Info(_request),
-        _ when _request.IsCommand(0, "CLIENT"u8) => _metadata.Client(_request),
-        _ => Response.Unknown,
-    };
+        _ = _metadata.TakeAsking();
+        return _request.Count switch
+        {
+            1 when _request.IsCommand(0, "PING"u8) => Pong,
+            2 when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Bulk(_request[1]),
+            _ when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Arity,
+            2 when _request.IsCommand(0, "SELECT"u8) => _request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase,
+            _ when _request.IsCommand(0, "SELECT"u8) => Response.Arity,
+            _ when _metadata.IsDynamic && _request.IsCommand(0, "ASKING"u8) => _metadata.Asking(_request.Count),
+            _ when _request.IsCommand(0, "CLUSTER"u8) => Metadata.Cluster(_request),
+            _ when _request.IsCommand(0, "INFO"u8) => _metadata.Info(_request),
+            _ when _request.IsCommand(0, "CLIENT"u8) => _metadata.Client(_request),
+            _ => Response.Unknown,
+        };
+    }
 
     private async ValueTask<Response> ExecuteHelloAsync(CancellationToken cancellationToken)
     {

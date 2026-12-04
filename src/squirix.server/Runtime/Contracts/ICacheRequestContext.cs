@@ -7,6 +7,8 @@ internal interface ICacheRequestContext : IRoutedKeyContext
 {
     bool Forwarded { get; }
 
+    string? RequiredLocalGroup => null;
+
     bool ReportUnknownMutationOutcome { get; }
 
     string? AdmissionClientId { get; }

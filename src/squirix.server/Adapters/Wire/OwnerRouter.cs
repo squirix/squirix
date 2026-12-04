@@ -138,15 +138,21 @@ internal sealed class OwnerRouter
         if (_soleOwner != null)
             return local(state, cancellationToken);
 
+        var expected = request?.RequiredLocalGroup;
+        if (expected != null && !string.Equals(expected, groupId, StringComparison.Ordinal))
+            throw ServerOpContract.SlotTransferInProgress();
+
         var route = ResolveNow(groupId);
 
         // An internal call is itself the single hop: it runs here or is refused. Elected right before it, this node may still wait for its own
         // authority. A static table never refutes a route, so a reroute could only repeat the refused attempt: one attempt, its refusal relayed.
-        return (Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
+        return (Direct: expected != null, Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
         {
-            (true, false) when !IsSelf(in route) && AwaitsAuthority(groupId) => AwaitAuthorityAsync(groupId, route, StartCall(deadlineBudget), state, local, cancellationToken),
-            (true, _) when !IsSelf(in route) => throw RefuseInternal(groupId, in route),
-            (true, _) or (_, true) => AttemptAsync(in route, state, forward, local, deadlineBudget, cancellationToken),
+            (true, _, _) when IsSelf(in route) => local(state, cancellationToken),
+            (true, _, _) => throw RefuseInternal(groupId, in route),
+            (_, true, false) when !IsSelf(in route) && AwaitsAuthority(groupId) => AwaitAuthorityAsync(groupId, route, StartCall(deadlineBudget), state, local, cancellationToken),
+            (_, true, _) when !IsSelf(in route) => throw RefuseInternal(groupId, in route),
+            (_, true, _) or (_, _, true) => AttemptAsync(in route, state, forward, local, deadlineBudget, cancellationToken),
             _ => RouteAsync(groupId, route, StartCall(deadlineBudget), state, forward, local, cancellationToken),
         };
     }

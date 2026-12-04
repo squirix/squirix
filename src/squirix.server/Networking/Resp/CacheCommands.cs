@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -10,6 +11,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Cache;
@@ -29,6 +31,7 @@ internal sealed partial class CacheCommands
     private static readonly Response PermissionDenied = Response.Encoded([.. "-NOPERM cache operation denied\r\n"u8]);
     private static readonly Response WrongType = Response.Encoded([.. "-WRONGTYPE operation against a key holding the wrong kind of value\r\n"u8]);
     private static readonly Response CommitOutcomeUnknown = Response.Encoded([.. "-ERR commit outcome unknown\r\n"u8]);
+    private static readonly Response RetrySlot = Response.Encoded([.. "-TRYAGAIN Slot transfer or election in progress\r\n"u8]);
     private static readonly Response Unavailable = Response.Encoded([.. "-ERR cache operation unavailable\r\n"u8]);
     private static readonly Response TooLarge = Response.Encoded([.. "-ERR cached value exceeds the RESP value limit\r\n"u8]);
 
@@ -36,13 +39,20 @@ internal sealed partial class CacheCommands
     private readonly TimeProvider _clock;
     private readonly NativeConnectionAuthenticationValidator? _validator;
     private readonly bool _mutationReplay;
+    private readonly IRespSlotAuthority? _authority;
 
-    internal CacheCommands(CacheRequestDispatcher dispatch, NativeConnectionAuthenticationValidator? validator, TimeProvider clock, bool mutationReplay)
+    internal CacheCommands(
+        CacheRequestDispatcher dispatch,
+        NativeConnectionAuthenticationValidator? validator,
+        TimeProvider clock,
+        bool mutationReplay,
+        IRespSlotAuthority? authority = null)
     {
         _dispatch = dispatch;
         _validator = validator;
         _clock = clock;
         _mutationReplay = mutationReplay;
+        _authority = authority;
     }
 
     internal static BinaryOperation Identify(RequestReader request) => request.Count switch
@@ -57,7 +67,13 @@ internal sealed partial class CacheCommands
         _ => BinaryOperation.Unspecified,
     };
 
-    internal async ValueTask<Response> ExecuteAsync(BinaryOperation operation, RequestReader request, string connectionId, AuthenticatedConnection? identity, CancellationToken cancellationToken)
+    internal async ValueTask<Response> ExecuteAsync(
+        BinaryOperation operation,
+        RequestReader request,
+        string connectionId,
+        AuthenticatedConnection? identity,
+        bool asking,
+        CancellationToken cancellationToken)
     {
         if (_validator != null && identity == null)
             return Response.NoAuth;
@@ -74,7 +90,7 @@ internal sealed partial class CacheCommands
             };
             var status = await AuthorizeAsync(operation, identity, call).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            return status == FrameStatus.Ok ? await DispatchAsync(operation, request, call).ConfigureAwait(false) : FromStatus(status);
+            return status == FrameStatus.Ok ? await DispatchAsync(operation, request, call, asking).ConfigureAwait(false) : FromStatus(status);
         }
         catch (ServerCallException error)
         {
@@ -99,8 +115,19 @@ internal sealed partial class CacheCommands
         FrameStatus.OutOfRange => TooLarge,
         FrameStatus.ResourceExhausted => Response.Busy,
         FrameStatus.Unavailable when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(detail) => CommitOutcomeUnknown,
+        FrameStatus.Unavailable when string.Equals(detail, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal) => RetrySlot,
         _ => Unavailable,
     };
+
+    private static Response Redirect(in RespSlotRoute route)
+    {
+        if (route.Address is not { } target)
+            return RetrySlot;
+
+        var kind = route.Kind == RespSlotRouteKind.Ask ? "ASK" : "MOVED";
+        var message = string.Create(CultureInfo.InvariantCulture, $"-{kind} {route.Slot} {target.Host}:{target.Port}\r\n");
+        return Response.Encoded(Encoding.UTF8.GetBytes(message));
+    }
 
     private static Response FromBinaryResult(RequestReader request, BinaryResponse result) =>
         result.Status == FrameStatus.Ok ? ValueReply(request, result.Payload) : FromStatus(result.Status, (result.Payload as BinaryCallError)?.Detail);
@@ -166,7 +193,7 @@ internal sealed partial class CacheCommands
         return await _validator.AuthorizeAsync(identity!, fullEntry, call.RequestAborted).ConfigureAwait(false);
     }
 
-    private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call)
+    private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call, bool asking)
     {
         if (!HasValidArity(operation, request))
             return Response.Arity;
@@ -176,6 +203,15 @@ internal sealed partial class CacheCommands
         var key = ReadKey(request[1].Span);
         if (key == null)
             return InvalidKey;
+
+        if (_authority != null)
+        {
+            var route = await _authority.ResolveAsync(CacheName, key, asking, call.RequestAborted).ConfigureAwait(false);
+            if (route.Kind != RespSlotRouteKind.Local)
+                return Redirect(in route);
+
+            call.RequiredLocalGroup = route.LocalGroup;
+        }
 
         var deadline = new ServerDeadlineBudget(TimeProvider.System, RpcAttemptTimeout.OperationDeadline, TimeProvider.System.GetTimestamp());
         var context = new CacheRequestDispatcher.Request(call, deadline, Task.CompletedTask, ReportUnknownMutationOutcome: true);
