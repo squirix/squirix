@@ -17,11 +17,19 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
     {
     }
 
+    internal CatalogGroupDirectory? Groups { get; init; }
+
     internal void Validate()
     {
         if (ClusterId == Guid.Empty || Revision == 0 || (Slots == null && Membership == null) || Slots?.Revision > Revision ||
             (Membership != null && (Membership.ClusterId != ClusterId || Membership.Revision > Revision)))
             throw new InvalidDataException("Catalog checkpoint contains incoherent committed state.");
+
+        if (Groups != null && Membership == null)
+            throw new InvalidDataException("Catalog group placements require durable membership.");
+
+        if (Slots != null)
+            Groups?.ValidateSlots(Slots);
     }
 
     internal void ValidateSuccessor(CatalogCheckpoint next)
@@ -35,6 +43,13 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
                 throw new InvalidDataException("Catalog checkpoint lost the durable membership.");
             Membership.ValidateSuccessor(next.Membership);
         }
+
+        if (Groups == null)
+            next.Groups?.ValidateFirstAfter(Revision);
+        else if (next.Groups is { } successor)
+            Groups.ValidateSuccessor(successor, Revision);
+        else
+            throw new InvalidDataException("Catalog checkpoint lost committed group placements.");
 
         if (Slots != null)
         {

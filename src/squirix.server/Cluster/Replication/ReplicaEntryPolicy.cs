@@ -34,13 +34,6 @@ internal readonly record struct ReplicaEntryPolicy
     private static bool IsVotingRecord(in FollowerLogEntry entry) =>
         ReplicaVotingRecordCodec.TryDecode(entry.PayloadSpan, out var voting) && voting.Index == entry.LogIndex && voting.Term == entry.Term;
 
-    private static bool HasCatalogShape(CatalogLogCommand command) => command.Operation switch
-    {
-        CatalogOperation.Genesis => command is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null },
-        CatalogOperation.Admit => command is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 },
-        _ => false,
-    };
-
     private bool IsGroupRecord(string groupId, in FollowerLogEntry entry) =>
         IsDynamic && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
             ? IsCatalogRecord(in entry)
@@ -48,6 +41,6 @@ internal readonly record struct ReplicaEntryPolicy
 
     private bool IsCatalogRecord(in FollowerLogEntry entry) =>
         CatalogLogCodec.TryDecode(in entry, out var command)
-            ? command.ClusterId == _clusterId && HasCatalogShape(command)
+            ? command.ClusterId == _clusterId && command.HasShape()
             : IsLeaderNoop(in entry);
 }

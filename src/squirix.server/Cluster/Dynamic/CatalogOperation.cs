@@ -8,4 +8,13 @@ internal enum CatalogOperation
 
     /// <summary>Admits an authenticated peer before the placement controller may use it.</summary>
     Admit = 2,
+
+    /// <summary>Authorizes a stable group ID and its initial voters.</summary>
+    DeclareGroup = 3,
+
+    /// <summary>Records the initial data-group quorum proof.</summary>
+    GroupReady = 4,
+
+    /// <summary>Publishes the complete initial serving map.</summary>
+    PublishSlots = 5,
 }

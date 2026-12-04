@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -12,6 +14,9 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="GenesisDigest">The common digest supplied by an explicit genesis.</param>
 /// <param name="Join">The authenticated join request, for an admission.</param>
 /// <param name="AuthenticatedNode">The peer identity established during the request.</param>
+/// <param name="Plan">The authorized catalog group plan.</param>
+/// <param name="Proof">Readiness evidence for the group.</param>
+/// <param name="InitialOwners">Groups requested for the initial serving map.</param>
 [Immutable]
 internal sealed record CatalogLogCommand(
     int Version,
@@ -21,8 +26,25 @@ internal sealed record CatalogLogCommand(
     CatalogOperation Operation,
     string? GenesisDigest,
     CatalogJoinRequest? Join,
-    string? AuthenticatedNode)
+    string? AuthenticatedNode,
+    CatalogGroupPlan? Plan = null,
+    CatalogGroupProof? Proof = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> InitialOwners = default)
 {
     internal const int CurrentVersion = 1;
     internal const string GroupId = "cluster-catalog";
+
+    internal bool HasShape() => Operation switch
+    {
+        CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
+        CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
+        CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, InitialOwners.IsDefault: true },
+        CatalogOperation.GroupReady => HasNoAdmission() && this is { Plan: null, Proof: not null, InitialOwners.IsDefault: true },
+        CatalogOperation.PublishSlots => HasNoAdmission() && Plan == null && Proof == null && !InitialOwners.IsDefaultOrEmpty,
+        _ => false,
+    };
+
+    private bool HasNoAdmission() => GenesisDigest == null && Join == null && AuthenticatedNode == null;
+
+    private bool HasNoPlacement() => Plan == null && Proof == null && InitialOwners.IsDefault;
 }

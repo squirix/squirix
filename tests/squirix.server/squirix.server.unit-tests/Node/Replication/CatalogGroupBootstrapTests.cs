@@ -1,0 +1,141 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
+
+namespace Squirix.Server.UnitTests.Node.Replication;
+
+/// <summary>The initial slot map requires a committed catalog authorization and a proven current-term data commit.</summary>
+public sealed class CatalogGroupBootstrapTests
+{
+    private static readonly Guid Cluster = Id(30);
+    private static readonly CatalogGroupPlan Group = new(Id(41), Id(42), "n1", ["n1", "n2", "n3"]);
+
+    /// <summary>A group with an elected term and an uncommitted no-op cannot receive slots until both logs record their decisions.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task WaitsForBothCommittedBoundaries(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-group-bootstrap");
+        var genesis = await CreateGenesisAsync(directory, cancellationToken);
+        var store = new CatalogCheckpointStore(directory);
+        await using (var catalog = Open(directory, CatalogLogCommand.GroupId))
+        {
+            await catalog.OpenSeededAsync(cancellationToken);
+            var seed = Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest };
+            await AppendCatalogAsync(catalog, seed, cancellationToken);
+            await AppendCatalogAsync(catalog, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, cancellationToken);
+            _ = await catalog.AdvanceCommitAsync(1, cancellationToken);
+            var beforePlacement = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
+            _ = await Assert.That(beforePlacement!.Groups).IsNull();
+
+            await AppendCatalogAsync(catalog, Command(3, CatalogOperation.PublishSlots) with { InitialOwners = [Group.GroupId] }, cancellationToken);
+            _ = await catalog.AdvanceCommitAsync(3, cancellationToken);
+            var declared = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
+            _ = await Assert.That(declared!.Slots).IsNull();
+            _ = await Assert.That(declared.Groups!.Placements[0].DeclaringRevision).IsEqualTo(2UL);
+
+            var proof = await GetProofAsync(store, directory, cancellationToken);
+            await AppendCatalogAsync(catalog, Command(4, CatalogOperation.GroupReady) with { Proof = proof }, cancellationToken);
+            await AppendCatalogAsync(catalog, Command(5, CatalogOperation.PublishSlots) with { InitialOwners = [Group.GroupId] }, cancellationToken);
+            _ = await catalog.AdvanceCommitAsync(4, cancellationToken);
+            var ready = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
+            _ = await Assert.That(ready!.Groups!.Placements[0].Proof).IsEqualTo(proof);
+            _ = await Assert.That(ready.Slots).IsNull();
+            _ = await catalog.AdvanceCommitAsync(5, cancellationToken);
+        }
+
+        await using var restarted = Open(directory, CatalogLogCommand.GroupId);
+        await restarted.OpenAsync(cancellationToken);
+        var restored = await new CatalogCheckpointStore(directory).ReplayCommittedAsync(restarted, genesis, cancellationToken);
+        _ = await Assert.That(restored!.Slots!.Revision).IsEqualTo(5UL);
+        _ = await Assert.That(restored.Slots.Find(0)).IsEqualTo(new CatalogSlotRange(0, 16384, Group.GroupId, 1));
+        _ = await Assert.That(restored.Slots.Find(16383).GroupId).IsEqualTo(Group.GroupId);
+        _ = await Assert.That(restored.Groups!.Placements[0].Plan.Matches(Group)).IsTrue();
+    }
+
+    /// <summary>A committed retry cannot change a group's initial voters, and a foreign proof cannot enable it.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ReusesStablePlanAndRejectsForeignProof(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("catalog-group-retry");
+        var genesis = await CreateGenesisAsync(directory, cancellationToken);
+        var store = new CatalogCheckpointStore(directory);
+        await using var catalog = Open(directory, CatalogLogCommand.GroupId);
+        await catalog.OpenSeededAsync(cancellationToken);
+        await AppendCatalogAsync(catalog, Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest }, cancellationToken);
+        await AppendCatalogAsync(catalog, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, cancellationToken);
+        await AppendCatalogAsync(catalog, Command(3, CatalogOperation.DeclareGroup) with { Plan = Group with { PreferredLeader = "n2" } }, cancellationToken);
+        await AppendCatalogAsync(catalog, Command(4, CatalogOperation.DeclareGroup) with { Plan = Group with { GroupId = Id(43) } }, cancellationToken);
+        var wrongPlacement = new CatalogGroupProof(Group.GroupId, Id(50), 2, 2, 1);
+        await AppendCatalogAsync(catalog, Command(5, CatalogOperation.GroupReady) with { Proof = wrongPlacement }, cancellationToken);
+        await AppendCatalogAsync(catalog, Command(6, CatalogOperation.PublishSlots) with { InitialOwners = [Group.GroupId] }, cancellationToken);
+        _ = await catalog.AdvanceCommitAsync(6, cancellationToken);
+
+        var replayed = await store.ReplayCommittedAsync(catalog, genesis, cancellationToken);
+        _ = await Assert.That(replayed!.Revision).IsEqualTo(6UL);
+        _ = await Assert.That(replayed.Groups!.Placements.Length).IsEqualTo(1);
+        _ = await Assert.That(replayed.Groups.Placements[0].Plan.PreferredLeader).IsEqualTo("n1");
+        _ = await Assert.That(replayed.Groups.Placements[0].Proof).IsNull();
+        _ = await Assert.That(replayed.Slots).IsNull();
+    }
+
+    private static async Task<CatalogGroupProof> GetProofAsync(CatalogCheckpointStore store, string directory, CancellationToken cancellationToken)
+    {
+        await using var log = Open(directory, Group.StorageId);
+        await log.OpenSeededAsync(cancellationToken);
+        var voting = ReplicaVotingConfiguration.Stable(3);
+        var config = new ReplicaVotingRecord(1, 1, Group.Voters, in voting);
+        var bytes = new byte[ReplicaVotingRecordCodec.Measure(config)];
+        ReplicaVotingRecordCodec.Write(config, bytes);
+        var seed = new FollowerLogAppendRequest("n1", 1, 0, 0, 0, new[] { new FollowerLogEntry(1, 1, bytes) });
+        _ = await Assert.That((await log.AppendAsync(seed, cancellationToken)).Success).IsTrue();
+        _ = await log.AdvanceCommitAsync(1, cancellationToken);
+        var noOp = new ReplicaMutationFactory(new StubCache(), Group.StorageId, 2, TimeProvider.System, NullLogger.Instance).PrepareLeaderTerm(2);
+        var append = new FollowerLogAppendRequest("n1", 2, 1, 1, 1, new[] { new FollowerLogEntry(2, 2, noOp.CanonicalPayload) });
+        _ = await Assert.That((await log.AppendAsync(append, cancellationToken)).Success).IsTrue();
+        _ = await Assert.That(await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken)).IsNull();
+        _ = await log.AdvanceCommitAsync(2, cancellationToken);
+        return (await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken))!;
+    }
+
+    private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken)
+    {
+        var manifest = new GenesisManifest(1, Cluster, [Node("n1", 1), Node("n2", 2), Node("n3", 3)]);
+        return new CatalogGenesisStore(directory).AuthorizeAsync("n1", manifest, cancellationToken);
+    }
+
+    private static FollowerLog Open(string directory, string groupId) =>
+        new(directory, groupId, GroupComposition.Create(groupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+
+    private static CatalogLogCommand Command(ulong index, CatalogOperation operation) =>
+        new(CatalogLogCommand.CurrentVersion, Cluster, index, 1, operation, null, null, null);
+
+    private static async Task AppendCatalogAsync(FollowerLog log, CatalogLogCommand command, CancellationToken cancellationToken)
+    {
+        var entry = new FollowerLogEntry(command.Index, command.Term, CatalogLogCodec.Encode(command));
+        var request = new FollowerLogAppendRequest("n1", command.Term, command.Index - 1, command.Index == 1 ? 0UL : 1UL, 0, new[] { entry });
+        _ = await Assert.That((await log.AppendAsync(request, cancellationToken)).Success).IsTrue();
+    }
+
+    private static CatalogNodeIdentity Node(string name, int incarnation) => new(
+        name,
+        Id(incarnation),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"tcp://{name}.example:6000"),
+        new Uri($"rediss://{name}.example:7200"));
+
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
