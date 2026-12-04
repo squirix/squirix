@@ -46,7 +46,7 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
         _ = await Assert.That(first).IsEqualTo(new ElectionOutcome(ElectionEvent.Denied, termBefore, FailoverDenial.ApplyBlocked));
         _ = await Assert.That(second).IsEqualTo(first);
         _ = await Assert.That(delay).IsEqualTo(Options.ElectionTimeout);
-        _ = await Assert.That(votes.Calls.Length).IsEqualTo(0);
+        _ = await Assert.That(votes.GetCalls().Length).IsEqualTo(0);
         _ = await Assert.That((scope.State.Role, scope.State.Term)).IsEqualTo((ReplicaGroupRole.Follower, termBefore));
     }
 
@@ -62,7 +62,7 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
         scope.State.ApplyBlock.Block();
         scope.Time.Advance(Options.ElectionTimeout);
         var blocked = await election.StepAsync(cancellationToken);
-        var callsWhileBlocked = votes.Calls.Length;
+        var callsWhileBlocked = votes.GetCalls().Length;
         scope.State.ApplyBlock.Clear();
 
         scope.Time.Advance(Options.ElectionTimeout - Tick);
@@ -72,7 +72,7 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
 
         _ = await Assert.That((blocked.Denial, callsWhileBlocked, waiting.Event)).IsEqualTo((FailoverDenial.ApplyBlocked, 0, ElectionEvent.None));
         _ = await Assert.That(campaigned.Event).IsEqualTo(ElectionEvent.Authorized);
-        _ = await Assert.That(votes.Calls.Length).IsGreaterThan(0);
+        _ = await Assert.That(votes.GetCalls().Length).IsGreaterThan(0);
     }
 
     /// <summary>A copy that is not complete is denied for that reason, whether or not its apply is blocked.</summary>
@@ -159,7 +159,7 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
         var after = await scope.Log.GetStatusAsync(cancellationToken);
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.Denied, before.CurrentTerm, FailoverDenial.ApplyBlocked));
         _ = await Assert.That(after.CurrentTerm).IsEqualTo(before.CurrentTerm);
-        _ = await Assert.That(Array.FindIndex(votes.Calls, static call => !call.PreVote)).IsEqualTo(-1);
+        _ = await Assert.That(Array.FindIndex(votes.GetCalls(), static call => !call.PreVote)).IsEqualTo(-1);
         _ = await Assert.That(scope.State.Role).IsEqualTo(ReplicaGroupRole.Follower);
     }
 
@@ -206,7 +206,7 @@ public sealed class ApplyBlockedElectionTests : ServerUnitTestBase
         var first = await election.StepAsync(cancellationToken);
         scope.Time.Advance(Options.ElectionTimeout);
         var second = await election.StepAsync(cancellationToken);
-        var callsWhileWaiting = votes.Calls.Length;
+        var callsWhileWaiting = votes.GetCalls().Length;
         var during = await scope.Log.GetStatusAsync(cancellationToken);
         var delay = election.NextDelay();
         scope.State.ApplyBlock.Clear();

@@ -46,7 +46,7 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
         _ = await Assert.That(log!.IsComplete).IsTrue();
         var status = await log.GetStatusAsync(cancellationToken);
         _ = await Assert.That((status.MemberState, status.LastLogIndex, status.CommitIndex, status.LastAppliedIndex)).IsEqualTo((GroupMemberState.Complete, 3UL, 3UL, 3UL));
-        await SequenceAssert.EqualAsync(["enter", "wipe", "wipe", "write", "write", "seal", "reset", "leave"], harness.Sink.Calls, StringComparer.Ordinal);
+        await SequenceAssert.EqualAsync(["enter", "wipe", "wipe", "write", "write", "seal", "reset", "leave"], harness.Sink.GetCalls(), StringComparer.Ordinal);
         _ = await Assert.That(harness.Sink.ResetIndex).IsEqualTo(3UL);
         _ = await Assert.That(harness.Sink.Held).IsFalse();
         _ = await Assert.That(harness.Registry.TransferHoldFor(GroupId).IsHeld).IsFalse();
@@ -106,7 +106,7 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(before, after);
         _ = await Assert.That(harness.Registry.TryGetLog(GroupId, out var log)).IsTrue();
         _ = await Assert.That(log!.IsComplete).IsTrue();
-        await SequenceAssert.EqualAsync(["enter", "leave"], harness.Sink.Calls, StringComparer.Ordinal);
+        await SequenceAssert.EqualAsync(["enter", "leave"], harness.Sink.GetCalls(), StringComparer.Ordinal);
         var again = await harness.Receiver.BeginAsync(HeaderOf("transfer-2", LeaderTerm), BaselineOf(image), cancellationToken);
         _ = await Assert.That(again.Success).IsTrue().Because("The group is free again.");
     }
@@ -132,7 +132,7 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(before, after);
         _ = await Assert.That(harness.Registry.TryGetLog(GroupId, out var log)).IsTrue();
         _ = await Assert.That(log!.IsComplete).IsTrue();
-        await SequenceAssert.EqualAsync(["enter", "leave"], harness.Sink.Calls, StringComparer.Ordinal);
+        await SequenceAssert.EqualAsync(["enter", "leave"], harness.Sink.GetCalls(), StringComparer.Ordinal);
     }
 
     /// <summary>A snapshot of another topology than the copy's is refused at the first wipe step, before the copy is marked and before any key is removed.</summary>
@@ -169,7 +169,7 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
         _ = await Assert.That(harness.Sink.Keys).IsEqualTo(2).Because("No key was removed.");
         _ = await Assert.That(harness.Registry.TryGetLog(GroupId, out var log)).IsTrue();
         _ = await Assert.That(log!.IsComplete).IsTrue();
-        await SequenceAssert.EqualAsync(["enter", "leave"], harness.Sink.Calls, StringComparer.Ordinal);
+        await SequenceAssert.EqualAsync(["enter", "leave"], harness.Sink.GetCalls(), StringComparer.Ordinal);
     }
 
     /// <summary>A count or a checksum that disagrees at the end ends the transfer, and the copy stays incomplete and refuses appends as incomplete.</summary>
@@ -197,7 +197,7 @@ public sealed class ReplicaTransferFlowTests : ServerUnitTestBase
         _ = await Assert.That((await log!.GetStatusAsync(cancellationToken)).MemberState).IsEqualTo(GroupMemberState.Incomplete);
         var append = await log.AppendAsync(TransferFixtures.AppendAt(3UL, "c"), cancellationToken);
         _ = await Assert.That((append.Success, append.RefusalCode)).IsEqualTo((false, FollowerLogRefusal.Incomplete));
-        _ = await Assert.That(harness.Sink.Calls[^1]).IsEqualTo("leave");
+        _ = await Assert.That(harness.Sink.GetCalls()[^1]).IsEqualTo("leave");
         _ = await Assert.That(harness.Registry.TransferHoldFor(GroupId).IsHeld).IsFalse();
     }
 

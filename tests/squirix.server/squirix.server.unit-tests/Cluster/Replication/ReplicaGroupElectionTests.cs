@@ -301,7 +301,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
         var outcome = await election.StepAsync(cancellationToken);
 
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, 1UL));
-        _ = await Assert.That(votes.Calls.Length).IsEqualTo(0);
+        _ = await Assert.That(votes.GetCalls().Length).IsEqualTo(0);
         _ = await Assert.That((await scope.Log.GetStatusAsync(cancellationToken)).CurrentTerm).IsEqualTo(1UL);
     }
 
@@ -324,7 +324,7 @@ public sealed class ReplicaGroupElectionTests : ServerUnitTestBase
     private static int CountCalls(ScriptedVotes votes, Func<VoteCall, bool> match)
     {
         var count = 0;
-        foreach (var call in votes.Calls)
+        foreach (var call in votes.GetCalls())
         {
             if (match(call))
                 count++;

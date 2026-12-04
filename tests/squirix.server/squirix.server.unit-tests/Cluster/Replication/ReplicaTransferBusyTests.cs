@@ -59,7 +59,8 @@ public sealed class ReplicaTransferBusyTests : ServerUnitTestBase
 
         _ = await Assert.That(partial.RefusalCode).IsEqualTo(RefusalCodes.JournalBusy);
         _ = await Assert.That(resent.Success).IsTrue();
-        _ = await Assert.That((harness.Sink.WriteLengths.Count, harness.Sink.WriteLengths[0], harness.Sink.WriteLengths[1])).IsEqualTo((2, 3, 1));
+        var writeLengths = harness.Sink.GetWriteLengths();
+        _ = await Assert.That((writeLengths.Count, writeLengths[0], writeLengths[1])).IsEqualTo((2, 3, 1));
         _ = await Assert.That(end.Success).IsTrue().Because("Every entry was counted and checksummed exactly once.");
     }
 
@@ -99,7 +100,7 @@ public sealed class ReplicaTransferBusyTests : ServerUnitTestBase
         _ = await Assert.That((busy.Success, busy.RefusalCode)).IsEqualTo((false, RefusalCodes.JournalBusy));
         _ = await Assert.That((full.Success, full.RefusalCode)).IsEqualTo((false, RefusalCodes.JournalFull));
         _ = await Assert.That(contact).IsTrue().Because("A leader that waits for the journal is alive.");
-        _ = await Assert.That(harness.Sink.Calls).IsEmpty();
+        _ = await Assert.That(harness.Sink.GetCalls()).IsEmpty();
         _ = await Assert.That(harness.Registry.TryGetLog(GroupId, out var log)).IsTrue();
         _ = await Assert.That(log!.IsComplete).IsTrue();
     }

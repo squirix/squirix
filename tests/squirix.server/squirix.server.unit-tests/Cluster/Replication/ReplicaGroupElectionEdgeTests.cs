@@ -63,7 +63,7 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
         var outcome = await election.StepAsync(cancellationToken);
 
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.Denied, 0UL, FailoverDenial.LogNotCaughtUp));
-        _ = await Assert.That(votes.Calls.Length).IsEqualTo(0);
+        _ = await Assert.That(votes.GetCalls().Length).IsEqualTo(0);
     }
 
     /// <summary>
@@ -139,7 +139,7 @@ public sealed class ReplicaGroupElectionEdgeTests : ServerUnitTestBase
 
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.VoteLost, 2UL));
         _ = await Assert.That((state.Role, leadership.Calls)).IsEqualTo((ReplicaGroupRole.Follower, string.Empty));
-        _ = await Assert.That(Array.Exists(votes.Calls, static call => !call.PreVote)).IsFalse().Because("No vote is asked for a round the copy gave up.");
+        _ = await Assert.That(Array.Exists(votes.GetCalls(), static call => !call.PreVote)).IsFalse().Because("No vote is asked for a round the copy gave up.");
     }
 
     /// <summary>A higher term posted while the vote round ran beats the grants: the candidate follows it and promotes nothing.</summary>

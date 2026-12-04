@@ -145,7 +145,7 @@ public sealed class OperationDeadlineTests
 
         _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
         _ = await Assert.That(error.Status.Detail).IsEqualTo("Request deadline exceeded.");
-        _ = await Assert.That(harness.FirstTransport.Calls.Count).IsEqualTo(1);
+        _ = await Assert.That(harness.FirstTransport.GetCalls().Count).IsEqualTo(1);
         _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_budget"))).IsTrue();
         _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_exceeded"))).IsFalse();
     }
@@ -213,7 +213,7 @@ public sealed class OperationDeadlineTests
 
         var holder = GetAsync(harness.Cache, holderSource.Token);
         _ = await Assert.That(await harness.FirstTransport.WaitForCallAsync()).IsTrue();
-        var callsBeforeQueued = harness.FirstTransport.Calls.Count;
+        var callsBeforeQueued = harness.FirstTransport.GetCalls().Count;
 
         // The queued call has its budget timer by the time it waits on the semaphore, so the fake clock expires it exactly at its deadline.
         var queued = GetAsync(queuedCache, CancellationToken.None);
@@ -229,7 +229,7 @@ public sealed class OperationDeadlineTests
         _ = await Assert.That(pending).IsTrue();
         _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
         _ = await Assert.That(error.Status.Detail).IsEqualTo("Request deadline exceeded.");
-        _ = await Assert.That(harness.FirstTransport.Calls.Count).IsEqualTo(callsBeforeQueued);
+        _ = await Assert.That(harness.FirstTransport.GetCalls().Count).IsEqualTo(callsBeforeQueued);
     }
 
     /// <summary>A caller token cancelled while queued on the peer semaphore is cancellation, not a deadline failure.</summary>
@@ -245,7 +245,7 @@ public sealed class OperationDeadlineTests
 
         var holder = GetAsync(harness.Cache, holderSource.Token);
         _ = await Assert.That(await harness.FirstTransport.WaitForCallAsync()).IsTrue();
-        var callsBeforeQueued = harness.FirstTransport.Calls.Count;
+        var callsBeforeQueued = harness.FirstTransport.GetCalls().Count;
 
         var queued = GetAsync(harness.Cache, queuedSource.Token);
         await queuedSource.CancelAsync();
@@ -254,7 +254,7 @@ public sealed class OperationDeadlineTests
         await holderSource.CancelAsync();
         _ = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(holder, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(harness.FirstTransport.Calls.Count).IsEqualTo(callsBeforeQueued);
+        _ = await Assert.That(harness.FirstTransport.GetCalls().Count).IsEqualTo(callsBeforeQueued);
         _ = await Assert.That(sink.HasEvent("squirix_rpc_timeouts_total", ("peer", peer), ("kind", "deadline_budget"))).IsFalse();
     }
 
@@ -310,7 +310,7 @@ public sealed class OperationDeadlineTests
             SecondTransport.Dispose();
         }
 
-        internal List<CapturedCall> AllCalls() => [.. FirstTransport.Calls, .. SecondTransport.Calls];
+        internal List<CapturedCall> AllCalls() => [.. FirstTransport.GetCalls(), .. SecondTransport.GetCalls()];
 
         internal RemoteCache<string> CreateCache(TimeSpan deadline)
         {
@@ -333,11 +333,11 @@ public sealed class OperationDeadlineTests
             _clock = clock;
         }
 
-        internal List<CapturedCall> Calls => [.. _calls];
-
         internal Func<BinaryOperation, WireMessage, IWireParser, BinaryCallOptions, Task<WireMessage>> InvokeAsync => HandleAsync;
 
         public void Dispose() => _firstCall.Dispose();
+
+        internal List<CapturedCall> GetCalls() => [.. _calls];
 
         internal Task<bool> WaitForCallAsync() => _firstCall.WaitAsync(CompletionBound, CancellationToken.None);
 

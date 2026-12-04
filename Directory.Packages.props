@@ -2,19 +2,19 @@
     <PropertyGroup Label="CentralPackageManagement">
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
         <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-        <TUnitVersion>1.90.0</TUnitVersion>
+        <TUnitVersion>1.90.3</TUnitVersion>
     </PropertyGroup>
     <!-- Solution-wide Roslyn analyzers (see Directory.Build.props / GlobalAnalyzers). -->
     <ItemGroup Label="Analyzers">
         <PackageVersion Include="ErrorProne.NET.CoreAnalyzers" Version="0.9.0-beta.4"/>
-        <PackageVersion Include="Meziantou.Analyzer" Version="3.0.343"/>
+        <PackageVersion Include="Meziantou.Analyzer" Version="3.0.344"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.NetAnalyzers" Version="11.0.100"/>
         <PackageVersion Include="Microsoft.VisualStudio.Threading.Analyzers" Version="18.12.1"/>
         <PackageVersion Include="Roslynator.Analyzers" Version="5.0.1"/>
-        <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.37.0.15768"/>
+        <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.38.0.16364"/>
         <PackageVersion Include="StyleCop.Analyzers" Version="1.4.47-beta"/>
         <PackageVersion Include="ZeroAlloc.Analyzers" Version="1.13.2"/>
         <PackageVersion Include="NsDepCop" Version="3.3.0"/>
@@ -28,14 +28,14 @@
         <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.0"/>
     </ItemGroup>
     <ItemGroup Label="Authentication">
-        <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.23.0"/>
-        <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.23.0"/>
+        <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.25.0"/>
+        <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0"/>
     </ItemGroup>
     <ItemGroup Label="Testing">
         <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0"/>
         <PackageVersion Include="Microsoft.Testing.Extensions.HangDump" Version="2.5.3"/>
         <PackageVersion Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3"/>
-        <PackageVersion Include="StackExchange.Redis" Version="3.4.35"/>
+        <PackageVersion Include="StackExchange.Redis" Version="3.5.0"/>
         <PackageVersion Include="TUnit" Version="$(TUnitVersion)"/>
         <PackageVersion Include="TUnit.Assertions" Version="$(TUnitVersion)"/>
         <PackageVersion Include="TUnit.Core" Version="$(TUnitVersion)"/>

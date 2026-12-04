@@ -32,16 +32,6 @@ internal sealed class RecordingStateSink : IReplicaStateSink
     /// <summary>Gets or sets a value indicating whether the snapshot service is reported failed for good.</summary>
     public bool IsSnapshotFailed { get; set; }
 
-    /// <summary>Gets the calls in order, each by name.</summary>
-    internal IReadOnlyList<string> Calls
-    {
-        get
-        {
-            lock (_sync)
-                return [.. _calls];
-        }
-    }
-
     /// <summary>Gets or sets a value indicating whether <see cref="EnterAsync" /> enters the group; <see langword="false" /> models a node that leads it.</summary>
     internal bool Enters { get; set; } = true;
 
@@ -56,16 +46,6 @@ internal sealed class RecordingStateSink : IReplicaStateSink
 
     /// <summary>Gets or sets the fault the next write throws, once, after it was recorded.</summary>
     internal Exception? WriteFault { get; set; }
-
-    /// <summary>Gets the length of the batch each write was handed, in order.</summary>
-    internal IReadOnlyList<int> WriteLengths
-    {
-        get
-        {
-            lock (_sync)
-                return [.. _writeLengths];
-        }
-    }
 
     /// <summary>Gets or sets the fault the next wipe step throws, once, after it was recorded.</summary>
     internal Exception? WipeFault { get; set; }
@@ -180,6 +160,20 @@ internal sealed class RecordingStateSink : IReplicaStateSink
             totals = Add(totals, in entries[i]);
 
         return totals;
+    }
+
+    /// <summary>Returns the calls in order, each by name.</summary>
+    internal IReadOnlyList<string> GetCalls()
+    {
+        lock (_sync)
+            return [.. _calls];
+    }
+
+    /// <summary>Returns the length of the batch each write was handed, in order.</summary>
+    internal IReadOnlyList<int> GetWriteLengths()
+    {
+        lock (_sync)
+            return [.. _writeLengths];
     }
 
     private static ReplicaStateTotals Add(ReplicaStateTotals totals, in ReplicaStateEntry entry) =>

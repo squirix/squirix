@@ -68,7 +68,7 @@ public sealed class ReplicaGroupElectionSeedingTests : ServerUnitTestBase
         var outcome = await election.StepAsync(cancellationToken);
 
         _ = await Assert.That(outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.Denied, 0UL, FailoverDenial.Unseeded));
-        _ = await Assert.That(votes.Calls.Length).IsEqualTo(0);
+        _ = await Assert.That(votes.GetCalls().Length).IsEqualTo(0);
         _ = await Assert.That((await scope.Log.GetStatusAsync(cancellationToken)).CurrentTerm).IsEqualTo(0UL);
         _ = await Assert.That(election.NextDelay()).IsEqualTo(Options.ElectionTimeout);
     }

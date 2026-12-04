@@ -84,7 +84,7 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
         _ = await Assert.That((otherId.RefusalCode, skipped.RefusalCode, repeated.RefusalCode, wrongOffset.RefusalCode, early.RefusalCode))
                         .IsEqualTo((RefusalCodes.TransferStale, RefusalCodes.TransferStale, RefusalCodes.TransferStale, RefusalCodes.TransferStale, RefusalCodes.TransferStale));
         _ = await Assert.That(accepted.Success).IsTrue();
-        await SequenceAssert.EqualAsync(["enter"], harness.Sink.Calls, StringComparer.Ordinal);
+        await SequenceAssert.EqualAsync(["enter"], harness.Sink.GetCalls(), StringComparer.Ordinal);
     }
 
     /// <summary>A transfer silent for the idle timeout is dropped by the timer: the group is released and a new begin succeeds.</summary>
@@ -190,7 +190,7 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
         _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, @case));
         var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
         await SequenceAssert.EqualAsync(before, after);
-        _ = await Assert.That(harness.Sink.Calls.Count).IsEqualTo(0);
+        _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(0);
         _ = await Assert.That(harness.Registry.TransferHoldFor(GroupId).IsHeld).IsFalse();
     }
 
@@ -212,7 +212,7 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
         _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.Unseeded));
         var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
         await SequenceAssert.EqualAsync(before, after);
-        _ = await Assert.That(harness.Sink.Calls.Count).IsEqualTo(0);
+        _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(0);
     }
 
     /// <summary>A node that leads the group refuses the begin as not ready, whether the election state or the sink says so.</summary>
@@ -261,7 +261,7 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
 
         _ = await Assert.That((stepSender.RefusalCode, stepTerm.RefusalCode, abortSender.RefusalCode, abortTerm.RefusalCode))
                         .IsEqualTo((RefusalCodes.TransferStale, RefusalCodes.TransferStale, RefusalCodes.TransferStale, RefusalCodes.TransferStale));
-        await SequenceAssert.EqualAsync(["enter"], harness.Sink.Calls, StringComparer.Ordinal);
+        await SequenceAssert.EqualAsync(["enter"], harness.Sink.GetCalls(), StringComparer.Ordinal);
         _ = await Assert.That(harness.Sink.Held).IsTrue();
         var own = await harness.Receiver.WipeAsync(harness.HeaderFor("t"), sequence, cancellationToken);
         _ = await Assert.That(own.Success).IsTrue().Because("The transfer of its own sender goes on.");
@@ -282,7 +282,7 @@ public sealed class ReplicaTransferGateTests : ServerUnitTestBase
         var reply = await harness.Receiver.BeginAsync(HeaderOf("t", 1UL), baseline, cancellationToken);
 
         _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.ChecksumMismatch));
-        _ = await Assert.That(harness.Sink.Calls.Count).IsEqualTo(0);
+        _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(0);
         _ = await Assert.That(harness.Registry.TransferHoldFor(GroupId).IsHeld).IsFalse();
     }
 

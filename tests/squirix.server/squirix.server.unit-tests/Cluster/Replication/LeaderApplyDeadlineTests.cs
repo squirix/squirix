@@ -185,13 +185,13 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
         var pending = await election.StepAsync(cancellationToken);
         scope.Time.Advance(TimeSpan.FromSeconds(10));
         var stillPending = await election.StepAsync(cancellationToken);
-        var callsWhileRetiring = votes.Calls.Length;
+        var callsWhileRetiring = votes.GetCalls().Length;
         var retired = await election.StepAsync(cancellationToken);
 
         var atRetire = await election.StepAsync(cancellationToken);
         scope.Time.Advance(Abstain - Tick);
         var waiting = await election.StepAsync(cancellationToken);
-        var callsWhileWaiting = votes.Calls.Length;
+        var callsWhileWaiting = votes.GetCalls().Length;
         scope.Time.Advance(Tick);
         var campaigned = await election.StepAsync(cancellationToken);
 
@@ -199,7 +199,7 @@ public sealed class LeaderApplyDeadlineTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync([ElectionEvent.ApplyTimedOut, ElectionEvent.RetirePending, ElectionEvent.RetirePending, ElectionEvent.SteppedDown], events);
         _ = await Assert.That((atRetire.Event, waiting.Event, callsWhileWaiting)).IsEqualTo((ElectionEvent.None, ElectionEvent.None, callsWhileRetiring));
         _ = await Assert.That(campaigned.Event).IsEqualTo(ElectionEvent.Authorized);
-        _ = await Assert.That(votes.Calls.Length).IsGreaterThan(callsWhileWaiting);
+        _ = await Assert.That(votes.GetCalls().Length).IsGreaterThan(callsWhileWaiting);
     }
 
     internal static int CountHeartbeats(ElectionScope scope)
