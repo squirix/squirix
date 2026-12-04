@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
@@ -15,6 +16,7 @@ using Squirix.Server.Serialization.Wire;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
@@ -33,7 +35,13 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     [Test]
     public async Task DurableGenesisNeedsLiveMajority(CancellationToken cancellationToken)
     {
-        var nodes = new[] { new ClusterNode("n1", GetNextHttpUri()), new ClusterNode("n2", GetNextHttpUri()), new ClusterNode("n3", GetNextHttpUri()) };
+        ClusterNode[] nodes =
+        [
+            new("n1", GetNextHttpUri()),
+            new("n2", GetNextHttpUri()),
+            new("n3", GetNextHttpUri()),
+            new("n4", GetNextHttpUri()),
+        ];
         ClusterIdentity? identity = null;
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var ownedIdentity = identity!;
@@ -100,7 +108,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(slots.Ranges.Length).IsEqualTo(3);
         _ = await Assert.That(first.Services.Require<ReplicaGroupRegistry>().GroupIds.Count).IsEqualTo(4);
         await VerifyFirstWriteAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cancellationToken);
-        return membership.Revision;
+        await VerifyJoinAsync(identity, (first, second), peers, left.Genesis.Manifest.ClusterId, cancellationToken);
+        return left.State.Current.Membership!.Revision;
     }
 
     private static async Task VerifyFirstWriteAsync(
@@ -130,6 +139,36 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         var response = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = cache, Key = key }, cancellationToken: cancellationToken);
         _ = await Assert.That(response.Found).IsTrue();
         _ = await Assert.That(response.Value!.StringValue).IsEqualTo(expected);
+    }
+
+    private static async Task VerifyJoinAsync(
+        ClusterIdentity identity, (ServerApplication First, ServerApplication Second) hosts, ServerPeer[] peers, Guid cluster, CancellationToken cancellationToken)
+    {
+        var candidate = peers[3];
+        var (_, _, certificate) = await ClusterIdentity.ResolveForNodeAsync(identity, new TopologyOptions(peers) { NodeId = candidate.NodeId, Uri = candidate.Uri }, cancellationToken);
+        using var material = certificate!;
+        var verifier = new PeerHandshakeVerifier(material.PeerChains!, TimeProvider.System, NullLogger.Instance);
+        var first = hosts.First.Services.Require<IGroupLeaderTable>();
+        var target = first.HasLocalAuthority(CatalogLogCommand.GroupId, out _) ? peers[0] : peers[1];
+        var seed = (target.NodeId, target.InterNodeUri!);
+        var request = new CatalogJoinRequest(cluster, Id(90), CatalogMembership.AdmissionVersion, Voter(candidate, 4));
+        _ = await Assert.That(await CatalogSeedClient.RespondsToPeerPingAsync(seed, material, verifier, cancellationToken)).IsFalse();
+
+        var mismatch = request with { Node = request.Node with { NodeId = "n5" } };
+        var refused = await CatalogSeedClient.JoinAsync(seed, mismatch, material, verifier, cancellationToken);
+        _ = await Assert.That(refused.Status).IsEqualTo(CatalogJoinStatus.Rejected);
+        _ = await Assert.That(refused.Admission).IsNull();
+
+        var accepted = await CatalogSeedClient.JoinAsync(seed, request, material, verifier, cancellationToken);
+        var repeated = await CatalogSeedClient.JoinAsync(seed, request, material, verifier, cancellationToken);
+        _ = await Assert.That(accepted.Status).IsEqualTo(CatalogJoinStatus.Accepted);
+        _ = await Assert.That(accepted.Admission!.Node.NodeId).IsEqualTo(candidate.NodeId);
+        _ = await Assert.That(repeated.Admission).IsEqualTo(accepted.Admission);
+        _ = await Assert.That(await CatalogSeedClient.RespondsToPeerPingAsync(seed, material, verifier, cancellationToken)).IsTrue();
+        await hosts.First.Services.Require<CatalogHostState>().WaitUntilAsync(
+            static catalog => catalog.State!.Current?.Membership?.Contains("n4") == true,
+            cancellationToken);
+        _ = await Assert.That(hosts.First.Services.Require<CatalogHostState>().State!.Current!.Membership!.Contains("n5")).IsFalse();
     }
 
     private static async Task<ServerApplication> StartVoterAsync(

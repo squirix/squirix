@@ -21,6 +21,7 @@ using Squirix.Server.Networking.Management;
 using Squirix.Server.Networking.Peer;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.Node.Observability.Metrics;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
@@ -278,8 +279,14 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var feature = _services.Require<FeatureState>();
         var peer = new NativePeerEndpoint(_services, peerPort, feature.NetworkReplicationEnabled || feature.FoundationOnly);
         var verifier = new PeerHandshakeVerifier(material.PeerChains!, TimeProvider.System, _services.Require<IServerLoggerFactory>().CreateLogger<PeerHandshakeVerifier>());
-        var handshake = new InboundPeerHandshake(verifier, material.NodeCertificate!, MtlsTopology.GetRemotePeerNodeIds(_topology));
-        AddListeners(internalUri, socket => new TcpListenerHost(socket, handshake.CreateServerOptions, peer.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256), listeners);
+        var join = _services.Find<CatalogJoinService>();
+        var handshake = new InboundPeerHandshake(verifier, material.NodeCertificate!, MtlsTopology.GetRemotePeerNodeIds(_topology), join != null);
+        Func<SslStream, IPEndPoint, CancellationToken, CancellationToken, Task> serve = join == null
+            ? peer.ServeAsync
+            : (stream, remote, graceful, abort) => stream.NegotiatedApplicationProtocol == CatalogJoinWire.Protocol
+                ? join.ServeAsync(stream, graceful, abort)
+                : peer.ServeAsync(stream, remote, graceful, abort);
+        AddListeners(internalUri, socket => new TcpListenerHost(socket, handshake.CreateServerOptions, serve, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256), listeners);
     }
 
     private TcpListenerHost CreateBinaryListener(Socket socket, SslServerAuthenticationOptions? tls)

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
@@ -80,6 +81,8 @@ internal static class CatalogHosting
     internal static void RegisterBootstrap(NodeServices services, string directory, GenesisManifest manifest, string localNodeId)
     {
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId));
+        _ = services.Own(static sp => new CatalogJoinService(
+            sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<VerifiedPeerCertificates>(), sp.Require<TimeProvider>()));
         _ = services.RunService(static sp => new CatalogBootstrapService(
             sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupRegistry>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<TimeProvider>()));
     }

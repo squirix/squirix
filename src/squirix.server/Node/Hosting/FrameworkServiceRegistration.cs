@@ -29,11 +29,16 @@ internal static class FrameworkServiceRegistration
             sp.Require<IServerLoggerFactory>().CreateLogger<ReadinessMonitor>()));
 
         // One verifier is shared by every inbound consumer so an expiry on an open connection is logged once; it resolves to null (GetService) when mTLS is disabled.
-        _ = services.Own(static sp => VerifiedPeerCertificates.CreateIfEnabled(
-            sp.Require<TopologyOptions>(),
-            sp.Require<MtlsCertificate>(),
-            TimeProvider.System,
-            sp.Require<IServerLoggerFactory>().CreateLogger<VerifiedPeerCertificates>())!);
+        _ = services.Own(static sp =>
+        {
+            var catalog = sp.Find<CatalogHostState>();
+            return VerifiedPeerCertificates.CreateIfEnabled(
+                sp.Require<TopologyOptions>(),
+                sp.Require<MtlsCertificate>(),
+                TimeProvider.System,
+                sp.Require<IServerLoggerFactory>().CreateLogger<VerifiedPeerCertificates>(),
+                catalog == null ? null : catalog.AuthorizesPeer)!;
+        });
 
         return services;
     }

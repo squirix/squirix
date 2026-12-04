@@ -29,6 +29,9 @@ internal sealed class CatalogHostState
 
     internal CatalogReplicaState? State { get; private set; }
 
+    internal bool? AuthorizesPeer(string nodeId) =>
+        string.Equals(nodeId, _localNodeId, StringComparison.Ordinal) ? false : State?.Current?.Membership?.Contains(nodeId);
+
     internal async Task AuthorizeAsync(CancellationToken cancellationToken) =>
         Genesis = await _genesisStore.AuthorizeAsync(_localNodeId, _manifest, cancellationToken).ConfigureAwait(false);
 

@@ -1,0 +1,83 @@
+using System;
+using System.IO;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Errors;
+using Squirix.Server.Node.Hosting;
+using Squirix.Transport.Binary;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>Admits cluster-CA identities using an elected and authorized metadata leader.</summary>
+internal sealed class CatalogJoinService
+{
+    private static readonly CatalogJoinReply Rejected = new(CatalogJoinStatus.Rejected, null, null);
+    private static readonly CatalogJoinReply Unavailable = new(CatalogJoinStatus.Unavailable, null, null);
+    private readonly CatalogHostState _catalog;
+    private readonly ReplicaGroupCommitters _committers;
+    private readonly VerifiedPeerCertificates _certificates;
+    private readonly TimeProvider _clock;
+
+    internal CatalogJoinService(CatalogHostState catalog, ReplicaGroupCommitters committers, VerifiedPeerCertificates certificates, TimeProvider clock)
+    {
+        _catalog = catalog;
+        _committers = committers;
+        _certificates = certificates;
+        _clock = clock;
+    }
+
+    internal async Task ServeAsync(SslStream stream, CancellationToken graceful, CancellationToken abort)
+    {
+        if (stream.RemoteCertificate is not X509Certificate2 certificate || !_certificates.TryVerifyCandidate(certificate, out var peer))
+            return;
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10), _clock);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, graceful, abort);
+        var token = budget.Token;
+        CatalogJoinRequest request;
+        try
+        {
+            request = await CatalogJoinWire.ReadRequestAsync(stream, token).ConfigureAwait(false);
+        }
+        catch (InvalidDataException)
+        {
+            await CatalogJoinWire.WriteReplyAsync(stream, Rejected, token).ConfigureAwait(false);
+            return;
+        }
+
+        var reply = await AdmitAsync(request, peer, token).ConfigureAwait(false);
+        await CatalogJoinWire.WriteReplyAsync(stream, reply, token).ConfigureAwait(false);
+    }
+
+    private async Task<CatalogJoinReply> AdmitAsync(CatalogJoinRequest request, string authenticatedNode, CancellationToken token)
+    {
+        var genesis = _catalog.Genesis;
+        if (genesis == null || request.ClusterId != genesis.Manifest.ClusterId || request.ProtocolVersion != CatalogMembership.AdmissionVersion ||
+            request.OperationId == Guid.Empty || !string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal))
+            return Rejected;
+
+        if (_catalog.State?.Current?.Membership == null || _committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } committer)
+            return Unavailable;
+
+        try
+        {
+            var command = new CatalogLogCommand(CatalogLogCommand.CurrentVersion, request.ClusterId, 0, 0, CatalogOperation.Admit, null, request, authenticatedNode);
+            var published = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
+            return published.Membership?.FindReceipt(request, authenticatedNode) is { } admitted
+                ? new CatalogJoinReply(CatalogJoinStatus.Accepted, admitted, genesis.Manifest)
+                : Rejected;
+        }
+        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+        {
+            return Unavailable;
+        }
+        catch (SquirixException error) when (error.Code is SquirixErrorCode.CommitOutcomeUnknown or SquirixErrorCode.TooManyRequests)
+        {
+            return Unavailable;
+        }
+    }
+}

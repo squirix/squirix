@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using Squirix.Server.Attributes;
 
@@ -72,14 +73,11 @@ internal sealed class CatalogMembership
 
     internal (CatalogMembership Membership, CatalogAdmission? Admission) ApplyAdmission(CatalogJoinRequest request, string authenticatedNode, ulong committedIndex)
     {
-        if (request.ClusterId != ClusterId || request.ProtocolVersion != AdmissionVersion || request.OperationId == Guid.Empty ||
-            request.Node == null || string.IsNullOrEmpty(authenticatedNode) || !string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal))
+        if (!IsAuthenticated(request, authenticatedNode))
             return (this, null);
 
-        if (_byOperation.TryGetValue(request.OperationId, out var byOperation))
-            return Repeat(byOperation, request.Node);
-        if (_byNode.TryGetValue(request.Node.NodeId, out var byNode))
-            return Repeat(byNode, request.Node);
+        if (TryFind(request, out var previous))
+            return Repeat(previous, request.Node);
         if (committedIndex <= Revision || _incarnations.Contains(request.Node.Incarnation) ||
             !request.Node.TryAddAddresses([.. _addresses]))
             return (this, null);
@@ -88,6 +86,11 @@ internal sealed class CatalogMembership
         var updated = new CatalogMembership(ClusterId, committedIndex, Admissions.Add(admitted));
         return (updated, admitted);
     }
+
+    internal CatalogAdmission? FindReceipt(CatalogJoinRequest request, string authenticatedNode) =>
+        IsAuthenticated(request, authenticatedNode) && TryFind(request, out var admission) && admission.Node == request.Node
+            ? admission
+            : null;
 
     internal bool Contains(string nodeId) => _byNode.ContainsKey(nodeId);
 
@@ -115,6 +118,13 @@ internal sealed class CatalogMembership
                 throw new InvalidDataException("Catalog membership lost an admitted identity.");
         }
     }
+
+    private bool IsAuthenticated(CatalogJoinRequest request, string authenticatedNode) =>
+        request.ClusterId == ClusterId && request.ProtocolVersion == AdmissionVersion && request.OperationId != Guid.Empty &&
+        request.Node != null && !string.IsNullOrEmpty(authenticatedNode) && string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal);
+
+    private bool TryFind(CatalogJoinRequest request, [NotNullWhen(true)] out CatalogAdmission? admission) =>
+        _byOperation.TryGetValue(request.OperationId, out admission) || _byNode.TryGetValue(request.Node.NodeId, out admission);
 
     private (CatalogMembership Membership, CatalogAdmission? Admission) Repeat(CatalogAdmission admission, CatalogNodeIdentity requested) =>
         admission.Node == requested
