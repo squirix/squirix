@@ -17,6 +17,7 @@ namespace Squirix.Server.Node.Services;
 internal sealed class CatalogBootstrapService : NodeWorkerBase
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan PendingTransferSync = TimeSpan.FromMilliseconds(25);
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupRegistry _registry;
     private readonly ReplicaGroupCommitters _committers;
@@ -94,9 +95,12 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
             else if (request != null && _committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer)
                 await ReconcilePlacementAsync(committer, request, current, plans, stoppingToken).ConfigureAwait(false);
 
-            await Task.Delay(RetryInterval, _clock, stoppingToken).ConfigureAwait(false);
+            await WaitForReconciliationAsync(joined?.Current, stoppingToken).ConfigureAwait(false);
         }
     }
+
+    private Task WaitForReconciliationAsync(CatalogCheckpoint? mirrored, CancellationToken token) =>
+        Task.Delay(mirrored is { Transfers.IsEmpty: false } ? PendingTransferSync : RetryInterval, _clock, token);
 
     private async Task ReconcilePlacementAsync(
         ReplicaGroupCommitter committer, CatalogLogCommand genesis, CatalogCheckpoint? current, ImmutableArray<CatalogGroupPlan> plans, CancellationToken token)

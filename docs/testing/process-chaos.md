@@ -138,6 +138,10 @@ the same checker again on each saved history without starting any servers. Use t
 The nightly also repeats the RF5 metadata-quorum-loss scenario with a recorded seed. Supply the same workflow dispatch seed to choose the same victim pair.
 Compare `quorumLossSeed` in `revision.json` and the actual victim list in `dynamic-quorum-loss-rotation.trx`.
 
+The separate `dynamic-cluster-balance` job allows the RF3 expansion to finish moving all 4,096 excess slots. It checks the complete 16,384-slot map,
+the final allocation of 4,096 slots per group, and the values acknowledged before the join. Its `dynamic-cluster-balance-attempt-*` artifact includes
+the tested revision, TRX with progress observations and the final `rf3-whole-balance.json`.
+
 ## Nightly graceful-stop measurements
 
 The performance workflow runs 30 graceful stops per configuration on the same runner with the product election timing.

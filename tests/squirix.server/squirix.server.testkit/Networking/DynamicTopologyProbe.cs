@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -81,6 +83,67 @@ internal static class DynamicTopologyProbe
 
             await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
         }
+    }
+
+    internal static async Task<(ulong Revision, int SlotsPerGroup, int MovedSlots, int RangeCount)> WaitForBalancedSlotCountsAsync(
+        Uri endpoint, int groups, TimeSpan bound, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        using var deadline = new TimedCancellation(bound, TimeProvider.System, token);
+        var lastProgress = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view != null && view.Groups.Count == groups)
+            {
+                var (smallest, largest, moved) = CountSlots(view);
+                if (largest - smallest <= 1 && moved is > 0)
+                    return (view.Revision, smallest, moved, view.Ranges.Count);
+
+                if (Stopwatch.GetElapsedTime(lastProgress) >= TimeSpan.FromSeconds(20))
+                {
+                    await Console.Out.WriteLineAsync($"Slot balance progress: revision {view.Revision}, smallest {smallest}, largest {largest}, moved {moved}.".AsMemory(), token).ConfigureAwait(false);
+                    lastProgress = Stopwatch.GetTimestamp();
+                }
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(1), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    private static (int Smallest, int Largest, int Moved) CountSlots(ClusterTopologyResponse view)
+    {
+        var totals = new Dictionary<string, int>(view.Groups.Count, StringComparer.Ordinal);
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            totals.Add(group.GroupId, 0);
+
+        var covered = 0;
+        var moved = 0;
+        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+        {
+            if (range.FirstSlot != covered || range.EndSlot <= range.FirstSlot || range.EndSlot > RedisHashSlot.Count || range.Epoch is 0 or > 2)
+                throw new InvalidOperationException("The first expansion requires complete contiguous slots and at most one move per slot.");
+
+            var count = int.CreateChecked(range.EndSlot - range.FirstSlot);
+            totals[range.GroupId] += count;
+            moved += range.Epoch == 2 ? count : 0;
+            covered = int.CreateChecked(range.EndSlot);
+        }
+
+        if (covered != RedisHashSlot.Count)
+            throw new InvalidOperationException("The published topology did not cover every slot.");
+
+        var smallest = int.MaxValue;
+        var largest = 0;
+        foreach (var slots in totals.Values)
+        {
+            smallest = Math.Min(smallest, slots);
+            largest = Math.Max(largest, slots);
+        }
+
+        return (smallest, largest, moved);
     }
 
     private static bool AllGroupsServe(ClusterTopologyResponse view, int expectedGroups)

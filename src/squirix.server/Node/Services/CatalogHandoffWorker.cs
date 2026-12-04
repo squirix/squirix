@@ -17,6 +17,7 @@ namespace Squirix.Server.Node.Services;
 internal sealed class CatalogHandoffWorker : NodeWorkerBase
 {
     private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan PendingRetry = TimeSpan.FromMilliseconds(25);
 
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
@@ -38,7 +39,10 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
             while (!stoppingToken.IsCancellationRequested)
             {
                 if (!await TryProgressAsync(stoppingToken).ConfigureAwait(false))
-                    await Task.Delay(Idle, _clock, stoppingToken).ConfigureAwait(false);
+                {
+                    var retry = _catalog.Current is { Transfers.IsEmpty: false } ? PendingRetry : Idle;
+                    await Task.Delay(retry, _clock, stoppingToken).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
