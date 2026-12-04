@@ -122,6 +122,13 @@ and failed read intervals. The workflow uploads logs and TRX for passing and fai
 are not uploaded. Cleanup attempts to collect all logs, remove the containers and network, and unmount the filesystems even when one action fails.
 `run.json` records cleanup failures separately from scenario failures. Disk image files remain available after cleanup.
 
+## Dynamic cluster correctness runs
+
+Pull request smoke runs launch separate dynamic host processes with private volumes and peer mTLS. They identify serving leaders from the native topology,
+kill the observed process and verify the SDK can continue using the cluster. The nightly `dynamic-cluster-correctness` job also exercises hosted
+catalog snapshot installation, slot handoff and native and RESP routing. Its `dynamic-cluster-correctness-attempt-*` artifact contains `revision.json`,
+TRX test counts and test logs. Each run checks out the same tested revision as the checker controls.
+
 ## Nightly graceful-stop measurements
 
 The performance workflow runs 30 graceful stops per configuration on the same runner with the product election timing.

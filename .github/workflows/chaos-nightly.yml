@@ -79,6 +79,61 @@ jobs:
                   if-no-files-found: warn
                   path: ${{ runner.temp }}/squirix-chaos-controls/**
 
+    dynamic-cluster-correctness:
+        needs: checker-controls
+        runs-on: windows-latest
+        timeout-minutes: 20
+        steps:
+            - name: Checkout the checked revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.checker-controls.outputs.commit }}
+                  persist-credentials: false
+
+            - name: Record the workflow and source revisions
+              shell: pwsh
+              run: |
+                  $tested = git rev-parse HEAD
+                  New-Item -ItemType Directory -Force TestResults | Out-Null
+                  @{workflow = $env:GITHUB_WORKFLOW_SHA; tested = $tested; schedules = 'fixed-regression'} |
+                    ConvertTo-Json | Set-Content TestResults/revision.json
+                  "Workflow revision $env:GITHUB_WORKFLOW_SHA and tested revision $tested" >> $env:GITHUB_STEP_SUMMARY
+
+            - name: Run dynamic cluster suites
+              uses: ./.github/actions/run-test-suite
+              with:
+                  os: windows-latest
+                  suite: dynamic-cluster
+                  build: 'true'
+
+            - name: Verify dynamic regression counts
+              shell: pwsh
+              run: |
+                  $expected = @{
+                    'dynamic-process' = 5
+                    'dynamic-hosting' = 5
+                  }
+                  foreach ($suite in $expected.Keys) {
+                    [xml]$report = Get-Content -Raw "TestResults/$suite.trx"
+                    $counters = $report.TestRun.ResultSummary.Counters
+                    if ([int]$counters.executed -lt $expected[$suite] -or [int]$counters.passed -lt $expected[$suite]) {
+                      throw "Suite $suite did not pass its $($expected[$suite]) required tests."
+                    }
+                    "$suite passed $($counters.passed) tests" >> $env:GITHUB_STEP_SUMMARY
+                  }
+
+            - name: Upload dynamic cluster revision and results
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: dynamic-cluster-correctness-attempt-${{ github.run_attempt }}
+                  retention-days: 30
+                  if-no-files-found: warn
+                  path: |
+                      TestResults/revision.json
+                      TestResults/dynamic-*.trx
+                      test-output-dynamic-*.log
+
     process-chaos:
         needs: checker-controls
         runs-on: ubuntu-latest
