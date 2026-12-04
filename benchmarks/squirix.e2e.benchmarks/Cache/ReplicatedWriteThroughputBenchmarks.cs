@@ -75,11 +75,19 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     /// <summary>Stops the benchmark cluster and prints the latency percentiles and the flushes per write of the whole run.</summary>
     /// <returns>A task that completes after cleanup.</returns>
     [GlobalCleanup]
-    public Task CleanupAsync()
+    public async Task CleanupAsync()
     {
         PrintReport();
         PrintIdempotency("run end");
-        return DisposeClusterAsync();
+        try
+        {
+            await DisposeClusterAsync().ConfigureAwait(false);
+        }
+        catch (AggregateException failure)
+        {
+            await Console.Error.WriteLineAsync(failure.ToString()).ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>Keeps the latencies of the finished iteration; only the last few iterations, which the workload stage ends with, are reported.</summary>
