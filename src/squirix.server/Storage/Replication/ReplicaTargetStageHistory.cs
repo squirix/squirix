@@ -97,6 +97,7 @@ internal sealed class ReplicaTargetStageHistory
             ReplicaTargetStageAction.Chunk when chunkDigest != null => current with
             {
                 ChunkCount = current.ChunkCount + 1,
+                ChunkIndexes = current.ChunkIndexes.Add(record.Position.Index),
                 Digest = ReplicaTargetStageDigest.Extend(current.Digest, chunkDigest),
                 LastPosition = record.Position,
             },

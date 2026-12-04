@@ -79,13 +79,13 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         using var channel = CreateBinaryChannel(firstIsLeader ? native.First : native.Second);
         var client = new CacheWireClient(channel);
         await VerifyWriteAsync(client, frozenKey, token);
-        await RetainRemovedKeyAsync(client, source, token);
+        var removed = await RetainRemovedKeyAsync(client, source, token);
         var freeze = new ReplicaSourceHandoffRecord(1, cluster, default, ReplicaSourceHandoffAction.Freeze, intent);
         var barrier = await source.CommitSourceHandoffAsync(freeze, token);
         _ = await Assert.That(barrier).IsNotNull();
         var targetGroup = target.ToString("N");
         var (targetLeader, targetIsFirst) = await AuthorizedAsync(leaders, targetGroup, token);
-        await SealOnTargetAsync(targetLeader, targetIsFirst ? hosts.Second : hosts.First, intent, barrier!.Value, cluster, token);
+        await SealOnTargetAsync(targetLeader, targetIsFirst ? hosts.Second : hosts.First, intent, barrier!.Value, removed, cluster, token);
         await VerifyRefusedAsync(client, frozenKey, token);
         await VerifyWriteAsync(client, availableKey, token);
 
@@ -101,9 +101,27 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(reopened.Transfers[0].Batch).IsNull();
         _ = await Assert.That(reopened.Slots!.Find(slot)).IsEqualTo(owner);
         await VerifyWriteAsync(client, frozenKey, token);
+
+        await SealEmptyIntervalAsync(metadata, source, targetLeader, freeze, token);
     }
 
-    private static async Task RetainRemovedKeyAsync(CacheWireClient client, ReplicaGroupCommitter source, CancellationToken token)
+    private static async Task SealEmptyIntervalAsync(
+        ReplicaGroupCommitter metadata,
+        ReplicaGroupCommitter source,
+        ReplicaGroupCommitter target,
+        ReplicaSourceHandoffRecord prior,
+        CancellationToken token)
+    {
+        var upper = new HandoffBoundary(prior.Intent.Upper!.Namespace, Convert.ToHexStringLower("a{handoff}"u8));
+        var nextStart = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, prior.Intent.Slot, prior.Intent.ClaimIndex, 0, Upper: upper);
+        var nextClaim = (await metadata.CommitCatalogAsync(Command(prior.ClusterId, nextStart), token)).Transfers[0];
+        var next = prior.Intent with { AttemptIndex = nextClaim.Batch!.AttemptIndex, Upper = upper };
+        var nextBarrier = (await source.CommitSourceHandoffAsync(prior with { Intent = next }, token))!.Value;
+        var empty = new ReplicaTargetStageRecord(1, prior.ClusterId, default, ReplicaTargetStageAction.Seal, next, nextBarrier, Digest: ReplicaTargetStageDigest.Empty);
+        _ = await Assert.That((await target.CommitTargetStageAsync(empty, token))!.Ready).IsNotNull();
+    }
+
+    private static async Task<GroupIdempotencyRecord> RetainRemovedKeyAsync(CacheWireClient client, ReplicaGroupCommitter source, CancellationToken token)
     {
         const string key = "b{handoff}";
         await VerifyWriteAsync(client, key, token);
@@ -115,18 +133,28 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var lookup = log!.Idempotency.Lookup(request.CacheName, id, fingerprint, out var outcome);
         _ = await Assert.That(lookup).IsEqualTo(GroupIdempotencyLookup.Found);
         _ = await Assert.That(Encoding.UTF8.GetString(outcome.RoutingKey.Span)).IsEqualTo(key);
+        return outcome;
     }
 
     private static async Task SealOnTargetAsync(
-        ReplicaGroupCommitter leader, ServerApplication follower, HandoffInterval intent, HandoffLogPosition sourceFreeze, Guid cluster, CancellationToken token)
+        ReplicaGroupCommitter leader,
+        ServerApplication follower,
+        HandoffInterval intent,
+        HandoffLogPosition sourceFreeze,
+        GroupIdempotencyRecord removed,
+        Guid cluster,
+        CancellationToken token)
     {
-        var bytes = new byte[ReplicaTargetStageRecord.MaximumChunkBytes];
-        bytes[0] = 55;
-        var chunk = new ReplicaTargetStageRecord(1, cluster, default, ReplicaTargetStageAction.Chunk, intent, sourceFreeze, Payload: bytes);
-        var staged = await leader.CommitTargetStageAsync(chunk, token);
-        _ = await Assert.That(staged!.ChunkCount).IsEqualTo(1);
-        var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, ReplicaTargetStageDigest.Hash(bytes));
-        var seal = new ReplicaTargetStageRecord(1, cluster, default, ReplicaTargetStageAction.Seal, intent, sourceFreeze, 1, Digest: digest);
+        var item = new ReplicaHandoffImageItem(Outcome: removed);
+        var bytes = ReplicaHandoffImageCodec.Encode(in item);
+        var first = bytes.AsMemory(0, 3);
+        var second = bytes.AsMemory(3);
+        var chunk = new ReplicaTargetStageRecord(1, cluster, default, ReplicaTargetStageAction.Chunk, intent, sourceFreeze, Payload: first);
+        var firstStage = await leader.CommitTargetStageAsync(chunk, token);
+        var staged = await leader.CommitTargetStageAsync(chunk with { Sequence = 1, Payload = second }, token);
+        _ = await Assert.That(staged!.ChunkCount).IsEqualTo(2);
+        var digest = ReplicaTargetStageDigest.Extend(firstStage!.Digest, ReplicaTargetStageDigest.Hash(second.Span));
+        var seal = new ReplicaTargetStageRecord(1, cluster, default, ReplicaTargetStageAction.Seal, intent, sourceFreeze, 2, Digest: digest);
         var ready = await leader.CommitTargetStageAsync(seal, token);
         _ = await Assert.That(ready!.Ready).IsEqualTo(ready.LastPosition);
         var registry = follower.Services.Require<ReplicaGroupRegistry>();
@@ -134,7 +162,17 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         await (Log: log!, Index: ready.LastPosition.Index).WaitUntilValueAsync(
             static async (state, cancellationToken) => (await state.Log.GetStatusAsync(cancellationToken)).CommitIndex >= state.Index,
             token);
-        _ = await Assert.That(await log!.ReadTargetStageAsync(intent.Slot, ready.LastPosition.Index, token)).IsEqualTo(ready);
+        var replicated = (await log!.ReadTargetStageAsync(intent.Slot, ready.LastPosition.Index, token))!;
+        _ = await Assert.That((replicated.Intent, replicated.SourceFreeze, replicated.FirstIndex, replicated.LastPosition))
+            .IsEqualTo((ready.Intent, ready.SourceFreeze, ready.FirstIndex, ready.LastPosition));
+        _ = await Assert.That((replicated.ChunkCount, replicated.Digest, replicated.Ready))
+            .IsEqualTo((ready.ChunkCount, ready.Digest, ready.Ready));
+        _ = await Assert.That(replicated.ChunkIndexes.AsSpan().SequenceEqual(ready.ChunkIndexes.AsSpan())).IsTrue();
+        var image = new ReplicaHandoffImageReader(log, replicated);
+        var replayed = (await image.ReadAsync(token))!.Value.Outcome!.Value;
+        _ = await Assert.That((replayed.OperationId, replayed.LogIndex, replayed.Term)).IsEqualTo((removed.OperationId, removed.LogIndex, removed.Term));
+        _ = await Assert.That(replayed.RoutingKey.Span.SequenceEqual(removed.RoutingKey.Span)).IsTrue();
+        _ = await Assert.That(await image.ReadAsync(token)).IsNull();
     }
 
     private static async Task VerifyRefusedAsync(CacheWireClient client, string key, CancellationToken token)

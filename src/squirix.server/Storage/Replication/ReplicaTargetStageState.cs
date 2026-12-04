@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Squirix.Server.Attributes;
 using Squirix.Server.Runtime.Contracts;
 
@@ -23,6 +24,8 @@ internal sealed record ReplicaTargetStageState(
     HandoffLogPosition? Ready = null,
     ulong AbortIndex = 0)
 {
+    internal ImmutableArray<ulong> ChunkIndexes { get; init; } = [];
+
     internal bool IsAborted => AbortIndex != 0;
 
     internal bool Pins(ulong index) => FirstIndex > 0 && FirstIndex <= index;

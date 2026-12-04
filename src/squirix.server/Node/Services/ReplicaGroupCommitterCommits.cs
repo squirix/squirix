@@ -119,6 +119,9 @@ internal static class ReplicaGroupCommitterCommits
             using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
             using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            if (command.Action == ReplicaTargetStageAction.Seal && !await ValidateStageAsync(log, command, cancellationToken).ConfigureAwait(false))
+                return null;
+
             var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
             var entry = new FollowerLogEntry(stamp.Index, stamp.Term, ReplicaTargetStageCodec.Encode(command with { Position = stamp }));
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
@@ -407,6 +410,21 @@ internal static class ReplicaGroupCommitterCommits
     /// <returns><see langword="true" /> when the outcome is unknown.</returns>
     internal static bool IsPostAppendOutcome(Exception error) =>
         error is InvalidOperationException && error.Message.StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+
+    private static async Task<bool> ValidateStageAsync(IFollowerLog log, ReplicaTargetStageRecord seal, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        var staged = await log.ReadTargetStageAsync(seal.Intent.Slot, status.CommitIndex, token).ConfigureAwait(false);
+        if (staged?.IsAborted != false)
+            return seal.Sequence == 0 && seal.Digest.AsSpan().SequenceEqual(ReplicaTargetStageDigest.Empty);
+
+        if (staged.Intent != seal.Intent || staged.SourceFreeze != seal.SourceFreeze || staged.ChunkCount != seal.Sequence ||
+            !string.Equals(staged.Digest, seal.Digest, StringComparison.Ordinal))
+            return false;
+
+        await new ReplicaHandoffImageReader(log, staged).ValidateAsync(token).ConfigureAwait(false);
+        return true;
+    }
 
     /// <summary>Maps a refusal of the coordinator that happened when the identities of a run were reserved, before anything was appended.</summary>
     /// <param name="error">The failure of the commit.</param>
