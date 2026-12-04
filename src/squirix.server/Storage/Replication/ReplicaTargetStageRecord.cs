@@ -15,6 +15,8 @@ namespace Squirix.Server.Storage.Replication;
 /// <param name="Payload">The raw contiguous bytes of a chunk.</param>
 /// <param name="Digest">The lowercase hex digest expected when sealing.</param>
 /// <param name="AbortIndex">The exact committed catalog abort, when aborting the attempt.</param>
+/// <param name="ActivationDecisionIndex">The committed catalog decision to activate this stage.</param>
+/// <param name="SealedAt">The exact target readiness position named by the catalog.</param>
 [Immutable]
 internal sealed record ReplicaTargetStageRecord(
     int Version,
@@ -26,7 +28,9 @@ internal sealed record ReplicaTargetStageRecord(
     int Sequence = 0,
     ReadOnlyMemory<byte> Payload = default,
     string? Digest = null,
-    ulong AbortIndex = 0)
+    ulong AbortIndex = 0,
+    ulong ActivationDecisionIndex = 0,
+    HandoffLogPosition? SealedAt = null)
 {
     internal const int CurrentVersion = 1;
 
@@ -35,11 +39,16 @@ internal sealed record ReplicaTargetStageRecord(
     internal bool HasShape() => Version == CurrentVersion && ClusterId != Guid.Empty && Position.IsValid() &&
         Intent?.IsValid() == true && Action switch
         {
+            _ when Action != ReplicaTargetStageAction.Activate && (ActivationDecisionIndex != 0 || SealedAt != null) => false,
             ReplicaTargetStageAction.Chunk => Sequence is >= 0 and < int.MaxValue && Payload.Length is > 0 and <= MaximumChunkBytes &&
                                              SourceFreeze?.IsValid() == true && Digest == null && AbortIndex == 0,
             ReplicaTargetStageAction.Seal => Sequence >= 0 && Payload.IsEmpty && SourceFreeze?.IsValid() == true && AbortIndex == 0 &&
                                             Digest is { Length: 64 } && HandoffBoundary.IsHex(Digest),
             ReplicaTargetStageAction.Abort => Sequence == 0 && Payload.IsEmpty && SourceFreeze == null && Digest == null && AbortIndex > Intent.AttemptIndex,
+            ReplicaTargetStageAction.Activate => Sequence >= 0 && Payload.IsEmpty && SourceFreeze?.IsValid() == true &&
+                                                 Digest is { Length: 64 } && HandoffBoundary.IsHex(Digest) && AbortIndex == 0 &&
+                                                 ActivationDecisionIndex > Intent.AttemptIndex && SealedAt is { } ready &&
+                                                 ready.IsValid() && Position.Follows(in ready),
             _ => false,
         };
 }

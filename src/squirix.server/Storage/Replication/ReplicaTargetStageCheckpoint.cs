@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Text;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Codec;
 using static Squirix.Server.Storage.Replication.HandoffWalFields;
@@ -13,7 +14,8 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Encodes retired staging attempts after the bytes no longer need their WAL prefix.</summary>
 internal static class ReplicaTargetStageCheckpoint
 {
-    private const byte Version = 1;
+    private const byte AbortsOnlyVersion = 1;
+    private const byte Version = 2;
 
     internal static byte[] Pack(ImmutableSortedDictionary<int, ReplicaTargetStageState> stages)
     {
@@ -23,12 +25,20 @@ internal static class ReplicaTargetStageCheckpoint
         writer.ItemCount(stages.Count, RedisHashSlot.Count);
         foreach (var stage in stages.Values)
         {
-            if (!stage.IsAborted)
+            if (!stage.IsTerminal)
                 throw new InvalidDataException("A live stage must retain its WAL prefix.");
 
             WriteIntent(ref writer, stage.Intent);
             WritePosition(ref writer, stage.LastPosition);
             writer.Unsigned(stage.AbortIndex);
+            if (!stage.IsAborted)
+            {
+                writer.Unsigned(stage.ActivationDecisionIndex);
+                WritePosition(ref writer, stage.SourceFreeze!.Value);
+                WritePosition(ref writer, stage.Ready!.Value);
+                writer.Unsigned(ulong.CreateChecked(stage.ChunkCount));
+                writer.Text(stage.Digest);
+            }
         }
 
         return WireReader.CopyBytes(buffer.WrittenSpan);
@@ -43,14 +53,15 @@ internal static class ReplicaTargetStageCheckpoint
         try
         {
             var reader = new WireReader(image);
-            if (reader.Byte() != Version)
+            var version = reader.Byte();
+            if (version is not (AbortsOnlyVersion or Version))
                 return false;
 
             var count = reader.ItemCount(RedisHashSlot.Count);
             var result = stages.ToBuilder();
             for (var offset = 0; offset < count; offset++)
             {
-                var decoded = ReadStage(ref reader, target, index, term);
+                var decoded = ReadStage(ref reader, target, index, term, version);
                 if (decoded == null || !result.TryAdd(decoded.Intent.Slot, decoded))
                     return false;
             }
@@ -67,13 +78,27 @@ internal static class ReplicaTargetStageCheckpoint
         }
     }
 
-    private static ReplicaTargetStageState? ReadStage(ref WireReader reader, Guid group, ulong index, ulong term)
+    private static ReplicaTargetStageState? ReadStage(ref WireReader reader, Guid group, ulong index, ulong term, byte version)
     {
         var intent = ReadIntent(ref reader);
         var position = ReadPosition(ref reader);
         var abort = reader.Unsigned();
-        var valid = intent.IsValid() && intent.Target == group && position.IsValid() && position.Index <= index && position.Term <= term &&
-                    (position.Index < index || position.Term == term) && abort > intent.AttemptIndex;
-        return valid ? new ReplicaTargetStageState(intent, null, 0, position, 0, ReplicaTargetStageDigest.Empty, null, abort) : null;
+        if (!intent.IsValid() || intent.Target != group || !position.IsValid() || position.Index > index || position.Term > term ||
+            (position.Index == index && position.Term != term))
+            return null;
+
+        if (abort != 0 || version == AbortsOnlyVersion)
+            return abort > intent.AttemptIndex ? new ReplicaTargetStageState(intent, null, 0, position, 0, ReplicaTargetStageDigest.Empty, null, abort) : null;
+
+        var decision = reader.Unsigned();
+        var freeze = ReadPosition(ref reader);
+        var ready = ReadPosition(ref reader);
+        var chunks = int.CreateChecked(reader.Unsigned());
+        var digest = reader.Text();
+        var valid = decision > intent.AttemptIndex && freeze.IsValid() && ready.IsValid() && position.Follows(in ready) &&
+                    digest.Length == 64 && HandoffBoundary.IsHex(digest);
+        return valid
+            ? new ReplicaTargetStageState(intent, freeze, 0, position, chunks, digest, ready, ActivationDecisionIndex: decision)
+            : null;
     }
 }

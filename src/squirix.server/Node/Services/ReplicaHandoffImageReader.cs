@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
@@ -103,9 +102,7 @@ internal sealed class ReplicaHandoffImageReader
 
     private string KeyInInterval(string cache, ReadOnlySpan<byte> key)
     {
-        var intent = _stage.Intent;
-        var boundary = new HandoffBoundary(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cache)), Convert.ToHexStringLower(key));
-        return RedisHashSlot.GetSlot(key) != intent.Slot || intent.Lower?.IsAfter(boundary) == true || intent.Upper?.IsAfter(boundary) == false
+        return !HandoffInterval.Contains(_stage.Intent, cache, key)
             ? throw new InvalidDataException("An interval image item belongs outside its claimed bounds.")
             : Encoding.UTF8.GetString(key);
     }

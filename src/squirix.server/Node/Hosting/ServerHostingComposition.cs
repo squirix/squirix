@@ -540,7 +540,8 @@ internal static class ServerHostingComposition
             sp.Require<TopologyOptions>().NodeId,
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
-            sp.Require<INodeLocator>()));
+            sp.Require<INodeLocator>(),
+            sp.Require<ILocalCacheSnapshotReader<StoredValue>>()));
 
         /// <summary>Registers the verification of the followers of the led groups, with its retry schedule.</summary>
         /// <param name="services">Node component registrations.</param>
@@ -580,6 +581,7 @@ internal static class ServerHostingComposition
                 sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupCommitter>())
             {
                 ReadCatalog = catalog == null ? null : () => catalog.Current,
+                HandoffDurability = catalog == null ? null : sp.Require<IJournalCoordinator>(),
                 TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
                 SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Storage.Replication;
 
@@ -50,6 +51,12 @@ internal interface IFollowerLog : IAsyncDisposable
     /// <returns>The staged prefix, manifest, or abort at that boundary when present.</returns>
     ValueTask<ReplicaTargetStageState?> ReadTargetStageAsync(int slot, ulong index, CancellationToken cancellationToken) =>
         ValueTask.FromResult<ReplicaTargetStageState?>(null);
+
+    /// <summary>Reads applied activation records above the snapshot so a restart can recover their client outcomes.</summary>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The exact retained activations in descending WAL order.</returns>
+    ValueTask<ImmutableArray<(HandoffLogPosition Position, ReplicaTargetStageState Stage)>> ReadAppliedActivationsAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ImmutableArray<(HandoffLogPosition, ReplicaTargetStageState)>.Empty);
 
     /// <summary>Records that the owner of the group offered this unseeded copy a place in the first start of the group.</summary>
     /// <param name="topologyFingerprint">Owner topology fingerprint.</param>

@@ -217,7 +217,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     /// <inheritdoc />
     /// <remarks>Every entry the coordinator applies, its own and those a late majority commits, advances the committer's applied index.</remarks>
     public ValueTask ApplyMemoryAsync(PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
-        _applier.ApplyAsync(mutation.LogIndex, mutation.CanonicalPayload, cancellationToken);
+        _applier.ApplyAsync(mutation.LogIndex, mutation.CanonicalPayload, cancellationToken, _log);
 
     /// <inheritdoc />
     /// <remarks>Called under the commit gate and from background follower observation; it never waits and never throws.</remarks>

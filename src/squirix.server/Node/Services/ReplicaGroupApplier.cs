@@ -84,6 +84,8 @@ internal sealed class ReplicaGroupApplier
 
     internal ReplicaSourceAuthority? SourceAuthority { get; init; }
 
+    internal ReplicaTargetActivation? TargetActivation { get; init; }
+
     /// <summary>Gets the identifier of the replica group whose entries this applier applies.</summary>
     internal string GroupId { get; }
 
@@ -105,12 +107,13 @@ internal sealed class ReplicaGroupApplier
     /// <param name="logIndex">The log index of the entry.</param>
     /// <param name="canonicalPayload">The canonical record bytes of the entry.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="groupLog">The local WAL retaining the staged image for a dynamic target.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The entry is not the one after the applied index.</exception>
     /// <exception cref="InvalidDataException">The payload does not decode or the record is inconsistent.</exception>
     /// <remarks>The order and consistency checks run before anything is applied, so an entry out of order or inconsistent never reaches memory.</remarks>
-    internal ValueTask ApplyAsync(ulong logIndex, ReadOnlyMemory<byte> canonicalPayload, CancellationToken cancellationToken) =>
-        ApplyCoreAsync(logIndex, canonicalPayload, null, cancellationToken);
+    internal ValueTask ApplyAsync(ulong logIndex, ReadOnlyMemory<byte> canonicalPayload, CancellationToken cancellationToken, IFollowerLog? groupLog = null) =>
+        ApplyCoreAsync(logIndex, canonicalPayload, null, groupLog, cancellationToken);
 
     /// <summary>Rebuilds the uncommitted leader tail, logging and counting an inconsistent record before it refuses the tail.</summary>
     /// <param name="tail">The leader tail read from the owned log.</param>
@@ -242,6 +245,7 @@ internal sealed class ReplicaGroupApplier
     /// <param name="logIndex">The log index of the entry.</param>
     /// <param name="canonicalPayload">The canonical record bytes of the entry.</param>
     /// <param name="outcomes">The group idempotency state the outcome of the entry is recorded in, or <see langword="null" /> to record none.</param>
+    /// <param name="groupLog">The local WAL retaining the staged image for a dynamic target.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The entry is not the one after the applied index.</exception>
@@ -251,7 +255,8 @@ internal sealed class ReplicaGroupApplier
     /// before the applied index moves past the entry: a retry that finds the entry applied also finds its outcome. The caller has checked
     /// that the outcomes of the group log are rebuilt, which never reverts, so recording the outcome cannot fail after the effect ran.
     /// </remarks>
-    private async ValueTask ApplyCoreAsync(ulong logIndex, ReadOnlyMemory<byte> canonicalPayload, GroupIdempotencyState? outcomes, CancellationToken cancellationToken)
+    private async ValueTask ApplyCoreAsync(
+        ulong logIndex, ReadOnlyMemory<byte> canonicalPayload, GroupIdempotencyState? outcomes, IFollowerLog? groupLog, CancellationToken cancellationToken)
     {
         var next = AppliedIndex + 1;
         if (logIndex != next)
@@ -271,7 +276,9 @@ internal sealed class ReplicaGroupApplier
                 return;
             }
 
-            if (TryApplyControl(logIndex, canonicalPayload.Span))
+            if (TryApplyControl(logIndex, canonicalPayload.Span) ||
+                (ReplicaTargetStageCodec.HasMarker(canonicalPayload.Span) &&
+                 await ApplyTargetStageAsync(logIndex, canonicalPayload, groupLog, cancellationToken).ConfigureAwait(false)))
             {
                 _advanced.Notify(logIndex);
                 return;
@@ -317,10 +324,23 @@ internal sealed class ReplicaGroupApplier
             return true;
         }
 
-        return ReplicaTargetStageCodec.HasMarker(payload) &&
-               (SourceAuthority != null && ReplicaTargetStageCodec.TryDecode(payload, index, 0, out _)
-                   ? true
-                   : throw new InvalidDataException($"Replica log entry {index} carries an invalid target staging command."));
+        return false;
+    }
+
+    private async ValueTask<bool> ApplyTargetStageAsync(ulong index, ReadOnlyMemory<byte> payload, IFollowerLog? log, CancellationToken token)
+    {
+        if (SourceAuthority == null || !ReplicaTargetStageCodec.TryDecode(payload.Span, index, 0, out var command))
+            throw new InvalidDataException($"Replica log entry {index} carries an invalid target staging command.");
+
+        if (command.Action == ReplicaTargetStageAction.Activate)
+        {
+            if (TargetActivation == null || log == null)
+                throw new InvalidDataException("Target activation requires the retained dynamic WAL and local cache.");
+
+            await TargetActivation.ApplyAsync(log, command, token).ConfigureAwait(false);
+        }
+
+        return true;
     }
 
     private async Task ReapplyCoreAsync(IFollowerLog log, ulong commitIndex, CancellationToken cancellationToken)
@@ -341,7 +361,7 @@ internal sealed class ReplicaGroupApplier
                 if (entry.LogIndex > commitIndex)
                     break;
 
-                await ApplyCoreAsync(entry.LogIndex, entry.Payload, outcomes, CancellationToken.None).ConfigureAwait(false);
+                await ApplyCoreAsync(entry.LogIndex, entry.Payload, outcomes, log, CancellationToken.None).ConfigureAwait(false);
             }
         }
     }

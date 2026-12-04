@@ -2,11 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Storage.Replication;
 
 /// <summary>Reconstructs committed target stages while keeping their full bytes in the retained WAL.</summary>
-/// <remarks>All access is serialized by the follower log gate. A closed snapshot may retain aborts but may not omit a live stage.</remarks>
+/// <remarks>All access is serialized by the follower log gate. A closed snapshot retains terminal attempts and may not omit a live stage.</remarks>
 internal sealed class ReplicaTargetStageHistory
 {
     private ImmutableSortedDictionary<int, ReplicaTargetStageState> _baseline = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
@@ -22,7 +23,7 @@ internal sealed class ReplicaTargetStageHistory
         }
 
         _baselineIndex = baseline.LastIncludedIndex;
-        _baseline = baseline.TargetStageAborts;
+        _baseline = baseline.TerminalTargetStages;
     }
 
     internal void ClearSuffix() => _suffix?.Clear();
@@ -67,6 +68,26 @@ internal sealed class ReplicaTargetStageHistory
         return state;
     }
 
+    internal ImmutableArray<(HandoffLogPosition Position, ReplicaTargetStageState Stage)> AppliedActivations(ulong appliedIndex)
+    {
+        if (_suffix is not { } suffix)
+            return [];
+
+        var activations = ImmutableArray.CreateBuilder<(HandoffLogPosition, ReplicaTargetStageState)>();
+        for (var i = suffix.Count - 1; i >= 0; i--)
+        {
+            var record = suffix.Values[i].Record;
+            if (record.Action != ReplicaTargetStageAction.Activate || record.Position.Index > appliedIndex)
+                continue;
+
+            var preceding = At(record.Position.Index - 1);
+            if (preceding.TryGetValue(record.Intent.Slot, out var stage) && stage.AcceptsActivation(record))
+                activations.Add((record.Position, stage));
+        }
+
+        return activations.ToImmutable();
+    }
+
     internal bool Pins(ulong index)
     {
         foreach (var stage in At(index).Values)
@@ -86,6 +107,9 @@ internal sealed class ReplicaTargetStageHistory
         var current = previous?.Intent == record.Intent ? previous : null;
         if (record.Action == ReplicaTargetStageAction.Abort)
             return Aborted(record);
+
+        if (record.Action == ReplicaTargetStageAction.Activate)
+            return Activate(current, record) ?? previous;
 
         if (current == null && record.Sequence != 0)
             return previous;
@@ -111,8 +135,13 @@ internal sealed class ReplicaTargetStageHistory
     {
         var incoming = record.Intent;
         return incoming.Epoch < previous.Intent.Epoch || !record.Position.Follows(previous.LastPosition) ||
-               (incoming == previous.Intent ? previous.IsAborted : !previous.IsAborted || incoming.AttemptIndex <= previous.Intent.AttemptIndex);
+               (incoming == previous.Intent ? previous.IsTerminal : !previous.IsTerminal || incoming.AttemptIndex <= previous.Intent.AttemptIndex);
     }
+
+    private static ReplicaTargetStageState? Activate(ReplicaTargetStageState? current, ReplicaTargetStageRecord record) =>
+        current?.AcceptsActivation(record) == true
+            ? current with { FirstIndex = 0, LastPosition = record.Position, ActivationDecisionIndex = record.ActivationDecisionIndex, ChunkIndexes = [] }
+            : null;
 
     private static ReplicaTargetStageState Aborted(ReplicaTargetStageRecord record) =>
         new(record.Intent, null, 0, record.Position, 0, ReplicaTargetStageDigest.Empty, null, record.AbortIndex);

@@ -56,8 +56,12 @@ internal static class ReplicaOutcomeRecovery
         var rebuild = new OutcomeRebuild(idempotency, now, retention, readHorizon, trackRoutingKey);
         _ = await log.VisitRecentCommittedAsync(int.MaxValue, rebuild.Visit, cancellationToken).ConfigureAwait(false);
 
+        var imported = 0;
+        if (trackRoutingKey && !idempotency.OutcomesRebuilt)
+            imported = await RestoreImportedAsync(log, now, cancellationToken).ConfigureAwait(false);
+
         idempotency.MarkOutcomesRebuilt();
-        return rebuild.Restored;
+        return rebuild.Restored + imported;
     }
 
     /// <summary>Builds the resolved outcome a committed record carries, aged from the leader time of its decision.</summary>
@@ -69,6 +73,28 @@ internal static class ReplicaOutcomeRecovery
     {
         var decidedUtc = ReadDecisionTime(in decoded);
         return CopyOutcome(in decoded, GroupRecordKinds.FromScope(decoded.OperationScope), decidedUtc, trackRoutingKey);
+    }
+
+    private static async Task<int> RestoreImportedAsync(IFollowerLog log, DateTime now, CancellationToken token)
+    {
+        var count = 0;
+        var activations = await log.ReadAppliedActivationsAsync(token).ConfigureAwait(false);
+        foreach (var (position, stage) in activations)
+        {
+            var reader = new ReplicaHandoffImageReader(log, stage);
+            while (await reader.ReadAsync(token).ConfigureAwait(false) is { } item)
+            {
+                if (item.Outcome is not { } outcome)
+                    continue;
+
+                var record = ReplicaTargetActivation.AtTarget(in outcome, position);
+                var age = now - record.ResolvedUtc!.Value;
+                if (log.Idempotency.RestoreOutcome(in record, age) == GroupOutcomeRestoreResult.Restored)
+                    count++;
+            }
+        }
+
+        return count;
     }
 
     private static GroupIdempotencyRecord CopyOutcome(in ReplicaLogRecord decoded, GroupRecordKind kind, DateTime decidedUtc, bool trackRoutingKey)

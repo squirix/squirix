@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using Squirix.Server.Attributes;
 using Squirix.Transport.Wire;
 
@@ -24,6 +25,15 @@ internal sealed record HandoffInterval(
     HandoffBoundary? Lower,
     HandoffBoundary? Upper)
 {
+    internal static bool Contains(HandoffInterval interval, string cache, ReadOnlySpan<byte> key)
+    {
+        if (RedisHashSlot.GetSlot(key) != interval.Slot)
+            return false;
+
+        var boundary = new HandoffBoundary(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cache)), Convert.ToHexStringLower(key));
+        return interval.Lower?.IsAfter(boundary) != true && interval.Upper?.IsAfter(boundary) != false;
+    }
+
     internal bool IsValid() => Slot is >= 0 and < RedisHashSlot.Count && Source != Guid.Empty && Target != Guid.Empty &&
         Source != Target && Epoch is > 0 and < ulong.MaxValue && ClaimIndex != 0 && AttemptIndex > ClaimIndex &&
         Lower?.IsValid() != false && (Upper == null || (Upper.IsValid() && Upper.IsAfter(Lower)));

@@ -13,7 +13,7 @@ internal sealed record SnapshotBaseline(ulong LastIncludedIndex, ulong LastInclu
 {
     internal ImmutableArray<ReplicaSourceHandoffSlot> SourceFences { get; init; } = [];
 
-    internal ImmutableSortedDictionary<int, ReplicaTargetStageState> TargetStageAborts { get; init; } = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
+    internal ImmutableSortedDictionary<int, ReplicaTargetStageState> TerminalTargetStages { get; init; } = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
 
     internal static SnapshotBaseline From(in GroupSnapshot snapshot)
     {
@@ -28,7 +28,7 @@ internal sealed record SnapshotBaseline(ulong LastIncludedIndex, ulong LastInclu
             : new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration)
             {
                 SourceFences = fences,
-                TargetStageAborts = stages,
+                TerminalTargetStages = stages,
             };
     }
 }

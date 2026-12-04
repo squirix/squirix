@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Logging;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
@@ -500,6 +501,13 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             ? throw new ArgumentOutOfRangeException(nameof(index), "Target staging requires a retained committed boundary.")
             : _journal.TargetStages.At(index);
         return stages.GetValueOrDefault(slot);
+    }
+
+    /// <inheritdoc />
+    async ValueTask<ImmutableArray<(HandoffLogPosition Position, ReplicaTargetStageState Stage)>> IFollowerLog.ReadAppliedActivationsAsync(CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        return _journal.TargetStages.AppliedActivations(_meta.LastAppliedIndex);
     }
 
     /// <inheritdoc />

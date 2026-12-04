@@ -94,6 +94,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
     internal Func<CatalogCheckpoint?>? ReadCatalog { get; init; }
 
+    internal IJournalDurabilityCoordinator? HandoffDurability { get; init; }
+
     /// <summary>Gets or initializes the applier of the led group, which this committer drives for as long as it leads the group.</summary>
     /// <remarks>
     /// The applier lives as long as the node, so its applied index survives a replaced coordinator; while this committer leads the group

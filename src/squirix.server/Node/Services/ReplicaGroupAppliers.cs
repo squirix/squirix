@@ -6,6 +6,7 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
@@ -33,13 +34,15 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="log">Logger of the appliers.</param>
     /// <param name="metrics">Replication metrics counting the inconsistent records.</param>
     /// <param name="owners">Validates ownership of evicted keys on every apply.</param>
+    /// <param name="snapshot">The local cache key walk used to clear absent target values.</param>
     internal ReplicaGroupAppliers(
         ReplicaGroupRegistry registry,
         ILogicalNamespacedCache<StoredValue> local,
         string nodeId,
         IServerLogger<ReplicaGroupAppliers> log,
         ReplicationMetrics metrics,
-        INodeLocator? owners = null)
+        INodeLocator? owners = null,
+        ILocalCacheSnapshotReader<StoredValue>? snapshot = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(local);
@@ -52,6 +55,9 @@ internal sealed class ReplicaGroupAppliers
             Owners = owners,
             SourceAuthority = registry.EntryPolicy.IsDynamic && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
                 ? new ReplicaSourceAuthority()
+                : null,
+            TargetActivation = registry.EntryPolicy.IsDynamic && snapshot != null
+                ? new ReplicaTargetActivation(local, snapshot, LocalApplied)
                 : null,
         };
         var served = registry.GroupIds;
@@ -73,4 +79,6 @@ internal sealed class ReplicaGroupAppliers
     internal ReplicaGroupApplier For(string groupId) => _registry.ExplicitMetadataGenesis && _registry.TryGetLog(groupId, out _)
         ? _appliers.GetOrAdd(groupId, _create)
         : _appliers[groupId];
+
+    private ulong? LocalApplied(string group) => _registry.TryGetLog(group, out _) ? For(group).AppliedIndex : null;
 }

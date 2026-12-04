@@ -108,7 +108,7 @@ internal static class ReplicaHandoffImageCodec
         var resolved = reader.Timestamp();
         var sourceIndex = reader.Unsigned();
         var sourceTerm = reader.Unsigned();
-        return string.IsNullOrWhiteSpace(operation) || fingerprint.IsEmpty || resolved < created || sourceIndex == 0 || sourceTerm == 0
+        return string.IsNullOrWhiteSpace(operation) || fingerprint.IsEmpty || sourceIndex == 0 || sourceTerm == 0
             ? throw new InvalidDataException("An interval image outcome is invalid.")
             : new GroupIdempotencyRecord(cache, operation, fingerprint, outcome, kind, created, resolved, sourceIndex, sourceTerm)
             {

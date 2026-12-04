@@ -94,7 +94,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
         await AbortIntervalAsync(metadata, source, targetLeader, freeze, owner, token);
         await VerifyWriteAsync(client, frozenKey, token);
-        await SealEmptyIntervalAsync(metadata, source, targetLeader, freeze, token);
+        using var destination = CreateBinaryChannel(targetIsFirst ? native.First : native.Second);
+        await VerifyActivationAsync(metadata, (source, targetLeader), freeze, removed, new CacheWireClient(destination), token);
     }
 
     private static async Task RefuseInventedCommandsAsync(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze, CancellationToken token)
@@ -130,22 +131,94 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(reopened.Slots!.Find(intent.Slot)).IsEqualTo(owner);
     }
 
-    private static async Task SealEmptyIntervalAsync(
+    private static async Task VerifyActivationAsync(
         ReplicaGroupCommitter metadata,
-        ReplicaGroupCommitter source,
-        ReplicaGroupCommitter target,
+        (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target) groups,
         ReplicaSourceHandoffRecord prior,
+        GroupIdempotencyRecord removed,
+        CacheWireClient destination,
         CancellationToken token)
     {
-        var upper = new HandoffBoundary(prior.Intent.Upper!.Namespace, Convert.ToHexStringLower("a{handoff}"u8));
-        var nextStart = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, prior.Intent.Slot, prior.Intent.ClaimIndex, 0, Upper: upper);
+        var nextStart = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, prior.Intent.Slot, prior.Intent.ClaimIndex, 0);
         var nextClaim = (await metadata.CommitCatalogAsync(Command(prior.ClusterId, nextStart), token)).Transfers[0];
-        var next = prior.Intent with { AttemptIndex = nextClaim.Batch!.AttemptIndex, Upper = upper };
-        await WaitCatalogAsync(source, next.AttemptIndex, token);
-        await WaitCatalogAsync(target, next.AttemptIndex, token);
-        var nextBarrier = (await source.CommitSourceHandoffAsync(prior with { Intent = next }, token))!.Value;
-        var empty = new ReplicaTargetStageRecord(1, prior.ClusterId, default, ReplicaTargetStageAction.Seal, next, nextBarrier, Digest: ReplicaTargetStageDigest.Empty);
-        _ = await Assert.That((await target.CommitTargetStageAsync(empty, token))!.Ready).IsNotNull();
+        var intent = prior.Intent with { AttemptIndex = nextClaim.Batch!.AttemptIndex, Upper = null };
+        await WaitCatalogAsync(groups.Source, intent.AttemptIndex, token);
+        await WaitCatalogAsync(groups.Target, intent.AttemptIndex, token);
+        var freeze = prior with { Intent = intent };
+        var barrier = (await groups.Source.CommitSourceHandoffAsync(freeze, token))!.Value;
+        var ready = await SealFrozenImageAsync(groups, freeze, barrier, removed, token);
+        var activated = await ActivateAsync(metadata, groups, freeze, ready, token);
+        await WaitCatalogAsync(groups.Target, activated.Revision, token);
+        _ = await Assert.That(activated.Slots!.Find(intent.Slot).GroupId).IsEqualTo(intent.Target);
+        foreach (var key in new[] { "a{handoff}", "z{handoff}" })
+        {
+            var read = await destination.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: token);
+            _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
+        }
+
+        var retry = new RemoveAsyncRequest { CacheName = "default", Key = "b{handoff}", OperationId = removed.OperationId };
+        _ = await Assert.That((await destination.RemoveAsync(retry, cancellationToken: token)).Removed).IsTrue();
+    }
+
+    private static async Task<ReplicaTargetStageState> SealFrozenImageAsync(
+        (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target) groups,
+        ReplicaSourceHandoffRecord freeze,
+        HandoffLogPosition barrier,
+        GroupIdempotencyRecord removed,
+        CancellationToken token)
+    {
+        var stage = new ReplicaTargetStageRecord(1, freeze.ClusterId, default, ReplicaTargetStageAction.Chunk, freeze.Intent, barrier);
+        var sequence = 0;
+        foreach (var key in new[] { "a{handoff}", "z{handoff}" })
+        {
+            var entry = (await groups.Source.Local.GetEntryAsync("default", key, token))!;
+            var value = new ReplicaStateEntry("default", Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0);
+            var item = new ReplicaHandoffImageItem(value);
+            _ = await Assert.That(await groups.Target.CommitTargetStageAsync(
+                stage with { Sequence = sequence++, Payload = ReplicaHandoffImageCodec.Encode(in item) }, token)).IsNotNull();
+        }
+
+        var outcome = new ReplicaHandoffImageItem(Outcome: removed);
+        var staged = await groups.Target.CommitTargetStageAsync(stage with { Sequence = sequence++, Payload = ReplicaHandoffImageCodec.Encode(in outcome) }, token);
+        var seal = stage with { Action = ReplicaTargetStageAction.Seal, Sequence = sequence, Digest = staged!.Digest };
+        return (await groups.Target.CommitTargetStageAsync(seal, token))!;
+    }
+
+    private static async Task<CatalogCheckpoint> ActivateAsync(
+        ReplicaGroupCommitter metadata,
+        (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target) groups,
+        ReplicaSourceHandoffRecord freeze,
+        ReplicaTargetStageState ready,
+        CancellationToken token)
+    {
+        var intent = freeze.Intent;
+        var cluster = freeze.ClusterId;
+        var proof = new CatalogTransferDecision(ready.SourceFreeze!.Value, ready.Ready!.Value, ready.Digest);
+        var decide = new CatalogTransferCommand(CatalogTransferAction.Decide, intent.Slot, intent.ClaimIndex, intent.AttemptIndex, Decision: proof);
+        var uncommitted = new ReplicaTargetStageRecord(
+            1,
+            cluster,
+            default,
+            ReplicaTargetStageAction.Activate,
+            intent,
+            proof.Freeze,
+            ready.ChunkCount,
+            Digest: proof.ManifestDigest,
+            ActivationDecisionIndex: intent.AttemptIndex + 1,
+            SealedAt: proof.Ready);
+        _ = await Assert.That(await groups.Target.CommitTargetStageAsync(uncommitted, token)).IsNull();
+        var decided = await metadata.CommitCatalogAsync(Command(cluster, decide), token);
+        var decisionIndex = decided.Transfers[0].Batch!.DecisionIndex;
+        await WaitCatalogAsync(groups.Target, decisionIndex, token);
+        var command = uncommitted with { ActivationDecisionIndex = decisionIndex };
+        var applied = (await groups.Target.CommitTargetStageAsync(command, token))!;
+        _ = await Assert.That(applied.ActivationDecisionIndex).IsEqualTo(decisionIndex);
+        _ = await Assert.That((await groups.Target.CommitTargetStageAsync(command, token))!.LastPosition).IsEqualTo(applied.LastPosition);
+        await WaitCatalogAsync(groups.Source, decisionIndex, token);
+        var retire = freeze with { Action = ReplicaSourceHandoffAction.Retire, DecisionIndex = decisionIndex, Freeze = proof.Freeze, Ready = proof.Ready, Activation = applied.LastPosition };
+        _ = await Assert.That(await groups.Source.CommitSourceHandoffAsync(retire, token)).IsNotNull();
+        var observation = decide with { Action = CatalogTransferAction.ObserveActivation, Observation = applied.LastPosition, Decision = null };
+        return await metadata.CommitCatalogAsync(Command(cluster, observation), token);
     }
 
     private static async Task<GroupIdempotencyRecord> RetainRemovedKeyAsync(CacheWireClient client, ReplicaGroupCommitter source, CancellationToken token)

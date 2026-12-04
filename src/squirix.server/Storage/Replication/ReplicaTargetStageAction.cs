@@ -11,4 +11,7 @@ internal enum ReplicaTargetStageAction
 
     /// <summary>Records that the committed catalog abort retired this staging attempt.</summary>
     Abort = 3,
+
+    /// <summary>Activates the exact sealed image chosen by the committed catalog decision.</summary>
+    Activate = 4,
 }

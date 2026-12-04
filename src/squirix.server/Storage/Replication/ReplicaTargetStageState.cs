@@ -13,6 +13,7 @@ namespace Squirix.Server.Storage.Replication;
 /// <param name="Digest">The order-sensitive SHA-256 digest of the staged chunks.</param>
 /// <param name="Ready">The exact recoverable manifest position after a successful seal.</param>
 /// <param name="AbortIndex">The committed catalog abort, zero unless retired by abort.</param>
+/// <param name="ActivationDecisionIndex">The catalog decision of an accepted activation.</param>
 [Immutable]
 internal sealed record ReplicaTargetStageState(
     HandoffInterval Intent,
@@ -22,11 +23,18 @@ internal sealed record ReplicaTargetStageState(
     int ChunkCount,
     string Digest,
     HandoffLogPosition? Ready = null,
-    ulong AbortIndex = 0)
+    ulong AbortIndex = 0,
+    ulong ActivationDecisionIndex = 0)
 {
     internal ImmutableArray<ulong> ChunkIndexes { get; init; } = [];
 
     internal bool IsAborted => AbortIndex != 0;
 
-    internal bool Pins(ulong index) => FirstIndex > 0 && FirstIndex <= index;
+    internal bool IsTerminal => IsAborted || ActivationDecisionIndex != 0;
+
+    internal bool Pins(ulong index) => !IsTerminal && FirstIndex > 0 && FirstIndex <= index;
+
+    internal bool AcceptsActivation(ReplicaTargetStageRecord record) =>
+        !IsTerminal && Intent == record.Intent && Ready is { } ready && ready == record.SealedAt &&
+        SourceFreeze == record.SourceFreeze && ChunkCount == record.Sequence && string.Equals(Digest, record.Digest, System.StringComparison.Ordinal);
 }

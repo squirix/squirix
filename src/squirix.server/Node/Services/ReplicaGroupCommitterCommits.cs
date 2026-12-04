@@ -127,14 +127,30 @@ internal static class ReplicaGroupCommitterCommits
                 return null;
 
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
-            if (command.Action == ReplicaTargetStageAction.Seal && !await ValidateStageAsync(log, command, cancellationToken).ConfigureAwait(false))
+            var current = await ReadStageAsync(log, command.Intent.Slot, cancellationToken).ConfigureAwait(false);
+            if (command.Action == ReplicaTargetStageAction.Seal && !await ValidateStageAsync(log, current, command, cancellationToken).ConfigureAwait(false))
                 return null;
+
+            if (command.Action == ReplicaTargetStageAction.Activate && current?.AcceptsActivation(command) != true)
+            {
+                var activated = AlreadyActivated(current, command);
+                if (activated != null)
+                    await FlushActivationAsync(committer, log, activated.LastPosition.Index, cancellationToken).ConfigureAwait(false);
+
+                return activated;
+            }
 
             var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
             var entry = new FollowerLogEntry(stamp.Index, stamp.Term, ReplicaTargetStageCodec.Encode(command with { Position = stamp }));
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
             var staged = await log.ReadTargetStageAsync(command.Intent.Slot, stamp.Index, cancellationToken).ConfigureAwait(false);
-            return staged?.LastPosition == stamp ? staged : null;
+            if (staged?.LastPosition != stamp)
+                return null;
+
+            if (command.Action == ReplicaTargetStageAction.Activate)
+                await FlushActivationAsync(committer, log, stamp.Index, cancellationToken).ConfigureAwait(false);
+
+            return staged;
         }
 
         /// <summary>Runs the expiry of several keys under one hold of the commit gate: decides each on the leader clock and commits the tombstones of the expired entries as one run.</summary>
@@ -444,14 +460,34 @@ internal static class ReplicaGroupCommitterCommits
         {
             ReplicaTargetStageAction.Chunk or ReplicaTargetStageAction.Seal => batch?.DecisionIndex == 0,
             ReplicaTargetStageAction.Abort => batch?.IsAborted == true && batch.DecisionIndex == command.AbortIndex,
+            ReplicaTargetStageAction.Activate => batch?.Decision is { } decision && batch.DecisionIndex == command.ActivationDecisionIndex &&
+                                                  command.SourceFreeze == decision.Freeze && command.SealedAt == decision.Ready &&
+                                                  string.Equals(command.Digest, decision.ManifestDigest, StringComparison.Ordinal),
             _ => false,
         };
 
-    private static async Task<bool> ValidateStageAsync(IFollowerLog log, ReplicaTargetStageRecord seal, CancellationToken token)
+    private static async Task<ReplicaTargetStageState?> ReadStageAsync(IFollowerLog log, int slot, CancellationToken token)
     {
         var status = await log.GetStatusAsync(token).ConfigureAwait(false);
-        var staged = await log.ReadTargetStageAsync(seal.Intent.Slot, status.CommitIndex, token).ConfigureAwait(false);
-        if (staged?.IsAborted != false)
+        return await log.ReadTargetStageAsync(slot, status.CommitIndex, token).ConfigureAwait(false);
+    }
+
+    private static async Task FlushActivationAsync(ReplicaGroupCommitter owner, IFollowerLog log, ulong index, CancellationToken token)
+    {
+        if (owner.Applier.AppliedIndex < index || owner.HandoffDurability is not { } durability)
+            throw new InvalidOperationException("The target has not durably applied the activation.");
+
+        await owner.Applier.FlushAsync(log, durability, token).ConfigureAwait(false);
+    }
+
+    private static ReplicaTargetStageState? AlreadyActivated(ReplicaTargetStageState? state, ReplicaTargetStageRecord command) =>
+        state is { IsTerminal: true, IsAborted: false } && state.Intent == command.Intent && state.ActivationDecisionIndex == command.ActivationDecisionIndex
+            ? state
+            : null;
+
+    private static async Task<bool> ValidateStageAsync(IFollowerLog log, ReplicaTargetStageState? staged, ReplicaTargetStageRecord seal, CancellationToken token)
+    {
+        if (staged?.IsTerminal != false)
             return seal.Sequence == 0 && seal.Digest.AsSpan().SequenceEqual(ReplicaTargetStageDigest.Empty);
 
         if (staged.Intent != seal.Intent || staged.SourceFreeze != seal.SourceFreeze || staged.ChunkCount != seal.Sequence ||

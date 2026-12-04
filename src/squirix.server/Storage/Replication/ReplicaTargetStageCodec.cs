@@ -33,6 +33,7 @@ internal static class ReplicaTargetStageCodec
             ReplicaTargetStageAction.Chunk => 1,
             ReplicaTargetStageAction.Seal => 2,
             ReplicaTargetStageAction.Abort => 3,
+            ReplicaTargetStageAction.Activate => 4,
             _ => throw new InvalidDataException("Unknown target stage action."),
         });
         WriteIntent(ref writer, record.Intent);
@@ -41,6 +42,12 @@ internal static class ReplicaTargetStageCodec
         writer.Bytes(record.Payload);
         writer.Text(record.Digest ?? string.Empty);
         writer.Unsigned(record.AbortIndex);
+        if (record.Action == ReplicaTargetStageAction.Activate)
+        {
+            writer.Unsigned(record.ActivationDecisionIndex);
+            WritePosition(ref writer, record.SealedAt!.Value);
+        }
+
         return buffer.WrittenCount <= MaximumEntryBytes
             ? WireReader.CopyBytes(buffer.WrittenSpan)
             : throw new InvalidDataException("A target stage record exceeds the maximum encoded size.");
@@ -66,6 +73,9 @@ internal static class ReplicaTargetStageCodec
                 reader.Bytes(out _),
                 ReadDigest(ref reader),
                 reader.Unsigned());
+            if (decoded.Action == ReplicaTargetStageAction.Activate)
+                decoded = decoded with { ActivationDecisionIndex = reader.Unsigned(), SealedAt = ReadPosition(ref reader) };
+
             if (reader.Remaining != 0 || !decoded.HasShape() || index != decoded.Position.Index || (term != 0 && term != decoded.Position.Term))
                 return false;
 
@@ -89,6 +99,7 @@ internal static class ReplicaTargetStageCodec
         1 => ReplicaTargetStageAction.Chunk,
         2 => ReplicaTargetStageAction.Seal,
         3 => ReplicaTargetStageAction.Abort,
+        4 => ReplicaTargetStageAction.Activate,
         _ => throw new InvalidDataException("Unknown target stage action."),
     };
 }
