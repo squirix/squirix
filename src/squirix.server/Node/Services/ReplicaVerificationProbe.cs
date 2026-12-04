@@ -285,7 +285,7 @@ internal sealed class ReplicaVerificationProbe
     }
 
     private ReplicaRpcHeader HeaderFor(MemberTable table, ulong term) =>
-        new(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId) { AppendVoting = table.AppendVoting };
+        new(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId) { EffectiveVotingBytes = table.EffectiveVotingBytes };
 
     /// <summary>A leader tail that cannot be committed yet: it holds no entry of the current term, or a static leader's log moved past term one.</summary>
     /// <param name="LastIndex">The last index of the tail; zero for a static leader's log past term one, which is reported once per term.</param>
@@ -296,7 +296,7 @@ internal sealed class ReplicaVerificationProbe
 
     private sealed record MemberTable(string[] Members, int SelfSlot, ReplicaVotingRecord? Configuration)
     {
-        internal ReadOnlyMemory<byte> AppendVoting { get; } = Configuration == null ? default : ReplicaVotingRecordCodec.Encode(Configuration);
+        internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; } = Configuration == null ? default : ReplicaVotingRecordCodec.Encode(Configuration);
 
         internal bool Matches(ReplicaVotingRecord? voting, int width) =>
             Members.Length == width && (voting == null || Configuration?.SameConfiguration(voting) == true);

@@ -35,6 +35,7 @@ internal static class FollowerLogStateInstall
         {
             (false, _) => FollowerLogRefusal.NotReady,
             (true, true) => FollowerLogRefusal.TopologyMismatch,
+            _ when RefusesLeaderVoting(journal, owner, in transfer.Leader) => FollowerLogRefusal.TopologyMismatch,
             _ => RefuseTransfer(in meta, in transfer.Leader, (transfer.Index, FollowerLogAppend.EffectiveCommitIndex(owner))) ?? RefuseSnapshot(journal, owner, in transfer.Snapshot),
         };
         if (refusal != null || meta.MemberState == GroupMemberState.Unseeded)
@@ -175,6 +176,7 @@ internal static class FollowerLogStateInstall
             _ when state == GroupMemberState.Complete => FollowerLogRefusal.NotReady,
             _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
             _ when topologyMismatch != null => topologyMismatch,
+            _ when RefusesLeaderVoting(journal, owner, in leader) => FollowerLogRefusal.TopologyMismatch,
             _ when leader.Term < owner.Meta.CurrentTerm => FollowerLogRefusal.StaleTerm,
             _ when IsMalformed(journal, owner, in snapshot) => FollowerLogRefusal.NotReady,
             _ => null,
@@ -217,6 +219,11 @@ internal static class FollowerLogStateInstall
 
         return false;
     }
+
+    private static bool RefusesLeaderVoting(FollowerLogJournal journal, IFollowerLogContext owner, in StateInstallLeader leader) =>
+        leader.EffectiveVoting is { } voting &&
+        (voting.Term > leader.Term || !voting.CanVote(leader.NodeId) ||
+         journal.Voting.ConflictsWith(voting, FollowerLogAppend.EffectiveCommitIndex(owner)));
 
     private static bool RefusesVotingRestore(ReplicaVotingRecord? current, in GroupSnapshot snapshot)
     {

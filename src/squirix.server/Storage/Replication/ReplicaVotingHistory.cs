@@ -59,8 +59,7 @@ internal sealed class ReplicaVotingHistory
         At(index) is { } configuration && (_localNodeId == null || !configuration.CanVote(_localNodeId));
 
     internal bool ConflictsWith(ReplicaVotingRecord proposed, ulong commitIndex) =>
-        At(proposed.Index) is { } known && known.Index == proposed.Index &&
-        (known.Term == proposed.Term || proposed.Index <= commitIndex) && !known.SameConfiguration(proposed);
+        At(proposed.Index)?.ConflictsWith(proposed, commitIndex) == true;
 
     internal ReplicaVotingRecord? At(ulong index)
     {

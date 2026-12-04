@@ -182,6 +182,28 @@ public sealed class FollowerVotingLogTests
         _ = await Assert.That(status.CommitIndex).IsEqualTo(1UL);
     }
 
+    /// <summary>A stale effective configuration cannot mark a matching snapshot or its receiving replica incomplete.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task ConflictingInstallLeavesReplicaComplete(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("voter-conflicting-install");
+        await using var log = Create(directory);
+        await log.OpenSeededAsync(cancellationToken);
+        var stable = Configuration(1, Abc, Abc);
+        await AppendAndCommitAsync(log, stable, cancellationToken);
+        var image = new GroupSnapshot(Group, ReadOnlyMemory<byte>.Empty, 0, 1, 1, 1, [], TimeProvider.System.GetUtcNow().UtcDateTime)
+        {
+            VotingConfiguration = stable,
+        };
+        var leader = new StateInstallLeader(2, "b", true) { EffectiveVoting = Configuration(1, Abd, Abd) };
+
+        var refused = await log.BeginStateInstallAsync(leader, image.LastIncludedIndex, image.TopologyFingerprint, image.ConfigurationGeneration, image, cancellationToken);
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((refused, status.CurrentTerm, status.MemberState, status.CommitIndex))
+                        .IsEqualTo((FollowerLogRefusal.TopologyMismatch, 1UL, GroupMemberState.Complete, 1UL));
+    }
+
     private static FollowerLog Create(string directory, string nodeId = "a") => new(
         directory,
         Group,

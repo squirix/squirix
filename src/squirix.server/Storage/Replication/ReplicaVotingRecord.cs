@@ -54,6 +54,9 @@ internal sealed class ReplicaVotingRecord
             : previous.Index <= commitIndex && previous.Index < Index && previous.Term <= Term &&
               previous.IsJoint != IsJoint && SameVoterSet(previous, previous.Voting.NewVoters, Voting.OldVoters);
 
+    internal bool ConflictsWith(ReplicaVotingRecord proposed, ulong commitIndex) =>
+        Index == proposed.Index && (Term == proposed.Term || Index <= commitIndex) && !SameConfiguration(proposed);
+
     internal bool SameConfiguration(ReplicaVotingRecord other) =>
         Index == other.Index && Term == other.Term && Voting == other.Voting && Members.AsSpan().SequenceEqual(other.Members.AsSpan());
 

@@ -11,6 +11,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
@@ -60,6 +61,30 @@ public sealed class ReplicaTransferRpcGatewayTests : ServerUnitTestBase
         _ = await Assert.That((request.Begin.Index, request.Begin.IndexTerm, request.Begin.SnapshotBytes, request.Begin.SnapshotChecksum)).IsEqualTo((7UL, 3UL, 1024U, 99U));
         _ = await Assert.That(request.Begin.CeilingChecked).IsTrue();
         _ = await Assert.That((reply.Term, reply.Success, reply.RefusalCode, reply.More)).IsEqualTo((5UL, false, RefusalCodes.TransferBusy, false));
+    }
+
+    /// <summary>A dynamic begin carries its effective voting record and the existing static begin omits it.</summary>
+    [Test]
+    public async Task BeginRoundTripsVotingIdentity()
+    {
+        var stable = ReplicaVotingConfiguration.Stable(3);
+        var record = new ReplicaVotingRecord(3, 3, ["leader", "n1", "n2"], in stable);
+        var header = Header() with { EffectiveVotingBytes = ReplicaVotingRecordCodec.Encode(record) };
+        var baseline = new ReplicaTransferBaseline(2, 1, 1024, 99, new byte[] { 1, 2 }, 4, true);
+        var dynamicBegin = ReplicaTransferWire.BeginRequest(in header, Transfer, in baseline);
+        var dynamicBytes = new byte[dynamicBegin.CalculateSize()];
+        dynamicBegin.WriteTo(dynamicBytes);
+        var parsed = TransferReplicaStateRequest.Parser.ParseFrom(dynamicBytes, 0, dynamicBytes.Length);
+        var decoded = ReplicaVotingRecordCodec.TryDecode(parsed.Begin.EffectiveVoting.GetValueOrDefault().Span, out var voting);
+        _ = await Assert.That(decoded && voting?.SameConfiguration(record) == true).IsTrue();
+        _ = await Assert.That(parsed.Begin.Index).IsEqualTo(2UL);
+
+        var staticBegin = ReplicaTransferWire.BeginRequest(Header(), Transfer, in baseline);
+        var staticBytes = new byte[staticBegin.CalculateSize()];
+        staticBegin.WriteTo(staticBytes);
+        var plain = TransferReplicaStateRequest.Parser.ParseFrom(staticBytes, 0, staticBytes.Length);
+        _ = await Assert.That(plain.Begin.EffectiveVoting).IsNull();
+        _ = await Assert.That((plain.Begin.CeilingChecked, plain.Begin.Index)).IsEqualTo((true, 2UL));
     }
 
     /// <summary>Every message after the begin and the abort carry their step, sequence number and payload, and the more flag of the reply maps back.</summary>

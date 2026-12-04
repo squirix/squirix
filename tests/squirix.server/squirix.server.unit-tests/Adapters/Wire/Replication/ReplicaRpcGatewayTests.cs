@@ -95,7 +95,7 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         var staticBytes = new byte[plain.CalculateSize()];
         plain.WriteTo(staticBytes);
 
-        var dynamicHeader = header with { AppendVoting = ReplicaVotingRecordCodec.Encode(configuration) };
+        var dynamicHeader = header with { EffectiveVotingBytes = ReplicaVotingRecordCodec.Encode(configuration) };
         var request = ReplicaRpcGateway.MapRequest(in dynamicHeader, Batch());
         var bytes = new byte[request.CalculateSize()];
         request.WriteTo(bytes);

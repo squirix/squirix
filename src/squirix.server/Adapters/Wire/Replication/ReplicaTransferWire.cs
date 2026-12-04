@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Adapters.Wire.Replication;
@@ -63,6 +64,7 @@ internal static class ReplicaTransferWire
             SnapshotBytes = uint.CreateChecked(baseline.SnapshotBytes),
             SnapshotChecksum = baseline.SnapshotChecksum,
             CeilingChecked = baseline.CeilingChecked,
+            EffectiveVoting = header.EffectiveVotingBytes.IsEmpty ? default(ReadOnlyMemory<byte>?) : header.EffectiveVotingBytes,
         },
     };
 
@@ -118,6 +120,10 @@ internal static class ReplicaTransferWire
         if (begin.SnapshotBytes > int.MaxValue)
             return OutOfRange(receiver, request, "Begin", "snapshot-length-out-of-range");
 
+        ReplicaVotingRecord? voting = null;
+        if (begin.EffectiveVoting is { } identity && !ReplicaVotingRecordCodec.TryDecode(identity.Span, out voting))
+            return OutOfRange(receiver, request, "Begin", "invalid-voting-configuration");
+
         var envelope = RequiredHeader(request);
         var baseline = new ReplicaTransferBaseline(
             begin.Index,
@@ -126,7 +132,10 @@ internal static class ReplicaTransferWire
             begin.SnapshotChecksum,
             envelope.TopologyFingerprint,
             envelope.ConfigurationGeneration,
-            begin.CeilingChecked);
+            begin.CeilingChecked)
+        {
+            EffectiveVoting = voting,
+        };
         return await receiver.BeginAsync(SenderOf(request), baseline, cancellationToken).ConfigureAwait(false);
     }
 

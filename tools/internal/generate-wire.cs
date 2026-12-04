@@ -56,7 +56,7 @@ string[] replication =
     "OfferReplicaBootstrapRequest ?EnvelopeHeader:Header",
     "OfferReplicaBootstrapResponse Bool:Accepted String:MemberState String:RefusalCode",
     "TransferReplicaStateRequest ?EnvelopeHeader:Header OperationId:TransferId UInt32:Sequence |ReplicaTransferBegin:Begin |ReplicaTransferSnapshot:Snapshot |ReplicaTransferWipe:Wipe |ReplicaTransferEntries:Entries |ReplicaTransferEnd:End |ReplicaTransferAbort:Abort",
-    "ReplicaTransferBegin UInt64:Index UInt64:IndexTerm UInt32:SnapshotBytes UInt32:SnapshotChecksum Bool:CeilingChecked",
+    "ReplicaTransferBegin UInt64:Index UInt64:IndexTerm UInt32:SnapshotBytes UInt32:SnapshotChecksum Bool:CeilingChecked ?Bytes:EffectiveVoting",
     "ReplicaTransferSnapshot UInt64:Offset Bytes:Chunk",
     "ReplicaTransferWipe",
     "ReplicaTransferEnd UInt64:EntryCount UInt32:EntriesCrc32C",
@@ -448,7 +448,7 @@ static void AddEncoder(
             {
                 "?Timestamp" or "?Duration" when inline => Backing(field),
                 "?Timestamp" or "?Duration" => field + ".Value",
-                "?CacheEntryWire" => $"{field}.GetValueOrDefault()",
+                "?CacheEntryWire" or "?Bytes" => $"{field}.GetValueOrDefault()",
                 "?OperationId" => "operationId",
                 _ => field,
             };

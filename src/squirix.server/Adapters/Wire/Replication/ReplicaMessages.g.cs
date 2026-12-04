@@ -275,25 +275,30 @@ internal sealed class ReplicaTransferBegin : WireMessage
     internal uint SnapshotBytes { get; set; }
     internal uint SnapshotChecksum { get; set; }
     internal bool CeilingChecked { get; set; }
+    internal ReadOnlyMemory<byte>? EffectiveVoting { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
-        writer.Byte((byte)((CeilingChecked ? 1 : 0)));
+        writer.Byte((byte)((CeilingChecked ? 1 : 0) | (EffectiveVoting != null ? 2 : 0)));
         writer.Unsigned(Index);
         writer.Unsigned(IndexTerm);
         writer.UInt32(SnapshotBytes);
         writer.UInt32(SnapshotChecksum);
+        if (EffectiveVoting != null)
+            writer.Bytes(EffectiveVoting.GetValueOrDefault());
     }
 
     internal static ReplicaTransferBegin Read(ref WireReader reader)
     {
         var message = new ReplicaTransferBegin();
-        var flags = reader.Flags(1);
+        var flags = reader.Flags(3);
         message.Index = reader.Unsigned();
         message.IndexTerm = reader.Unsigned();
         message.SnapshotBytes = reader.UInt32();
         message.SnapshotChecksum = reader.UInt32();
         message.CeilingChecked = (flags & 1) != 0;
+        if ((flags & 2) != 0)
+            message.EffectiveVoting = reader.Bytes(out _);
         return message;
     }
 }

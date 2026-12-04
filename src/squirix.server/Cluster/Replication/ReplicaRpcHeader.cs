@@ -22,5 +22,5 @@ internal readonly record struct ReplicaRpcHeader(
 {
     internal string? TransferSource { get; init; }
     internal ReplicaVotingRecord? EffectiveVoting { get; init; }
-    internal ReadOnlyMemory<byte> AppendVoting { get; init; }
+    internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; init; }
 }

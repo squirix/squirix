@@ -207,9 +207,14 @@ internal sealed class SquirixReplicationServiceAdapter
 
     internal async Task<TransferReplicaStateResponse> TransferReplicaStateAsync(TransferReplicaStateRequest request, PeerCallContext context)
     {
-        _ = EnsureHeader(request.Header, context, true);
-        return _transfers == null
-            ? new TransferReplicaStateResponse { Term = 0, Success = false, RefusalCode = RefusalCodes.NotReady }
+        var header = EnsureHeader(request.Header, context, true);
+        if (_transfers == null)
+            return new TransferReplicaStateResponse { Term = 0, Success = false, RefusalCode = RefusalCodes.NotReady };
+
+        var missingVoting = _dynamic && request.StepCase == TransferReplicaStateRequest.StepOneofCase.Begin &&
+                            request.Begin.EffectiveVoting == null && !string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal);
+        return missingVoting
+            ? throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic data transfer requires the effective voting configuration.")
             : await ReplicaTransferWire.ApplyAsync(_transfers, request, context.RequestAborted).ConfigureAwait(false);
     }
 
