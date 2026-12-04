@@ -46,6 +46,35 @@ internal static class DynamicTopologyProbe
         }
     }
 
+    internal static async Task<Uri> FindServingNodeAsync(Uri endpoint, string key, ulong minimumEpoch, Uri? excluded, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        var slot = RedisHashSlot.GetSlot(key);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(30), TimeProvider.System, token);
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view != null && FindOwnership(view, slot, minimumEpoch) is { } owned &&
+                FindLeader(view, owned.GroupId) is { } leader && leader != excluded)
+                return leader;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    private static Uri? FindLeader(ClusterTopologyResponse view, string groupId)
+    {
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            if (group.LeaderTerm != 0 && string.Equals(group.GroupId, groupId, StringComparison.Ordinal))
+                return FindNode(view, group.LeaderNodeId);
+        }
+
+        return null;
+    }
+
     private static (string GroupId, ulong Epoch, string[] Voters)? FindOwnership(ClusterTopologyResponse view, int slot, ulong minimumEpoch)
     {
         foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
