@@ -93,35 +93,51 @@ internal sealed class NativeClusterClient : IAsyncDisposable
     private async ValueTask<TResult> ExecuteDirectAsync<TState, TResult>(
         int slot, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, DeadlineBudget budget, CancellationToken token)
     {
-        var view = Volatile.Read(ref _view);
-        if (view?.RouteFor(slot) == null || ReferenceEquals(view, Volatile.Read(ref _invalidated)))
-            view = await RefreshAsync(view, budget, token).ConfigureAwait(false);
-
+        var view = await GetViewAsync(slot, in budget, token).ConfigureAwait(false);
         var source = view.RouteFor(slot) ?? ThrowNoRoute();
-        try
+        var attempt = 1;
+        while (true)
         {
-            return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
-        }
-        catch (SquirixTransportException ex) when (ex.Status.Redirect is { } redirect)
-        {
-            var destination = await FollowAsync(slot, source, view, redirect, budget, token).ConfigureAwait(false);
-            return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
-        }
-        catch (SquirixTransportException ex) when (string.Equals(ex.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal))
-        {
-            Volatile.Write(ref _invalidated, view);
-            var updated = await RefreshAsync(view, budget, token).ConfigureAwait(false);
-            if (updated.RouteFor(slot) is not { } retry)
-                throw;
+            try
+            {
+                return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
+            }
+            catch (SquirixTransportException ex) when (ex.Status.Redirect is { } redirect)
+            {
+                var destination = await FollowAsync(slot, source, view, redirect, budget, token).ConfigureAwait(false);
+                return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
+            }
+            catch (SquirixTransportException ex) when (attempt < RpcAttemptTimeout.MaxAttempts &&
+                string.Equals(ex.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal))
+            {
+                Volatile.Write(ref _invalidated, view);
+                var delay = CallPolicyDefaults.RetryDelay(attempt++);
+                if (budget.Remaining <= delay)
+                    throw;
 
-            // A pre-append refusal can clear before a fresh view changes the group or its leader.
-            return await SendToEndpointAsync(in retry, action, state, in budget, token).ConfigureAwait(false);
+                // A definite pre-append refusal can clear before discovery changes the route.
+                await Task.Delay(delay, budget.Clock, token).ConfigureAwait(false);
+                var updated = await RefreshAsync(view, budget, token).ConfigureAwait(false);
+                if (updated.RouteFor(slot) is not { } retry)
+                    throw;
+
+                source = retry;
+                view = updated;
+            }
+            catch (SquirixTransportException ex) when (ex.StatusCode == CacheTransportStatusCode.Unavailable)
+            {
+                Volatile.Write(ref _invalidated, view);
+                throw;
+            }
         }
-        catch (SquirixTransportException ex) when (ex.StatusCode == CacheTransportStatusCode.Unavailable)
-        {
-            Volatile.Write(ref _invalidated, view);
-            throw;
-        }
+    }
+
+    private ValueTask<NativeClusterTopology> GetViewAsync(int slot, in DeadlineBudget budget, CancellationToken token)
+    {
+        var view = Volatile.Read(ref _view);
+        return view == null || view.RouteFor(slot) == null || ReferenceEquals(view, Volatile.Read(ref _invalidated))
+            ? RefreshAsync(view, budget, token)
+            : ValueTask.FromResult(view);
     }
 
     private async ValueTask<NativeClusterRoute> FollowAsync(

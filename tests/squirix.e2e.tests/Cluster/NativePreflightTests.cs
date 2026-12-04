@@ -16,11 +16,14 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Verifies the public native client retries a known pre-append refusal within its original route.</summary>
 public sealed class NativePreflightTests
 {
-    /// <summary>A conditional insertion executes exactly once after a preflight refusal without a leadership change.</summary>
+    /// <summary>A conditional insertion executes exactly once after definite preflight refusals without a leadership change.</summary>
+    /// <param name="refusals">The number of attempts to refuse before append.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Arguments(1)]
+    [Arguments(2)]
     [Timeout(75_000)]
-    public async Task DefiniteRefusalRetriesSameRoute(CancellationToken token)
+    public async Task DefiniteRefusalRetriesSameRoute(int refusals, CancellationToken token)
     {
         using var a = ListenPortPool.EndToEndTests.HoldPort();
         using var b = ListenPortPool.EndToEndTests.HoldPort();
@@ -34,7 +37,7 @@ public sealed class NativePreflightTests
         respB.Dispose();
         respC.Dispose();
         using var directory = new TempDirectory("native-preflight-retry");
-        var fault = new NativePreflightRefusal();
+        var fault = new NativePreflightRefusal(refusals);
         await using var cluster = TestCluster<ClusterStartOptions>.CreateDynamic(nodes, redis);
         _ = await cluster.StartAllAsync(
             node => new ClusterStartOptions
@@ -57,7 +60,7 @@ public sealed class NativePreflightTests
         var created = await cache.TryAddAsync(key, "confirmed-once", cancellationToken: token);
 
         _ = await Assert.That(created).IsTrue();
-        _ = await Assert.That(fault.Calls).IsEqualTo(2);
+        _ = await Assert.That(fault.Calls).IsEqualTo(refusals + 1);
         _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(seed, key, 1, null, token)).IsEqualTo(before);
         _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("confirmed-once");
     }
