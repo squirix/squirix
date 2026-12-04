@@ -128,6 +128,9 @@ public sealed class DynamicProcessTests
         var cache = await client.GetCacheAsync<string>("dynamic-process", token);
         await cache.SetAsync(key, value, cancellationToken: token);
 
+        await using var writes = new DynamicJoinWriteProbe(cache, token);
+        await writes.WaitForFirstWriteAsync(token);
+        var before = writes.Acknowledged;
         var replicaCount = processes.Length;
         using var candidate = new DynamicProcessNode("candidate");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
@@ -136,6 +139,7 @@ public sealed class DynamicProcessTests
         _ = await Assert.That(ownerGroup).IsNotEqualTo(sourceGroup);
         _ = await Assert.That(voters.Length).IsEqualTo(replicaCount);
         _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        await writes.VerifyAdvancedAsync(before, token);
         var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That(read.Value).IsEqualTo(value);
         ServerProcess[] all = [.. processes, joined];
