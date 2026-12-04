@@ -210,9 +210,8 @@ internal sealed class ReplicaGroupElection
         // belongs to the owner of the group alone, so the first election is for term two.
         var term = Math.Max(status.CurrentTerm + 1, 2UL);
         _state.BecomePreCandidate();
-        var (_, highest, hasQuorum) = await _round
-            .RunAsync(true, _header with { Term = term, TransferSource = source }, status.CurrentTerm, (status.LastLogIndex, status.LastLogTerm), cancellationToken)
-            .ConfigureAwait(false);
+        var (highest, hasQuorum) = await EffectiveMembership.RunAsync(
+            this, true, _header with { Term = term, TransferSource = source }, status, cancellationToken).ConfigureAwait(false);
         return true switch
         {
             _ when highest > status.CurrentTerm => await FollowAsync(highest, cancellationToken).ConfigureAwait(false),
@@ -510,9 +509,8 @@ internal sealed class ReplicaGroupElection
         }
 
         _state.BecomeCandidate(term);
-        var (_, highest, hasQuorum) = await _round
-            .RunAsync(false, _header with { Term = term }, term, (current.LastLogIndex, current.LastLogTerm), cancellationToken)
-            .ConfigureAwait(false);
+        var (highest, hasQuorum) = await EffectiveMembership.RunAsync(
+            this, false, _header with { Term = term }, current, cancellationToken).ConfigureAwait(false);
         return true switch
         {
             _ when highest > term => await FollowAsync(highest, cancellationToken).ConfigureAwait(false),
@@ -568,6 +566,36 @@ internal sealed class ReplicaGroupElection
             }
 
             return target;
+        }
+    }
+
+    private static class EffectiveMembership
+    {
+        internal static async Task<(ulong Highest, bool HasQuorum)> RunAsync(
+            ReplicaGroupElection election,
+            bool preVote,
+            ReplicaRpcHeader header,
+            FollowerLogStatus status,
+            CancellationToken cancellationToken)
+        {
+            var configuration = status.VotingConfiguration;
+            var round = configuration == null ? election._round : CreateRound(election, configuration);
+            var ownTerm = preVote ? status.CurrentTerm : header.Term;
+            var (_, highest, hasQuorum) = await round.RunAsync(preVote, header, ownTerm, (status.LastLogIndex, status.LastLogTerm), cancellationToken).ConfigureAwait(false);
+
+            if (!hasQuorum || configuration == null)
+                return (highest, hasQuorum);
+
+            // A configuration can change while replies are in flight. Its successor must start another round.
+            var after = await election._log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+            return (Math.Max(highest, after.CurrentTerm), after.VotingConfiguration?.SameConfiguration(configuration) == true);
+        }
+
+        private static ReplicaVoteRound CreateRound(ReplicaGroupElection election, ReplicaVotingRecord configuration)
+        {
+            string[] members = [.. configuration.Members];
+            var self = Array.IndexOf(members, election._header.SenderNodeId);
+            return new ReplicaVoteRound(election._votes, members, self, election._state, configuration.Voting);
         }
     }
 }

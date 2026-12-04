@@ -27,6 +27,24 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
 
+    /// <summary>Applying a voting configuration advances the applied index without mutating the cache.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task VotingEntryHasNoCacheEffect(CancellationToken cancellationToken)
+    {
+        var cache = new StubCache();
+        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, GroupId, "n1");
+        var voting = ReplicaVotingConfiguration.Stable(3);
+        var config = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n3"], in voting);
+        var payload = new byte[ReplicaVotingRecordCodec.Measure(config)];
+        ReplicaVotingRecordCodec.Write(config, payload);
+
+        await applier.ApplyAsync(1, payload, cancellationToken);
+
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);
+        _ = await Assert.That(cache.Applied.ToArray()).IsEmpty();
+    }
+
     /// <summary>A durable applied index above the in-memory one raises the applied index and logs the gap, without applying anything.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

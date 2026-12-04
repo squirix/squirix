@@ -597,7 +597,7 @@ internal static class ServerHostingComposition
                 activation.FingerprintBytes.AsMemory(),
                 cluster.ConfigurationGeneration,
                 sp.Require<IServerLoggerFactory>(),
-                ReplicaGroupLogOptions(sp))
+                ReplicaGroupLogOptions(sp, cluster.NodeId))
             {
                 Election = sp.Find<ElectionTimerOptions>() ?? new ElectionTimerOptions(),
                 ElectionClock = sp.Require<TimeProvider>(),
@@ -612,10 +612,12 @@ internal static class ServerHostingComposition
 
         /// <summary>Returns the settings of the replica group logs: the idempotency window of the replication policy and the host clock.</summary>
         /// <param name="sp">The service provider.</param>
+        /// <param name="nodeId">The local authenticated node identifier.</param>
         /// <returns>The follower log settings.</returns>
         /// <remarks>The policy values are hashed into the topology fingerprint, so every member of a group keeps outcomes for the same window.</remarks>
-        private static FollowerLogOptions ReplicaGroupLogOptions(IServiceProvider sp) => new()
+        private static FollowerLogOptions ReplicaGroupLogOptions(IServiceProvider sp, string nodeId) => new()
         {
+            LocalNodeId = nodeId,
             IdempotencyCapacity = PolicyOptions.RfIdempotencyMaxInFlightRecords,
             IdempotencyRetention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyRetentionTicks),
             IdempotencyMinRetention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyMinRetentionTicks),

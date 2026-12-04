@@ -21,8 +21,9 @@ internal sealed class FollowerLogJournal : IDisposable
     private readonly SortedDictionary<ulong, FollowerLogEntry> _entries = [];
     private readonly SortedDictionary<ulong, (long Offset, ulong Term)> _entryOffsets = [];
 
-    internal FollowerLogJournal(FollowerLogPaths paths, GroupSnapshotStore snapshot, GroupMetadataStore metadata)
+    internal FollowerLogJournal(FollowerLogPaths paths, GroupSnapshotStore snapshot, GroupMetadataStore metadata, string? localNodeId = null)
     {
+        Voting = new ReplicaVotingHistory(localNodeId);
         Paths = paths;
         Snapshot = snapshot;
         Metadata = metadata;
@@ -60,7 +61,7 @@ internal sealed class FollowerLogJournal : IDisposable
 
     internal SnapshotBaseline SnapshotBaseline => Voting.Baseline;
 
-    internal ReplicaVotingHistory Voting { get; } = new();
+    internal ReplicaVotingHistory Voting { get; }
 
     public void Dispose() => WalShutdown.Dispose();
 

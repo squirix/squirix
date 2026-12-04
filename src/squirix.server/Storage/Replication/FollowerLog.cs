@@ -95,7 +95,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         GroupId = groupId;
         var paths = FollowerLogPaths.Create(persistenceRoot, groupId);
         var snapshot = new GroupSnapshotStore(persistenceRoot, groupId, options.MaxSnapshotBytes, _faults);
-        _journal = new FollowerLogJournal(paths, snapshot, new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log));
+        _journal = new FollowerLogJournal(paths, snapshot, new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log), options.LocalNodeId);
         _mirror = new FollowerLogMirror(_journal, log, groupId, options.ShutdownBudget, options.ShutdownTimeProvider);
         _idempotency = new GroupIdempotencyState(
             options.IdempotencyCapacity,
@@ -246,6 +246,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// </remarks>
     private bool RefusesBallot => !IsOpen || _meta.MemberState is not (GroupMemberState.Complete or GroupMemberState.Incomplete);
 
+    private bool LocalVoteDenied => _journal.Voting.RefusesLocalVote(_lastLogIndex);
+
     /// <inheritdoc />
     public async Task<string?> AcceptBootstrapOfferAsync(ReadOnlyMemory<byte> topologyFingerprint, ulong configurationGeneration, CancellationToken cancellationToken)
     {
@@ -360,6 +362,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         {
             (true, _) => new FollowerLogVoteResult(false, RefusalCode, _meta.CurrentTerm),
             (false, true) => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, _meta.CurrentTerm),
+            (false, false) when LocalVoteDenied => new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm),
             (false, false) => FollowerLogElection.CheckPreVote(_journal, this, in request),
         };
     }
@@ -559,6 +562,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         {
             (true, _) => new FollowerLogVoteResult(false, RefusalCode, _meta.CurrentTerm),
             (false, true) => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, _meta.CurrentTerm),
+            (false, false) when LocalVoteDenied => new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm),
             (false, false) => await FollowerLogElection.RequestVoteAsync(_journal, this, request, cancellationToken).ConfigureAwait(false),
         };
     }

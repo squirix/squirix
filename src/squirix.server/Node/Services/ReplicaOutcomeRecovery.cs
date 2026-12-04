@@ -52,42 +52,11 @@ internal static class ReplicaOutcomeRecovery
         var retention = idempotency.Retention;
         var skew = PolicyOptions.RfIdempotencyClockSkewAllowance;
         var readHorizon = retention > TimeSpan.MaxValue - skew ? TimeSpan.MaxValue : retention + skew;
-        var restored = 0;
-        var clientOutcomes = 0;
-
-        // Expiration tombstones and leader-term no-ops carry no outcome and take no place in the store, so they do not count toward the
-        // frames read: the read goes on past them until it has seen as many client outcomes as the store holds.
-        _ = await log.VisitRecentCommittedAsync(
-                int.MaxValue,
-                (logIndex, term, payload) =>
-                {
-                    var decoded = DecodeCommitted(logIndex, term, payload);
-                    var decidedUtc = ReadDecisionTime(in decoded);
-                    var age = now - decidedUtc;
-                    if (age >= readHorizon)
-                        return false;
-
-                    var kind = GroupRecordKinds.FromScope(decoded.OperationScope);
-                    if (kind is GroupRecordKind.Expiration or GroupRecordKind.LeaderTerm)
-                        return true;
-
-                    var outcomeAge = age > TimeSpan.Zero ? age : TimeSpan.Zero;
-                    if (retention != TimeSpan.MaxValue && outcomeAge >= retention && !idempotency.OutcomesRebuilt)
-                        return ++clientOutcomes < idempotency.Capacity;
-
-                    var record = CopyOutcome(in decoded, kind, decidedUtc);
-                    var result = idempotency.RestoreOutcome(in record, outcomeAge);
-                    if (result == GroupOutcomeRestoreResult.Restored)
-                        restored++;
-
-                    // Full at this index: no resolved outcome older than it remains, so the older frames would only be read to be refused.
-                    return result != GroupOutcomeRestoreResult.Full && ++clientOutcomes < idempotency.Capacity;
-                },
-                cancellationToken)
-            .ConfigureAwait(false);
+        var rebuild = new OutcomeRebuild(idempotency, now, retention, readHorizon);
+        _ = await log.VisitRecentCommittedAsync(int.MaxValue, rebuild.Visit, cancellationToken).ConfigureAwait(false);
 
         idempotency.MarkOutcomesRebuilt();
-        return restored;
+        return rebuild.Restored;
     }
 
     /// <summary>Builds the resolved outcome a committed record carries, aged from the leader time of its decision.</summary>
@@ -115,13 +84,66 @@ internal static class ReplicaOutcomeRecovery
             decoded.Term);
     }
 
-    private static ReplicaLogRecord DecodeCommitted(ulong logIndex, ulong term, ReadOnlyMemory<byte> payload) =>
-        ReplicaLogCodec.DecodeBorrowed(payload) is { } decoded && decoded.LogIndex == logIndex && decoded.Term == term
-            ? decoded
-            : throw new InvalidDataException($"Committed group log entry {logIndex} does not carry a readable record of its position.");
-
     private static DateTime ReadDecisionTime(in ReplicaLogRecord decoded) =>
         WireBounds.IsUtcTicks(decoded.DecidedUtcTicks)
             ? new DateTime(decoded.DecidedUtcTicks, DateTimeKind.Utc)
             : throw new InvalidDataException($"Committed group log entry {decoded.LogIndex} does not carry a readable decision time.");
+
+    /// <summary>Visits committed records newest first until no older client outcome can be retained.</summary>
+    private sealed class OutcomeRebuild
+    {
+        private readonly GroupIdempotencyState _state;
+        private readonly DateTime _now;
+        private readonly TimeSpan _retention;
+        private readonly TimeSpan _readHorizon;
+        private int _clientOutcomes;
+
+        internal OutcomeRebuild(GroupIdempotencyState state, DateTime now, TimeSpan retention, TimeSpan readHorizon)
+        {
+            _state = state;
+            _now = now;
+            _retention = retention;
+            _readHorizon = readHorizon;
+        }
+
+        internal int Restored { get; private set; }
+
+        internal bool Visit(ulong logIndex, ulong term, ReadOnlyMemory<byte> payload)
+        {
+            if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
+                return ValidateVotingRecord(logIndex, term, payload.Span);
+
+            var decoded = DecodeCommitted(logIndex, term, payload);
+            var decidedUtc = ReadDecisionTime(in decoded);
+            var age = _now - decidedUtc;
+            if (age >= _readHorizon)
+                return false;
+
+            var kind = GroupRecordKinds.FromScope(decoded.OperationScope);
+            if (kind is GroupRecordKind.Expiration or GroupRecordKind.LeaderTerm)
+                return true;
+
+            var outcomeAge = age > TimeSpan.Zero ? age : TimeSpan.Zero;
+            if (_retention != TimeSpan.MaxValue && outcomeAge >= _retention && !_state.OutcomesRebuilt)
+                return ++_clientOutcomes < _state.Capacity;
+
+            var record = CopyOutcome(in decoded, kind, decidedUtc);
+            var result = _state.RestoreOutcome(in record, outcomeAge);
+            if (result == GroupOutcomeRestoreResult.Restored)
+                Restored++;
+
+            // Full at this index: no resolved outcome older than it remains, so the older frames would only be read to be refused.
+            return result != GroupOutcomeRestoreResult.Full && ++_clientOutcomes < _state.Capacity;
+        }
+
+        private static bool ValidateVotingRecord(ulong index, ulong term, ReadOnlySpan<byte> payload) =>
+            ReplicaVotingRecordCodec.TryDecode(payload, out var configuration) && configuration.Index == index && configuration.Term == term
+                ? true
+                : throw new InvalidDataException($"Committed replica log entry {index} carries an invalid voting configuration.");
+
+        private static ReplicaLogRecord DecodeCommitted(ulong logIndex, ulong term, ReadOnlyMemory<byte> payload) =>
+            ReplicaLogCodec.DecodeBorrowed(payload) is { } decoded && decoded.LogIndex == logIndex && decoded.Term == term
+                ? decoded
+                : throw new InvalidDataException($"Committed group log entry {logIndex} does not carry a readable record of its position.");
+    }
 }

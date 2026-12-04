@@ -89,7 +89,12 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         Pipeline = pipeline;
         FaultHooks = faultHooks;
         Idempotency = idempotency;
-        Quorum = new ReplicaCommitQuorum(options.ReplicaCount, options.InitialCommitIndex, eligibility);
+        if (options.Voting is { } voting && voting.SlotCount != options.ReplicaCount)
+            throw new ArgumentException("The configured voter slots must match the replica table.", nameof(options));
+
+        Quorum = options.Voting is { } configuration
+            ? new ReplicaCommitQuorum(in configuration, options.InitialCommitIndex, eligibility)
+            : new ReplicaCommitQuorum(options.ReplicaCount, options.InitialCommitIndex, eligibility);
 
         // The leader durably holds its whole log: its own slot counts through the recovered tail, followers only once verified.
         LeaderReplicaIndex = options.LeaderReplicaIndex;

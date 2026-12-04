@@ -85,6 +85,7 @@ internal static class ReplicaGroupCommitterStarts
 
             var (members, header) = committer.Probe.BuildMembership(term);
             var leaderIndex = committer.Probe.LeaderReplicaIndex;
+            var voting = ResolveVoting(status.VotingConfiguration, members, leaderIndex);
 
             // A restart with durable progress leaves every slot recovering. Verify the leader's own log and every follower against its
             // last entry before the first commit, so the quorum is built from verified slots only. A follower still ready under a replaced
@@ -96,7 +97,7 @@ internal static class ReplicaGroupCommitterStarts
                 ReplicaReadinessProbe.UnverifyFollowers(eligibility, leaderIndex);
 
             ReplicaReadinessProbe.MarkLeaderReady(eligibility, leaderIndex, in status, committer.Topology.Fingerprint, committer.Topology.Generation);
-            var answersNeeded = tenure is { Authorized: false } ? eligibility.AnswersForMajority(leaderIndex) : int.MaxValue;
+            var answersNeeded = status.VotingConfiguration == null && tenure is { Authorized: false } ? eligibility.AnswersForMajority(leaderIndex) : int.MaxValue;
             var results = eligibility.CanCountInWriteQuorum(leaderIndex)
                 ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members), header, status, new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded), committer.Election, cancellationToken).ConfigureAwait(false)
                 : [];
@@ -106,7 +107,7 @@ internal static class ReplicaGroupCommitterStarts
 
             // An elected leader under quorum reads confirms the read index of a leader read with the replies its senders get in the led term;
             // otherwise the senders use the follower transport as it is.
-            var rounds = committer is { Election: not null, Registry.QuorumReads: true } ? new ReplicaReadIndexRound(term, members.Length, leaderIndex) : null;
+            var rounds = committer is { Election: not null, Registry.QuorumReads: true } ? new ReplicaReadIndexRound(term, in voting, leaderIndex) : null;
             var senders = committer.CreateSenders(members, leaderIndex, in status, in header, rounds);
             var pipeline = new ReplicaGroupCommitPipeline(committer.Applier, log, senders, (header.LeaderNodeId, leaderIndex), lagging, in status, term)
             {
@@ -144,6 +145,14 @@ internal static class ReplicaGroupCommitterStarts
                 throw;
             }
         }
+
+        private static ReplicaVotingConfiguration ResolveVoting(ReplicaVotingRecord? configuration, string[] members, int leaderIndex) =>
+            configuration switch
+            {
+                null => ReplicaVotingConfiguration.Stable(members.Length),
+                _ when configuration.Members.AsSpan().SequenceEqual(members) && configuration.CanVote(members[leaderIndex]) => configuration.Voting,
+                _ => throw new InvalidOperationException("The durable voting configuration does not match the leader's member table."),
+            };
 
         /// <summary>Makes the commit index this node learned as a follower durable, so the tail of a start is only what no majority is known to hold.</summary>
         /// <param name="log">The owned group log.</param>

@@ -1,5 +1,6 @@
 using System;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -12,6 +13,9 @@ namespace Squirix.Server.Cluster.Replication;
 [Immutable]
 internal sealed record ReplicaCommitCoordinatorOptions(int ReplicaCount, ulong InitialLogIndex, ulong InitialCommitIndex, int MaxInFlight, int LeaderReplicaIndex = 0)
 {
+    /// <summary>Gets the durable voting configuration for this coordinator, when the group uses one.</summary>
+    internal ReplicaVotingConfiguration? Voting { get; init; }
+
     /// <summary>Gets the fixed replica count, including the leader.</summary>
     internal int ReplicaCount { get; } = ReplicaCount >= 2
         ? ReplicaCount

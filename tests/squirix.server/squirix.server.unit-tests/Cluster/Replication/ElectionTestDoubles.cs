@@ -54,7 +54,12 @@ internal static class ElectionTestDoubles
         FollowerLog? log = null;
         try
         {
-            log = new FollowerLog(dir, groupId, GroupComposition.Create(groupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+            log = new FollowerLog(
+                dir,
+                groupId,
+                GroupComposition.Create(groupId),
+                NullLogger<FollowerLog>.Instance,
+                new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System, LocalNodeId = "n1" });
             if (seeded)
                 await log.OpenSeededAsync(CancellationToken.None);
             else

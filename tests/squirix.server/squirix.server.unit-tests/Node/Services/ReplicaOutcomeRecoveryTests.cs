@@ -29,6 +29,32 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
     private static readonly byte[] Fingerprint = [1, 2, 3];
     private static readonly byte[] Key = [107];
 
+    /// <summary>A committed membership entry never consumes capacity or creates a client retry outcome.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task VotingEntryHasNoClientOutcome(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("voting-outcome");
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        await using (var log = await OpenAsync(dir, clock, cancellationToken))
+        {
+            var voting = ReplicaVotingConfiguration.Stable(3);
+            var config = new ReplicaVotingRecord(1, 1, ["n1", "n2", "n3"], in voting);
+            var payload = new byte[ReplicaVotingRecordCodec.Measure(config)];
+            ReplicaVotingRecordCodec.Write(config, payload);
+            var append = new FollowerLogAppendRequest("n1", 1, 0, 0, 0, new[] { new FollowerLogEntry(1, 1, payload) });
+            _ = await Assert.That((await log.AppendAsync(append, cancellationToken)).Success).IsTrue();
+            await CommitAsync(log, clock, ["op"], 2, cancellationToken);
+        }
+
+        await using var reopened = await OpenAsync(dir, clock, cancellationToken);
+        var restored = await ReplicaOutcomeRecovery.RestoreAsync(reopened, clock, cancellationToken);
+
+        _ = await Assert.That(restored).IsEqualTo(1);
+        _ = await Assert.That(reopened.Idempotency.Lookup(Scope, "op", Fingerprint, out var outcome)).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(outcome.LogIndex).IsEqualTo(2UL);
+    }
+
     /// <summary>Reusing the source buffer cannot change the fingerprint or result saved for retries.</summary>
     [Test]
     public async Task RecoveredOutcomeOwnsRetainedFields()

@@ -8,7 +8,13 @@ namespace Squirix.Server.Storage.Replication;
 /// <remarks>Every call is protected by the owning follower log gate.</remarks>
 internal sealed class ReplicaVotingHistory
 {
+    private readonly string? _localNodeId;
     private SortedList<ulong, ReplicaVotingRecord>? _records;
+
+    internal ReplicaVotingHistory(string? localNodeId)
+    {
+        _localNodeId = localNodeId;
+    }
 
     internal SnapshotBaseline Baseline { get; private set; } = new(0, 0);
 
@@ -48,6 +54,9 @@ internal sealed class ReplicaVotingHistory
         _records ??= [];
         _records[index] = record;
     }
+
+    internal bool RefusesLocalVote(ulong index) =>
+        At(index) is { } configuration && (_localNodeId == null || !configuration.CanVote(_localNodeId));
 
     internal ReplicaVotingRecord? At(ulong index)
     {

@@ -196,7 +196,10 @@ internal static class ReplicaGroupCommitterCommits
         {
             var logger = committer.Log;
             return new ReplicaCommitCoordinator(
-                new ReplicaCommitCoordinatorOptions(slots.ReplicaCount, status.LastLogIndex, status.CommitIndex, ReplicaGroupCommitter.MaxInFlight, slots.LeaderReplicaIndex),
+                new ReplicaCommitCoordinatorOptions(slots.ReplicaCount, status.LastLogIndex, status.CommitIndex, ReplicaGroupCommitter.MaxInFlight, slots.LeaderReplicaIndex)
+                {
+                    Voting = status.VotingConfiguration?.Voting,
+                },
                 pipeline,
                 ReplicaGroupCommitter.NoOpCommitHooks.Instance,
                 log.Idempotency,

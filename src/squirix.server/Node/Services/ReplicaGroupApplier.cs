@@ -254,6 +254,15 @@ internal sealed class ReplicaGroupApplier
         GroupIdempotencyRecord outcome = default;
         try
         {
+            if (ReplicaVotingRecordCodec.HasMarker(canonicalPayload.Span))
+            {
+                if (!ReplicaVotingRecordCodec.TryDecode(canonicalPayload.Span, out var configuration) || configuration.Index != logIndex)
+                    throw new InvalidDataException($"Replica log entry {logIndex} carries an invalid voting configuration.");
+
+                _advanced.Notify(logIndex);
+                return;
+            }
+
             record = ReplicaLogCodec.DecodeBorrowed(canonicalPayload) ??
                 ThrowHelper.Throw<ReplicaLogRecord>(new InvalidDataException($"Replica log entry {logIndex} carries an undecodable canonical payload."));
             if (record.EvictedKey is { } victim && Owners != null && !string.Equals(Owners.GetOwner(record.CacheName, victim), GroupId, StringComparison.Ordinal))

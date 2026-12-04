@@ -89,7 +89,31 @@ public sealed class FollowerVotingLogTests
                         .IsEqualTo((FollowerLogRefusal.NotMember, FollowerLogRefusal.NotMember, true));
     }
 
-    private static FollowerLog Create(string directory) => new(directory, Group, GroupComposition.Create(Group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+    /// <summary>A caught-up learner cannot grant pre-votes or durable votes to another node.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LocalLearnerCannotVote(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("learner-vote");
+        await using var log = Create(directory, "e");
+        await log.OpenSeededAsync(cancellationToken);
+        await AppendAndCommitAsync(log, Configuration(1, Abc, Abc), cancellationToken);
+
+        var request = new ElectionVoteRequest("a", 2, 1, 1);
+        var pre = await log.CheckPreVoteAsync(request, cancellationToken);
+        var vote = await log.RequestVoteAsync(request, cancellationToken);
+        var status = await log.GetStatusAsync(cancellationToken);
+
+        _ = await Assert.That((pre.RefusalCode, vote.RefusalCode, status.CurrentTerm, status.VotedFor))
+                        .IsEqualTo((FollowerLogRefusal.NotMember, FollowerLogRefusal.NotMember, 1UL, string.Empty));
+    }
+
+    private static FollowerLog Create(string directory, string nodeId = "a") => new(
+        directory,
+        Group,
+        GroupComposition.Create(Group),
+        NullLogger<FollowerLog>.Instance,
+        new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System, LocalNodeId = nodeId });
 
     private static ReplicaVotingRecord Configuration(ulong index, ulong oldVoters, ulong newVoters)
     {
