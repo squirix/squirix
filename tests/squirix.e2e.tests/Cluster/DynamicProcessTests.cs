@@ -187,6 +187,8 @@ public sealed class DynamicProcessTests
         const string key = "process4193";
         const string value = "before-candidate";
         var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, key, 1, token);
+        var (steadyGroup, steadyEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, DynamicJoinWriteProbe.Key, 1, token);
+        _ = await Assert.That(steadyGroup).IsNotEqualTo(sourceGroup);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(nodes[0].Uri);
         await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
@@ -208,6 +210,8 @@ public sealed class DynamicProcessTests
             static async (local, stopping) => !await HasLocalGroupAsync(local.Retired, local.Group, stopping),
             TimeSpan.FromSeconds(12),
             token);
+        var (afterGroup, afterEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, DynamicJoinWriteProbe.Key, steadyEpoch, token);
+        _ = await Assert.That((afterGroup, afterEpoch)).IsEqualTo((steadyGroup, steadyEpoch));
         await writes.VerifyAdvancedAsync(before, token);
         var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That(read.Value).IsEqualTo(value);

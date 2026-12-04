@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
@@ -10,11 +11,14 @@ namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 /// <summary>Keeps one writer active on a separate slot while the cluster changes ownership of the tested slot.</summary>
 internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
 {
-    private const string Key = "{dynamic-join-stationary}confirmed";
+    internal const string Key = "{dynamic-join-steady-2}confirmed";
+
+    private const string DefinitiveRouteRefusal = "cluster_route_unavailable";
     private readonly TaskCompletionSource _firstWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ICache<string> _cache;
     private readonly Task _writer;
     private long _acknowledged;
+    private long _preflightRefusals;
     private int _stopping;
 
     internal DynamicJoinWriteProbe(ICache<string> cache, CancellationToken cancellationToken)
@@ -44,6 +48,8 @@ internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
         var through = Acknowledged;
         var read = await _cache.GetValueAsync(Key, token).ConfigureAwait(false);
         _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, through.ToString(CultureInfo.InvariantCulture)));
+        var progress = $"Stationary writes before join {before}, after join {through}, definite preflight refusals {_preflightRefusals}";
+        await Console.Out.WriteLineAsync(progress.AsMemory(), token);
     }
 
     private async Task WriteUntilStoppedAsync(CancellationToken cancellationToken)
@@ -52,10 +58,20 @@ internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
         while (Volatile.Read(ref _stopping) == 0)
         {
             var next = checked(sequence + 1);
-            await _cache.SetAsync(Key, next.ToString(CultureInfo.InvariantCulture), cancellationToken: cancellationToken).ConfigureAwait(false);
-            sequence = next;
-            _ = Interlocked.Exchange(ref _acknowledged, sequence);
-            _ = _firstWrite.TrySetResult();
+            try
+            {
+                await _cache.SetAsync(Key, next.ToString(CultureInfo.InvariantCulture), cancellationToken: cancellationToken).ConfigureAwait(false);
+                sequence = next;
+                _ = Interlocked.Exchange(ref _acknowledged, sequence);
+                _ = _firstWrite.TrySetResult();
+            }
+            catch (SquirixTransportException error) when (error.StatusCode == CacheTransportStatusCode.Unavailable &&
+                string.Equals(error.Status.Detail, DefinitiveRouteRefusal, StringComparison.Ordinal))
+            {
+                // This refusal occurs before append. Preserve the last observed acknowledgement.
+                _preflightRefusals++;
+            }
+
             await Task.Delay(TimeSpan.FromMilliseconds(35), TimeProvider.System, cancellationToken).ConfigureAwait(false);
         }
     }
