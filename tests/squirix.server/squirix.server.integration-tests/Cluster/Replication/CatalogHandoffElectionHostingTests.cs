@@ -31,14 +31,18 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Elects new serving authorities while a real three-log handoff is still pending.</summary>
 public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 {
+    private const string DefaultTag = "{handoff-election}";
+
     /// <summary>Finishes a pending handoff after election and verifies recovery from a compacted target.</summary>
     /// <param name="loseSource">Whether the old source stops before the decision or the old target stops after it.</param>
+    /// <param name="loseBoth">Whether one stopped host holds both participant leaderships after the decision.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
+    [Arguments(true, false)]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
     [Timeout(110_000)]
-    public async Task HandoffContinuesAfterLeaderLoss(bool loseSource, CancellationToken token)
+    public async Task HandoffContinuesAfterLeaderLoss(bool loseSource, bool loseBoth, CancellationToken token)
     {
         ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
         ClusterIdentity? identity = null;
@@ -52,8 +56,12 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, "a"), token);
             await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, "b"), token);
+            var shared = loseBoth ? await FindSharedPrimaryAsync(nodes[0].Uri, token) : null;
             await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token);
-            var rebuild = await ExerciseAsync([(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)], loseSource, token);
+            var rebuild = await ExerciseAsync(
+                [(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)],
+                (loseSource, shared),
+                token);
             if (rebuild is { } target)
             {
                 var former = Array.Find(nodes, node => node.Uri == target.FormerTarget);
@@ -71,40 +79,40 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private static async Task<RecoveryTarget?> ExerciseAsync((ServerApplication App, Uri Address)[] hosts, bool loseSource, CancellationToken token)
+    private static async Task<SharedPrimary> FindSharedPrimaryAsync(Uri seed, CancellationToken token)
     {
-        const string key = "survives{handoff-election}";
+        var (source, target) = await CatalogRespDiscoveryHostingTests.CoLocatedGroupsAsync(seed, token);
+        return new SharedPrimary("{" + source.Key + "}", Guid.ParseExact(target.Group, "N"));
+    }
+
+    private static async Task<RecoveryTarget?> ExerciseAsync(
+        (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, SharedPrimary? Shared) loss, CancellationToken token)
+    {
+        var tag = loss.Shared?.Tag ?? DefaultTag;
+        var key = "survives" + tag;
         var slot = RedisHashSlot.GetSlot(key);
         var initial = hosts[0].App.Services.Require<CatalogHostState>();
         await initial.WaitUntilAsync(static view => view.Current?.Slots != null, token);
         var original = initial.Current!.Slots!.Find(slot);
-        var target = Other(initial.Current.Groups!, original.GroupId);
+        var target = loss.Shared?.TargetGroup ?? Other(initial.Current.Groups!, original.GroupId);
         var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
         using (var channel = CreateBinaryChannel(metadata.Address))
             await VerifyWriteAsync(new CacheWireClient(channel), key, token);
 
         var groups = (Source: original.GroupId.ToString("N"), Target: target.ToString("N"));
         var before = await CreateRace.FindAsync(hosts, groups, null, token);
-        await CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), token);
+        await CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), tag, token);
 
-        var transfer = await StartAsync(metadata, (slot, original, target), loseSource ? before.Source : null, token);
-        if (!loseSource)
+        var transfer = await StartAsync(metadata, (slot, original, target), loss.LoseSource ? before.Source : null, token);
+        if (!loss.LoseSource)
             transfer = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
 
-        var preparing = await CreateRace.FindAsync(hosts, groups, null, token);
-        await CreateRace.WaitForViewsAsync(preparing, transfer.Revision, token);
-        await CreateRace.VerifyAsync(preparing, ("frozen-before", original.Epoch, original.Epoch), (null, null), token);
-        var stopped = loseSource ? preparing.Source : preparing.Target;
-        await CreateRace.VerifyDuringExitAsync(preparing, (stopped, hosts), original.Epoch, token);
-        var elected = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
-        var replacement = loseSource ? elected.Source : elected.Target;
-        _ = await Assert.That(replacement.Term).IsGreaterThan(stopped.Term);
-        await CreateRace.WaitForViewsAsync(elected, transfer.Revision, token);
-        await CreateRace.VerifyAsync(elected, ("frozen-after", original.Epoch, original.Epoch), (null, null), token);
+        var outage = (Revision: transfer.Revision, original.Epoch, Tag: tag);
+        var stopped = await ObserveElectionAsync(hosts, groups, loss, outage, token);
         var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
         await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
 
-        if (loseSource)
+        if (loss.LoseSource)
             _ = await AdvanceAsync(survivingMetadata, CatalogTransferAction.Decide, token);
 
         var finished = await AdvanceAsync(survivingMetadata, CatalogTransferAction.ObserveActivation, token);
@@ -112,10 +120,42 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(active.GroupId).IsEqualTo(target);
         _ = await Assert.That(active.Epoch).IsGreaterThan(original.Epoch);
         var activePair = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
-        await CreateRace.VerifyActivatedAsync(activePair, (original.Epoch, active.Epoch, finished.Revision), key, token);
-        return loseSource
+        await CreateRace.VerifyActivatedAsync(activePair, (original.Epoch, active.Epoch, finished.Revision), (key, tag), token);
+        return loss.LoseSource || loss.Shared != null
             ? null
             : new RecoveryTarget(stopped.Address, groups.Target, key, await CompactCommittedPrefixAsync(activePair.Target, token));
+    }
+
+    private static async Task<Authority> ObserveElectionAsync(
+        (ServerApplication App, Uri Address)[] hosts,
+        (string Source, string Target) groups,
+        (bool LoseSource, SharedPrimary? Shared) loss,
+        (ulong Revision, ulong Epoch, string Tag) outage,
+        CancellationToken token)
+    {
+        var preparing = await CreateRace.FindAsync(hosts, groups, null, token);
+        await CreateRace.WaitForViewsAsync(preparing, outage.Revision, token);
+        await CreateRace.VerifyAsync(preparing, ("frozen-before", outage.Epoch, outage.Epoch), (null, null), outage.Tag, token);
+        var stopped = loss.LoseSource ? preparing.Source : preparing.Target;
+        if (loss.Shared != null)
+        {
+            _ = await Assert.That(preparing.Source.Address).IsEqualTo(preparing.Target.Address);
+            var backup = hosts[^1].App.Services;
+            await Task.WhenAll(
+                CatalogRespDiscoveryHostingTests.WaitForSharedPrefixAsync(stopped.App.Services, backup, groups.Source, token),
+                CatalogRespDiscoveryHostingTests.WaitForSharedPrefixAsync(stopped.App.Services, backup, groups.Target, token));
+        }
+
+        await CreateRace.VerifyDuringExitAsync(preparing, (stopped, hosts), (outage.Epoch, outage.Tag), token);
+        var elected = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
+        var changed = loss.LoseSource ? elected.Source : elected.Target;
+        _ = await Assert.That(changed.Term).IsGreaterThan(stopped.Term);
+        if (loss.Shared != null)
+            _ = await Assert.That(elected.Source.Term).IsGreaterThan(preparing.Source.Term);
+
+        await CreateRace.WaitForViewsAsync(elected, outage.Revision, token);
+        await CreateRace.VerifyAsync(elected, ("frozen-after", outage.Epoch, outage.Epoch), (null, null), outage.Tag, token);
+        return stopped;
     }
 
     private static async Task<ulong> CompactCommittedPrefixAsync(Authority authority, CancellationToken token)
@@ -267,11 +307,12 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
 
+    private sealed record SharedPrimary(string Tag, Guid TargetGroup);
+
     private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through);
 
     private static class CreateRace
     {
-        private const string KeyTag = "{handoff-election}";
         private const string CacheName = "default";
 
         internal static async Task<(Authority Source, Authority Target)> FindAsync(
@@ -286,9 +327,9 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             Task.WhenAll(WaitForCatalogAsync(pair.Source, revision, token), WaitForCatalogAsync(pair.Target, revision, token));
 
         internal static async Task VerifyAsync(
-            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, CancellationToken token)
+            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string tag, CancellationToken token)
         {
-            var key = route.Phase + KeyTag;
+            var key = route.Phase + tag;
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var source = AddAsync(pair.Source, (key, route.SourceEpoch, "source"), gate.Task, token);
             var target = AddAsync(pair.Target, (key, route.TargetEpoch, "target"), gate.Task, token);
@@ -300,7 +341,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         }
 
         internal static async Task VerifyDuringExitAsync(
-            (Authority Source, Authority Target) pair, (Authority Stopped, (ServerApplication App, Uri Address)[] Hosts) exit, ulong epoch, CancellationToken token)
+            (Authority Source, Authority Target) pair, (Authority Stopped, (ServerApplication App, Uri Address)[] Hosts) exit, (ulong Epoch, string Tag) route, CancellationToken token)
         {
             var candidate = FindSurvivor(exit.Hosts, exit.Stopped.App);
             var source = pair.Source.App == exit.Stopped.App ? pair.Source with { Address = candidate } : pair.Source;
@@ -308,7 +349,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             var stopped = exit.Stopped.App.DisposeAsync();
             try
             {
-                await VerifyAsync((source, target), ("electing", epoch, epoch), (null, null), token);
+                await VerifyAsync((source, target), ("electing", route.Epoch, route.Epoch), (null, null), route.Tag, token);
             }
             finally
             {
@@ -317,15 +358,15 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         }
 
         internal static async Task VerifyActivatedAsync(
-            (Authority Source, Authority Target) pair, (ulong SourceEpoch, ulong TargetEpoch, ulong Revision) route, string priorKey, CancellationToken token)
+            (Authority Source, Authority Target) pair, (ulong SourceEpoch, ulong TargetEpoch, ulong Revision) route, (string Prior, string Tag) keys, CancellationToken token)
         {
             await WaitForViewsAsync(pair, route.Revision, token);
-            await VerifyAsync(pair, ("active", route.SourceEpoch, route.TargetEpoch), (null, true), token);
+            await VerifyAsync(pair, ("active", route.SourceEpoch, route.TargetEpoch), (null, true), keys.Tag, token);
             using var channel = CreateBinaryChannel(pair.Target.Address);
             var reader = new CacheWireClient(channel);
-            var read = await reader.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = priorKey }, cancellationToken: token);
+            var read = await reader.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = keys.Prior }, cancellationToken: token);
             _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
-            await VerifyStoredAsync(reader, token);
+            await VerifyStoredAsync(reader, keys.Tag, token);
         }
 
         private static async Task<bool?> AddAsync(Authority authority, (string Key, ulong Epoch, string Value) write, Task gate, CancellationToken token)
@@ -368,11 +409,11 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             throw new InvalidOperationException("No host remains to receive the stale direct routing hint.");
         }
 
-        private static async Task VerifyStoredAsync(CacheWireClient client, CancellationToken token)
+        private static async Task VerifyStoredAsync(CacheWireClient client, string tag, CancellationToken token)
         {
             foreach (var (phase, value) in new (string Phase, string? Value)[] { ("before", "source"), ("frozen-before", null), ("electing", null), ("frozen-after", null), ("active", "target") })
             {
-                var read = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = phase + KeyTag }, cancellationToken: token);
+                var read = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = phase + tag }, cancellationToken: token);
                 _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((value != null, value)).Because(phase);
             }
         }

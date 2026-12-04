@@ -73,6 +73,44 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
         }
     }
 
+    internal static async Task<(GroupRoute Moving, GroupRoute Stationary)> CoLocatedGroupsAsync(Uri seed, CancellationToken token)
+    {
+        string[] keys = ["redis-group-1", "redis-group-3", "redis-group-2"];
+        var routes = new GroupRoute[keys.Length];
+        for (var index = 0; index < keys.Length; index++)
+        {
+            var key = keys[index];
+            var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, key, 1, token);
+            var (leader, term) = await DynamicTopologyProbe.FindLeaderAsync(seed, key, epoch, null, token);
+            var route = new GroupRoute(key, group, epoch, leader, term);
+            for (var prior = 0; prior < index; prior++)
+            {
+                if (routes[prior].Leader == leader && !string.Equals(routes[prior].Group, group, StringComparison.Ordinal))
+                    return (routes[prior], route);
+            }
+
+            routes[index] = route;
+        }
+
+        throw new InvalidOperationException("Three data groups on two live nodes must share a physical primary.");
+    }
+
+    internal static async Task WaitForSharedPrefixAsync(IServiceProvider leader, IServiceProvider backup, string group, CancellationToken token)
+    {
+        var replicas = leader.Require<ReplicaGroupRegistry>();
+        _ = await Assert.That(replicas.TryGetLog(group, out var log)).IsTrue();
+        var commit = (await log!.GetStatusAsync(token)).CommitIndex;
+        _ = await Assert.That(commit).IsGreaterThan(1UL);
+        var committedTerm = await log.GetTermAtAsync(commit, token);
+        var observer = backup.Require<ReplicaGroupRegistry>();
+        await (observer, group, commit, committedTerm).WaitUntilValueAsync(
+            static async (state, stopping) => state.observer.TryGetLog(state.group, out var copy) &&
+                                              (await copy.GetStatusAsync(stopping)).LastLogIndex >= state.commit &&
+                                              await copy.GetTermAtAsync(state.commit, stopping) == state.committedTerm,
+            TimeSpan.FromSeconds(25),
+            token);
+    }
+
     private static Task<ConnectionMultiplexer> ConnectRedisAsync(Uri seed, CancellationToken token)
     {
         var options = new ConfigurationOptions
@@ -102,42 +140,10 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
         _ = await Assert.That((await database.StringGetAsync("redis{catalog}").WaitAsync(token)).ToString()).IsEqualTo("discovered");
     }
 
-    private static async Task<(GroupRoute Moving, GroupRoute Stationary)> CoLocatedGroupsAsync(Uri seed, CancellationToken token)
-    {
-        string[] keys = ["redis-group-1", "redis-group-3", "redis-group-2"];
-        var routes = new GroupRoute[keys.Length];
-        for (var index = 0; index < keys.Length; index++)
-        {
-            var key = keys[index];
-            var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, key, 1, token);
-            var (leader, term) = await DynamicTopologyProbe.FindLeaderAsync(seed, key, epoch, null, token);
-            var route = new GroupRoute(key, group, epoch, leader, term);
-            for (var prior = 0; prior < index; prior++)
-            {
-                if (routes[prior].Leader == leader && !string.Equals(routes[prior].Group, group, StringComparison.Ordinal))
-                    return (routes[prior], route);
-            }
-
-            routes[index] = route;
-        }
-
-        throw new InvalidOperationException("Three data groups on two live nodes must share a physical primary.");
-    }
-
     private static async Task FailOneReplicaAsync(ServerApplication owner, ServerApplication backup, GroupRoute route, CancellationToken token)
     {
+        await WaitForSharedPrefixAsync(owner.Services, backup.Services, route.Group, token);
         var replicas = owner.Services.Require<ReplicaGroupRegistry>();
-        _ = await Assert.That(replicas.TryGetLog(route.Group, out var log)).IsTrue();
-        var commit = (await log!.GetStatusAsync(token)).CommitIndex;
-        _ = await Assert.That(commit).IsGreaterThan(1UL);
-        var committedTerm = await log.GetTermAtAsync(commit, token);
-        var observer = backup.Services.Require<ReplicaGroupRegistry>();
-        await (observer, route.Group, commit, committedTerm).WaitUntilValueAsync(
-            static async (state, stopping) => state.observer.TryGetLog(state.Group, out var copy) &&
-                                              (await copy.GetStatusAsync(stopping)).LastLogIndex >= state.commit &&
-                                              await copy.GetTermAtAsync(state.commit, stopping) == state.committedTerm,
-            TimeSpan.FromSeconds(25),
-            token);
         var committers = owner.Services.Require<ReplicaGroupCommitters>();
         _ = await Assert.That(await replicas.RetireCatalogGroupAsync(route.Group, committers.RetireAsync, token)).IsTrue();
     }
@@ -175,5 +181,5 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private readonly record struct GroupRoute(string Key, string Group, ulong Epoch, Uri Leader, ulong Term);
+    internal readonly record struct GroupRoute(string Key, string Group, ulong Epoch, Uri Leader, ulong Term);
 }
