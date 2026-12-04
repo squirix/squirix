@@ -115,8 +115,10 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
         var catalogue = voter.Services.Require<CatalogHostState>();
         await (catalogue, through).WaitUntilAsync(static state => state.catalogue.Current?.Revision >= state.through, token);
         _ = await Assert.That(catalogue.Current!.Membership!.FindNode(expected.NodeId)).IsEqualTo(expected);
-        using var channel = CreateBinaryChannel(endpoint);
-        var read = await new CacheWireClient(channel).GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = "data-outside-metadata" }, cancellationToken: token);
+        const string key = "data-outside-metadata";
+        var leader = await DynamicTopologyProbe.FindServingNodeAsync(endpoint, key, 1, null, token);
+        using var channel = CreateBinaryChannel(leader);
+        var read = await new CacheWireClient(channel).GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: token);
         _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
     }
 }
