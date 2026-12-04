@@ -5,6 +5,9 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+#if !SQUIRIX_RESP_BASELINE
+using Squirix.Server.TestKit.Benchmarks;
+#endif
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
@@ -70,6 +73,9 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         }
         catch
         {
+#if !SQUIRIX_RESP_BASELINE
+            await ReplicaStatusDiagnostics.WriteAsync(_cluster).ConfigureAwait(false);
+#endif
             await ReleaseAsync().ConfigureAwait(false);
             throw;
         }

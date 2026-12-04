@@ -9,6 +9,7 @@ using Squirix.E2EBenchmarks.Fixtures;
 using Squirix.E2EBenchmarks.Support.Client;
 using Squirix.E2EBenchmarks.Support.Harness;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Benchmarks;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
@@ -164,6 +165,9 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         }
         catch
         {
+            if (_quorum)
+                await ReplicaStatusDiagnostics.WriteAsync(_cluster).ConfigureAwait(false);
+
             await DisposeClusterAsync().ConfigureAwait(false);
             throw;
         }
