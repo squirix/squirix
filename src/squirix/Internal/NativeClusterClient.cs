@@ -107,6 +107,15 @@ internal sealed class NativeClusterClient : IAsyncDisposable
             var destination = await FollowAsync(slot, source, view, redirect, budget, token).ConfigureAwait(false);
             return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
         }
+        catch (SquirixTransportException ex) when (string.Equals(ex.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal))
+        {
+            Volatile.Write(ref _invalidated, view);
+            var updated = await RefreshAsync(view, budget, token).ConfigureAwait(false);
+            if (updated.RouteFor(slot) is not { } retry || retry == source)
+                throw;
+
+            return await SendToEndpointAsync(in retry, action, state, in budget, token).ConfigureAwait(false);
+        }
         catch (SquirixTransportException ex) when (ex.StatusCode == CacheTransportStatusCode.Unavailable)
         {
             Volatile.Write(ref _invalidated, view);

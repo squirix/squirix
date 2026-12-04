@@ -99,7 +99,8 @@ internal static class BinaryClientProtocol
         failure == null ||
         ((failure.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or CacheTransportStatusCode.Cancelled or CacheTransportStatusCode.Internal)
          && !string.Equals(failure.Status.Detail, Frames.OwnerUnreachableDetail, StringComparison.Ordinal)
-         && !string.Equals(failure.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal));
+         && !string.Equals(failure.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal)
+         && !string.Equals(failure.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal));
 
     internal static SquirixTransportException UnknownOutcome(Exception? cause = null) =>
         new(new CallStatus(CacheTransportStatusCode.Unavailable, CommitOutcomeUnknownDetail.Value, cause));

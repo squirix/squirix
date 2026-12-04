@@ -9,6 +9,7 @@ internal sealed class ClusterNativeRedirect : WireMessage
 {
     internal const string Detail = "cluster_route_changed";
     internal const string Retry = "slot_transfer_in_progress";
+    internal const string RouteUnavailable = "cluster_route_unavailable";
     internal const string Trailer = "squirix-cluster-redirect";
 
     internal static WireParser<ClusterNativeRedirect> Parser { get; } = new(Read);

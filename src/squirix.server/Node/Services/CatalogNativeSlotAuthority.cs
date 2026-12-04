@@ -27,7 +27,7 @@ internal sealed class CatalogNativeSlotAuthority : IClusterDirectAuthority
     {
         var slot = RedisHashSlot.GetSlot(key);
         if (_catalog.Current is not { Slots: { } slots, Groups: { } groups, Membership: { } members } view)
-            throw ServerOpContract.NoLeaderAuthority();
+            throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
 
         var stable = slots.Find(slot);
         var transfer = CatalogTransferLedger.Find(view.Transfers, slot);
@@ -42,10 +42,10 @@ internal sealed class CatalogNativeSlotAuthority : IClusterDirectAuthority
 
         if (!_leaders.TryGetLeader(group.StorageId, out var leader) || leader.Term < 2 || !group.EffectiveVoters.AsSpan().Contains(leader.NodeId) ||
             members.FindNode(leader.NodeId)?.NativeAddress is not { } address)
-            throw ServerOpContract.NoLeaderAuthority();
+            throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
 
         if (string.Equals(hint.GroupId, group.StorageId, StringComparison.Ordinal) && hint.Term > leader.Term)
-            throw ServerOpContract.NoLeaderAuthority();
+            throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
 
         var redirect = new ClusterNativeRedirect
         {

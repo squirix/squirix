@@ -45,6 +45,20 @@ public sealed class CommitOutcomeUnknownClientTests
         _ = await Assert.That(error).IsNull();
     }
 
+    /// <summary>Only authenticated rejections before dispatch remain definite when a native mutation cannot run.</summary>
+    /// <param name="detail">The peer's transport error detail.</param>
+    /// <param name="unconfirmed">Whether the mutation result must be treated as unknown.</param>
+    [Test]
+    [Arguments("cluster_route_unavailable", false)]
+    [Arguments("slot_transfer_in_progress", false)]
+    [Arguments("peer unavailable", true)]
+    [Arguments("COMMIT_OUTCOME_UNKNOWN", true)]
+    public async Task RouteRejectionDoesNotBecomeUnknown(string detail, bool unconfirmed)
+    {
+        var transport = new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, detail));
+        _ = await Assert.That(BinaryClientProtocol.IsOutcomeUnconfirmed(transport)).IsEqualTo(unconfirmed);
+    }
+
     /// <summary>Surfaces an ambiguous outcome immediately without consuming the retry budget, keeping the operation id.</summary>
     /// <param name="suspend">Whether the transport response suspends before reporting the failure.</param>
     /// <param name="expireBudget">Whether the operation deadline elapses before the response arrives.</param>

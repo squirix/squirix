@@ -452,6 +452,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
             _ = await Assert.That((redirect.Slot, redirect.Hint, redirect.Address)).IsEqualTo((uint.CreateChecked(route.Slot), hint, hosts.Serving.Endpoint.AbsoluteUri));
 
+            await RejectUnobservedTermAsync(follower, request, token);
+
             var readRequest = new GetValueAsyncRequest { CacheName = write.CacheName, Key = write.Key };
             var client = new CacheWireClient(leader);
             var missing = await client.GetValueAsync(readRequest, cancellationToken: token);
@@ -459,6 +461,19 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await leader.ExchangeAsync(BinaryOperation.ClusterCall, request, SetAsyncResponse.Parser, null, token);
             var read = await client.GetValueAsync(readRequest, cancellationToken: token);
             _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
+        }
+
+        private static async Task RejectUnobservedTermAsync(PublicBinaryChannel follower, ClusterDirectCall known, CancellationToken token)
+        {
+            var ahead = new ClusterDirectCall
+            {
+                Operation = known.Operation,
+                Hint = known.Hint with { Term = known.Hint.Term + 1 },
+                PayloadMessage = known.PayloadMessage,
+            };
+            var sent = follower.ExchangeAsync(BinaryOperation.ClusterCall, ahead, SetAsyncResponse.Parser, null, token);
+            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(sent, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable));
         }
     }
 
