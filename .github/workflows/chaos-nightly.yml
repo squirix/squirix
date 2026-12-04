@@ -135,6 +135,10 @@ jobs:
                     if (!(Test-Path $resp)) {
                       throw "Missing RESP handoff measurements for RF$replicas."
                     }
+                    $election = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-joined-follower.json"
+                    if (!(Test-Path $election)) {
+                      throw "Missing promoted follower election evidence for RF$replicas."
+                    }
                     if (!(Test-Path "$prefix.fault.json")) {
                       throw "Missing dynamic handoff fault evidence for RF$replicas."
                     }

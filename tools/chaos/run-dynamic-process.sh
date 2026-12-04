@@ -27,16 +27,17 @@ export SQUIRIX_DYNAMIC_TEST_RESULTS="$output"
 export SQUIRIX_RESP_JOIN_PACE_MS=0
 export TESTINGPLATFORM_TELEMETRY_OPTOUT=1
 
-printf '{"tested":"%s","runtime":"linux","workload":"native-and-resp-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
+printf '{"tested":"%s","runtime":"linux","workload":"native-resp-and-joined-elections-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
 dotnet exec /app/client/Squirix.E2ETests.dll \
-    --treenode-filter '/*/*/DynamicProcessTests/(RegisterHandoffKeepsLegalHistory*)|(RespClientRecoversAfterSlotMove*)' \
-    --minimum-expected-tests 4 --zero-tests-policy strict \
+    --treenode-filter '/*/*/DynamicProcessTests/(RegisterHandoffKeepsLegalHistory*)|(RespClientRecoversAfterSlotMove*)|(CandidateRestoresMovedSlot*)' \
+    --minimum-expected-tests 6 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-handoff.trx
 
 for rf in 3 5; do
     prefix="$output/$rf-replicas-handoff"
     test -s "$prefix.fault.json"
     test -s "$output/$rf-replicas-resp-handoff.json"
+    test -s "$output/$rf-replicas-joined-follower.json"
     for phase in before-restart after-restart; do
         history="$prefix.history.json"
         if [[ $phase == before-restart ]]; then
