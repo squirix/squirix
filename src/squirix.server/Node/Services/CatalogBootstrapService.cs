@@ -23,9 +23,16 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private readonly TimeProvider _clock;
     private readonly ServerClientPool _peers;
     private readonly CatalogSeedClient? _seedClient;
+    private readonly CatalogLearnerProofObserver _learners;
 
     internal CatalogBootstrapService(
-        CatalogHostState catalog, ReplicaGroupRegistry registry, ReplicaGroupCommitters committers, ServerClientPool peers, TimeProvider clock, CatalogSeedClient? seedClient)
+        CatalogHostState catalog,
+        ReplicaGroupRegistry registry,
+        ReplicaGroupCommitters committers,
+        ServerClientPool peers,
+        TimeProvider clock,
+        CatalogSeedClient? seedClient,
+        CatalogLearnerProofObserver learners)
     {
         _catalog = catalog;
         _registry = registry;
@@ -33,6 +40,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         _clock = clock;
         _peers = peers;
         _seedClient = seedClient;
+        _learners = learners;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -103,7 +111,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
             var command = current.Slots == null
                 ? await NextPlacementAsync(genesis, current.Groups, plans, token).ConfigureAwait(false)
-                : ExpansionCommand(genesis, current, plans.Length);
+                : ExpansionCommand(genesis, current, plans.Length) ?? await LearnerProofAsync(genesis, current.Groups, token).ConfigureAwait(false);
             if (command != null)
                 _ = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
         }
@@ -140,6 +148,21 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         }
 
         return pending with { Operation = CatalogOperation.PublishSlots, InitialOwners = owners.MoveToImmutable() };
+    }
+
+    private async Task<CatalogLogCommand?> LearnerProofAsync(CatalogLogCommand genesis, CatalogGroupDirectory? groups, CancellationToken token)
+    {
+        if (groups == null)
+            return null;
+
+        foreach (var placement in groups.Placements)
+        {
+            if (placement.Learner is { Proof: null } learner &&
+                await _learners.ObserveAsync(placement.Plan, learner.Plan, token).ConfigureAwait(false) is { } proof)
+                return genesis with { Operation = CatalogOperation.LearnerReady, GenesisDigest = null, LearnerProof = proof };
+        }
+
+        return null;
     }
 
     private async Task<CatalogGroupProof?> ObserveAsync(CatalogGroupPlan plan, CancellationToken token)

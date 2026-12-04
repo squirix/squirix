@@ -71,6 +71,15 @@ internal sealed class CatalogGroupDirectory
         return new CatalogGroupDirectory(Placements.Replace(placement, assigned), membership, revision);
     }
 
+    internal CatalogGroupDirectory RecordLearnerProof(CatalogLearnerProof proof, CatalogMembership membership, ulong revision)
+    {
+        if (!_groups.TryGetValue(proof.GroupId, out var placement) || placement.Learner is not { Proof: null } learner || !proof.Matches(learner.Plan))
+            return this;
+
+        var verified = placement with { Learner = learner with { Proof = proof, ProofRevision = revision } };
+        return new CatalogGroupDirectory(Placements.Replace(placement, verified), membership, revision);
+    }
+
     internal CatalogSlotMap? CreateInitialMap(ImmutableArray<Guid> owners, ulong revision)
     {
         if (owners.IsDefaultOrEmpty || owners.Length > RedisHashSlot.Count)
@@ -132,12 +141,11 @@ internal sealed class CatalogGroupDirectory
         (placement.Proof == null
             ? placement.ReadyRevision == 0
             : placement.ReadyRevision > placement.DeclaringRevision && placement.ReadyRevision <= revision && placement.Proof.Matches(plan)) &&
-        (placement.Learner == null || (placement.Learner is { Plan: { } learner, Revision: var assigned } &&
-         placement.Proof != null && assigned > placement.ReadyRevision && assigned <= revision && learner.Matches(plan, membership)));
+        placement.Learner?.IsValid(placement, membership, revision) != false;
 
     private static bool IsSuccessor(CatalogGroupPlacement current, CatalogGroupPlacement next, ulong previousRevision) =>
         current.DeclaringRevision == next.DeclaringRevision && current.Plan.Matches(next.Plan) &&
-        (current.Learner == null ? next.Learner == null || next.Learner.Revision > previousRevision : current.Learner == next.Learner) &&
+        (current.Learner == null ? next.Learner == null || next.Learner.Revision > previousRevision : current.Learner.AdvancesTo(next.Learner, previousRevision)) &&
         (current.Proof == null
             ? next.Proof == null || next.ReadyRevision > previousRevision
             : current.Proof == next.Proof && current.ReadyRevision == next.ReadyRevision);

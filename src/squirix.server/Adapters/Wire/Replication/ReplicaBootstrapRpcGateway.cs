@@ -34,7 +34,13 @@ internal sealed class ReplicaBootstrapRpcGateway : IReplicaBootstrapGateway
             response.TopologyFingerprint.ToArray(),
             response.ConfigurationGeneration,
             response.RefusalCode,
-            response.Term);
+            response.Term)
+        {
+            Leads = string.Equals(response.Role, "leader", StringComparison.Ordinal),
+            CommitIndex = response.CommitIndex,
+            LastLogIndex = response.LastLogIndex,
+            LastLogTerm = response.LastLogTerm,
+        };
     }
 
     /// <inheritdoc />

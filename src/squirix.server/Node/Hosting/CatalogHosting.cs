@@ -123,13 +123,20 @@ internal static class CatalogHosting
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined));
         _ = services.Own(static sp => new CatalogJoinService(
             sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<VerifiedPeerCertificates>(), sp.Require<TimeProvider>()));
+        _ = services.Own(static sp => new CatalogLearnerProofObserver(
+            sp.Require<ReplicaGroupRegistry>(),
+            sp.Require<IGroupLeaderTable>(),
+            sp.Require<IReplicaBootstrapGateway>(),
+            sp.Require<TopologyOptions>(),
+            sp.Require<TimeProvider>()));
         _ = services.RunService(sp => new CatalogBootstrapService(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupRegistry>(),
             sp.Require<ReplicaGroupCommitters>(),
             sp.Require<ServerClientPool>(),
             sp.Require<TimeProvider>(),
-            joined == null ? null : new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>())));
+            joined == null ? null : new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>()),
+            sp.Require<CatalogLearnerProofObserver>()));
         _ = services.RunService(static sp => new CatalogLearnerSyncService(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupCommitters>(),

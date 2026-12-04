@@ -107,6 +107,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             _ = await Assert.That((await new CatalogJoinStore(candidateDirectory).ReadReceiptAsync(cancellationToken))!.Admission).IsEqualTo(admitted);
             _ = await Assert.That(resumed.Services.Require<ReplicaGroupRegistry>().TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
             var range = recovered.Current.Slots!.Ranges[0];
+            _ = await Assert.That(recovered.Current.Groups!.FindPlacement(range.GroupId)!.Learner!.Proof).IsNotNull();
             var key = KeyInRange(in range, "suffix");
             var local = resumed.Services.Require<OwnerLocalCache>().Value;
             await (local, key).WaitUntilValueAsync(
@@ -195,6 +196,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync("default", state.suffixKey, cancellationToken))?.Value), "catalog-ready", StringComparison.Ordinal),
             token);
 
+        await VerifyCatchUpBarrierAsync(hosts, data.Range.GroupId, learner, token);
+
         var leader = hosts.Source.Services.Require<TopologyOptions>();
         var senderGroups = hosts.Source.Services.Require<ReplicaGroupRegistry>();
         var header = new ReplicaRpcHeader(id, senderGroups.TopologyFingerprint, leader.ConfigurationGeneration, 15, leader.NodeId, leader.NodeId);
@@ -202,6 +205,24 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(ballot.Granted).IsFalse();
         _ = await Assert.That(ballot.RefusalCode).IsEqualTo(FollowerLogRefusal.NotMember);
         _ = await Assert.That((await learner.GetStatusAsync(token)).CurrentTerm).IsEqualTo(status.CurrentTerm);
+    }
+
+    private static async Task VerifyCatchUpBarrierAsync(
+        (ServerApplication Source, ServerApplication Candidate) hosts, Guid groupId, IFollowerLog learner, CancellationToken token)
+    {
+        var source = hosts.Source.Services.Require<CatalogHostState>();
+        var candidate = hosts.Candidate.Services.Require<CatalogHostState>();
+        await (source, candidate, groupId).WaitUntilAsync(
+            static state => state.source.Current?.Groups?.FindPlacement(state.groupId)?.Learner?.Proof != null &&
+                            state.candidate.Current?.Groups?.FindPlacement(state.groupId)?.Learner?.Proof != null,
+            TimeSpan.FromSeconds(15),
+            TimeProvider.System,
+            token);
+        var verified = source.Current!.Groups!.FindPlacement(groupId)!.Learner!;
+        _ = await Assert.That(candidate.Current!.Groups!.FindPlacement(groupId)!.Learner).IsEqualTo(verified);
+        var status = await learner.GetStatusAsync(token);
+        _ = await Assert.That(status.CommitIndex >= verified.Proof!.CommitIndex).IsTrue();
+        _ = await Assert.That(verified.ProofRevision > verified.Revision).IsTrue();
     }
 
     private static string KeyInRange(in CatalogSlotRange range, string purpose)

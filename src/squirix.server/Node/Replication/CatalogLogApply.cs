@@ -34,6 +34,7 @@ internal static class CatalogLogApply
                 CatalogOperation.GroupReady => MarkReady(state, membership, command),
                 CatalogOperation.PublishSlots => PublishSlots(state, command),
                 CatalogOperation.AssignLearner => state with { Groups = state.Groups?.AssignLearner(command.Learner!, membership, command.Index) },
+                CatalogOperation.LearnerReady => state with { Groups = state.Groups?.RecordLearnerProof(command.LearnerProof!, membership, command.Index) },
                 _ => throw new InvalidDataException("Catalog command kind is unsupported here."),
             }
             : throw new InvalidDataException("Catalog mutation precedes genesis.");

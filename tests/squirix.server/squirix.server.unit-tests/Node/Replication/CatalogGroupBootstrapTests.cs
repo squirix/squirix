@@ -102,6 +102,7 @@ public sealed class CatalogGroupBootstrapTests
         var store = new CatalogCheckpointStore(directory);
         var learner = new CatalogLearnerPlan(Id(64), Group.GroupId, "n4", "n3");
         var admission = new CatalogJoinRequest(Cluster, Id(63), CatalogMembership.AdmissionVersion, Node("n4", 4));
+        var verified = new CatalogLearnerProof(Group.GroupId, learner.OperationId, 2, 11);
         await using (var catalog = Open(directory, CatalogLogCommand.GroupId))
         {
             await catalog.OpenSeededAsync(token);
@@ -120,14 +121,19 @@ public sealed class CatalogGroupBootstrapTests
             _ = await Assert.That(beforeCommit!.Groups!.Placements[0].Learner).IsNull();
 
             await AppendCatalogAsync(catalog, Command(8, CatalogOperation.AssignLearner) with { Learner = learner with { ReplacedNodeId = "n2" } }, token);
-            _ = await catalog.AdvanceCommitAsync(8, token);
+            await AppendCatalogAsync(catalog, Command(9, CatalogOperation.LearnerReady) with { LearnerProof = verified with { OperationId = Id(67) } }, token);
+            await AppendCatalogAsync(catalog, Command(10, CatalogOperation.LearnerReady) with { LearnerProof = verified }, token);
+            _ = await catalog.AdvanceCommitAsync(9, token);
+            var pending = await store.ReplayCommittedAsync(catalog, genesis, token);
+            _ = await Assert.That(pending!.Groups!.Placements[0].Learner!.Proof).IsNull();
+            _ = await catalog.AdvanceCommitAsync(10, token);
         }
 
         await using var restarted = Open(directory, CatalogLogCommand.GroupId);
         await restarted.OpenAsync(token);
         var recovered = await new CatalogCheckpointStore(directory).ReplayCommittedAsync(restarted, genesis, token);
         var placement = recovered!.Groups!.Placements[0];
-        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 7));
+        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 7, verified, 10));
         _ = await Assert.That(placement.Plan.Voters.AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
         _ = await Assert.That(recovered.Slots!.Revision).IsEqualTo(4UL);
     }

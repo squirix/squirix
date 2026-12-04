@@ -20,4 +20,13 @@ internal readonly record struct ReplicaMemberStatus(
     ReadOnlyMemory<byte> TopologyFingerprint,
     ulong ConfigurationGeneration,
     string RefusalCode,
-    ulong Term = 0);
+    ulong Term = 0)
+{
+    internal bool Leads { get; init; }
+
+    internal ulong CommitIndex { get; init; }
+
+    internal ulong LastLogIndex { get; init; }
+
+    internal ulong LastLogTerm { get; init; }
+}

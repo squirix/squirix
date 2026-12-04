@@ -20,4 +20,7 @@ internal enum CatalogOperation
 
     /// <summary>Authorizes a nonvoting learner to catch up to an existing group.</summary>
     AssignLearner = 6,
+
+    /// <summary>Records the committed prefix a learner matched.</summary>
+    LearnerReady = 7,
 }
