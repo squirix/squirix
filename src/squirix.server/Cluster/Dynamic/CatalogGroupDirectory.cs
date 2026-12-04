@@ -34,6 +34,8 @@ internal sealed class CatalogGroupDirectory
 
     internal ImmutableArray<CatalogGroupPlacement> Placements { get; }
 
+    internal string StorageIdFor(Guid groupId) => _groups[groupId].StorageId;
+
     internal CatalogGroupPlan? FindPlan(Guid groupId) =>
         _groups.TryGetValue(groupId, out var placement) ? placement.Plan : null;
 

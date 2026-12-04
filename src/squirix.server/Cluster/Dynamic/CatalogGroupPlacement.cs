@@ -8,4 +8,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="Proof">The committed evidence of readiness.</param>
 /// <param name="ReadyRevision">The catalog index making the group eligible for slots.</param>
 [Immutable]
-internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong DeclaringRevision, CatalogGroupProof? Proof, ulong ReadyRevision);
+internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong DeclaringRevision, CatalogGroupProof? Proof, ulong ReadyRevision)
+{
+    internal string StorageId { get; } = Plan.StorageId;
+}

@@ -35,6 +35,14 @@ internal sealed class CatalogGenesisStore
         _tempPath = PathEx.Combine(_directory, TempName);
     }
 
+    internal static string ComputeDigest(GenesisManifest manifest)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest);
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        _ = SHA256.HashData(bytes, digest);
+        return Convert.ToHexString(digest);
+    }
+
     internal async Task<CatalogGenesisFile> AuthorizeAsync(
         string localNodeId,
         GenesisManifest? explicitGenesis,
@@ -82,14 +90,6 @@ internal sealed class CatalogGenesisStore
         {
             return null;
         }
-    }
-
-    private static string ComputeDigest(GenesisManifest manifest)
-    {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest);
-        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-        _ = SHA256.HashData(bytes, digest);
-        return Convert.ToHexString(digest);
     }
 
     private static CatalogGenesisFile Decode(ReadOnlySpan<byte> bytes)

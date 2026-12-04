@@ -85,7 +85,7 @@ internal static class ReplicaGroupCommitterCommits
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
             var stamped = command with { Term = committer.Tenure!.Term, Index = committer.PeekNextIndex() };
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.PrepareCatalog(stamped)).ConfigureAwait(false);
-            return await catalog.ReadAsync(CancellationToken.None).ConfigureAwait(false) is { } published && published.Revision >= stamped.Index
+            return catalog.Current is { } published && published.Revision >= stamped.Index
                 ? published
                 : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");
         }

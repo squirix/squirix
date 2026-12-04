@@ -80,7 +80,7 @@ internal sealed class ReplicaGroupApplier
     /// </remarks>
     internal ReplicaDriverLease DriverLease { get; } = new();
 
-    internal CatalogReplicaState? Catalog { get; init; }
+    internal CatalogReplicaState? Catalog { get; set; }
 
     /// <summary>Gets the identifier of the replica group whose entries this applier applies.</summary>
     internal string GroupId { get; }

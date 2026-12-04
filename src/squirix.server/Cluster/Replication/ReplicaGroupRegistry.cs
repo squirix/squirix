@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage.Replication;
 
@@ -88,6 +89,8 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     internal IReadOnlyList<string> GroupIds => _groupIds;
 
     internal ReplicaEntryPolicy EntryPolicy { get; init; }
+
+    internal bool ExplicitMetadataGenesis { get; init; }
 
     private FrozenDictionary<string, GroupState> OpenedGroups => _groups ?? ThrowNotOpened();
 
@@ -213,6 +216,13 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     [DoesNotReturn]
     private static FrozenDictionary<string, GroupState> ThrowNotOpened() => throw new InvalidOperationException("Replica group registry is not opened.");
 
+    private static async Task CompleteAuthorizedGenesisAsync(FollowerLog log, CancellationToken cancellationToken)
+    {
+        var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (status.MemberState == GroupMemberState.Unseeded)
+            await log.CompleteBootstrapAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private static void ValidateGroupIds(IReadOnlyList<string> groupIds)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -238,6 +248,9 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
             // Refused before the committer applies anything from the log.
             await log.AdoptTopologyAsync(_fingerprint, _generation, cancellationToken).ConfigureAwait(false);
+            if (ExplicitMetadataGenesis && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
+                await CompleteAuthorizedGenesisAsync(log, cancellationToken).ConfigureAwait(false);
+
             await PinRecoveredTailAsync(log, groupId, cancellationToken).ConfigureAwait(false);
             var eligibility = new ReplicaEligibility(_replicaCount);
 

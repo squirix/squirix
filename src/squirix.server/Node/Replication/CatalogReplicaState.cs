@@ -14,6 +14,7 @@ internal sealed class CatalogReplicaState
     private readonly CatalogCheckpointStore _store;
     private readonly CatalogGenesisFile _genesis;
     private readonly IFollowerLog _log;
+    private CatalogCheckpoint? _current;
 
     internal CatalogReplicaState(CatalogCheckpointStore store, CatalogGenesisFile genesis, IFollowerLog log)
     {
@@ -25,7 +26,13 @@ internal sealed class CatalogReplicaState
         _log = log;
     }
 
-    internal Task<CatalogCheckpoint?> ReadAsync(CancellationToken cancellationToken) => _store.ReadAsync(cancellationToken);
+    internal CatalogCheckpoint? Current => Volatile.Read(ref _current);
+
+    internal async Task RecoverAsync(CancellationToken cancellationToken)
+    {
+        var recovered = await _store.ReplayCommittedAsync(_log, _genesis, cancellationToken).ConfigureAwait(false);
+        Volatile.Write(ref _current, recovered);
+    }
 
     internal async ValueTask ApplyAsync(ulong index, ReadOnlyMemory<byte> expected, CancellationToken cancellationToken)
     {
@@ -37,6 +44,7 @@ internal sealed class CatalogReplicaState
         if (stored.Entries.Count != 1 || stored.Entries[0].LogIndex != index || !stored.Entries[0].PayloadSpan.SequenceEqual(expected.Span))
             throw new InvalidDataException("Catalog apply does not match the committed bytes.");
 
-        _ = await _store.ReplayThroughAsync(_log, _genesis, index, cancellationToken).ConfigureAwait(false);
+        var applied = await _store.ReplayThroughAsync(_log, _genesis, index, cancellationToken).ConfigureAwait(false);
+        Volatile.Write(ref _current, applied);
     }
 }

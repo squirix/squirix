@@ -1,6 +1,7 @@
 using System;
 using System.Security.Cryptography.X509Certificates;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Backpressure;
@@ -16,6 +17,8 @@ internal sealed class CompositionArgs
     internal AdmissionOptions? BackpressureOptions { get; set; }
 
     internal MtlsCertificate? Certificate { get; set; }
+
+    internal GenesisManifest? DynamicGenesis { get; set; }
 
     /// <summary>Gets or sets a value indicating whether the closed replication peer service is mapped for foundation tests.</summary>
     internal bool FoundationOnly { get; set; }

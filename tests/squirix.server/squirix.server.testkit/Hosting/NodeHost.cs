@@ -66,6 +66,7 @@ internal static class NodeHost
             args.Certificate = _options.Certificate;
             args.ExpirationSweepInterval = _options.ExpirationSweepInterval;
             args.FoundationOnly = _options.FoundationOnly;
+            args.DynamicGenesis = _options.DynamicGenesis;
         }
 
         internal void ConfigureServices(TestServiceCollection services) => ComposeServices(_options, _cluster.NodeId)?.Invoke(services);
