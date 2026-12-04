@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text;
@@ -47,7 +46,7 @@ internal sealed class ReplicaSourceAuthority
         if (fence.RetiredUpper == null && fence.Frozen == null)
             return false;
 
-        var candidate = new HandoffBoundary(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cacheName)), Convert.ToHexStringLower(Encoding.UTF8.GetBytes(key)));
+        var candidate = HandoffBoundary.FromKey(cacheName, Encoding.UTF8.GetBytes(key));
         return fence.RetiredUpper?.IsAfter(candidate) == true ||
                (fence.Frozen is { } active && active.Intent.Lower?.IsAfter(candidate) != true && active.Intent.Upper?.IsAfter(candidate) != false);
     }

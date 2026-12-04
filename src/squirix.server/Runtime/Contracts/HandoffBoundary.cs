@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Text;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Runtime.Contracts;
@@ -11,6 +12,9 @@ namespace Squirix.Server.Runtime.Contracts;
 internal sealed record HandoffBoundary(string Namespace, string Key)
 {
     private static readonly SearchValues<char> Hex = SearchValues.Create("0123456789abcdef");
+
+    internal static HandoffBoundary FromKey(string cache, ReadOnlySpan<byte> key) =>
+        new(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cache)), Convert.ToHexStringLower(key));
 
     internal static bool IsHex(string? value) =>
         value?.Length % 2 == 0 && !value.AsSpan().ContainsAnyExcept(Hex);

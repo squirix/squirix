@@ -1,5 +1,4 @@
 using System;
-using System.Text;
 using Squirix.Server.Attributes;
 using Squirix.Transport.Wire;
 
@@ -30,7 +29,7 @@ internal sealed record HandoffInterval(
         if (RedisHashSlot.GetSlot(key) != interval.Slot)
             return false;
 
-        var boundary = new HandoffBoundary(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cache)), Convert.ToHexStringLower(key));
+        var boundary = HandoffBoundary.FromKey(cache, key);
         return interval.Lower?.IsAfter(boundary) != true && interval.Upper?.IsAfter(boundary) != false;
     }
 
