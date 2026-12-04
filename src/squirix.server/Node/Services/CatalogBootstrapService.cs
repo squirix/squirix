@@ -25,6 +25,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private readonly ServerClientPool _peers;
     private readonly CatalogSeedClient? _seedClient;
     private readonly CatalogLearnerProofObserver _learners;
+    private readonly Func<string, CancellationToken, Task<bool>> _retireLeadership;
 
     internal CatalogBootstrapService(
         CatalogHostState catalog,
@@ -42,6 +43,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         _peers = peers;
         _seedClient = seedClient;
         _learners = learners;
+        _retireLeadership = committers.RetireAsync;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -218,8 +220,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
             var groupId = placement.StorageId;
             if (!placement.IsAssigned(nodeId))
             {
-                if (await _registry.RetireCatalogGroupAsync(groupId).ConfigureAwait(false) && _committers.Leads(groupId))
-                    _ = await _committers.RetireAsync(groupId, token).ConfigureAwait(false);
+                _ = await _registry.RetireCatalogGroupAsync(groupId, _retireLeadership, token).ConfigureAwait(false);
 
                 continue;
             }

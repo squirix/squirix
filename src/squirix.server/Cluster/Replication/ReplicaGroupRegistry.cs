@@ -179,16 +179,23 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     internal bool IsLearner(string groupId) =>
         Volatile.Read(ref _groups)?.TryGetValue(groupId, out var group) == true && group.Learner;
 
-    internal CancellationToken RetirementFor(string groupId) => OpenedGroups[groupId].Retirement;
+    internal Task RunLocalWorkerAsync<T>(string groupId, T context, Func<T, CancellationToken, Task> work) =>
+        OpenedGroups[groupId].RunWorkerAsync(context, work);
 
-    internal async ValueTask<bool> RetireCatalogGroupAsync(string groupId)
+    internal async ValueTask<bool> RetireCatalogGroupAsync(
+        string groupId, Func<string, CancellationToken, Task<bool>> retireLeadership, CancellationToken cancellationToken)
     {
         if (!ExplicitMetadataGenesis || !OpenedGroups.TryGetValue(groupId, out var group))
             return false;
 
-        if (!group.IsRetired)
-            await group.RetireAsync().ConfigureAwait(false);
+        if (group.StorageClosed)
+            return true;
 
+        await group.RetireAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (!await retireLeadership(groupId, cancellationToken).ConfigureAwait(false))
+            return false;
+
+        await group.CloseStorageAsync().ConfigureAwait(false);
         return true;
     }
 
@@ -393,8 +400,12 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     {
         private readonly Lock _configurationGate = new();
         private readonly CancellationTokenSource _retirement = new();
+        private readonly Lock _workerGate = new();
+        private readonly List<Task> _workers = [];
         private ReplicaEligibility _eligibility;
         private ReplicaVotingRecord? _configuration;
+        private Task? _drain;
+        private Task? _close;
 
         internal GroupState(FollowerLog log, ReplicaEligibility eligibility, ReplicaApplySignal signal, ReplicaGroupState election, ReplicaTransferHold transfer, bool learner)
         {
@@ -413,23 +424,48 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         internal ReplicaGroupState Election { get; }
 
         internal ReplicaTransferHold Transfer { get; }
-        internal CancellationToken Retirement => _retirement.Token;
         internal bool IsRetired => _retirement.IsCancellationRequested;
+        internal bool StorageClosed => Volatile.Read(ref _close)?.IsCompletedSuccessfully == true;
 
         internal bool Learner { get; }
 
         internal ReplicaEligibility Eligibility => Volatile.Read(ref _eligibility);
 
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
-            _retirement.Dispose();
-            return Log.DisposeAsync();
+            try
+            {
+                await CloseStorageAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _retirement.Dispose();
+            }
+        }
+
+        internal Task RunWorkerAsync<T>(T context, Func<T, CancellationToken, Task> work)
+        {
+            lock (_workerGate)
+            {
+                if (IsRetired)
+                    return Task.CompletedTask;
+
+                var worker = work(context, _retirement.Token);
+                _workers.Add(worker);
+                return worker;
+            }
         }
 
         internal Task RetireAsync()
         {
-            Election.SetElectionDriven(false);
-            return _retirement.CancelAsync();
+            lock (_workerGate)
+                return _drain ??= DrainWorkersAsync();
+        }
+
+        internal Task CloseStorageAsync()
+        {
+            lock (_workerGate)
+                return _close ??= Log.DisposeAsync().AsTask();
         }
 
         internal ReplicaEligibility ConfigureEligibility(ReplicaVotingRecord configuration)
@@ -444,6 +480,16 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                 Volatile.Write(ref _eligibility, newEligibility);
                 return newEligibility;
             }
+        }
+
+        private async Task DrainWorkersAsync()
+        {
+            Election.Voting.SuspendAuthority();
+            Election.SetElectionDriven(false);
+            await _retirement.CancelAsync().ConfigureAwait(false);
+
+            // No later worker is admitted once cancellation was requested.
+            await Task.WhenAll(_workers).ConfigureAwait(false);
         }
     }
 }

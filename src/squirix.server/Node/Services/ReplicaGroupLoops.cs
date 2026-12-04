@@ -49,7 +49,12 @@ internal static class ReplicaGroupLoops
                 foreach (var group in registry.GroupIds)
                 {
                     if (started.Add(group))
-                        loops.Add(TrackAsync(group, start, stopping, registry.RetirementFor(group)));
+                    {
+                        loops.Add(registry.RunLocalWorkerAsync(
+                            group,
+                            (Group: group, Start: start, Stopping: stopping),
+                            static (context, retirement) => TrackAsync(context.Group, context.Start, context.Stopping, retirement)));
+                    }
                 }
 
                 await added.WaitAsync(token).ConfigureAwait(false);
