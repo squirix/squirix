@@ -490,6 +490,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         private const string FrozenKey = "q{resp-move}";
         private const string UntouchedKey = "z{resp-move}";
         private const string BlockedWriteKey = "r{resp-move}";
+        private const int FrozenValueBytes = (2 * ReplicaTargetStageRecord.MaximumChunkBytes) + 17;
 
         internal static async Task VerifyAsync(
             (ServerApplication First, ServerApplication Second) hosts,
@@ -510,7 +511,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             await using var oldClient = await RespSocketProbe.ConnectAsync(sourceUri, token);
             await using var newClient = await RespSocketProbe.ConnectAsync(targetUri, token);
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", Key, "shifted")).IsEqualTo("+OK");
-            _ = await Assert.That(await oldClient.SendAsync(token, "SET", FrozenKey, "frozen-value")).IsEqualTo("+OK");
+            _ = await Assert.That(await oldClient.SendAsync(token, "SET", FrozenKey, new string('v', FrozenValueBytes))).IsEqualTo("+OK");
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", UntouchedKey, "untouched-value")).IsEqualTo("+OK");
 
             var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, destination, owner.Epoch);
@@ -567,6 +568,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             await VerifyFrozenOwnersAsync(clients.Resp, token);
             var middleImage = await CopyFrozenImageAsync(peers, middle, token);
             _ = await Assert.That(middleImage.Target.Ready).IsNotNull();
+            _ = await Assert.That(middleImage.Target.ChunkCount).IsEqualTo(3);
             await VerifyFrozenOwnersAsync(clients.Resp, token);
             var nextPartial = await ActivateAsync(
                 metadata, leaders, middle, middleImage, token, stopping => VerifyFrozenOwnersAsync(clients.Resp, stopping));
@@ -583,7 +585,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var moved = string.Create(CultureInfo.InvariantCulture, $"-MOVED {planned.Slot} {endpoints.Target.Host}:{endpoints.Target.Port}");
             _ = await Assert.That(await obsolete.SendAsync(token, "GET", Key)).IsEqualTo(moved);
             _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", Key)).IsEqualTo("moved-native");
-            _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", FrozenKey)).IsEqualTo("frozen-value");
+            var recovered = await clients.Resp.Target.SendAsync(token, "GET", FrozenKey);
+            _ = await Assert.That(recovered.AsSpan().SequenceEqual(new string('v', FrozenValueBytes))).IsTrue();
             _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", UntouchedKey)).IsEqualTo("untouched-native");
             _ = await Assert.That(await clients.Resp.Target.SendAsync(token, "GET", BlockedWriteKey)).IsEqualTo("$-1");
         }
