@@ -305,7 +305,7 @@ internal sealed class ReplicaGroupElection
         {
             _ when _deadline.IsOverdue(_state.TransferProgress.IsRecent(_state.Options.ElectionTimeout)) => LeaderExit.AuthorityTimedOut,
             _ when _deadline.IsApplyOverdue() => LeaderExit.ApplyTimedOut,
-            _ when _deadline.IsAppendOverdue() && _state.ElectableContacts.HasMajority(_selfSlot, _state.Options.ElectionTimeout) => LeaderExit.AppendTimedOut,
+            _ when _deadline.IsAppendOverdue() && _state.Voting.HasElectableQuorum(_selfSlot, _state.Options.ElectionTimeout) => LeaderExit.AppendTimedOut,
             _ => LeaderExit.None,
         };
     }

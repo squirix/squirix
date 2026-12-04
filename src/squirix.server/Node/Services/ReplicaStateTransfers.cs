@@ -84,12 +84,13 @@ internal sealed class ReplicaStateTransfers
     /// <param name="election">The election state of the group.</param>
     /// <param name="replicaIndex">The slot of the follower.</param>
     /// <param name="reply">The reply.</param>
+    /// <param name="sent">The term and configuration of the transfer.</param>
     /// <remarks>
     /// An accepted reply is a contact of the follower in the led term and proves the transfer makes progress; a refusal posts the term it
     /// carries, which the election state observes when it is higher. A journal-busy refusal is also a contact, and the transfer is alive while
     /// it lasts; the stall budget of the stream bounds it. None counts toward a commit or a read index confirmation.
     /// </remarks>
-    internal static void Post(ReplicaGroupState election, int replicaIndex, in ReplicaTransferReply reply)
+    internal static void Post(ReplicaGroupState election, int replicaIndex, in ReplicaTransferReply reply, (ulong Term, ReplicaVotingRecord? Voting) sent)
     {
         if (!reply.Success)
         {
@@ -98,8 +99,7 @@ internal sealed class ReplicaStateTransfers
                 return;
         }
 
-        _ = election.RecordFollowerContact(replicaIndex, reply.Term);
-        election.TransferProgress.Record();
+        _ = election.RecordFollowerContact(replicaIndex, reply.Term, sent.Term, sent.Voting, transferProgress: true);
     }
 
     /// <summary>Captures and sends the state of the group to a follower, allowing writes during the stream.</summary>
@@ -316,7 +316,7 @@ internal sealed class ReplicaStateTransfers
         {
             Draining = replicaFollowerSender.DrainStarted,
             CeilingChecked = ceilingChecked,
-            Replies = election == null ? null : reply => Post(election, slot, in reply),
+            Replies = election == null ? null : reply => Post(election, slot, in reply, (term, snapshot.VotingConfiguration)),
             Paused = () => ReplicaTransferLog.Paused(_log, committer.GroupId, lease.NodeId),
             OthersWait = othersWait ? static () => true : null,
         };

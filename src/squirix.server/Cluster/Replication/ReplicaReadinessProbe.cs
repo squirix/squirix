@@ -25,10 +25,11 @@ internal static class ReplicaReadinessProbe
     /// <param name="replicaIndex">The slot of the replying follower.</param>
     /// <param name="requestTerm">The leader term in the probe request.</param>
     /// <param name="reply">The reply from the follower.</param>
-    internal static void RecordReply(ReplicaGroupState election, int replicaIndex, ulong requestTerm, in FollowerLogAppendResult reply)
+    /// <param name="configuration">The configuration of the leader that sent the probe.</param>
+    internal static void RecordReply(ReplicaGroupState election, int replicaIndex, ulong requestTerm, in FollowerLogAppendResult reply, ReplicaVotingRecord? configuration = null)
     {
         if (reply.ShowsLeader(requestTerm))
-            _ = election.RecordFollowerContact(replicaIndex, reply.CurrentTerm, requestTerm);
+            _ = election.RecordFollowerContact(replicaIndex, reply.CurrentTerm, requestTerm, configuration);
         else
             election.ObserveHigherTerm(reply.CurrentTerm);
     }
@@ -184,7 +185,7 @@ internal static class ReplicaReadinessProbe
                 continue;
 
             slots.Add(i);
-            probes.Add(SendAsync(gateway, (members[i], i), header, batch, budget.Timeout, election, (cancellationToken, linked.Token)));
+            probes.Add(SendAsync(gateway, (members[i], i), header, batch, budget.Timeout, (election, leader.VotingConfiguration), (cancellationToken, linked.Token)));
         }
 
         var pending = new List<Task<ReplicaProbeResult>>(probes);
@@ -282,7 +283,7 @@ internal static class ReplicaReadinessProbe
         ReplicaRpcHeader header,
         FollowerBatch batch,
         TimeSpan timeout,
-        ReplicaGroupState? election,
+        (ReplicaGroupState? Election, ReplicaVotingRecord? Voting) observer,
         (CancellationToken Caller, CancellationToken GiveUp) cancellation)
     {
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellation.GiveUp);
@@ -302,8 +303,8 @@ internal static class ReplicaReadinessProbe
             return new ReplicaProbeResult(ReplicaProbeKind.Unreachable, 0);
         }
 
-        if (election != null)
-            RecordReply(election, target.Slot, header.Term, in response);
+        if (observer.Election is { } election)
+            RecordReply(election, target.Slot, header.Term, in response, observer.Voting);
 
         return Classify(in response);
     }

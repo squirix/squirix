@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.Threading;
 
 namespace Squirix.Server.Cluster.Replication;
@@ -32,20 +33,25 @@ internal sealed class ReplicaGroupState
     private long _leaderSince;
     private ReplicaGroupRole _role;
     private ulong _term;
+    private (ReplicaVotingRecord? Record, int SelfSlot) _voting;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupState" /> class.</summary>
     /// <param name="replicaCount">The number of replicas of the group, this node included.</param>
     /// <param name="options">The election timing of the group.</param>
     /// <param name="clock">The time source of every contact and timeout; only its monotonic timestamp is read.</param>
-    internal ReplicaGroupState(int replicaCount, ElectionTimerOptions options, TimeProvider clock)
+    /// <param name="capacity">Optional slot capacity for an expanded Raft member table.</param>
+    internal ReplicaGroupState(int replicaCount, ElectionTimerOptions options, TimeProvider clock, int? capacity = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(replicaCount, 1);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(clock);
-        _followerContact = new long[replicaCount];
+        ReplicaCount = replicaCount;
+        var slots = Math.Max(replicaCount, capacity ?? replicaCount);
+        _followerContact = new long[slots];
         _followerContact.AsSpan().Fill(NoContact);
-        ElectableContacts = new ReplicaElectableContacts(replicaCount, clock);
+        ElectableContacts = new ReplicaElectableContacts(slots, clock);
         Transfers = new TransferState(this);
+        Voting = new VotingState(this);
         Options = options;
         Clock = clock;
         TransferProgress = new ReplicaTransferProgress(clock);
@@ -94,7 +100,9 @@ internal sealed class ReplicaGroupState
     internal ElectionTimerOptions Options { get; }
 
     /// <summary>Gets the number of replicas of the group, this node included.</summary>
-    internal int ReplicaCount => _followerContact.Length;
+    internal int ReplicaCount { get; }
+
+    internal int Capacity => _followerContact.Length;
 
     /// <summary>Gets the election role of this node in the group.</summary>
     internal ReplicaGroupRole Role
@@ -120,6 +128,8 @@ internal sealed class ReplicaGroupState
     }
 
     internal TransferState Transfers { get; }
+
+    internal VotingState Voting { get; }
 
     /// <summary>Gets when a state transfer of this leader last made progress, which holds the authority deadline.</summary>
     internal ReplicaTransferProgress TransferProgress { get; }
@@ -196,8 +206,12 @@ internal sealed class ReplicaGroupState
     /// <param name="replicaIndex">The slot of the follower.</param>
     /// <param name="replyTerm">The durable term of the follower; above the leader term it is a higher term, never a contact.</param>
     /// <param name="expectedLeaderTerm">The term that started an asynchronous probe, when its reply must count only for that term.</param>
+    /// <param name="configuration">The voting entry from the pipeline that sent the request, if any.</param>
+    /// <param name="canStand">Whether a replying voter can stand for election, or null when the reply proves only contact.</param>
+    /// <param name="transferProgress">Whether this contact also advances a state transfer.</param>
     /// <returns><see langword="true" /> when the reply was recorded as a contact: this node leads and the reply is not of a higher term.</returns>
-    internal bool RecordFollowerContact(int replicaIndex, ulong replyTerm, ulong? expectedLeaderTerm = null)
+    internal bool RecordFollowerContact(
+        int replicaIndex, ulong replyTerm, ulong? expectedLeaderTerm = null, ReplicaVotingRecord? configuration = null, bool? canStand = null, bool transferProgress = false)
     {
         bool wake;
         var recorded = false;
@@ -205,9 +219,16 @@ internal sealed class ReplicaGroupState
         {
             wake = RaiseLocked(replyTerm);
             if (!wake && _role == ReplicaGroupRole.Leader && replyTerm <= _term && (expectedLeaderTerm == null || expectedLeaderTerm == _term) &&
-                replicaIndex >= 0 && replicaIndex < _followerContact.Length)
+                replicaIndex >= 0 && replicaIndex < _followerContact.Length &&
+                (_voting.Record == null || (configuration?.Voting.Contains(replicaIndex) == true &&
+                 (ReferenceEquals(configuration, _voting.Record) || _voting.Record.SameConfiguration(configuration)))))
             {
                 _followerContact[replicaIndex] = Clock.GetTimestamp();
+                if (canStand is { } ready)
+                    ElectableContacts.Record(replicaIndex, ready);
+                if (transferProgress)
+                    TransferProgress.Record();
+
                 recorded = true;
             }
         }
@@ -232,14 +253,17 @@ internal sealed class ReplicaGroupState
             if (Clock.GetElapsedTime(_leaderSince) < window)
                 return true;
 
+            if (_voting.Record is { } configured)
+                return configured.Voting.HasQuorum(Voting.RecentContacts(configured.Voting.SlotCount, _voting.SelfSlot, window));
+
             var recent = 1;
-            for (var i = 0; i < _followerContact.Length; i++)
+            for (var i = 0; i < ReplicaCount; i++)
             {
                 if (i != leaderReplicaIndex && _followerContact[i] != NoContact && Clock.GetElapsedTime(_followerContact[i]) < window)
                     recent++;
             }
 
-            return recent * 2 > _followerContact.Length;
+            return recent * 2 > ReplicaCount;
         }
     }
 
@@ -364,7 +388,8 @@ internal sealed class ReplicaGroupState
     {
         lock (_sync)
         {
-            if (!_driven || _role != ReplicaGroupRole.Leader || _term != term || _highestObservedTerm > term)
+            if (!_driven || _role != ReplicaGroupRole.Leader || _term != term || _highestObservedTerm > term ||
+                _voting.Record?.Voting.Contains(_voting.SelfSlot) == false)
                 return false;
 
             _hasAuthority = true;
@@ -460,6 +485,57 @@ internal sealed class ReplicaGroupState
         _hasAuthority = false;
         RouteChanged.Publish();
         return _driven && term > _term;
+    }
+
+    internal sealed class VotingState
+    {
+        private readonly ReplicaGroupState _owner;
+
+        internal VotingState(ReplicaGroupState owner)
+        {
+            _owner = owner;
+        }
+
+        internal bool HasElectableQuorum(int leaderSlot, TimeSpan window)
+        {
+            lock (_owner._sync)
+            {
+                return _owner._voting.Record is { } configuration
+                    ? _owner.ElectableContacts.HasQuorum(_owner._voting.SelfSlot, window, configuration.Voting)
+                    : _owner.ElectableContacts.HasMajority(leaderSlot, window, _owner.ReplicaCount);
+            }
+        }
+
+        internal void UpdateVoting(ReplicaVotingRecord configuration, int selfSlot)
+        {
+            if (configuration.Members.Length > _owner.Capacity)
+                throw new ArgumentOutOfRangeException(nameof(configuration), "The voting table exceeds the reserved group slots.");
+
+            lock (_owner._sync)
+            {
+                if (_owner._voting.Record?.SameConfiguration(configuration) == true && selfSlot == _owner._voting.SelfSlot)
+                    return;
+
+                _owner._voting = (configuration, selfSlot);
+                _owner._hasAuthority = false;
+                _owner._leaderSince = _owner.Clock.GetTimestamp();
+                _owner._followerContact.AsSpan().Fill(NoContact);
+                _owner.ElectableContacts.Reset();
+                _owner.RouteChanged.Publish();
+            }
+        }
+
+        internal ulong RecentContacts(int slotCount, int selfSlot, TimeSpan window)
+        {
+            var recent = selfSlot >= 0 ? 1UL << selfSlot : 0;
+            for (var i = 0; i < slotCount; i++)
+            {
+                if (i != selfSlot && _owner._followerContact[i] != NoContact && _owner.Clock.GetElapsedTime(_owner._followerContact[i]) < window)
+                    recent |= 1UL << i;
+            }
+
+            return recent;
+        }
     }
 
     internal sealed class TransferState

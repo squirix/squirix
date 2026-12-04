@@ -85,7 +85,7 @@ internal static class ReplicaGroupCommitterStarts
 
             var (members, header) = committer.Probe.BuildMembership(term);
             var leaderIndex = committer.Probe.LeaderReplicaIndex;
-            var voting = ResolveVoting(status.VotingConfiguration, members, leaderIndex);
+            var voting = ResolveVoting(status.VotingConfiguration, members, leaderIndex, committer.Election);
 
             // A restart with durable progress leaves every slot recovering. Verify the leader's own log and every follower against its
             // last entry before the first commit, so the quorum is built from verified slots only. A follower still ready under a replaced
@@ -152,13 +152,17 @@ internal static class ReplicaGroupCommitterStarts
             }
         }
 
-        private static ReplicaVotingConfiguration ResolveVoting(ReplicaVotingRecord? configuration, string[] members, int leaderIndex) =>
-            configuration switch
-            {
-                null => ReplicaVotingConfiguration.Stable(members.Length),
-                _ when configuration.Members.AsSpan().SequenceEqual(members) && configuration.CanVote(members[leaderIndex]) => configuration.Voting,
-                _ => throw new InvalidOperationException("The durable voting configuration does not match the leader's member table."),
-            };
+        private static ReplicaVotingConfiguration ResolveVoting(ReplicaVotingRecord? configuration, string[] members, int leaderIndex, ReplicaGroupState? election)
+        {
+            if (configuration == null)
+                return ReplicaVotingConfiguration.Stable(members.Length);
+
+            if (!configuration.Members.AsSpan().SequenceEqual(members) || !configuration.CanVote(members[leaderIndex]))
+                throw new InvalidOperationException("The durable voting configuration does not match the leader's member table.");
+
+            election?.Voting.UpdateVoting(configuration, leaderIndex);
+            return configuration.Voting;
+        }
 
         /// <summary>Makes the commit index this node learned as a follower durable, so the tail of a start is only what no majority is known to hold.</summary>
         /// <param name="log">The owned group log.</param>
@@ -186,7 +190,7 @@ internal static class ReplicaGroupCommitterStarts
         /// </remarks>
         private ReplicaFollowerSender[] CreateSenders(string[] members, int leaderIndex, in FollowerLogStatus status, in ReplicaRpcHeader header, ReplicaReadIndexRound? rounds)
         {
-            var replies = committer.CreateReplyObserver(committer.MemberPressure);
+            var replies = committer.CreateReplyObserver(committer.MemberPressure, (header.Term, status.VotingConfiguration));
             var log = committer.Log;
             return ReplicaFollowerSenders.Create(
                 rounds?.Observing(committer.Gateway, members) ?? committer.Gateway,
@@ -206,25 +210,25 @@ internal static class ReplicaGroupCommitterStarts
                 HasMemberPressure = committer.ReplacementAdmission == null ? null : committer.HasMemberPressure,
             };
 
-        private Action<int, FollowerLogAppendResult>? CreateReplyObserver(ReplicaMemberPressure? pressure)
+        private Action<int, FollowerLogAppendResult>? CreateReplyObserver(ReplicaMemberPressure? pressure, (ulong Term, ReplicaVotingRecord? Voting) sent)
         {
             if (committer.Election is not { } election)
                 return pressure == null ? null : ObservePressure(pressure);
 
             var answering = new ReplicaAnsweringFollowers(committer.Registry.EligibilityFor(committer.GroupId), committer.Probe.Repairs, election.Clock, election.Options.ElectionTimeout);
-            return ObserveElection(election, answering, pressure);
+            return ObserveElection(election, answering, pressure, sent);
 
             static Action<int, FollowerLogAppendResult> ObservePressure(ReplicaMemberPressure tracker)
             {
                 return (slot, reply) => tracker.Observe(slot, reply.MemoryPressure);
             }
 
-            static Action<int, FollowerLogAppendResult> ObserveElection(ReplicaGroupState state, ReplicaAnsweringFollowers answeringFollowers, ReplicaMemberPressure? tracker)
+            static Action<int, FollowerLogAppendResult> ObserveElection(ReplicaGroupState state, ReplicaAnsweringFollowers answeringFollowers, ReplicaMemberPressure? tracker, (ulong Term, ReplicaVotingRecord? Voting) sent)
             {
                 return (slot, reply) =>
                 {
                     tracker?.Observe(slot, reply.MemoryPressure);
-                    state.RecordFollowerReply(slot, in reply);
+                    state.RecordFollowerReply(slot, in reply, sent.Voting, sent.Term);
                     answeringFollowers.Observe(slot, in reply);
                 };
             }

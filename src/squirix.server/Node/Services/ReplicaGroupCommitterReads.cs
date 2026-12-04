@@ -54,6 +54,9 @@ internal static class ReplicaGroupCommitterReads
                 throw confirmed ? ServerOpContract.ReadIndexUnapplied() : ServerOpContract.ReadQuorumUnconfirmed();
             }
 
+            if (!ReferenceEquals(pipeline, committer.RunningPipeline))
+                throw ServerOpContract.ReadQuorumUnconfirmed();
+
             Verify((election, self), pipeline.Term, new LeaderReadState(true, committer.Applier.AppliedIndex, readIndex));
         }
     }

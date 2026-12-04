@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -65,11 +66,13 @@ internal sealed class ReplicaElectableContacts
     /// <param name="leaderReplicaIndex">The slot of this node, which does not count.</param>
     /// <param name="window">How recent an answer must be.</param>
     /// <returns><see langword="true" /> when more than half of all replicas are such voters and at least one answered from a ready log.</returns>
-    internal bool HasMajority(int leaderReplicaIndex, TimeSpan window)
+    /// <param name="replicaCount">The active stable group width, or the original allocated width by default.</param>
+    internal bool HasMajority(int leaderReplicaIndex, TimeSpan window, int? replicaCount = null)
     {
+        var width = replicaCount ?? _voter.Length;
         var voters = 0;
         var hasCandidate = false;
-        for (var i = 0; i < _voter.Length; i++)
+        for (var i = 0; i < width; i++)
         {
             if (i == leaderReplicaIndex)
                 continue;
@@ -84,6 +87,27 @@ internal sealed class ReplicaElectableContacts
                 hasCandidate = true;
         }
 
-        return hasCandidate && voters * 2 > _voter.Length;
+        return hasCandidate && voters * 2 > width;
+    }
+
+    internal bool HasQuorum(int leaderSlot, TimeSpan window, in ReplicaVotingConfiguration voting)
+    {
+        ulong replies = 0;
+        ulong candidates = 0;
+        for (var slot = 0; slot < voting.SlotCount; slot++)
+        {
+            if (slot == leaderSlot || !voting.Contains(slot))
+                continue;
+
+            var at = Volatile.Read(ref _voter[slot]);
+            if (at == NoContact || _clock.GetElapsedTime(at) >= window)
+                continue;
+
+            replies |= 1UL << slot;
+            if (CanStand(slot, window))
+                candidates |= 1UL << slot;
+        }
+
+        return candidates != 0 && voting.HasQuorum(replies);
     }
 }
