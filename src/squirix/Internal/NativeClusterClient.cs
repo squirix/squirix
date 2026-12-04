@@ -111,9 +111,10 @@ internal sealed class NativeClusterClient : IAsyncDisposable
         {
             Volatile.Write(ref _invalidated, view);
             var updated = await RefreshAsync(view, budget, token).ConfigureAwait(false);
-            if (updated.RouteFor(slot) is not { } retry || retry == source)
+            if (updated.RouteFor(slot) is not { } retry)
                 throw;
 
+            // A pre-append refusal can clear before a fresh view changes the group or its leader.
             return await SendToEndpointAsync(in retry, action, state, in budget, token).ConfigureAwait(false);
         }
         catch (SquirixTransportException ex) when (ex.StatusCode == CacheTransportStatusCode.Unavailable)

@@ -92,6 +92,12 @@ internal sealed class CacheRequestDispatcher
             call.ReportUnknownMutationOutcome = context.ReportUnknownMutationOutcome;
             response = await AdmitWithDeadlineAsync(operationName, request, method, context).ConfigureAwait(false);
         }
+        catch (ServerCallException error) when (call.ClusterDirectHint != null && error.StatusCode == FrameStatus.Unavailable &&
+                                                string.Equals(error.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))
+        {
+            // This refusal precedes a local append, so the direct client can refresh and retry with the original operation ID.
+            response = new BinaryResponse(FrameStatus.Unavailable, new BinaryCallError { Detail = ClusterNativeRedirect.RouteUnavailable });
+        }
         catch (Exception error) when (error is ResourceExhaustedException or JournalCapacityExceededException or ServerOpIdMismatchException or SquirixException)
         {
             response = MapDispatchError(error);

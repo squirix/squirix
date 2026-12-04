@@ -1,0 +1,66 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Client;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Hosting;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Networking;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.E2ETests.Cluster;
+
+/// <summary>Verifies the public native client retries a known pre-append refusal within its original route.</summary>
+public sealed class NativePreflightTests
+{
+    /// <summary>A conditional insertion executes exactly once after a preflight refusal without a leadership change.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(75_000)]
+    public async Task DefiniteRefusalRetriesSameRoute(CancellationToken token)
+    {
+        using var a = ListenPortPool.EndToEndTests.HoldPort();
+        using var b = ListenPortPool.EndToEndTests.HoldPort();
+        using var c = ListenPortPool.EndToEndTests.HoldPort();
+        using var respA = ListenPortPool.EndToEndTests.HoldPort();
+        using var respB = ListenPortPool.EndToEndTests.HoldPort();
+        using var respC = ListenPortPool.EndToEndTests.HoldPort();
+        ClusterNode[] nodes = [new("n1", a.HttpUri), new("n2", b.HttpUri), new("n3", c.HttpUri)];
+        Uri[] redis = [SecureResp(respA.HttpUri), SecureResp(respB.HttpUri), SecureResp(respC.HttpUri)];
+        respA.Dispose();
+        respB.Dispose();
+        respC.Dispose();
+        using var directory = new TempDirectory("native-preflight-retry");
+        var fault = new NativePreflightRefusal();
+        await using var cluster = TestCluster<ClusterStartOptions>.CreateDynamic(nodes, redis);
+        _ = await cluster.StartAllAsync(
+            node => new ClusterStartOptions
+            {
+                ReplicaCount = 3,
+                AutomaticFailoverEnabled = true,
+                QuorumReadsEnabled = true,
+                DataDir = Path.Join(directory, node),
+                ServicesConfigure = fault.Register,
+            },
+            cancellationToken: token);
+        var seed = a.HttpUri;
+        await DynamicTopologyProbe.WaitForServingGroupsAsync(seed, 3, token);
+        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        options.Endpoints.Add(seed);
+        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        var cache = await client.GetCacheAsync<string>("native-preflight", token);
+        const string key = "conditional-retry";
+        var before = await DynamicTopologyProbe.FindLeaderAsync(seed, key, 1, null, token);
+        var created = await cache.TryAddAsync(key, "confirmed-once", cancellationToken: token);
+
+        _ = await Assert.That(created).IsTrue();
+        _ = await Assert.That(fault.Calls).IsEqualTo(2);
+        _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(seed, key, 1, null, token)).IsEqualTo(before);
+        _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("confirmed-once");
+    }
+
+    private static Uri SecureResp(Uri address) => new UriBuilder(address) { Scheme = "rediss" }.Uri;
+}
