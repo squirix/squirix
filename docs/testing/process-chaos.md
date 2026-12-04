@@ -125,9 +125,17 @@ are not uploaded. Cleanup attempts to collect all logs, remove the containers an
 ## Dynamic cluster correctness runs
 
 Pull request smoke runs launch separate dynamic host processes with private volumes and peer mTLS. They identify serving leaders from the native topology,
-kill the observed process and verify the SDK can continue using the cluster. The nightly `dynamic-cluster-correctness` job also exercises hosted
-catalog snapshot installation, slot handoff and native and RESP routing. Its `dynamic-cluster-correctness-attempt-*` artifact contains `revision.json`,
-TRX test counts and test logs. Each run checks out the same tested revision as the checker controls.
+stop the observed process abruptly and verify the SDK can continue using the cluster. The RF3 and RF5 handoff scenarios keep separate clients reading and writing
+a moving and a stationary key. They record acknowledgements and check both histories after a higher-term target leader takes over.
+
+The nightly `dynamic-cluster-correctness` job also exercises hosted catalog snapshot installation, slot handoff and native and RESP routing. It checks out
+the same tested revision as the checker controls. The `dynamic-cluster-correctness-attempt-*` artifact contains `revision.json`, the test logs and TRX reports.
+The `dynamic-histories/` directory in the artifact contains a `*.history.json` file for each replication width and a matching `*.fault.json` with the source and
+target group IDs, ownership epochs, voter set, victim and promoted terms, and fault timestamps. The nightly runs the same checker again on each saved history
+without starting any servers. Use the saved-history command above with the RF3 or RF5 artifact to repeat its verdict locally.
+
+The nightly also repeats the RF5 metadata-quorum-loss scenario with a recorded seed. Supply the same workflow dispatch seed to choose the same victim pair.
+Compare `quorumLossSeed` in `revision.json` and the actual victim list in `dynamic-quorum-loss-rotation.trx`.
 
 ## Nightly graceful-stop measurements
 
