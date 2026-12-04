@@ -103,6 +103,7 @@ jobs:
               uses: ./.github/actions/run-test-suite
               env:
                   SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-histories
+                  SQUIRIX_RESP_JOIN_PACE_MS: '0'
               with:
                   os: windows-latest
                   suite: dynamic-cluster

@@ -143,8 +143,9 @@ acknowledged before the join. The four RF3 groups each receive 4,096 slots. The 
 Each `dynamic-cluster-balance-rf*-attempt-*` artifact includes the tested revision, TRX with progress observations and the final `rf*-whole-balance.json`.
 
 The dynamic correctness job also collects RF3 and RF5 TLS RESP3 samples in `*-replicas-resp-handoff.json`. The same Redis client reads and
-writes a moving and a stationary key while the extra node joins. After handoff it observes automatic recovery following the abrupt loss of the moving
-key's elected leader. The performance workflow repeats these cases and uploads them with the native histories in `slot-handoff-performance-attempt-*`. Each result includes
+writes a moving and a stationary key with zero workload delay while the extra node joins. After handoff it observes automatic recovery following
+the abrupt loss of the moving key's elected leader. The performance workflow repeats these cases and uploads them with the native
+histories in `slot-handoff-performance-attempt-*`. Each result includes
 steady GET/SET latency and throughput, the join samples, physical point requests, redirects, forwards and the time to the first successful read
 after the leader exits. The `native-handoff.trx` and matching `*.timing.json` reports use independent client history timestamps to measure
 successful reads and writes before join, during join, after cutover and after recovery. They record per-key p99, acknowledged write throughput
