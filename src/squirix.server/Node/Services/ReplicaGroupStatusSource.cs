@@ -55,7 +55,9 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ReplicaStatusSnapshot>> GetSnapshotsAsync(CancellationToken cancellationToken)
     {
-        var expected = TopologyFingerprint.CreateFromTopology(_topology, _mtls);
+        var expected = _registry.ExplicitMetadataGenesis
+            ? TopologyFingerprint.FromDigest(_registry.TopologyFingerprint.Span)
+            : TopologyFingerprint.CreateFromTopology(_topology, _mtls);
         var groupIds = _registry.GroupIds;
         var snapshots = new List<ReplicaStatusSnapshot>(groupIds.Count);
         for (var i = 0; i < groupIds.Count; i++)

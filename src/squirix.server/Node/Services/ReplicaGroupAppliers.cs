@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Frozen;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
@@ -21,8 +21,9 @@ namespace Squirix.Server.Node.Services;
 [ThreadSafe]
 internal sealed class ReplicaGroupAppliers
 {
-    private readonly FrozenDictionary<string, ReplicaGroupApplier> _appliers;
-    private readonly string[] _groupIds;
+    private readonly ConcurrentDictionary<string, ReplicaGroupApplier> _appliers = new(StringComparer.Ordinal);
+    private readonly ReplicaGroupRegistry _registry;
+    private readonly Func<string, ReplicaGroupApplier> _create;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupAppliers" /> class.</summary>
     /// <param name="registry">Replica group registry of this node; each of its groups gets an applier.</param>
@@ -44,18 +45,16 @@ internal sealed class ReplicaGroupAppliers
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(metrics);
+        _registry = registry;
+        _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics) { Owners = owners };
         var served = registry.GroupIds;
-        var appliers = new Dictionary<string, ReplicaGroupApplier>(served.Count, StringComparer.Ordinal);
         for (var i = 0; i < served.Count; i++)
-            appliers.Add(served[i], new ReplicaGroupApplier(local, log, served[i], nodeId, metrics) { Owners = owners });
-
-        _groupIds = [.. served];
-        _appliers = appliers.ToFrozenDictionary(StringComparer.Ordinal);
+            _ = _appliers.GetOrAdd(served[i], _create);
         NodeId = nodeId;
     }
 
     /// <summary>Gets the identifiers of the served groups, in registry order.</summary>
-    internal IReadOnlyList<string> GroupIds => _groupIds;
+    internal IReadOnlyList<string> GroupIds => _registry.GroupIds;
 
     /// <summary>Gets the identifier of this node, the node label of the metrics.</summary>
     internal string NodeId { get; }
@@ -64,5 +63,7 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="groupId">Replica group identifier.</param>
     /// <returns>The applier.</returns>
     /// <exception cref="KeyNotFoundException">This node does not serve the group.</exception>
-    internal ReplicaGroupApplier For(string groupId) => _appliers[groupId];
+    internal ReplicaGroupApplier For(string groupId) => _registry.ExplicitMetadataGenesis && _registry.TryGetLog(groupId, out _)
+        ? _appliers.GetOrAdd(groupId, _create)
+        : _appliers[groupId];
 }

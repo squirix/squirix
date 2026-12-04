@@ -71,7 +71,8 @@ internal static class CatalogHosting
 
     internal static void RegisterRoutes(NodeServices services, GenesisManifest manifest)
     {
-        _ = services.ReplaceFactory<IReplicaGroupLocator>(_ => new CatalogBootstrapLocator(manifest));
+        _ = services.Own(sp => new CatalogReplicaLocator(manifest, () => sp.Require<CatalogHostState>().State?.Current?.Groups));
+        _ = services.ReplaceFactory<IReplicaGroupLocator>(static sp => sp.Require<CatalogReplicaLocator>());
         _ = services.ReplaceFactory<INodeLocator>(static sp => new CatalogOwnerLocator(sp.Require<CatalogHostState>()));
         _ = services.Use(new ReadinessCheck("catalog_map", static sp => new ReadyMap(sp.Require<CatalogHostState>())));
     }
@@ -80,7 +81,7 @@ internal static class CatalogHosting
     {
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId));
         _ = services.RunService(static sp => new CatalogBootstrapService(
-            sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<TimeProvider>()));
+            sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupRegistry>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<TimeProvider>()));
     }
 
     private sealed class ReadyMap : IReadinessCheck

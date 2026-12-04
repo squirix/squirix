@@ -436,9 +436,16 @@ internal static class ServerHostingComposition
 
             _ = services.Own(sp => CreateReplicaGroupRegistry(sp, cluster, persistence.DataDir, activation, genesis));
 
-            _ = services.Own<IReplicaMembership>(static sp => new ReplicaMembership(
-                sp.Require<IReplicaGroupLocator>(),
-                sp.Require<ReplicaGroupRegistry>().GroupIds));
+            if (genesis == null)
+            {
+                _ = services.Own<IReplicaMembership>(static sp => new ReplicaMembership(
+                    sp.Require<IReplicaGroupLocator>(),
+                    sp.Require<ReplicaGroupRegistry>().GroupIds));
+            }
+            else
+            {
+                _ = services.Own<IReplicaMembership>(static sp => sp.Require<CatalogReplicaLocator>());
+            }
 
             AddReplicaGroupAppliers(services);
 

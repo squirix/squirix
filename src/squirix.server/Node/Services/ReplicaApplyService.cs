@@ -84,6 +84,12 @@ internal sealed class ReplicaApplyService : NodeWorkerBase
         }
 
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        if (_registry.ExplicitMetadataGenesis)
+        {
+            await ReplicaGroupLoops.RunDynamicAsync(_registry, ApplyLoopAsync, stopping).ConfigureAwait(false);
+            return;
+        }
+
         var groupIds = _appliers.GroupIds;
         var loops = new List<Task>(groupIds.Count);
         for (var i = 0; i < groupIds.Count; i++)

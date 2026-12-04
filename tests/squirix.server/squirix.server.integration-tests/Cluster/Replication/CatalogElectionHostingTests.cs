@@ -7,14 +7,18 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Serialization.Wire;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Cache;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -67,6 +71,10 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         await using var first = await StartVoterAsync(identity, (nodes[0], peers), path, directories.First, cancellationToken);
         var left = first.Services.Require<CatalogHostState>();
         _ = await Assert.That(left.State!.Current?.Membership).IsNull();
+        _ = await Assert.That(first.Services.Require<ReplicaGroupRegistry>().GroupIds.Count).IsEqualTo(1);
+        var checks = await first.Services.Require<ReadinessMonitor>().CheckAsync(cancellationToken);
+        var catalogCheck = Array.Find(checks, static check => string.Equals(check.Name, "catalog_map", StringComparison.Ordinal));
+        _ = await Assert.That(catalogCheck).IsEqualTo(("catalog_map", ReadinessResult.Unhealthy("The metadata group has not committed a serving slot map.")));
 
         await using var second = await StartVoterAsync(identity, (nodes[1], peers), path, directories.Second, cancellationToken);
         var right = second.Services.Require<CatalogHostState>();
@@ -79,13 +87,49 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         var membership = left.State.Current!.Membership!;
         _ = await Assert.That(membership.Admissions.Length).IsEqualTo(3);
         _ = await Assert.That(membership.Revision).IsEqualTo(right.State!.Current!.Membership!.Revision);
-        _ = await Assert.That(left.State.Current.Slots).IsNull();
-        _ = await Assert.That(first.Services.Require<ReplicaGroupRegistry>().GroupIds.Count).IsEqualTo(1);
         _ = await Assert.That(left.Genesis!.Digest).IsEqualTo(right.Genesis!.Digest);
-        var checks = await first.Services.Require<ReadinessMonitor>().CheckAsync(cancellationToken);
-        var catalogCheck = Array.Find(checks, static check => string.Equals(check.Name, "catalog_map", StringComparison.Ordinal));
-        _ = await Assert.That(catalogCheck).IsEqualTo(("catalog_map", ReadinessResult.Unhealthy("The metadata group has not committed a serving slot map.")));
+        await (left, right).WaitUntilAsync(
+            static pair => pair.left.State!.Current?.Slots != null && pair.right.State!.Current?.Slots != null,
+            TimeSpan.FromSeconds(40),
+            TimeProvider.System,
+            cancellationToken);
+
+        var slots = left.State.Current.Slots!;
+        _ = await Assert.That(slots.Revision).IsEqualTo(right.State.Current.Slots!.Revision);
+        _ = await Assert.That(slots.Ranges.AsSpan().SequenceEqual(right.State.Current.Slots.Ranges.AsSpan())).IsTrue();
+        _ = await Assert.That(slots.Ranges.Length).IsEqualTo(3);
+        _ = await Assert.That(first.Services.Require<ReplicaGroupRegistry>().GroupIds.Count).IsEqualTo(4);
+        await VerifyFirstWriteAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cancellationToken);
         return membership.Revision;
+    }
+
+    private static async Task VerifyFirstWriteAsync(
+        (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, CancellationToken cancellationToken)
+    {
+        const string cache = "default";
+        const string key = "initial{catalog}";
+        const string expected = "catalog-ready";
+        var group = hosts.First.Services.Require<INodeLocator>().GetOwner(cache, key);
+        var first = hosts.First.Services.Require<IGroupLeaderTable>();
+        var second = hosts.Second.Services.Require<IGroupLeaderTable>();
+        await (first, second, group).WaitUntilAsync(
+            static state => state.first.HasLocalAuthority(state.group, out _) || state.second.HasLocalAuthority(state.group, out _),
+            cancellationToken);
+
+        using var channel = CreateBinaryChannel(first.HasLocalAuthority(group, out _) ? native.First : native.Second);
+        var client = new CacheWireClient(channel);
+        _ = await client.SetEntryAsync(
+            new SetEntryAsyncRequest
+            {
+                OperationId = RpcOperationIdentity.New(),
+                CacheName = cache,
+                Key = key,
+                Entry = new NodeCacheEntry<object?> { Value = expected, Version = 1 }.MapToWire(),
+            },
+            cancellationToken: cancellationToken);
+        var response = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = cache, Key = key }, cancellationToken: cancellationToken);
+        _ = await Assert.That(response.Found).IsTrue();
+        _ = await Assert.That(response.Value!.StringValue).IsEqualTo(expected);
     }
 
     private static async Task<ServerApplication> StartVoterAsync(

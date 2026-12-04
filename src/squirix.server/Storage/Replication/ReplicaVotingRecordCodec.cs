@@ -30,6 +30,13 @@ internal static class ReplicaVotingRecordCodec
         return size;
     }
 
+    internal static byte[] Encode(ReplicaVotingRecord record)
+    {
+        var bytes = GC.AllocateUninitializedArray<byte>(Measure(record));
+        Write(record, bytes);
+        return bytes;
+    }
+
     internal static void Write(ReplicaVotingRecord record, Span<byte> bytes)
     {
         BinaryPrimitives.WriteUInt16LittleEndian(bytes, Version);

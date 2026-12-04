@@ -44,6 +44,8 @@ internal sealed class TopologyFingerprint : IEquatable<TopologyFingerprint>
     /// <inheritdoc />
     public bool Equals([NotNullWhen(true)] TopologyFingerprint? other) => other != null && _digest.Equals(other._digest);
 
+    internal static TopologyFingerprint FromDigest(ReadOnlySpan<byte> digest) => new(digest);
+
     /// <summary>Computes a topology fingerprint from canonical inputs.</summary>
     /// <param name="inputs">Fingerprint inputs.</param>
     /// <returns>A fixed-length topology fingerprint.</returns>

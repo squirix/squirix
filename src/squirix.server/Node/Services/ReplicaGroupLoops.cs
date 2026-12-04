@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Replication;
 
 namespace Squirix.Server.Node.Services;
 
@@ -31,5 +33,52 @@ internal static class ReplicaGroupLoops
 
         if (failed != null)
             await failed.ConfigureAwait(false);
+    }
+
+    internal static async Task RunDynamicAsync(
+        ReplicaGroupRegistry registry, Func<string, CancellationToken, Task> start, CancellationTokenSource stopping)
+    {
+        var started = new HashSet<string>(StringComparer.Ordinal);
+        var loops = new List<Task>();
+        var token = stopping.Token;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var added = registry.GroupAdded;
+                foreach (var group in registry.GroupIds)
+                {
+                    if (started.Add(group))
+                        loops.Add(TrackAsync(group, start, stopping));
+                }
+
+                await added.WaitAsync(token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Host shutdown or a failed group stopped the worker.
+        }
+        finally
+        {
+            await AwaitAllAsync(loops, stopping).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task TrackAsync(string group, Func<string, CancellationToken, Task> start, CancellationTokenSource stopping)
+    {
+        try
+        {
+            await start(group, stopping.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            // The host owns group-worker cancellation.
+        }
+        catch
+        {
+            await stopping.CancelAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 }

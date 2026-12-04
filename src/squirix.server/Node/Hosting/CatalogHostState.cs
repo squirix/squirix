@@ -5,6 +5,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -30,6 +31,9 @@ internal sealed class CatalogHostState
 
     internal async Task AuthorizeAsync(CancellationToken cancellationToken) =>
         Genesis = await _genesisStore.AuthorizeAsync(_localNodeId, _manifest, cancellationToken).ConfigureAwait(false);
+
+    internal Task<CatalogGroupProof?> ObserveGroupAsync(Guid groupId, IFollowerLog log, ulong electedTerm, CancellationToken cancellationToken) =>
+        _checkpointStore.ObserveReadyGroupAsync(groupId, log, electedTerm, cancellationToken);
 
     internal async Task AttachAsync(ReplicaGroupRegistry registry, ReplicaGroupAppliers appliers, CancellationToken cancellationToken)
     {

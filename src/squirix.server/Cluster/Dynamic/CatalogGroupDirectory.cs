@@ -39,6 +39,9 @@ internal sealed class CatalogGroupDirectory
     internal CatalogGroupPlan? FindPlan(Guid groupId) =>
         _groups.TryGetValue(groupId, out var placement) ? placement.Plan : null;
 
+    internal bool HasProof(Guid groupId) =>
+        _groups.TryGetValue(groupId, out var placement) && placement.Proof != null;
+
     internal CatalogGroupDirectory Declare(CatalogGroupPlan plan, CatalogMembership membership, ulong revision) =>
         !_groups.ContainsKey(plan.GroupId) && !_operations.Contains(plan.OperationId) && plan.IsValid(membership)
             ? new CatalogGroupDirectory(Placements.Add(new CatalogGroupPlacement(plan, revision, null, 0)), membership, revision)

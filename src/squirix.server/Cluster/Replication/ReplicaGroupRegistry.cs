@@ -8,6 +8,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.Threading;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -20,6 +21,7 @@ namespace Squirix.Server.Cluster.Replication;
 internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 {
     private readonly GroupComposition _composition;
+    private readonly AsyncLock _groupChanges = new();
     private readonly ulong _generation;
     private readonly string[] _groupIds;
     private readonly IServerLogger<ReplicaGroupRegistry> _log;
@@ -27,10 +29,10 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     private readonly FollowerLogOptions _options;
     private readonly string _root;
     private readonly int _replicaCount;
-    private readonly ReadOnlyMemory<byte> _fingerprint;
     private int _disposed;
     private FrozenDictionary<string, GroupState>? _groups;
     private int _opened;
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupRegistry" /> class.</summary>
     /// <param name="root">Exclusive node data directory owning the group storage.</param>
@@ -65,7 +67,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         _groupIds = [.. groupIds];
         _composition = GroupComposition.Create(_groupIds);
         _replicaCount = replicaCount;
-        _fingerprint = fingerprint;
+        TopologyFingerprint = fingerprint;
         _generation = generation;
         _loggerFactory = loggerFactory;
         _log = loggerFactory.CreateLogger<ReplicaGroupRegistry>();
@@ -86,13 +88,18 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
     /// <summary>Gets the replica group identifiers served by this node.</summary>
     /// <returns>The group identifiers fixed at construction.</returns>
-    internal IReadOnlyList<string> GroupIds => _groupIds;
+    internal IReadOnlyList<string> GroupIds =>
+        ExplicitMetadataGenesis && Volatile.Read(ref _groups) is { } groups ? groups.Keys : _groupIds;
 
     internal ReplicaEntryPolicy EntryPolicy { get; init; }
 
     internal bool ExplicitMetadataGenesis { get; init; }
 
-    private FrozenDictionary<string, GroupState> OpenedGroups => _groups ?? ThrowNotOpened();
+    internal ReadOnlyMemory<byte> TopologyFingerprint { get; }
+
+    internal Task GroupAdded => Volatile.Read(ref _changed).Task;
+
+    private FrozenDictionary<string, GroupState> OpenedGroups => Volatile.Read(ref _groups) ?? ThrowNotOpened();
 
     /// <inheritdoc />
     /// <remarks>
@@ -105,7 +112,10 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        var groups = _groups;
+        FrozenDictionary<string, GroupState>? groups;
+        using (await _groupChanges.LockAsync(CancellationToken.None).ConfigureAwait(false))
+            groups = Volatile.Read(ref _groups);
+        _groupChanges.Dispose();
         if (groups == null)
             return;
 
@@ -151,7 +161,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <returns><see langword="true" /> when this node serves the group.</returns>
     internal bool TryGetState(string id, [NotNullWhen(true)] out ReplicaGroupState? state)
     {
-        if (_groups?.TryGetValue(id, out var group) == true)
+        if (Volatile.Read(ref _groups)?.TryGetValue(id, out var group) == true)
         {
             state = group.Election;
             return true;
@@ -161,12 +171,32 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         return false;
     }
 
+    internal async Task AddCatalogGroupAsync(CatalogGroupPlan plan, CancellationToken cancellationToken)
+    {
+        if (!ExplicitMetadataGenesis || _options.LocalNodeId is not { } local || !plan.Voters.AsSpan().Contains(local))
+            throw new InvalidOperationException("Opening a data group requires a committed local replica assignment.");
+
+        using var guard = await _groupChanges.LockAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        var groups = OpenedGroups;
+        var groupId = plan.StorageId;
+        if (groups.ContainsKey(groupId))
+            return;
+
+        var opened = await OpenGroupAsync(groupId, cancellationToken, plan).ConfigureAwait(false);
+        var updated = new Dictionary<string, GroupState>(groups, StringComparer.Ordinal) { [groupId] = opened };
+        Volatile.Write(ref _groups, updated.ToFrozenDictionary(StringComparer.Ordinal));
+        Interlocked.Exchange(ref _changed, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).SetResult();
+    }
+
     /// <summary>Creates and opens every group log for durable replication.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when every log is ready.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the registry is already opened.</exception>
     internal async Task OpenAsync(CancellationToken cancellationToken)
     {
+        using var guard = await _groupChanges.LockAsync(cancellationToken).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (Interlocked.Exchange(ref _opened, 1) != 0)
             throw new InvalidOperationException("Replica group registry is already opened.");
 
@@ -183,7 +213,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
             throw;
         }
 
-        _groups = groups.ToFrozenDictionary(StringComparer.Ordinal);
+        Volatile.Write(ref _groups, groups.ToFrozenDictionary(StringComparer.Ordinal));
     }
 
     /// <summary>Gets the follower log for a served group.</summary>
@@ -192,7 +222,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <returns><see langword="true" /> when this node serves the group; otherwise <see langword="false" />.</returns>
     internal bool TryGetLog(string groupId, [NotNullWhen(true)] out IFollowerLog? log)
     {
-        if (_groups?.TryGetValue(groupId, out var state) == true)
+        if (Volatile.Read(ref _groups)?.TryGetValue(groupId, out var state) == true)
         {
             log = state.Log;
             return true;
@@ -237,22 +267,27 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <summary>Creates and opens the log of one group, adopts the configured topology, and builds its participation gate.</summary>
     /// <param name="groupId">Replica group identifier.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="plan">The committed data-group plan for a dynamic replica.</param>
     /// <returns>The opened group state; the log is disposed when opening fails.</returns>
-    private async Task<GroupState> OpenGroupAsync(string groupId, CancellationToken cancellationToken)
+    private async Task<GroupState> OpenGroupAsync(string groupId, CancellationToken cancellationToken, CatalogGroupPlan? plan = null)
     {
         FollowerLog? log = null;
         try
         {
-            log = new FollowerLog(_root, groupId, _composition, _loggerFactory.CreateLogger<FollowerLog>(), _options);
+            var composition = plan == null ? _composition : GroupComposition.Create(groupId);
+            log = new FollowerLog(_root, groupId, composition, _loggerFactory.CreateLogger<FollowerLog>(), _options);
             await log.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             // Refused before the committer applies anything from the log.
-            await log.AdoptTopologyAsync(_fingerprint, _generation, cancellationToken).ConfigureAwait(false);
-            if (ExplicitMetadataGenesis && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
+            await log.AdoptTopologyAsync(TopologyFingerprint, _generation, cancellationToken).ConfigureAwait(false);
+            if (plan != null)
+                await CatalogDataGroupLog.SeedAsync(log, plan, cancellationToken).ConfigureAwait(false);
+            else if (ExplicitMetadataGenesis && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
                 await CompleteAuthorizedGenesisAsync(log, cancellationToken).ConfigureAwait(false);
 
             await PinRecoveredTailAsync(log, groupId, cancellationToken).ConfigureAwait(false);
-            var eligibility = new ReplicaEligibility(_replicaCount);
+            var replicaCount = plan?.Voters.Length ?? _replicaCount;
+            var eligibility = new ReplicaEligibility(replicaCount);
 
             // A complete group with no durable progress starts with every member ready: there is nothing
             // to disagree about, and verified appends keep the quorum honest afterwards. Any
@@ -261,12 +296,12 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             if (status is { LastLogIndex: 0, CommitIndex: 0, MemberState: GroupMemberState.Complete } && log.SnapshotPath == null)
             {
-                var zero = new ReplicaProgress(1, 0, 0, 0, _fingerprint, _generation);
+                var zero = new ReplicaProgress(1, 0, 0, 0, TopologyFingerprint, _generation);
                 for (var r = 0; r < eligibility.ReplicaCount; r++)
                     _ = eligibility.TryMarkReady(r, in zero);
             }
 
-            var state = new GroupState(log, eligibility, new ReplicaApplySignal(), new ReplicaGroupState(_replicaCount, Election, ElectionClock), new ReplicaTransferHold());
+            var state = new GroupState(log, eligibility, new ReplicaApplySignal(), new ReplicaGroupState(replicaCount, Election, ElectionClock), new ReplicaTransferHold());
             log = null;
             return state;
         }

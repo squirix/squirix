@@ -63,7 +63,9 @@ internal sealed class SquirixReplicationServiceAdapter
         _votesEnabled = cluster.AutomaticFailoverEnabled;
         _nodeId = cluster.NodeId;
 
-        _topologyFingerprint = TopologyFingerprint.CreateFromTopology(cluster, _mtlsOptions);
+        _topologyFingerprint = groups is { ExplicitMetadataGenesis: true }
+            ? TopologyFingerprint.FromDigest(groups.TopologyFingerprint.Span)
+            : TopologyFingerprint.CreateFromTopology(cluster, _mtlsOptions);
         _configurationGeneration = cluster.ConfigurationGeneration;
     }
 

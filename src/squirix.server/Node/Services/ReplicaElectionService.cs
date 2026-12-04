@@ -83,17 +83,10 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
             return;
 
         using var stopping = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, HostStopping);
-        var groupIds = _registry.GroupIds;
-        var loops = new List<Task>(groupIds.Count);
-        for (var i = 0; i < groupIds.Count; i++)
-        {
-            if (_registry.TryGetLog(groupIds[i], out var log))
-                loops.Add(DriveAsync(CreateElection(groupIds[i], log), stopping.Token));
-            else
-                ReplicaElectionLog.ReplicaElectionNoLog(_log, groupIds[i]);
-        }
-
-        await ReplicaGroupLoops.AwaitAllAsync(loops, stopping).ConfigureAwait(false);
+        if (_registry.ExplicitMetadataGenesis)
+            await ReplicaGroupLoops.RunDynamicAsync(_registry, StartDynamicElectionAsync, stopping).ConfigureAwait(false);
+        else
+            await RunStaticGroupsAsync(stopping).ConfigureAwait(false);
         if (stoppingToken.IsCancellationRequested || HostStopping.IsCancellationRequested)
             ReplicaElectionLog.ReplicaElectionStopped(_log);
     }
@@ -117,6 +110,30 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
         FailoverDenial.ApplyUnassessed => "apply_unassessed",
         _ => throw new ArgumentOutOfRangeException(nameof(denial), denial, "Unsupported failover denial."),
     };
+
+    private async Task RunStaticGroupsAsync(CancellationTokenSource stopping)
+    {
+        var groupIds = _registry.GroupIds;
+        var loops = new List<Task>(groupIds.Count);
+        for (var i = 0; i < groupIds.Count; i++)
+        {
+            if (_registry.TryGetLog(groupIds[i], out var log))
+                loops.Add(DriveAsync(CreateElection(groupIds[i], log), stopping.Token));
+            else
+                ReplicaElectionLog.ReplicaElectionNoLog(_log, groupIds[i]);
+        }
+
+        await ReplicaGroupLoops.AwaitAllAsync(loops, stopping).ConfigureAwait(false);
+    }
+
+    private Task StartDynamicElectionAsync(string groupId, CancellationToken token)
+    {
+        if (_registry.TryGetLog(groupId, out var log))
+            return DriveAsync(CreateElection(groupId, log), token);
+
+        ReplicaElectionLog.ReplicaElectionNoLog(_log, groupId);
+        return Task.CompletedTask;
+    }
 
     private ReplicaGroupElection CreateElection(string groupId, IFollowerLog log)
     {
