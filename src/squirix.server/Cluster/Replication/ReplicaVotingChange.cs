@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Storage.Replication;
 
@@ -26,14 +27,17 @@ internal static class ReplicaVotingChange
             return null;
 
         var members = current.Members;
+        var old = current.Voting.NewVoters;
         var incoming = members.IndexOf(plan.CandidateNodeId, 0, current.Members.Length, StringComparer.Ordinal);
         if (incoming < 0)
         {
-            incoming = members.Length;
-            members = members.Add(plan.CandidateNodeId);
+            // A finalized replacement can leave an unused slot. Keep every active voter's index stable.
+            incoming = BitOperations.TrailingZeroCount(~old);
+            members = incoming < members.Length
+                ? members.SetItem(incoming, plan.CandidateNodeId)
+                : members.Add(plan.CandidateNodeId);
         }
 
-        var old = current.Voting.NewVoters;
         var next = (old & ~(1UL << leaving)) | (1UL << incoming);
         var voting = new ReplicaVotingConfiguration(members.Length, old, next);
         return new ReplicaVotingRecord(status.LastLogIndex + 1, status.CurrentTerm, members, in voting);
