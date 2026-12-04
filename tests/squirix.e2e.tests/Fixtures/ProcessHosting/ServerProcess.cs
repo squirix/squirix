@@ -83,11 +83,16 @@ internal sealed class ServerProcess : IAsyncDisposable
     /// <param name="authenticated">Whether JWT authentication is enabled for this node.</param>
     /// <param name="cancellationToken">Cancellation token for startup.</param>
     /// <param name="configure">Optional child-process configuration applied before startup.</param>
+    /// <param name="clientPort">Optional preassigned client port transferred to the running process.</param>
     /// <returns>The running process, owned by the caller.</returns>
-    internal static async Task<ServerProcess> StartAsync(bool authenticated, CancellationToken cancellationToken, Func<ProcessStartInfo, CancellationToken, Task>? configure = null)
+    internal static async Task<ServerProcess> StartAsync(
+        bool authenticated,
+        CancellationToken cancellationToken,
+        Func<ProcessStartInfo, CancellationToken, Task>? configure = null,
+        ProcessPortReservation? clientPort = null)
     {
         var hostPath = FindHostPath();
-        var port = ProcessPortReservation.Reserve();
+        var port = clientPort ?? ProcessPortReservation.Reserve();
         DirectoryInfo directory;
         try
         {

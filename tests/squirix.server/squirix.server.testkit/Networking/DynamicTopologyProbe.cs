@@ -1,0 +1,81 @@
+using System;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Transport.Binary;
+using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Cache;
+
+namespace Squirix.Server.TestKit.Networking;
+
+/// <summary>Finds a key for the physical serving node by reading its public versioned native topology.</summary>
+internal static class DynamicTopologyProbe
+{
+    internal static async Task<(string Key, Uri Leader)> FindRouteAsync(Uri endpoint, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var route = await ReadRouteAsync(client, deadline.Token).ConfigureAwait(false);
+            if (route is { } ready)
+                return ready;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<(string Key, Uri Leader)?> ReadRouteAsync(CacheWireClient client, CancellationToken token)
+    {
+        ClusterTopologyResponse view;
+        try
+        {
+            view = await client.ReadTopologyAsync(1, token).ConfigureAwait(false);
+        }
+        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
+        {
+            return null;
+        }
+
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            if (group.LeaderTerm >= 2 && FindNode(view, group.LeaderNodeId) is { } leader && FindKey(view, group.GroupId) is { } key)
+                return (key, leader);
+        }
+
+        return null;
+    }
+
+    private static Uri? FindNode(ClusterTopologyResponse view, string nodeId)
+    {
+        foreach (var node in CollectionsMarshal.AsSpan(view.Nodes))
+        {
+            if (string.Equals(node.NodeId, nodeId, StringComparison.Ordinal))
+                return new Uri(node.NativeAddress);
+        }
+
+        return null;
+    }
+
+    private static string? FindKey(ClusterTopologyResponse view, string groupId)
+    {
+        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+        {
+            if (!string.Equals(range.GroupId, groupId, StringComparison.Ordinal))
+                continue;
+
+            for (var index = 0; index < RedisHashSlot.Count; index++)
+            {
+                var key = string.Create(CultureInfo.InvariantCulture, $"process{index}");
+                var slot = RedisHashSlot.GetSlot(key);
+                if (slot >= range.FirstSlot && slot < range.EndSlot)
+                    return key;
+            }
+        }
+
+        return null;
+    }
+}
