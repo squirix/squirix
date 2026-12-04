@@ -491,6 +491,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         private const string UntouchedKey = "z{resp-move}";
         private const string BlockedWriteKey = "r{resp-move}";
         private const int FrozenValueBytes = (2 * ReplicaTargetStageRecord.MaximumChunkBytes) + 17;
+        private const string IsolatedCache = "isolated";
 
         internal static async Task VerifyAsync(
             (ServerApplication First, ServerApplication Second) hosts,
@@ -526,12 +527,45 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var direct = (
                 Source: (Endpoint: sourceFirst ? native.First : native.Second, Hint: DirectHint(sourceHost, source, planned.Epoch)),
                 Target: (Endpoint: targetFirst ? native.First : native.Second, Hint: DirectHint(targetHost, target, planned.Epoch) with { Asking = true }));
+            var expiry = await StoreIsolatedAsync((direct.Source.Endpoint, sourceHost), token);
             var connections = (Resp: (Source: oldClient, Target: newClient), Direct: direct);
             await VerifySplitThenMovedAsync(metadata, peers, planned, cluster, endpoints, connections, token);
+            var targetExpiry = await ReadIsolatedExpiryAsync((direct.Target.Endpoint, targetHost), token);
+            _ = await Assert.That(targetExpiry.Ticks).IsEqualTo(expiry.Ticks);
         }
 
         private static Uri Endpoint((ServerApplication First, ServerApplication Second) hosts, bool first) =>
             (first ? hosts.First : hosts.Second).Services.Require<NativeClientService>().RespUri!;
+
+        private static async Task<DateTime> StoreIsolatedAsync((Uri Endpoint, ServerApplication Host) node, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(node.Endpoint);
+            var client = new CacheWireClient(channel);
+            var expiry = TimeProvider.System.GetUtcNow().UtcDateTime.AddMinutes(10);
+            var write = new SetEntryAsyncRequest
+            {
+                CacheName = IsolatedCache,
+                Key = Key,
+                OperationId = RpcOperationIdentity.New(),
+                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "isolated-value" }, ExpiresUtc = expiry },
+            };
+            _ = await client.SetEntryAsync(write, cancellationToken: token);
+            var stored = await ReadIsolatedExpiryAsync(node, token);
+            _ = await Assert.That(Math.Abs(stored.Ticks - expiry.Ticks)).IsLessThan(TimeSpan.TicksPerMillisecond);
+            return stored;
+        }
+
+        private static async Task<DateTime> ReadIsolatedExpiryAsync((Uri Endpoint, ServerApplication Host) node, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(node.Endpoint);
+            var request = new GetEntryAsyncRequest { CacheName = IsolatedCache, Key = Key };
+            var response = await new CacheWireClient(channel).GetEntryAsync(request, cancellationToken: token);
+            _ = await Assert.That((response.Found, response.Entry?.Value?.StringValue)).IsEqualTo((true, "isolated-value"));
+            _ = await Assert.That(response.Remaining > TimeSpan.Zero).IsTrue();
+            var stored = await node.Host.Services.Require<OwnerLocalCache>().Value.GetEntryAsync(IsolatedCache, Key, token);
+            _ = await Assert.That(stored?.ExpiresUtc).IsNotNull();
+            return stored!.ExpiresUtc.GetValueOrDefault();
+        }
 
         private static ClusterDirectHint DirectHint(ServerApplication host, ReplicaGroupCommitter owner, ulong epoch)
         {
