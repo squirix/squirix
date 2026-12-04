@@ -128,6 +128,9 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
 
     private Task StartDynamicElectionAsync(string groupId, CancellationToken token)
     {
+        if (_registry.IsLearner(groupId))
+            return Task.CompletedTask;
+
         if (_registry.TryGetLog(groupId, out var log))
             return DriveAsync(CreateElection(groupId, log), token);
 
@@ -137,8 +140,7 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
 
     private ReplicaGroupElection CreateElection(string groupId, IFollowerLog log)
     {
-        var members = new string[_locator.ReplicaCount];
-        _locator.GetReplicaGroup(groupId, members);
+        var members = _locator.GetReplicaMembers(groupId);
         return new ReplicaGroupElection(_registry.StateFor(groupId), log, _votes, _leadership, members, _header with { GroupId = groupId });
     }
 

@@ -31,7 +31,12 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
         members.CopyTo(destination);
     }
 
+    public string[] GetReplicaMembers(string groupId) => [.. Find(groupId)];
+
     public bool IsMember(string groupId, string nodeId) => Find(groupId).Contains(nodeId);
+
+    internal string? PreferredCandidate(string groupId) =>
+        Guid.TryParseExact(groupId, "N", out var id) ? _groups()?.FindPlan(id)?.PreferredLeader : null;
 
     private ReadOnlySpan<string> Find(string groupId)
     {

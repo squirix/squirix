@@ -26,6 +26,43 @@ internal static class CatalogExpansionPlacement
         return null;
     }
 
+    internal static CatalogLearnerPlan? FindLearner(CatalogCheckpoint catalog)
+    {
+        if (catalog is not { Membership: { } membership, Groups: { } groups, Slots: { } slots })
+            return null;
+
+        foreach (var admitted in membership.Admissions)
+        {
+            var candidate = admitted.Node.NodeId;
+            if (admitted.OperationId == Guid.Empty || HasLearner(groups, candidate))
+                continue;
+
+            foreach (var range in slots.Ranges)
+            {
+                var placement = groups.FindPlacement(range.GroupId);
+                if (placement is not { Proof: not null, Learner: null } || placement.Plan.Voters.AsSpan().Contains(candidate))
+                    continue;
+
+                var plan = placement.Plan;
+                var replace = string.Equals(plan.Voters[^1], plan.PreferredLeader, StringComparison.Ordinal) ? plan.Voters[^2] : plan.Voters[^1];
+                return new CatalogLearnerPlan(admitted.OperationId, plan.GroupId, candidate, replace);
+            }
+        }
+
+        return null;
+    }
+
+    private static bool HasLearner(CatalogGroupDirectory groups, string candidate)
+    {
+        foreach (var placement in groups.Placements)
+        {
+            if (string.Equals(placement.Learner?.Plan.CandidateNodeId, candidate, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
     private static List<(string Id, int Assignments)> EligiblePeers(CatalogMembership membership, CatalogGroupDirectory groups, string candidate)
     {
         var peers = new List<(string Id, int Assignments)>();

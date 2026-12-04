@@ -47,10 +47,17 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         }
     }
 
-    private static CatalogLogCommand? ExpansionCommand(CatalogLogCommand genesis, CatalogCheckpoint current, int replicaCount) =>
-        CatalogExpansionPlacement.FindNext(current, replicaCount) is { } plan
-            ? genesis with { Operation = CatalogOperation.DeclareGroup, GenesisDigest = null, Plan = plan }
-            : null;
+    private static CatalogLogCommand? ExpansionCommand(CatalogLogCommand genesis, CatalogCheckpoint current, int replicaCount)
+    {
+        var pending = genesis with { GenesisDigest = null };
+        return CatalogExpansionPlacement.FindNext(current, replicaCount) switch
+        {
+            { } plan => pending with { Operation = CatalogOperation.DeclareGroup, Plan = plan },
+            null when CatalogExpansionPlacement.FindLearner(current) is { } learner =>
+                pending with { Operation = CatalogOperation.AssignLearner, Learner = learner },
+            null => null,
+        };
+    }
 
     private async Task RunReconciliationAsync(CancellationToken stoppingToken)
     {
@@ -161,9 +168,10 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
         foreach (var placement in groups.Placements)
         {
-            var plan = placement.Plan;
-            if (plan.Voters.AsSpan().Contains(nodeId) && !_registry.TryGetLog(placement.StorageId, out _))
-                await _registry.AddCatalogGroupAsync(plan, token).ConfigureAwait(false);
+            var assigned = placement.Plan.Voters.AsSpan().Contains(nodeId) ||
+                           string.Equals(placement.Learner?.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal);
+            if (assigned && !_registry.TryGetLog(placement.StorageId, out _))
+                await _registry.AddCatalogGroupAsync(placement, token).ConfigureAwait(false);
         }
     }
 }

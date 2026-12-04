@@ -171,9 +171,17 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         return false;
     }
 
-    internal async Task AddCatalogGroupAsync(CatalogGroupPlan plan, CancellationToken cancellationToken)
+    internal bool IsLearner(string groupId) =>
+        Volatile.Read(ref _groups)?.TryGetValue(groupId, out var group) == true && group.Learner;
+
+    internal async Task AddCatalogGroupAsync(CatalogGroupPlacement placement, CancellationToken cancellationToken)
     {
-        if (!ExplicitMetadataGenesis || _options.LocalNodeId is not { } local || !plan.Voters.AsSpan().Contains(local))
+        if (!ExplicitMetadataGenesis || _options.LocalNodeId is not { } local)
+            throw new InvalidOperationException("Opening a data group requires a committed local replica assignment.");
+
+        var plan = placement.Plan;
+        var learner = string.Equals(placement.Learner?.Plan.CandidateNodeId, local, StringComparison.Ordinal);
+        if (!learner && !plan.Voters.AsSpan().Contains(local))
             throw new InvalidOperationException("Opening a data group requires a committed local replica assignment.");
 
         using var guard = await _groupChanges.LockAsync(cancellationToken).ConfigureAwait(false);
@@ -183,7 +191,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         if (groups.ContainsKey(groupId))
             return;
 
-        var opened = await OpenGroupAsync(groupId, cancellationToken, plan).ConfigureAwait(false);
+        var opened = await OpenGroupAsync(groupId, cancellationToken, plan, learner).ConfigureAwait(false);
         var updated = new Dictionary<string, GroupState>(groups, StringComparer.Ordinal) { [groupId] = opened };
         Volatile.Write(ref _groups, updated.ToFrozenDictionary(StringComparer.Ordinal));
         Interlocked.Exchange(ref _changed, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).SetResult();
@@ -268,8 +276,9 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     /// <param name="groupId">Replica group identifier.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="plan">The committed data-group plan for a dynamic replica.</param>
+    /// <param name="learner">Whether this copy must wait for a verified state transfer before it has data.</param>
     /// <returns>The opened group state; the log is disposed when opening fails.</returns>
-    private async Task<GroupState> OpenGroupAsync(string groupId, CancellationToken cancellationToken, CatalogGroupPlan? plan = null)
+    private async Task<GroupState> OpenGroupAsync(string groupId, CancellationToken cancellationToken, CatalogGroupPlan? plan = null, bool learner = false)
     {
         FollowerLog? log = null;
         try
@@ -280,7 +289,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
             // Refused before the committer applies anything from the log.
             await log.AdoptTopologyAsync(TopologyFingerprint, _generation, cancellationToken).ConfigureAwait(false);
-            if (plan != null)
+            if (plan != null && !learner)
                 await CatalogDataGroupLog.SeedAsync(log, plan, cancellationToken).ConfigureAwait(false);
             else if (ExplicitMetadataGenesis && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
                 await CompleteAuthorizedGenesisAsync(log, cancellationToken).ConfigureAwait(false);
@@ -301,7 +310,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                     _ = eligibility.TryMarkReady(r, in zero);
             }
 
-            var state = new GroupState(log, eligibility, new ReplicaApplySignal(), new ReplicaGroupState(replicaCount, Election, ElectionClock), new ReplicaTransferHold());
+            var state = new GroupState(log, eligibility, new ReplicaApplySignal(), new ReplicaGroupState(replicaCount, Election, ElectionClock), new ReplicaTransferHold(), learner);
             log = null;
             return state;
         }
@@ -353,5 +362,5 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
     }
 
     [Immutable]
-    private readonly record struct GroupState(FollowerLog Log, ReplicaEligibility Eligibility, ReplicaApplySignal Signal, ReplicaGroupState Election, ReplicaTransferHold Transfer);
+    private readonly record struct GroupState(FollowerLog Log, ReplicaEligibility Eligibility, ReplicaApplySignal Signal, ReplicaGroupState Election, ReplicaTransferHold Transfer, bool Learner);
 }

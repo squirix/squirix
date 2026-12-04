@@ -39,8 +39,10 @@ internal sealed class CatalogGroupDirectory
 
     internal string StorageIdFor(Guid groupId) => _groups[groupId].StorageId;
 
-    internal CatalogGroupPlan? FindPlan(Guid groupId) =>
-        _groups.TryGetValue(groupId, out var placement) ? placement.Plan : null;
+    internal CatalogGroupPlan? FindPlan(Guid groupId) => FindPlacement(groupId)?.Plan;
+
+    internal CatalogGroupPlacement? FindPlacement(Guid groupId) =>
+        _groups.TryGetValue(groupId, out var placement) ? placement : null;
 
     internal bool HasProof(Guid groupId) =>
         _groups.TryGetValue(groupId, out var placement) && placement.Proof != null;

@@ -16,6 +16,7 @@ using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.Storage;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
@@ -145,10 +146,42 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             token);
         _ = await Assert.That(groups.TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
         _ = await Assert.That(catalog.Current!.Slots!.Ranges.AsSpan().SequenceEqual(seed.Current!.Slots!.Ranges.AsSpan())).IsTrue();
+        using var channel = CreateBinaryChannel(members.Node.Uri);
+        await VerifyWriteAsync(new CacheWireClient(channel), "joining-entry-point{catalog}", token);
+        await VerifyLearnerAsync(first, groups, node.NodeId, token);
         var receipt = await new CatalogJoinStore(directory).ReadReceiptAsync(token);
         var requestBytes = await File.ReadAllBytesAsync(Path.Join(directory, CatalogJoinStore.RequestName), token);
         _ = await Assert.That(requestBytes.AsSpan().SequenceEqual(pendingOperation)).IsTrue();
         return receipt!.Admission;
+    }
+
+    private static async Task VerifyLearnerAsync(
+        ServerApplication first, ReplicaGroupRegistry groups, string nodeId, CancellationToken token)
+    {
+        await groups.WaitUntilAsync(static registry => registry.GroupIds.Count > 1, token);
+        foreach (var groupId in groups.GroupIds)
+        {
+            if (!groups.IsLearner(groupId))
+                continue;
+
+            _ = await Assert.That(groups.TryGetLog(groupId, out var learner)).IsTrue();
+            var status = await learner!.GetStatusAsync(token);
+            _ = await Assert.That(status.MemberState).IsEqualTo(GroupMemberState.Unseeded);
+            _ = await Assert.That(status.VotingConfiguration).IsNull();
+            _ = await Assert.That(status.LastLogIndex).IsEqualTo(0UL);
+
+            var leader = first.Services.Require<TopologyOptions>();
+            var senderGroups = first.Services.Require<ReplicaGroupRegistry>();
+            var header = new ReplicaRpcHeader(groupId, senderGroups.TopologyFingerprint, leader.ConfigurationGeneration, 15, leader.NodeId, leader.NodeId);
+            var gateway = first.Services.Require<IReplicaVoteGateway>();
+            var ballot = await gateway.RequestVoteAsync(nodeId, header, 15, 15, token);
+            _ = await Assert.That(ballot.Granted).IsFalse();
+            _ = await Assert.That(ballot.RefusalCode).IsEqualTo(FollowerLogRefusal.NotMember);
+            _ = await Assert.That((await learner.GetStatusAsync(token)).CurrentTerm).IsEqualTo(status.CurrentTerm);
+            return;
+        }
+
+        throw new InvalidOperationException("The joined node has no committed learner assignment.");
     }
 
     private static SquirixServerPeerOptions JoinSeed(ServerPeer peer) => new() { NodeId = peer.NodeId, Uri = peer.InterNodeUri! };
@@ -201,10 +234,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     private static async Task VerifyFirstWriteAsync(
         (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, CancellationToken cancellationToken)
     {
-        const string cache = "default";
         const string key = "initial{catalog}";
-        const string expected = "catalog-ready";
-        var group = hosts.First.Services.Require<INodeLocator>().GetOwner(cache, key);
+        var group = hosts.First.Services.Require<INodeLocator>().GetOwner("default", key);
         var first = hosts.First.Services.Require<IGroupLeaderTable>();
         var second = hosts.Second.Services.Require<IGroupLeaderTable>();
         await (first, second, group).WaitUntilAsync(
@@ -212,7 +243,13 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             cancellationToken);
 
         using var channel = CreateBinaryChannel(first.HasLocalAuthority(group, out _) ? native.First : native.Second);
-        var client = new CacheWireClient(channel);
+        await VerifyWriteAsync(new CacheWireClient(channel), key, cancellationToken);
+    }
+
+    private static async Task VerifyWriteAsync(CacheWireClient client, string key, CancellationToken cancellationToken)
+    {
+        const string cache = "default";
+        const string expected = "catalog-ready";
         _ = await client.SetEntryAsync(
             new SetEntryAsyncRequest
             {

@@ -39,7 +39,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     private const string PendingApplyRefusalReason = "replica_apply_pending";
 
     private readonly Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>>> _expiration;
-    private readonly IReplicaGroupLocator _locator;
     private readonly Lazy<ReplicaVerificationProbe> _probe;
     private ReplicaCommitCoordinator? _coordinator;
     private int _disposed;
@@ -79,7 +78,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(log);
         Log = log;
         Registry = registry;
-        _locator = locator;
         Gateway = gateway;
         Local = local;
         GroupId = identity.GroupId;
@@ -482,7 +480,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         var leaderIndex = Probe.LeaderReplicaIndex;
 
         // The pipeline is published only with its coordinator: a failed creation has already closed it and leaves nothing behind.
-        _coordinator = await this.CreateCoordinatorAsync((_locator.ReplicaCount, leaderIndex), (pipeline, factory, read, term, eligibility), log).ConfigureAwait(false);
+        _coordinator = await this.CreateCoordinatorAsync((eligibility.ReplicaCount, leaderIndex), (pipeline, factory, read, term, eligibility), log).ConfigureAwait(false);
         _pipeline = pipeline;
 
         // Before a restart the outcomes of the committed entries above the snapshot lived only in memory; their records carry them, so

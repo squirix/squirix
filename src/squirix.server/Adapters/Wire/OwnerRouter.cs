@@ -243,7 +243,11 @@ internal sealed class OwnerRouter
     {
         var known = _table.TryGetLeader(groupId, out var route) || _table.Read(groupId).Served;
         if (!known && !_table.TryGetLearnedLeader(groupId, out route))
-            route = new LeaderRoute(groupId, 0);
+        {
+            route = _replicaGroups is CatalogReplicaLocator catalog
+                ? new LeaderRoute(catalog.PreferredCandidate(groupId) ?? string.Empty, 0)
+                : new LeaderRoute(groupId, 0);
+        }
 
         return route;
     }
@@ -263,8 +267,7 @@ internal sealed class OwnerRouter
             return learned;
 
         // Only a failed connect or a member without a leader reaches here, so the replica set is resolved off the common path.
-        var members = new string[_replicaGroups.ReplicaCount];
-        _replicaGroups.GetReplicaGroup(groupId, members);
+        var members = _replicaGroups.GetReplicaMembers(groupId);
         var at = Array.IndexOf(members, unreachable.NodeId);
         for (var i = 1; i <= members.Length; i++)
         {
@@ -339,8 +342,7 @@ internal sealed class OwnerRouter
             return false;
 
         // Only a stale answer reaches here, so the replica set is resolved off the common path.
-        var members = new string[_replicaGroups.ReplicaCount];
-        _replicaGroups.GetReplicaGroup(groupId, members);
+        var members = _replicaGroups.GetReplicaMembers(groupId);
         return Array.IndexOf(members, hint.NodeId) >= 0;
     }
 

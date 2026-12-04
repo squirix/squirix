@@ -167,7 +167,7 @@ internal sealed class ReplicaFollower
         string? transferSource = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
-        if (!TryGetLog(groupId, out var log) || !_members.IsMember(groupId, ballot.CandidateId))
+        if (_groups.IsLearner(groupId) || !TryGetLog(groupId, out var log) || !_members.IsMember(groupId, ballot.CandidateId))
             return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
@@ -205,7 +205,7 @@ internal sealed class ReplicaFollower
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
-        if (!TryGetLog(groupId, out var log))
+        if (_groups.IsLearner(groupId) || !TryGetLog(groupId, out var log))
             return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
 
         // A candidate outside the replica set gets nothing: no term reaches the log, so a stray peer cannot depose the leader.
@@ -256,7 +256,7 @@ internal sealed class ReplicaFollower
 
     internal async Task<bool> AcceptTransferAsync(ReplicaRpcHeader header, CancellationToken cancellationToken)
     {
-        if (!TryGetLog(header.GroupId, out var log) || !_members.IsMember(header.GroupId, header.SenderNodeId))
+        if (_groups.IsLearner(header.GroupId) || !TryGetLog(header.GroupId, out var log) || !_members.IsMember(header.GroupId, header.SenderNodeId))
             return false;
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);

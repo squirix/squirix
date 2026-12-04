@@ -1,11 +1,11 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage.Replication;
 
@@ -42,7 +42,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     private readonly ReplicaTransferOptions _options;
     private readonly ReplicaGroupRegistry _registry;
     private readonly IReplicaStateSink _sink;
-    private readonly FrozenDictionary<string, ReplicaTransferSlot> _slots;
+    private readonly Dictionary<string, ReplicaTransferSlot> _slots;
+    private readonly Lock _slotsGate = new();
+    private int _disposed;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaTransferReceiver" /> class.</summary>
     /// <param name="registry">Replica group registry of this node; each of its groups gets an install gate.</param>
@@ -75,19 +77,22 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         _options = options;
         _clock = clock;
         _log = log;
-        var ended = new Action<ReplicaTransferTicket, ReplicaTransferEnd>(OnEnded);
-        var slots = new Dictionary<string, ReplicaTransferSlot>(registry.GroupIds.Count, StringComparer.Ordinal);
-        for (var i = 0; i < registry.GroupIds.Count; i++)
-            slots.Add(registry.GroupIds[i], new ReplicaTransferSlot(clock, options.IdleTimeout, ended));
-
-        _slots = slots.ToFrozenDictionary(StringComparer.Ordinal);
+        _slots = new Dictionary<string, ReplicaTransferSlot>(registry.GroupIds.Count, StringComparer.Ordinal);
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        foreach (var slot in _slots.Values)
-            slot.Dispose();
+        lock (_slotsGate)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            foreach (var slot in _slots.Values)
+                slot.Dispose();
+
+            _slots.Clear();
+        }
     }
 
     /// <summary>Aborts the transfer the group holds; the copy stays as it is.</summary>
@@ -134,7 +139,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     /// </returns>
     internal async Task<ReplicaTransferReply> BeginAsync(ReplicaTransferHeader header, ReplicaTransferBaseline baseline, CancellationToken cancellationToken)
     {
-        if (!TryResolve(header.GroupId, out var slot, out var log) || !_members.IsMember(header.GroupId, header.LeaderNodeId))
+        if (!_members.IsMember(header.GroupId, header.LeaderNodeId) || !TryResolve(header.GroupId, out var slot, out var log))
             return Refuse(header.GroupId, 0UL, RefusalCodes.NotMember);
 
         if (_options.ValidationFailure(in header, in baseline) is { } invalid)
@@ -238,8 +243,12 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     /// </remarks>
     internal async Task ReleaseAsync(string groupId, CancellationToken cancellationToken)
     {
-        if (!_slots.TryGetValue(groupId, out var slot))
-            return;
+        ReplicaTransferSlot? slot;
+        lock (_slotsGate)
+        {
+            if (!_slots.TryGetValue(groupId, out slot))
+                return;
+        }
 
         // The gate is taken before the ticket is looked at: a begin that holds the apply driver but has not opened its ticket is not missed.
         await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -464,8 +473,22 @@ internal sealed class ReplicaTransferReceiver : IDisposable
 
     private bool TryResolve(string groupId, [NotNullWhen(true)] out ReplicaTransferSlot? slot, [NotNullWhen(true)] out IFollowerLog? log)
     {
-        log = null;
-        return _slots.TryGetValue(groupId, out slot) && _registry.TryGetLog(groupId, out log);
+        lock (_slotsGate)
+        {
+            slot = null;
+            log = null;
+            if (Volatile.Read(ref _disposed) != 0 || (_registry.EntryPolicy.IsDynamic && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)) ||
+                !_registry.TryGetLog(groupId, out log))
+                return false;
+
+            if (!_slots.TryGetValue(groupId, out slot))
+            {
+                slot = new ReplicaTransferSlot(_clock, _options.IdleTimeout, OnEnded);
+                _slots.Add(groupId, slot);
+            }
+
+            return true;
+        }
     }
 
     private async ValueTask<ReplicaTransferReply> WipeStepAsync(

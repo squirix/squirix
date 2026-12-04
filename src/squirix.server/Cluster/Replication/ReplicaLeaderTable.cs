@@ -67,8 +67,7 @@ internal sealed class ReplicaLeaderTable : IGroupLeaderTable
         if (string.IsNullOrEmpty(hint.NodeId) || string.Equals(hint.NodeId, _selfId, StringComparison.Ordinal))
             return;
 
-        var members = new string[_replicaGroups.ReplicaCount];
-        _replicaGroups.GetReplicaGroup(groupId, members);
+        var members = _replicaGroups.GetReplicaMembers(groupId);
         if (Array.IndexOf(members, _selfId) >= 0 || Array.IndexOf(members, hint.NodeId) < 0)
             return;
 
@@ -79,7 +78,7 @@ internal sealed class ReplicaLeaderTable : IGroupLeaderTable
     /// <inheritdoc />
     public GroupLeaderView Read(string groupId)
     {
-        if (!_registry.TryGetState(groupId, out var state))
+        if (_registry.IsLearner(groupId) || !_registry.TryGetState(groupId, out var state))
             return default;
 
         var view = state.ReadRoute();
@@ -103,7 +102,7 @@ internal sealed class ReplicaLeaderTable : IGroupLeaderTable
         if (string.IsNullOrEmpty(route.NodeId))
             return;
 
-        if (!_registry.TryGetState(groupId, out _))
+        if (_registry.IsLearner(groupId) || !_registry.TryGetState(groupId, out _))
         {
             Forget(groupId, in route);
             return;

@@ -132,6 +132,24 @@ public sealed class CatalogGroupBootstrapTests
         _ = await Assert.That(recovered.Slots!.Revision).IsEqualTo(4UL);
     }
 
+    /// <summary>Each data group has its own member width regardless of the metadata voter count.</summary>
+    [Test]
+    public async Task ResolvesGroupsWithDifferentWidths()
+    {
+        var manifest = new GenesisManifest(1, Cluster, [Node("n1", 1), Node("n2", 2), Node("n3", 3)]);
+        var genesis = CatalogMembership.Bootstrap(manifest, 1);
+        var fourth = new CatalogJoinRequest(Cluster, Id(7), CatalogMembership.AdmissionVersion, Node("n4", 4));
+        var fifth = new CatalogJoinRequest(Cluster, Id(8), CatalogMembership.AdmissionVersion, Node("n5", 5));
+        var joined = genesis.ApplyAdmission(fourth, "n4", 2).Membership.ApplyAdmission(fifth, "n5", 3).Membership;
+        var wide = new CatalogGroupPlan(Id(65), Id(66), "n5", ["n1", "n2", "n3", "n4", "n5"]);
+        var directory = new CatalogGroupDirectory([], joined, 3).Declare(Group, joined, 4).Declare(wide, joined, 5);
+        IReplicaGroupLocator locator = new CatalogReplicaLocator(manifest, () => directory);
+
+        _ = await Assert.That(locator.GetReplicaMembers(CatalogLogCommand.GroupId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
+        _ = await Assert.That(locator.GetReplicaMembers(Group.StorageId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
+        _ = await Assert.That(locator.GetReplicaMembers(wide.StorageId).AsSpan().SequenceEqual(wide.Voters.AsSpan())).IsTrue();
+    }
+
     private static async Task<CatalogGroupProof> GetProofAsync(CatalogCheckpointStore store, string directory, CancellationToken cancellationToken)
     {
         await using var log = Open(directory, Group.StorageId);

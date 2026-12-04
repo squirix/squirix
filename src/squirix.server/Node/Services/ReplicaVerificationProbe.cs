@@ -25,7 +25,7 @@ internal sealed class ReplicaVerificationProbe
 
     private readonly ulong _generation;
     private readonly string _groupId;
-    private readonly IReplicaGroupLocator _locator;
+    private readonly string[] _members;
     private readonly IServerLogger _log;
     private readonly ReplicaGroupRegistry _registry;
     private readonly Lock _reportSync = new();
@@ -56,17 +56,15 @@ internal sealed class ReplicaVerificationProbe
         IServerLogger log)
     {
         _registry = registry;
-        _locator = locator;
+        _members = locator.GetReplicaMembers(identity.GroupId);
         _gateway = gateway;
         _groupId = identity.GroupId;
         SelfId = identity.SelfId;
         _topologyFingerprint = topologyFingerprint;
         _generation = generation;
         _log = log;
-        Repairs = new ReplicaRepairQueue(locator.ReplicaCount);
-        var members = new string[locator.ReplicaCount];
-        locator.GetReplicaGroup(_groupId, members);
-        LeaderReplicaIndex = Array.IndexOf(members, SelfId);
+        Repairs = new ReplicaRepairQueue(_members.Length);
+        LeaderReplicaIndex = Array.IndexOf(_members, SelfId);
         if (LeaderReplicaIndex < 0)
             throw new InvalidOperationException($"Node '{SelfId}' is not a member of replica group '{_groupId}'.");
     }
@@ -118,12 +116,8 @@ internal sealed class ReplicaVerificationProbe
     /// <summary>Builds the group members and the replication envelope identity for a term.</summary>
     /// <param name="term">The leader's current term.</param>
     /// <returns>The members in slot order, this node at <see cref="LeaderReplicaIndex" />, and the envelope header naming this node as leader and sender.</returns>
-    internal (string[] Members, ReplicaRpcHeader Header) BuildMembership(ulong term)
-    {
-        var members = new string[_locator.ReplicaCount];
-        _locator.GetReplicaGroup(_groupId, members);
-        return (members, new ReplicaRpcHeader(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId));
-    }
+    internal (string[] Members, ReplicaRpcHeader Header) BuildMembership(ulong term) =>
+        (_members, new ReplicaRpcHeader(_groupId, _topologyFingerprint, _generation, term, SelfId, SelfId));
 
     /// <summary>Records the followers an admitted verification found answering, for the next catch-up pass.</summary>
     /// <param name="answered">Per-slot flags of the followers that answered their probe.</param>
