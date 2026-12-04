@@ -84,7 +84,7 @@ public sealed class DynamicProcessTests
     [Timeout(180_000)]
     public Task RespClientRecoversAfterSlotMove(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.RespHandoff, token);
 
-    internal static Task RunWholeBalanceAsync(CancellationToken token) => RunAsync(3, Scenario.WholeBalance, token);
+    internal static Task RunWholeBalanceAsync(int replicas, CancellationToken token) => RunAsync(replicas, Scenario.WholeBalance, token);
 
     private static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
     {
@@ -141,7 +141,7 @@ public sealed class DynamicProcessTests
                 Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
                 Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, nodes, processes, token),
                 Scenario.RespHandoff => DynamicRespHandoff.RunAsync(directory, clusterId, nodes, processes, token),
-                Scenario.WholeBalance => DynamicWholeBalanceTests.VerifyAsync(directory, clusterId, (nodes[0], nodes[^1]), token),
+                Scenario.WholeBalance => DynamicWholeBalanceTests.VerifyAsync(directory, clusterId, (nodes[0], nodes[^1]), nodes.Length, token),
                 _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
             });
         }

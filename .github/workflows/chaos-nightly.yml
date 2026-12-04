@@ -190,6 +190,14 @@ jobs:
         needs: checker-controls
         runs-on: windows-latest
         timeout-minutes: 85
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - replicas: 3
+                      filter: RfThreeExpansionBalancesAllSlots
+                    - replicas: 5
+                      filter: RfFiveExpansionBalancesAllSlots
         env:
             SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-balance
         steps:
@@ -208,14 +216,14 @@ jobs:
               shell: bash
               run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
 
-            - name: Verify complete RF3 slot balance
+            - name: Verify complete RF${{ matrix.replicas }} slot balance
               shell: pwsh
               run: |
                   New-Item -ItemType Directory -Force TestResults | Out-Null
                   @{workflow = $env:GITHUB_WORKFLOW_SHA; tested = (git rev-parse HEAD)} |
                     ConvertTo-Json | Set-Content TestResults/revision.json
                   dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release `
-                    --treenode-filter '/*/*/DynamicWholeBalanceTests/RfThreeExpansionBalancesAllSlots' `
+                    --treenode-filter '/*/*/DynamicWholeBalanceTests/${{ matrix.filter }}' `
                     --minimum-expected-tests 1 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-whole-balance.trx
 
@@ -223,7 +231,7 @@ jobs:
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
-                  name: dynamic-cluster-balance-attempt-${{ github.run_attempt }}
+                  name: dynamic-cluster-balance-rf${{ matrix.replicas }}-attempt-${{ github.run_attempt }}
                   retention-days: 30
                   if-no-files-found: warn
                   path: TestResults/

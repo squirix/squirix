@@ -138,9 +138,9 @@ the same checker again on each saved history without starting any servers. Use t
 The nightly also repeats the RF5 metadata-quorum-loss scenario with a recorded seed. Supply the same workflow dispatch seed to choose the same victim pair.
 Compare `quorumLossSeed` in `revision.json` and the actual victim list in `dynamic-quorum-loss-rotation.trx`.
 
-The separate `dynamic-cluster-balance` job allows the RF3 expansion to finish moving all 4,096 excess slots. It checks the complete 16,384-slot map,
-the final allocation of 4,096 slots per group, and the values acknowledged before the join. Its `dynamic-cluster-balance-attempt-*` artifact includes
-the tested revision, TRX with progress observations and the final `rf3-whole-balance.json`.
+The separate `dynamic-cluster-balance` matrix runs the RF3 and RF5 expansions to completion. It checks all 16,384 slots and reads values
+acknowledged before the join. The four RF3 groups each receive 4,096 slots. The six RF5 groups receive 2,730 or 2,731 slots each.
+Each `dynamic-cluster-balance-rf*-attempt-*` artifact includes the tested revision, TRX with progress observations and the final `rf*-whole-balance.json`.
 
 The dynamic correctness job also collects RF3 and RF5 TLS RESP3 samples in `*-replicas-resp-handoff.json`. The same Redis client reads and
 writes a moving and a stationary key while the extra node joins. After handoff it observes automatic recovery following the abrupt loss of the moving
