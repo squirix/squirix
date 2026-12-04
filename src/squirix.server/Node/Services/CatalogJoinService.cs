@@ -67,34 +67,36 @@ internal sealed class CatalogJoinService
 
     private async Task<CatalogJoinReply> AdmitAsync(CatalogJoinRequest request, string authenticatedNode, CancellationToken token)
     {
-        var genesis = _catalog.Genesis;
-        if (genesis == null || request.ClusterId != genesis.Manifest.ClusterId || request.ProtocolVersion != CatalogMembership.AdmissionVersion ||
+        var manifest = _catalog.Manifest;
+        if (request.ClusterId != manifest.ClusterId || request.ProtocolVersion != CatalogMembership.AdmissionVersion ||
             !string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal))
             return Rejected;
 
-        var current = _catalog.State?.Current;
+        var current = _catalog.Current;
         if (request.OperationId == Guid.Empty)
-            return ReadGenesisMember(request, genesis.Manifest, current);
+            return ReadGenesisMember(request, manifest, current);
         if (current?.Membership?.FindReceipt(request, authenticatedNode) is { } previous)
-            return BuildReply(request, current, previous, genesis.Manifest);
-        if (current?.Membership == null || _committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } committer)
+            return BuildReply(request, current, previous, manifest);
+        if (current?.Membership == null)
             return Unavailable;
+        if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } committer)
+            return Unavailable with { Manifest = manifest };
 
         try
         {
             var command = new CatalogLogCommand(CatalogLogCommand.CurrentVersion, request.ClusterId, 0, 0, CatalogOperation.Admit, null, request, authenticatedNode);
             var published = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
             return published.Membership?.FindReceipt(request, authenticatedNode) is { } admitted
-                ? BuildReply(request, published, admitted, genesis.Manifest)
+                ? BuildReply(request, published, admitted, manifest)
                 : Rejected;
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
         {
-            return Unavailable;
+            return Unavailable with { Manifest = manifest };
         }
         catch (SquirixException error) when (error.Code is SquirixErrorCode.CommitOutcomeUnknown or SquirixErrorCode.TooManyRequests)
         {
-            return Unavailable;
+            return Unavailable with { Manifest = manifest };
         }
     }
 }

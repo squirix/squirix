@@ -35,10 +35,15 @@ internal sealed class CatalogSeedClient
     {
         CatalogJoinReply? accepted = null;
         CatalogJoinReply? rejection = null;
-        foreach (var seed in seeds)
+        List<(string NodeId, Uri Address)>? referred = null;
+        for (var index = 0; index < seeds.Count + (referred?.Count ?? 0); index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var seed = index < seeds.Count ? seeds[index] : referred![index - seeds.Count];
             var reply = await ContactSeedAsync(seed, request, cancellationToken).ConfigureAwait(false);
+            if (reply is { Status: CatalogJoinStatus.Unavailable, Manifest: { } manifest } && request.KnownRevision == 0 &&
+                referred == null && manifest.ClusterId == request.ClusterId)
+                referred = ReadReferrals(seeds, request.Node.NodeId, manifest);
             if (reply?.Status == CatalogJoinStatus.Accepted)
             {
                 if (reply.Checkpoint is { Length: > 0 } || request.KnownRevision == 0)
@@ -73,6 +78,31 @@ internal sealed class CatalogSeedClient
 
         await CatalogJoinWire.WriteRequestAsync(stream, request, cancellationToken).ConfigureAwait(false);
         return await CatalogJoinWire.ReadReplyAsync(stream, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static List<(string NodeId, Uri Address)> ReadReferrals(
+        IReadOnlyList<(string NodeId, Uri Address)> configured, string localNodeId, GenesisManifest manifest)
+    {
+        var alternatives = new List<(string NodeId, Uri Address)>(GenesisManifest.MetadataVoters);
+        try
+        {
+            var canonical = manifest.Canonicalize();
+            var tried = new HashSet<string>(StringComparer.Ordinal) { localNodeId };
+            foreach (var (nodeId, _) in configured)
+                _ = tried.Add(nodeId);
+
+            foreach (var voter in canonical.Voters)
+            {
+                if (tried.Add(voter.NodeId))
+                    alternatives.Add((voter.NodeId, voter.PeerAddress));
+            }
+        }
+        catch (InvalidDataException)
+        {
+            // A malformed referral contributes no endpoints.
+        }
+
+        return alternatives;
     }
 
     private async Task<CatalogJoinReply?> ContactSeedAsync(

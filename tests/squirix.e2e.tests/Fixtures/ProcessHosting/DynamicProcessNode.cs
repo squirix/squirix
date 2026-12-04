@@ -39,7 +39,16 @@ internal sealed class DynamicProcessNode : IDisposable
         ["RespAddress"] = new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri.AbsoluteUri,
     };
 
-    internal Task<ServerProcess> StartAsync(string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token)
+    internal Task<ServerProcess> JoinAsync(string directory, Guid clusterId, DynamicProcessNode seed, int replicaCount, CancellationToken token) =>
+        StartAsync(directory, clusterId, null, replicaCount, token, new JsonObject
+        {
+            ["Seeds"] = new JsonArray(new JsonObject { [nameof(NodeId)] = seed.NodeId, [nameof(Uri)] = seed._peer.Uri.AbsoluteUri }),
+            ["PeerAddress"] = _peer.Uri.AbsoluteUri,
+            ["NativeAddress"] = _native.Uri.AbsoluteUri,
+            ["RespAddress"] = new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri.AbsoluteUri,
+        });
+
+    internal Task<ServerProcess> StartAsync(string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token, JsonObject? join = null)
     {
         var path = Path.Join(directory, NodeId + ".pfx");
         return ServerProcess.StartAsync(
@@ -52,7 +61,7 @@ internal sealed class DynamicProcessNode : IDisposable
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CA_PATH"] = Path.Join(directory, "ca.pem");
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
-                var settings = Settings(directory, clusterId, manifest, replicaCount);
+                var settings = Settings(directory, clusterId, manifest, replicaCount, join);
                 await File.WriteAllTextAsync(Path.Join(start.WorkingDirectory, "appsettings.json"), settings.ToJsonString(), stopping);
                 _peer.ReleaseForStart();
                 _resp.ReleaseForStart();
@@ -60,7 +69,7 @@ internal sealed class DynamicProcessNode : IDisposable
             _native);
     }
 
-    private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount)
+    private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount, JsonObject? join)
     {
         var options = new JsonObject
         {
@@ -77,6 +86,8 @@ internal sealed class DynamicProcessNode : IDisposable
         };
         if (manifest != null)
             options["GenesisManifestPath"] = manifest;
+        if (join != null)
+            options["Join"] = join;
 
         return new JsonObject { ["Squirix"] = new JsonObject { ["Cluster"] = options } };
     }

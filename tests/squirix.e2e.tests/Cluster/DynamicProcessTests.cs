@@ -29,7 +29,15 @@ public sealed class DynamicProcessTests
     [Arguments(4)]
     [Arguments(5)]
     [Timeout(100_000)]
-    public async Task ClientRecoversAfterSeedAndLeaderExit(int replicaCount, CancellationToken token)
+    public Task ClientRecoversAfterSeedAndLeaderExit(int replicaCount, CancellationToken token) => RunAsync(replicaCount, false, token);
+
+    /// <summary>A sixth process joins through a seed and restores its activated slot on restart using its durable identity.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(140_000)]
+    public Task CandidateRestoresMovedSlot(CancellationToken token) => RunAsync(5, true, token);
+
+    private static async Task RunAsync(int replicaCount, bool expand, CancellationToken token)
     {
         using var directory = new TempDirectory("native-dynamic-process");
         var nodes = new DynamicProcessNode[replicaCount];
@@ -38,7 +46,7 @@ public sealed class DynamicProcessTests
             for (var index = 0; index < nodes.Length; index++)
                 nodes[index] = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"));
 
-            await RunClusterAsync(directory, nodes, token);
+            await RunClusterAsync(directory, nodes, expand, token);
         }
         finally
         {
@@ -47,7 +55,7 @@ public sealed class DynamicProcessTests
         }
     }
 
-    private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, CancellationToken token)
+    private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, bool expand, CancellationToken token)
     {
         var clusterId = Guid.NewGuid();
         var path = Path.Join(directory, "genesis.json");
@@ -76,7 +84,10 @@ public sealed class DynamicProcessTests
         {
             var processes = await Task.WhenAll(starting);
             await VerifyMetadataGroupsAsync(processes, token);
-            await VerifyRecoveryAsync(processes, token);
+            if (expand)
+                await VerifyJoinAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[3]), token);
+            else
+                await VerifyRecoveryAsync(processes, token);
         }
         finally
         {
@@ -101,6 +112,33 @@ public sealed class DynamicProcessTests
 
             _ = await Assert.That(hasMetadata).IsEqualTo(i < 3);
         }
+    }
+
+    private static async Task VerifyJoinAsync(string directory, Guid clusterId, (DynamicProcessNode Inspection, DynamicProcessNode Seed) nodes, CancellationToken token)
+    {
+        const string key = "process4193";
+        const string value = "before-candidate";
+        var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes.Inspection.Uri, key, 1, token);
+        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        options.Endpoints.Add(nodes.Inspection.Uri);
+        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        var cache = await client.GetCacheAsync<string>("dynamic-process", token);
+        await cache.SetAsync(key, value, cancellationToken: token);
+
+        using var candidate = new DynamicProcessNode("n6");
+        await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
+        await using var joined = await candidate.JoinAsync(directory, clusterId, nodes.Seed, 5, token);
+        var (ownerGroup, ownerEpoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, key, sourceEpoch + 1, token);
+        _ = await Assert.That(ownerGroup).IsNotEqualTo(sourceGroup);
+        _ = await Assert.That(voters.Length).IsEqualTo(5);
+        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
+        _ = await Assert.That(read.Value).IsEqualTo(value);
+
+        await joined.StopAsync(token);
+        await using var restored = await candidate.StartAsync(directory, clusterId, null, 5, token);
+        var (recoveredGroup, recoveredEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(restored.Uri, key, ownerEpoch, token);
+        _ = await Assert.That((recoveredGroup, recoveredEpoch)).IsEqualTo((ownerGroup, ownerEpoch));
     }
 
     private static async Task VerifyRecoveryAsync(ServerProcess[] processes, CancellationToken token)

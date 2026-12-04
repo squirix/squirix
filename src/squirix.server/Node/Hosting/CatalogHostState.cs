@@ -15,7 +15,6 @@ internal sealed class CatalogHostState
 {
     private readonly CatalogGenesisStore _genesisStore;
     private readonly CatalogCheckpointStore _checkpointStore;
-    private readonly GenesisManifest _manifest;
     private readonly CatalogJoinStore _joinStore;
     private readonly CatalogJoinReceipt? _joined;
 
@@ -24,7 +23,7 @@ internal sealed class CatalogHostState
         _genesisStore = new CatalogGenesisStore(directory);
         _checkpointStore = new CatalogCheckpointStore(directory);
         _joinStore = new CatalogJoinStore(directory);
-        _manifest = manifest;
+        Manifest = manifest;
         _joined = joined;
         LocalNodeId = localNodeId;
         Joined = joined switch
@@ -42,10 +41,11 @@ internal sealed class CatalogHostState
     internal CatalogJoinedReplica? Joined { get; }
 
     internal string LocalNodeId { get; }
+    internal GenesisManifest Manifest { get; }
 
     internal CatalogCheckpoint? Current => State?.Current ?? Joined?.Current;
 
-    internal bool IsMetadataVoter(string nodeId) => _manifest.IsVoter(nodeId);
+    internal bool IsMetadataVoter(string nodeId) => Manifest.IsVoter(nodeId);
 
     internal bool? AuthorizesPeer(string nodeId) =>
         string.Equals(nodeId, LocalNodeId, StringComparison.Ordinal) ? false : Current?.Membership?.Contains(nodeId);
@@ -53,7 +53,7 @@ internal sealed class CatalogHostState
     internal async Task AuthorizeAsync(CancellationToken cancellationToken)
     {
         if (_joined == null)
-            Genesis = await _genesisStore.AuthorizeAsync(LocalNodeId, _manifest, cancellationToken).ConfigureAwait(false);
+            Genesis = await _genesisStore.AuthorizeAsync(LocalNodeId, Manifest, cancellationToken).ConfigureAwait(false);
         else
             await ConfirmJoinIdentityAsync(cancellationToken).ConfigureAwait(false);
 

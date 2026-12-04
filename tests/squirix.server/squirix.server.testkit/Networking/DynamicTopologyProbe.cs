@@ -28,17 +28,64 @@ internal static class DynamicTopologyProbe
         }
     }
 
-    private static async Task<(string Key, Uri Leader)?> ReadRouteAsync(CacheWireClient client, int replicaCount, CancellationToken token)
+    internal static async Task<(string GroupId, ulong Epoch, string[] Voters)> ReadOwnershipAsync(
+        Uri endpoint, string key, ulong minimumEpoch, CancellationToken token)
     {
-        ClusterTopologyResponse view;
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        var slot = RedisHashSlot.GetSlot(key);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(50), TimeProvider.System, token);
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view != null && FindOwnership(view, slot, minimumEpoch) is { } owned)
+                return owned;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    private static (string GroupId, ulong Epoch, string[] Voters)? FindOwnership(ClusterTopologyResponse view, int slot, ulong minimumEpoch)
+    {
+        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+        {
+            if (slot < range.FirstSlot || slot >= range.EndSlot || range.Epoch < minimumEpoch)
+                continue;
+
+            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            {
+                if (!string.Equals(group.GroupId, range.GroupId, StringComparison.Ordinal))
+                    continue;
+
+                var voters = new string[group.Voters.Count];
+                for (var i = 0; i < voters.Length; i++)
+                    voters[i] = group.Voters[i].NodeId;
+
+                return (range.GroupId, range.Epoch, voters);
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<ClusterTopologyResponse?> ReadViewAsync(CacheWireClient client, CancellationToken token)
+    {
         try
         {
-            view = await client.ReadTopologyAsync(1, token).ConfigureAwait(false);
+            return await client.ReadTopologyAsync(1, token).ConfigureAwait(false);
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
         {
             return null;
         }
+    }
+
+    private static async Task<(string Key, Uri Leader)?> ReadRouteAsync(CacheWireClient client, int replicaCount, CancellationToken token)
+    {
+        var view = await ReadViewAsync(client, token).ConfigureAwait(false);
+        if (view == null)
+            return null;
 
         foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
         {
