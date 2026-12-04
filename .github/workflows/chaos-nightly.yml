@@ -20,11 +20,11 @@ jobs:
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
         steps:
-            - name: Checkout the workflow commit
+            - name: Checkout source for checker controls
               id: checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: ${{ github.sha }}
+                  ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
                   persist-credentials: false
 
             - name: Setup .NET
@@ -36,6 +36,7 @@ jobs:
               run: |
                   echo "CONTROLS_ROOT=$RUNNER_TEMP/squirix-chaos-controls" >> "$GITHUB_ENV"
                   mkdir -p "$RUNNER_TEMP/squirix-chaos-controls"
+                  echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
             - name: Verify scheduler controls
               run: |
@@ -130,7 +131,7 @@ jobs:
                     --output "$CHAOS_ROOT/run" --commit "$(git rev-parse HEAD)"
 
             - name: Verify leader exit with stable addressing
-              if: ${{ !cancelled() && steps.build-image.outcome == 'success' && github.event_name == 'schedule' }}
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
                   dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario leader-exit \
                     --output "$CHAOS_ROOT/leader-exit" --commit "$(git rev-parse HEAD)"

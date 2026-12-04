@@ -137,7 +137,7 @@ Absolute latency limits apply only on a configured controlled machine.
 ## Results and acceptance status
 
 Scheduled and manual runs execute the checker controls, the complete fault schedule on RF=3 and RF=5, and a dedicated disk-full
-write refusal and recovery test on RF=3. Scheduled runs check out `develop` and also run `leader-exit`, where a separate
+write refusal and recovery test on RF=3. Scheduled runs resolve `develop` once. Manual runs use the selected ref's event SHA. Both triggers run `leader-exit`, where a separate
 container holds each node's network namespace across stops. Both triggers run `leader-dns-loss`, which withdraws the stopped
 leader's Docker network endpoint and DNS registration and verifies that every survivor remains attached.
 These two leader-exit scenarios keep each node's data on a private Docker volume and require the controller to observe a higher-term leader
