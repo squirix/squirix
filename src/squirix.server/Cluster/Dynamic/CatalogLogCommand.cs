@@ -20,6 +20,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="Learner">The nonvoting learner assignment for an existing group.</param>
 /// <param name="LearnerProof">The verified catch-up barrier of a pending learner.</param>
 /// <param name="LearnerPromotion">The final committed configuration of the assigned learner.</param>
+/// <param name="Transfer">The conditional transition for a slot transfer.</param>
 [Immutable]
 internal sealed record CatalogLogCommand(
     int Version,
@@ -35,12 +36,13 @@ internal sealed record CatalogLogCommand(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> InitialOwners = default,
     CatalogLearnerPlan? Learner = null,
     CatalogLearnerProof? LearnerProof = null,
-    CatalogLearnerPromotion? LearnerPromotion = null)
+    CatalogLearnerPromotion? LearnerPromotion = null,
+    CatalogTransferCommand? Transfer = null)
 {
     internal const int CurrentVersion = 1;
     internal const string GroupId = "cluster-catalog";
 
-    internal bool HasShape() => Operation switch
+    internal bool HasShape() => (Operation == CatalogOperation.Transfer || Transfer == null) && Operation switch
     {
         CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
         CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
@@ -50,6 +52,7 @@ internal sealed record CatalogLogCommand(
         CatalogOperation.AssignLearner => HasNoAdmission() && this is { Plan: null, Proof: null, InitialOwners.IsDefault: true, Learner: not null, LearnerProof: null, LearnerPromotion: null },
         CatalogOperation.LearnerReady => HasNoAdmission() && this is { Plan: null, Proof: null, InitialOwners.IsDefault: true, Learner: null, LearnerProof: not null, LearnerPromotion: null },
         CatalogOperation.LearnerPromoted => HasNoAdmission() && this is { Plan: null, Proof: null, InitialOwners.IsDefault: true, Learner: null, LearnerProof: null, LearnerPromotion: not null },
+        CatalogOperation.Transfer => HasNoAdmission() && HasNoPlacement() && Transfer?.HasShape() == true,
         _ => false,
     };
 

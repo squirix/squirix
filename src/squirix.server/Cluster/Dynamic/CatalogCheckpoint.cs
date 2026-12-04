@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Immutable;
 using System.IO;
 using Squirix.Server.Attributes;
 
@@ -19,6 +20,8 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
 
     internal CatalogGroupDirectory? Groups { get; init; }
 
+    internal ImmutableArray<CatalogTransferClaim> Transfers { get; init; } = [];
+
     internal void Validate()
     {
         if (ClusterId == Guid.Empty || Revision == 0 || Slots?.Revision > Revision ||
@@ -30,6 +33,8 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
 
         if (Slots != null)
             Groups?.ValidateSlots(Slots);
+
+        CatalogTransferLedger.Validate(this);
     }
 
     internal void ValidateSuccessor(CatalogCheckpoint next)
@@ -50,6 +55,8 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
             Groups.ValidateSuccessor(successor, Revision);
         else
             throw new InvalidDataException("Catalog checkpoint lost committed group placements.");
+
+        CatalogTransferLedger.ValidateSuccessor(this, next);
 
         if (Slots != null)
         {

@@ -26,4 +26,7 @@ internal enum CatalogOperation
 
     /// <summary>Publishes the final committed voting record for a replacement.</summary>
     LearnerPromoted = 8,
+
+    /// <summary>Orders one conditional slot transfer transition.</summary>
+    Transfer = 9,
 }

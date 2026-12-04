@@ -21,6 +21,8 @@ public sealed class CatalogGroupBootstrapTests
 {
     private static readonly Guid Cluster = Id(30);
     private static readonly CatalogGroupPlan Group = new(Id(41), Id(42), "n1", ["n1", "n2", "n3"]);
+    private static readonly CatalogGroupPlan Target = new(Id(43), Id(44), "n2", Group.Voters);
+    private static readonly CatalogTransferDecision Ready = new(new(29, 4), new(33, 7), new string('a', 64));
 
     /// <summary>A group with an elected term and an uncommitted no-op cannot receive slots until both logs record their decisions.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -157,6 +159,97 @@ public sealed class CatalogGroupBootstrapTests
         _ = await Assert.That(locator.GetReplicaMembers(Group.StorageId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
         _ = await Assert.That(locator.GetReplicaMembers(wide.StorageId).AsSpan().SequenceEqual(wide.Voters.AsSpan())).IsTrue();
     }
+
+    /// <summary>The slot map changes only after the last committed interval has an activation observation.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task SlotMovesOnlyAfterFinalActivation(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-slot-activation");
+        var genesis = await CreateGenesisAsync(directory, token);
+        var store = new CatalogCheckpointStore(directory);
+        var upper = new CatalogTransferBoundary("ff", "af");
+        await using (var log = Open(directory, CatalogLogCommand.GroupId))
+        {
+            await PrepareServingMapAsync(log, genesis, token);
+            await AppendTransferAsync(log, 7, new(CatalogTransferAction.Claim, 0, 0, 0, Group.GroupId, Target.GroupId, 1), token);
+            await AppendTransferAsync(log, 8, new(CatalogTransferAction.BeginBatch, 0, 7, 0, Upper: upper), token);
+            await AppendTransferAsync(log, 9, new(CatalogTransferAction.Claim, 1, 0, 0, Group.GroupId, Target.GroupId, 1), token);
+            await AppendTransferAsync(log, 10, new(CatalogTransferAction.Decide, 0, 7, 8, Decision: Ready), token);
+            await AppendTransferAsync(log, 11, new(CatalogTransferAction.AbortBatch, 0, 7, 8), token);
+            await AppendTransferAsync(log, 12, new(CatalogTransferAction.ObserveActivation, 0, 7, 8, Observation: Ready.Ready), token);
+            _ = await log.AdvanceCommitAsync(12, token);
+            var checkpoint = await store.ReplayCommittedAsync(log, genesis, token);
+            _ = await Assert.That(checkpoint!.Transfers.Length).IsEqualTo(1);
+            _ = await Assert.That(checkpoint.Transfers[0].Batch!.Decision).IsEqualTo(Ready);
+            _ = await Assert.That(checkpoint.Transfers[0].Cursor).IsNull();
+            _ = await Assert.That(checkpoint.Slots!.Find(0).GroupId).IsEqualTo(Group.GroupId);
+        }
+
+        await using var resumed = Open(directory, CatalogLogCommand.GroupId);
+        await resumed.OpenAsync(token);
+        await AppendTransferAsync(resumed, 13, new(CatalogTransferAction.ObserveActivation, 0, 7, 8, Observation: new(34, 7)), token);
+        await AppendTransferAsync(resumed, 14, new(CatalogTransferAction.BeginBatch, 0, 7, 0), token);
+        _ = await resumed.AdvanceCommitAsync(14, token);
+        var prefix = await store.ReplayCommittedAsync(resumed, genesis, token);
+        _ = await Assert.That(prefix!.Transfers[0].Cursor).IsEqualTo(upper);
+        _ = await Assert.That(prefix.Transfers[0].Batch).IsNull();
+        _ = await Assert.That(prefix.Slots!.Revision).IsEqualTo(6UL);
+
+        await AppendTransferAsync(resumed, 15, new(CatalogTransferAction.BeginBatch, 0, 7, 0, CursorIndex: 13), token);
+        await AppendTransferAsync(resumed, 16, new(CatalogTransferAction.Decide, 0, 7, 15, Decision: new(new(31, 5), new(38, 8), Ready.ManifestDigest)), token);
+        await AppendTransferAsync(resumed, 17, new(CatalogTransferAction.ObserveActivation, 0, 7, 15, Observation: new(39, 8)), token);
+        _ = await resumed.AdvanceCommitAsync(17, token);
+        var completed = await store.ReplayCommittedAsync(resumed, genesis, token);
+        _ = await Assert.That(completed!.Transfers.IsEmpty).IsTrue();
+        _ = await Assert.That(completed.Slots!.Find(0)).IsEqualTo(new CatalogSlotRange(0, 1, Target.GroupId, 2));
+        _ = await Assert.That(completed.Slots.Find(1).GroupId).IsEqualTo(Group.GroupId);
+    }
+
+    /// <summary>An abort closes its attempt and a delayed abort receipt cannot clear the replacement attempt.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task StaleAbortCannotClearNewAttempt(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-slot-abort");
+        var genesis = await CreateGenesisAsync(directory, token);
+        var store = new CatalogCheckpointStore(directory);
+        await using var log = Open(directory, CatalogLogCommand.GroupId);
+        await PrepareServingMapAsync(log, genesis, token);
+        await AppendTransferAsync(log, 7, new(CatalogTransferAction.Claim, 0, 0, 0, Group.GroupId, Target.GroupId, 1), token);
+        await AppendTransferAsync(log, 8, new(CatalogTransferAction.BeginBatch, 0, 7, 0), token);
+        await AppendTransferAsync(log, 9, new(CatalogTransferAction.AbortBatch, 0, 7, 8), token);
+        await AppendTransferAsync(log, 10, new(CatalogTransferAction.Decide, 0, 7, 8, Decision: Ready), token);
+        await AppendTransferAsync(log, 11, new(CatalogTransferAction.BeginBatch, 0, 7, 0), token);
+        _ = await log.AdvanceCommitAsync(11, token);
+        var aborted = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(aborted!.Transfers[0].Batch!.IsAborted).IsTrue();
+        _ = await Assert.That(aborted.Transfers[0].Batch!.AttemptIndex).IsEqualTo(8UL);
+        _ = await Assert.That(aborted.Slots!.Revision).IsEqualTo(6UL);
+
+        var observation = new CatalogTransferCommand(CatalogTransferAction.ObserveAbort, 0, 7, 8, Observation: new(30, 4));
+        await AppendTransferAsync(log, 12, observation, token);
+        await AppendTransferAsync(log, 13, new(CatalogTransferAction.BeginBatch, 0, 7, 0), token);
+        await AppendTransferAsync(log, 14, observation, token);
+        _ = await log.AdvanceCommitAsync(14, token);
+        var retried = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(retried!.Transfers[0].Batch).IsEqualTo(new CatalogTransferBatch(13, null));
+        _ = await Assert.That(retried.Slots!.Find(0).GroupId).IsEqualTo(Group.GroupId);
+    }
+
+    private static async Task PrepareServingMapAsync(FollowerLog log, CatalogGenesisFile genesis, CancellationToken token)
+    {
+        await log.OpenSeededAsync(token);
+        await AppendCatalogAsync(log, Command(1, CatalogOperation.Genesis) with { GenesisDigest = genesis.Digest }, token);
+        await AppendCatalogAsync(log, Command(2, CatalogOperation.DeclareGroup) with { Plan = Group }, token);
+        await AppendCatalogAsync(log, Command(3, CatalogOperation.DeclareGroup) with { Plan = Target }, token);
+        await AppendCatalogAsync(log, Command(4, CatalogOperation.GroupReady) with { Proof = new(Group.GroupId, Group.OperationId, 2, 2, 1) }, token);
+        await AppendCatalogAsync(log, Command(5, CatalogOperation.GroupReady) with { Proof = new(Target.GroupId, Target.OperationId, 2, 2, 1) }, token);
+        await AppendCatalogAsync(log, Command(6, CatalogOperation.PublishSlots) with { InitialOwners = [Group.GroupId] }, token);
+    }
+
+    private static Task AppendTransferAsync(FollowerLog log, ulong index, CatalogTransferCommand transfer, CancellationToken token) =>
+        AppendCatalogAsync(log, Command(index, CatalogOperation.Transfer) with { Transfer = transfer }, token);
 
     private static async Task CommitPromotionAsync(FollowerLog catalog, CatalogCheckpointStore store, CatalogGenesisFile genesis, CatalogLearnerPromotion promoted, CancellationToken token)
     {

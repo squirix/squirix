@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -6,5 +7,9 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Membership and placement entries included in every published metadata checkpoint.</summary>
 /// <param name="Admissions">Committed peer admissions.</param>
 /// <param name="Groups">Committed group placements.</param>
+/// <param name="Transfers">The active committed slot transfers.</param>
 [Immutable]
-internal sealed record CatalogCheckpointPayload(ImmutableArray<CatalogAdmission> Admissions, ImmutableArray<CatalogGroupPlacement> Groups);
+internal sealed record CatalogCheckpointPayload(
+    ImmutableArray<CatalogAdmission> Admissions,
+    ImmutableArray<CatalogGroupPlacement> Groups,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<CatalogTransferClaim> Transfers = default);
