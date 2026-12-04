@@ -57,11 +57,34 @@ internal sealed class RespSocketProbe : IAsyncDisposable
     internal async Task<string?> SendAsync(CancellationToken token, params string[] parts)
     {
         var command = new StringBuilder();
-        _ = command.Append(CultureInfo.InvariantCulture, $"*{parts.Length}\r\n");
-        foreach (var part in parts)
-            _ = command.Append('$').Append(CultureInfo.InvariantCulture, $"{Encoding.UTF8.GetByteCount(part)}\r\n{part}\r\n");
-
+        AppendCommand(command, parts);
         await _stream.WriteAsync(Encoding.UTF8.GetBytes(command.ToString()), token);
+        return await ReadReplyAsync(token);
+    }
+
+    internal async Task<string?[]> SendPipelineAsync(string[][] commands, CancellationToken token)
+    {
+        var batch = new StringBuilder();
+        foreach (var command in commands)
+            AppendCommand(batch, command);
+
+        await _stream.WriteAsync(Encoding.UTF8.GetBytes(batch.ToString()), token);
+        var replies = new string?[commands.Length];
+        for (var i = 0; i < replies.Length; i++)
+            replies[i] = await ReadReplyAsync(token);
+
+        return replies;
+    }
+
+    private static void AppendCommand(StringBuilder destination, string[] parts)
+    {
+        _ = destination.Append(CultureInfo.InvariantCulture, $"*{parts.Length}\r\n");
+        foreach (var part in parts)
+            _ = destination.Append('$').Append(CultureInfo.InvariantCulture, $"{Encoding.UTF8.GetByteCount(part)}\r\n{part}\r\n");
+    }
+
+    private async Task<string?> ReadReplyAsync(CancellationToken token)
+    {
         var line = await _reply.ReadLineAsync(token);
         return line is { Length: > 0 } && line[0] == '$' && !string.Equals(line, "$-1", StringComparison.Ordinal) ? await _reply.ReadLineAsync(token) : line;
     }

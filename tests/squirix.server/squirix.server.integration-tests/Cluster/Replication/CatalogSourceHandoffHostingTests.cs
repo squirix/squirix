@@ -553,9 +553,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var ask = string.Create(CultureInfo.InvariantCulture, $"-ASK {slot} {endpoint.Host}:{endpoint.Port}");
             _ = await Assert.That(await clients.Source.SendAsync(token, "GET", Key)).IsEqualTo(ask);
             _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo(ask);
-            _ = await Assert.That(await clients.Target.SendAsync(token, "ASKING")).IsEqualTo("+OK");
-            _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo("shifted");
-            _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo(ask);
+            var replies = await clients.Target.SendPipelineAsync([["ASKING"], ["GET", Key], ["GET", Key]], token);
+            _ = await Assert.That((replies[0], replies[1], replies[2])).IsEqualTo(("+OK", "shifted", ask));
             _ = await Assert.That(await clients.Target.SendAsync(token, "ASKING")).IsEqualTo("+OK");
             _ = await Assert.That(await clients.Target.SendAsync(token, "PING")).IsEqualTo("+PONG");
             _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo(ask);
