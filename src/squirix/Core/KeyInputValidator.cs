@@ -1,12 +1,13 @@
 using System;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Core;
 
 /// <summary>Validates cache key strings before cache operations.</summary>
 internal static class KeyInputValidator
 {
-    /// <summary>Maximum allowed length for a cache key (Unicode scalar values; .NET string length).</summary>
-    internal const int MaxLength = 1024;
+    /// <summary>Maximum allowed length for a cache key in UTF-16 code units.</summary>
+    internal const int MaxLength = RedisHashSlot.MaxKeyLength;
 
     private const string TooLongMessage = "Cache key exceeds the maximum length of 1024 characters.";
 
@@ -29,6 +30,7 @@ internal static class KeyInputValidator
         CacheKeyValidationError.Required => "Cache key is required.",
         CacheKeyValidationError.TooLong => TooLongMessage,
         CacheKeyValidationError.ControlCharacters => "Cache key contains control characters.",
+        CacheKeyValidationError.InvalidEncoding => "Cache key contains invalid UTF-16.",
         _ => throw new ArgumentOutOfRangeException(nameof(error), "Unsupported cache key validation error."),
     };
 
@@ -66,6 +68,12 @@ internal static class KeyInputValidator
             if (!char.IsControl(key[i]))
                 continue;
             error = CacheKeyValidationError.ControlCharacters;
+            return false;
+        }
+
+        if (!RedisHashSlot.IsWellFormedUtf16(key))
+        {
+            error = CacheKeyValidationError.InvalidEncoding;
             return false;
         }
 

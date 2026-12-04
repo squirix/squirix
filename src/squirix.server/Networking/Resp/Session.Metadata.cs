@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Text;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Resp;
 
@@ -24,6 +25,14 @@ internal sealed partial class Session
         }
 
         internal ReadOnlyMemory<byte> Name { private get; set; }
+
+        internal static Response Cluster(RequestReader request) => request.Count switch
+        {
+            < 2 => Response.Arity,
+            _ when !request.IsCommand(1, "KEYSLOT"u8) => Response.Unknown,
+            3 => Response.Integer(RedisHashSlot.GetSlot(request[2].Span)),
+            _ => Response.Arity,
+        };
 
         internal static Response Info(RequestReader request) => request.Count switch
         {

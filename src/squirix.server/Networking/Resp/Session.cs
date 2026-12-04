@@ -237,6 +237,7 @@ internal sealed partial class Session
         _ when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Arity,
         2 when _request.IsCommand(0, "SELECT"u8) => _request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase,
         _ when _request.IsCommand(0, "SELECT"u8) => Response.Arity,
+        _ when _request.IsCommand(0, "CLUSTER"u8) => Metadata.Cluster(_request),
         _ when _request.IsCommand(0, "INFO"u8) => Metadata.Info(_request),
         _ when _request.IsCommand(0, "CLIENT"u8) => _metadata.Client(_request),
         _ => Response.Unknown,
