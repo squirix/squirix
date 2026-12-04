@@ -40,6 +40,9 @@ internal sealed class CatalogSlotMap
 
     internal ImmutableArray<CatalogSlotRange> Ranges { get; }
 
+    internal ImmutableArray<CatalogSlotMove> PlanMoves(ImmutableArray<Guid> groups, ReadOnlySpan<CatalogSlotMove> pending, int limit) =>
+        CatalogPlacement.Plan(this, groups, pending, limit);
+
     internal CatalogSlotRange Find(int slot) => Ranges[FindRange(slot)];
 
     internal CatalogSlotMap Move(int slot, in CatalogSlotRange expected, Guid target, ulong committedRevision)
