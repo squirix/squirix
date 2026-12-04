@@ -19,14 +19,18 @@ internal static class ReplicaHandoffImageCodec
 
     internal static byte[] Encode(in ReplicaHandoffImageItem item)
     {
-        var measure = default(WireWriter);
-        Write(ref measure, in item);
-        var length = CheckedLength(measure.Written);
-        var bytes = GC.AllocateUninitializedArray<byte>(length + PrefixLength);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes, length);
+        var bytes = GC.AllocateUninitializedArray<byte>(MeasureBytes(in item));
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, bytes.Length - PrefixLength);
         var writer = new WireWriter(bytes.AsSpan(PrefixLength));
         Write(ref writer, in item);
         return bytes;
+    }
+
+    internal static int MeasureBytes(in ReplicaHandoffImageItem item)
+    {
+        var measure = default(WireWriter);
+        Write(ref measure, in item);
+        return CheckedLength(measure.Written) + PrefixLength;
     }
 
     internal static int CheckedLength(int bytes) => bytes is > 0 and <= ReplicaTransferOptions.MessageBudgetBytes

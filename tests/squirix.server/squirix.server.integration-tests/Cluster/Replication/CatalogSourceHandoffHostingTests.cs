@@ -55,6 +55,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, resp: manifest.Voters[1].RespAddress);
             await VerifyHandoffAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
             await RespCutover.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
+            await ByteBudget.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), token);
         }
         finally
         {
@@ -482,6 +483,49 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(sent, TimeSpan.FromSeconds(10), TimeProvider.System, token);
             _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable));
         }
+    }
+
+    private static class ByteBudget
+    {
+        private const string CacheName = "byte-plan";
+
+        internal static async Task VerifyAsync(
+            (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, CancellationToken token)
+        {
+            var view = hosts.First.Services.Require<CatalogHostState>().Current!;
+            var slot = RedisHashSlot.GetSlot(Key(0));
+            var owner = view.Slots!.Find(slot);
+            var target = OtherGroup(view.Groups!, owner.GroupId);
+            var committers = (hosts.First.Services.Require<ReplicaGroupCommitters>(), hosts.Second.Services.Require<ReplicaGroupCommitters>());
+            var (leader, first) = await AuthorizedAsync(committers, owner.GroupId.ToString("N"), token);
+            using var channel = CreateBinaryChannel(first ? native.First : native.Second);
+            await WriteLargeKeysAsync(new CacheWireClient(channel), token);
+
+            _ = await Assert.That(leader.Registry.TryGetLog(leader.GroupId, out var log)).IsTrue();
+            var remaining = new HandoffInterval(slot, owner.GroupId, target, owner.Epoch, 1, 0, null, null);
+            var upper = await leader.SourceImageCopy!.PlanUpperAsync(log!, remaining, token);
+            _ = await Assert.That(upper).IsEqualTo(HandoffBoundary.FromKey(CacheName, Encoding.UTF8.GetBytes(Key(6))));
+            var tail = await leader.SourceImageCopy.PlanUpperAsync(log!, remaining with { Lower = upper }, token);
+            _ = await Assert.That(tail).IsNull();
+        }
+
+        private static async Task WriteLargeKeysAsync(CacheWireClient client, CancellationToken token)
+        {
+            var value = new CacheValue { BinaryValue = new byte[1024 * 1024] };
+            for (var i = 0; i < 10; i++)
+            {
+                var write = new SetEntryAsyncRequest
+                {
+                    CacheName = CacheName,
+                    Key = Key(i),
+                    OperationId = RpcOperationIdentity.New(),
+                    Entry = new CacheEntryWire { Value = value },
+                };
+                _ = await client.SetEntryAsync(write, cancellationToken: token);
+            }
+        }
+
+        private static string Key(int index) => string.Create(CultureInfo.InvariantCulture, $"batch-{index:D2}{{byte-plan}}");
     }
 
     private static class RespCutover

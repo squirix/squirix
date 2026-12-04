@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
@@ -76,14 +77,29 @@ internal sealed class ReplicaSourceImageCopy
 
     internal async Task<HandoffBoundary?> PlanUpperAsync(IFollowerLog log, HandoffInterval remaining, CancellationToken token)
     {
-        var next = new SortedSet<HandoffBoundary>(Comparer<HandoffBoundary>.Create(HandoffBoundary.Compare));
-        await foreach (var key in _local.EnumerateLiveKeysAsync(token).ConfigureAwait(false))
-            AddCandidate(remaining, key.Namespace, Encoding.UTF8.GetBytes(key.Key), next);
+        var next = new SortedList<HandoffBoundary, long>(Comparer<HandoffBoundary>.Create(HandoffBoundary.Compare));
+        await foreach (var (key, entry) in _local.EnumerateLiveAsync(token).ConfigureAwait(false))
+        {
+            var keyBytes = Encoding.UTF8.GetBytes(key.Key);
+            if (!HandoffInterval.Contains(remaining, key.Namespace, keyBytes))
+                continue;
+
+            long bytes = PreparedJournalEntryBase.MeasureEncodedLength(entry);
+            bytes += keyBytes.Length + Encoding.UTF8.GetByteCount(key.Namespace) + ReplicaTransferOptions.EntryFramingBytes;
+            AddCandidate(next, HandoffBoundary.FromKey(key.Namespace, keyBytes), bytes);
+        }
 
         foreach (var outcome in log.Idempotency.ExportResolved(out _))
-            AddCandidate(remaining, outcome.OperationScope, outcome.RoutingKey.Span, next);
+        {
+            if (outcome.RoutingKey.IsEmpty || !HandoffInterval.Contains(remaining, outcome.OperationScope, outcome.RoutingKey.Span))
+                continue;
 
-        return next.Count > MaximumKeys ? next.Max : null;
+            var item = new ReplicaHandoffImageItem(Outcome: outcome);
+            var key = HandoffBoundary.FromKey(outcome.OperationScope, outcome.RoutingKey.Span);
+            AddCandidate(next, key, ReplicaHandoffImageCodec.MeasureBytes(in item));
+        }
+
+        return ChooseUpper(next);
     }
 
     internal async Task<ReplicaTargetStageState?> CaptureAsync(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze, CancellationToken token)
@@ -113,14 +129,25 @@ internal sealed class ReplicaSourceImageCopy
         return await writer.SealAsync(token).ConfigureAwait(false);
     }
 
-    private static void AddCandidate(HandoffInterval remaining, string cache, ReadOnlySpan<byte> key, SortedSet<HandoffBoundary> next)
+    private static void AddCandidate(SortedList<HandoffBoundary, long> next, HandoffBoundary key, long bytes)
     {
-        if (key.IsEmpty || !HandoffInterval.Contains(remaining, cache, key))
-            return;
-
-        _ = next.Add(HandoffBoundary.FromKey(cache, key));
+        _ = next.TryGetValue(key, out var retained);
+        next[key] = retained + bytes;
         if (next.Count > MaximumKeys + 1)
-            _ = next.Remove(next.Max!);
+            next.RemoveAt(next.Count - 1);
+    }
+
+    private static HandoffBoundary? ChooseUpper(SortedList<HandoffBoundary, long> next)
+    {
+        var bytes = 0L;
+        for (var i = 0; i < next.Count; i++)
+        {
+            bytes += next.Values[i];
+            if (i == MaximumKeys || (i > 0 && bytes > ReplicaTransferOptions.EntryBatchTargetBytes))
+                return next.Keys[i];
+        }
+
+        return null;
     }
 
     private static async Task<ReplicaTargetStageState?> ReadStageAsync(IFollowerLog log, int slot, CancellationToken token)
