@@ -63,12 +63,12 @@ public sealed class ConditionalFailoverTests
         await cluster.StopNodeAsync(former);
         await running;
         var (_, term) = await probe.WaitForStableLeaderAsync(Group, survivors, FailoverSteps.Bound, cancellationToken);
-        var lost = await FindLostAsync(checker, stream.Completed, cancellationToken);
+        var lost = await FindLostAsync(checker, stream.GetCompleted(), cancellationToken);
         var report = await GroupLogAudit.RunAsync(cluster.Cluster, Group, survivors, FailoverSteps.Bound, cancellationToken);
 
-        _ = await Assert.That(stream.Violations).IsEmpty().Because(stream.Summary());
+        _ = await Assert.That(stream.GetViolations()).IsEmpty().Because(stream.Summary());
         _ = await Assert.That(lost).IsEmpty().Because(stream.Summary());
-        _ = await Assert.That(stream.Completed.Count).IsEqualTo(Workers * ChainsPerWorker).Because(stream.Summary());
+        _ = await Assert.That(stream.GetCompleted().Count).IsEqualTo(Workers * ChainsPerWorker).Because(stream.Summary());
         _ = await Assert.That(term).IsGreaterThan(formerTerm);
         _ = await Assert.That(report.ClientEntries).IsGreaterThan(0);
     }
@@ -114,27 +114,21 @@ public sealed class ConditionalFailoverTests
             _ledger = ledger;
         }
 
-        /// <summary>Gets the keys of the completed chains.</summary>
-        internal IReadOnlyList<string> Completed
-        {
-            get
-            {
-                lock (_gate)
-                    return [.. _completed];
-            }
-        }
-
         /// <summary>Gets a task that completes once <see cref="ChainsBeforeFault" /> chains completed.</summary>
         internal Task Progressed => _progressed.Task;
 
-        /// <summary>Gets one line per result that differs from one execution.</summary>
-        internal IReadOnlyList<string> Violations
+        /// <summary>Returns the keys of the completed chains.</summary>
+        internal IReadOnlyList<string> GetCompleted()
         {
-            get
-            {
-                lock (_gate)
-                    return [.. _violations];
-            }
+            lock (_gate)
+                return [.. _completed];
+        }
+
+        /// <summary>Returns one line per result that differs from one execution.</summary>
+        internal IReadOnlyList<string> GetViolations()
+        {
+            lock (_gate)
+                return [.. _violations];
         }
 
         /// <summary>Runs the chains of one worker until <see cref="ChainsPerWorker" /> of them completed.</summary>

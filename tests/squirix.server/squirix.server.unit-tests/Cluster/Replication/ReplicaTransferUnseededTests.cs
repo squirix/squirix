@@ -79,7 +79,7 @@ public sealed class ReplicaTransferUnseededTests : ServerUnitTestBase
         _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.Unseeded));
         var after = await GroupMetadataFile.ReadBytesAsync(path, cancellationToken);
         await SequenceAssert.EqualAsync(before, after);
-        _ = await Assert.That(harness.Sink.Calls.Count).IsEqualTo(0);
+        _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(0);
     }
 
     private static async Task PlantUnseededAsync(TempDirectory dir, CancellationToken cancellationToken)

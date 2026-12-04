@@ -59,7 +59,7 @@ internal static class ConformanceTestKit
     /// <remarks>The copies of a commit are counted per pipeline, so a trace that reports them must come from a scenario with one local entry.</remarks>
     internal static async Task AssertModelAcceptedAsync(Pipeline pipeline, bool allowEmpty = false, ExploreProfile? profile = null)
     {
-        var trace = pipeline.Trace;
+        var trace = pipeline.GetTrace();
         var reportsCopies = false;
         for (var index = 0; index < trace.Count; index++)
             reportsCopies |= trace[index].Acks != NotObserved;
@@ -384,16 +384,6 @@ internal static class ConformanceTestKit
         /// <summary>Gets a value indicating whether the trace reports the applied index; a scenario whose model keeps it fixed turns it off.</summary>
         internal bool ReportsApplied { get; init; } = true;
 
-        /// <summary>Gets a snapshot of the trace.</summary>
-        internal IReadOnlyList<TracePoint> Trace
-        {
-            get
-            {
-                lock (_sync)
-                    return [.. _trace];
-            }
-        }
-
         /// <summary>Gets the recorder of the election that made the leader, or none.</summary>
         internal VoteRecorder? Votes { get; init; }
 
@@ -469,6 +459,13 @@ internal static class ConformanceTestKit
 
         public void RecordLaggingReplica(int replicaIndex, ulong logIndex)
         {
+        }
+
+        /// <summary>Returns a snapshot of the trace.</summary>
+        internal IReadOnlyList<TracePoint> GetTrace()
+        {
+            lock (_sync)
+                return [.. _trace];
         }
 
         /// <summary>Records the observation of a served read at the current positions.</summary>

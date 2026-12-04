@@ -28,19 +28,19 @@ public sealed class AuthorityAbstainTests : ServerUnitTestBase
         scope.Leadership.PromotionsPending = true;
         var election = await ElectAsync(scope, cancellationToken);
         _ = await LeadForAsync(scope, election, Window, cancellationToken);
-        var callsBefore = votes.Calls.Length;
+        var callsBefore = votes.GetCalls().Length;
         var delay = election.NextDelay();
 
         scope.Time.Advance(Abstain - Tick);
         var waiting = await election.StepAsync(cancellationToken);
-        var callsWhileWaiting = votes.Calls.Length;
+        var callsWhileWaiting = votes.GetCalls().Length;
         scope.Time.Advance(Tick);
         var campaigned = await election.StepAsync(cancellationToken);
 
         _ = await Assert.That(delay).IsEqualTo(Abstain);
         _ = await Assert.That((waiting.Event, callsWhileWaiting)).IsEqualTo((ElectionEvent.None, callsBefore));
         _ = await Assert.That(campaigned).IsEqualTo(new ElectionOutcome(ElectionEvent.Elected, 3UL));
-        _ = await Assert.That(votes.Calls.Length).IsGreaterThan(callsBefore);
+        _ = await Assert.That(votes.GetCalls().Length).IsGreaterThan(callsBefore);
     }
 
     /// <summary>The abstain includes the largest jitter of the election timer.</summary>
@@ -62,11 +62,11 @@ public sealed class AuthorityAbstainTests : ServerUnitTestBase
         scope.Leadership.PromotionsPending = true;
         var election = await ElectAsync(scope, cancellationToken);
         _ = await LeadForAsync(scope, election, Window, cancellationToken);
-        var callsBefore = votes.Calls.Length;
+        var callsBefore = votes.GetCalls().Length;
 
         scope.Time.Advance(Abstain + jitter - Tick);
         var waiting = await election.StepAsync(cancellationToken);
-        var callsWhileWaiting = votes.Calls.Length;
+        var callsWhileWaiting = votes.GetCalls().Length;
         scope.Time.Advance(Tick);
         var campaigned = await election.StepAsync(cancellationToken);
 
@@ -87,11 +87,11 @@ public sealed class AuthorityAbstainTests : ServerUnitTestBase
         scope.Time.Advance(TimeSpan.FromSeconds(10));
         scope.State.ObserveHigherTerm(scope.State.Term + 3UL);
         var followed = await election.StepAsync(cancellationToken);
-        var callsBefore = votes.Calls.Length;
+        var callsBefore = votes.GetCalls().Length;
 
         scope.Time.Advance(Options.ElectionTimeout - Tick);
         var waiting = await election.StepAsync(cancellationToken);
-        var callsWhileWaiting = votes.Calls.Length;
+        var callsWhileWaiting = votes.GetCalls().Length;
         scope.Time.Advance(Tick);
         var campaigned = await election.StepAsync(cancellationToken);
 
@@ -113,12 +113,12 @@ public sealed class AuthorityAbstainTests : ServerUnitTestBase
         var pending = await election.StepAsync(cancellationToken);
         scope.Time.Advance(TimeSpan.FromSeconds(10));
         var retired = await election.StepAsync(cancellationToken);
-        var callsBefore = votes.Calls.Length;
+        var callsBefore = votes.GetCalls().Length;
 
         var atRetire = await election.StepAsync(cancellationToken);
         scope.Time.Advance(Abstain - Tick);
         var waiting = await election.StepAsync(cancellationToken);
-        var callsWhileWaiting = votes.Calls.Length;
+        var callsWhileWaiting = votes.GetCalls().Length;
         scope.Time.Advance(Tick);
         var campaigned = await election.StepAsync(cancellationToken);
 

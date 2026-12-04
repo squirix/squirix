@@ -67,7 +67,7 @@ public sealed class ProtocolModelConformanceTests
                 new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 1, 0, CommitLeaderSlot, CommitLastLogTerm, Acks: AllCopies),
                 new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 1, 1, CommitLeaderSlot, CommitLastLogTerm),
             ],
-            pipeline.Trace);
+            pipeline.GetTrace());
     }
 
     /// <summary>
@@ -89,7 +89,7 @@ public sealed class ProtocolModelConformanceTests
                 new ConformanceTestKit.TracePoint(ElectionTerm, FirstIndex, 1, 0, ElectionLeaderSlot, ElectionLastLogTerm, ThreeVotes, AllCopies),
                 new ConformanceTestKit.TracePoint(ElectionTerm, FirstIndex, 1, 1, ElectionLeaderSlot, ElectionLastLogTerm, ThreeVotes),
             ],
-            run.Pipeline.Trace);
+            run.Pipeline.GetTrace());
     }
 
     /// <summary>
@@ -106,7 +106,7 @@ public sealed class ProtocolModelConformanceTests
         _ = await Assert.That(run.Votes.CountVotes()).IsEqualTo(OwnVoteOnly);
         _ = await Assert.That(run.Outcome).IsEqualTo(new ElectionOutcome(ElectionEvent.VoteLost, ElectionTerm));
         _ = await Assert.That((run.Term, run.VotedFor, run.HasAuthority)).IsEqualTo((ElectionTerm, "node-a", false));
-        _ = await Assert.That(run.Pipeline.Trace).IsEmpty();
+        _ = await Assert.That(run.Pipeline.GetTrace()).IsEmpty();
     }
 
     /// <summary>
@@ -128,7 +128,7 @@ public sealed class ProtocolModelConformanceTests
         _ = await Assert.That(pipeline.CommitIndex).IsEqualTo(0UL);
         await SequenceAssert.EqualAsync(
             [new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 0, 0, CommitLeaderSlot, CommitLastLogTerm)],
-            pipeline.Trace);
+            pipeline.GetTrace());
     }
 
     /// <summary>
@@ -169,7 +169,7 @@ public sealed class ProtocolModelConformanceTests
                 new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 1, 1, CommitLeaderSlot, CommitLastLogTerm),
                 new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 1, 1, CommitLeaderSlot, CommitLastLogTerm, ReadIndex: ReadIndexValue, ReadAcks: ReadConfirmations),
             ],
-            pipeline.Trace);
+            pipeline.GetTrace());
     }
 
     /// <summary>
@@ -204,7 +204,7 @@ public sealed class ProtocolModelConformanceTests
                 new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 1, 0, CommitLeaderSlot, CommitLastLogTerm, Acks: AllCopies),
                 new ConformanceTestKit.TracePoint(CommitTerm, FirstIndex, 1, 1, CommitLeaderSlot, CommitLastLogTerm),
             ],
-            pipeline.Trace);
+            pipeline.GetTrace());
     }
 
     /// <summary>
@@ -241,7 +241,7 @@ public sealed class ProtocolModelConformanceTests
                 new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, SecondIndex, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm),
                 new ConformanceTestKit.TracePoint(ElectionTerm, SecondIndex, SecondIndex, ConformanceTestKit.NotObserved, CommitLeaderSlot, ElectionLastLogTerm),
             ],
-            pipeline.Trace);
+            pipeline.GetTrace());
     }
 
     /// <summary>Production conformance pins the protocol model version it was verified against.</summary>

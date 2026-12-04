@@ -37,7 +37,7 @@ public sealed class ReplicaOwnerRecoveryTests : ServerUnitTestBase
         _ = await Assert.That(start).IsEqualTo(new ElectionOutcome(ElectionEvent.None, 1UL));
         _ = await Assert.That(scope.State.HasAuthority).IsFalse();
         _ = await Assert.That(scope.Leadership.Calls).IsEqualTo(string.Empty);
-        _ = await Assert.That(votes.Calls.Length).IsEqualTo(0);
+        _ = await Assert.That(votes.GetCalls().Length).IsEqualTo(0);
         scope.Time.Advance(Options.ElectionTimeout);
         var elected = await election.StepAsync(cancellationToken);
         _ = await Assert.That(elected.Event).IsEqualTo(grant ? ElectionEvent.Authorized : ElectionEvent.PreVoteLost);
@@ -59,7 +59,7 @@ public sealed class ReplicaOwnerRecoveryTests : ServerUnitTestBase
         var start = await election.StepAsync(cancellationToken);
 
         _ = await Assert.That(start).IsEqualTo(new ElectionOutcome(ElectionEvent.Authorized, 1UL));
-        _ = await Assert.That(votes.Calls.Length).IsEqualTo(0);
+        _ = await Assert.That(votes.GetCalls().Length).IsEqualTo(0);
         _ = await Assert.That((await reopened.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
     }
 

@@ -116,16 +116,6 @@ internal static class ElectionTestDoubles
             _answer = answer;
         }
 
-        /// <summary>Gets the calls received so far.</summary>
-        internal VoteCall[] Calls
-        {
-            get
-            {
-                lock (_sync)
-                    return [.. _calls];
-            }
-        }
-
         internal List<string> TransferTargets { get; } = [];
 
         public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
@@ -141,6 +131,13 @@ internal static class ElectionTestDoubles
         /// <inheritdoc />
         public Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken) =>
             AnswerAsync(new VoteCall(nodeId, false, header.Term, lastLogIndex, lastLogTerm));
+
+        /// <summary>Returns the calls received so far.</summary>
+        internal VoteCall[] GetCalls()
+        {
+            lock (_sync)
+                return [.. _calls];
+        }
 
         private Task<FollowerLogVoteResult> AnswerAsync(VoteCall call)
         {

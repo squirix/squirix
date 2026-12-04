@@ -65,7 +65,7 @@ public sealed class ReplicaTransferValidationTests : ServerUnitTestBase
 
         _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.ChecksumMismatch));
         _ = await Assert.That(harness.Log.Count(4085, reason)).IsEqualTo(1);
-        _ = await Assert.That(harness.Sink.Calls.Count).IsEqualTo(0);
+        _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(0);
     }
 
     /// <summary>Corrupt image headers and CRCs are distinguished while the old copy remains complete.</summary>
@@ -91,7 +91,7 @@ public sealed class ReplicaTransferValidationTests : ServerUnitTestBase
         _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.ChecksumMismatch));
         _ = await Assert.That(harness.Log.Count(4085, reason)).IsEqualTo(1);
         _ = await Assert.That(harness.Registry.TryGetLog(GroupId, out var log) && log.IsComplete).IsTrue();
-        _ = await Assert.That(harness.Sink.Calls.Count).IsEqualTo(2);
+        _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(2);
     }
 
     /// <summary>Valid snapshot images are checked against the separately declared baseline.</summary>
