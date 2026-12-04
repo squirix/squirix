@@ -127,7 +127,8 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
     {
         const int headerLen = GroupSnapshotCodec.SnapshotHeaderByteCount;
         var payloadLength = destination.Length - headerLen - GroupSnapshotCodec.Crc32ByteCount;
-        GroupSnapshotEncoder.WriteSnapshotFileHeader(destination[..headerLen], payloadLength);
+        var version = snapshot.VotingConfiguration == null ? GroupSnapshotCodec.SnapshotVersion : GroupSnapshotCodec.VotingVersion;
+        GroupSnapshotEncoder.WriteSnapshotFileHeader(destination[..headerLen], payloadLength, version);
         GroupSnapshotEncoder.EncodeSnapshot(destination.Slice(headerLen, payloadLength), in snapshot);
         var crc = Crc32C.Compute(destination.Slice(headerLen, payloadLength));
         BinaryPrimitives.WriteUInt32LittleEndian(destination[(headerLen + payloadLength)..], crc);
@@ -403,6 +404,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Snapshot format version.</summary>
         internal const byte SnapshotVersion = 6;
 
+        /// <summary>Snapshot version with a durable voting configuration following committed outcomes.</summary>
+        internal const byte VotingVersion = 7;
+
         /// <summary>Length-prefix byte count for a 16-bit-prefixed UTF-8 string field.</summary>
         internal const int String16LengthPrefixByteCount = 2;
 
@@ -449,6 +453,13 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             length += GroupIdLengthPrefixByteCount + Encoding.UTF8.GetByteCount(snapshot.GroupId);
             length += FingerprintLengthPrefixByteCount + snapshot.TopologyFingerprint.Length;
             length += OutcomeCountLengthPrefixByteCount;
+
+            if (snapshot.VotingConfiguration is { } voting)
+            {
+                if (!voting.IsAtOrBefore(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
+                    throw new InvalidDataException("Voting configuration is beyond or conflicts with the snapshot boundary.");
+                length += ReplicaVotingRecordCodec.Measure(voting);
+            }
 
             var outcomes = snapshot.CommittedOutcomes;
             for (var i = 0; i < outcomes.Count; i++)
@@ -510,11 +521,11 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             observedVersion = fileBytes[SnapshotMagicByteCount];
             failure = "snapshot-version-unsupported";
-            if (observedVersion != SnapshotVersion)
+            if (observedVersion is not (SnapshotVersion or VotingVersion))
                 return false;
 
             failure = "snapshot-payload-undecodable";
-            if (!GroupSnapshotDecoder.TryDecodeSnapshot(payload, materialize, out snapshot))
+            if (!GroupSnapshotDecoder.TryDecodeSnapshot(payload, materialize, observedVersion == VotingVersion, out snapshot))
                 return false;
 
             failure = null;
@@ -543,9 +554,10 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Decodes the payload fields and committed idempotency outcomes.</summary>
         /// <param name="buffer">The snapshot payload bytes without the trailing checksum.</param>
         /// <param name="materialize">Whether to copy the topology fingerprint and committed outcomes.</param>
+        /// <param name="hasVotingConfiguration">Whether the image ends with a durable voting record.</param>
         /// <param name="snapshot">The decoded snapshot when the payload is valid.</param>
         /// <returns><see langword="true" /> when the payload is structurally valid; otherwise <see langword="false" />.</returns>
-        internal static bool TryDecodeSnapshot(ReadOnlySpan<byte> buffer, bool materialize, out GroupSnapshot snapshot)
+        internal static bool TryDecodeSnapshot(ReadOnlySpan<byte> buffer, bool materialize, bool hasVotingConfiguration, out GroupSnapshot snapshot)
         {
             snapshot = default;
             if (!GroupSnapshotPrimitiveReader.TryReadSnapshotHeader(buffer, out var header))
@@ -572,8 +584,16 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             if (!TryReadOutcomes(buffer, ref offset, outcomeCount, in header, materialize, out var outcomes))
                 return false;
 
-            if (offset != buffer.Length)
+            ReplicaVotingRecord? voting = null;
+            if (hasVotingConfiguration)
+            {
+                if (!ReplicaVotingRecordCodec.TryDecode(buffer[offset..], out voting) || !voting.IsAtOrBefore(header.LastIncludedIndex, header.LastIncludedTerm))
+                    return false;
+            }
+            else if (offset != buffer.Length)
+            {
                 return false;
+            }
 
             var ownedFingerprint = materialize ? BufferEx.CopyToOwned(fingerprint) : null;
             snapshot = new GroupSnapshot(
@@ -584,7 +604,10 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 header.LastIncludedIndex,
                 header.CommitIndex,
                 outcomes ?? [],
-                header.CapturedUtc);
+                header.CapturedUtc)
+            {
+                VotingConfiguration = voting,
+            };
             return true;
         }
 
@@ -730,19 +753,23 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 var outcome = outcomes[i];
                 WriteOutcome(buffer, in outcome, ref offset);
             }
+
+            if (snapshot.VotingConfiguration is { } voting)
+                ReplicaVotingRecordCodec.Write(voting, buffer[offset..]);
         }
 
         /// <summary>Writes the snapshot file header: magic, version, and payload length.</summary>
         /// <param name="destination">The destination buffer.</param>
         /// <param name="payloadLength">The payload length in bytes.</param>
+        /// <param name="version">The image format version.</param>
         /// <exception cref="ArgumentException">Thrown when the destination is too small.</exception>
-        internal static void WriteSnapshotFileHeader(Span<byte> destination, int payloadLength)
+        internal static void WriteSnapshotFileHeader(Span<byte> destination, int payloadLength, byte version)
         {
             if (destination.Length < GroupSnapshotCodec.SnapshotHeaderByteCount)
                 throw new ArgumentException("Destination span is too small for the snapshot header.", nameof(destination));
 
             BinaryPrimitives.WriteUInt32LittleEndian(destination, GroupSnapshotCodec.SnapshotMagic);
-            destination[GroupSnapshotCodec.SnapshotMagicByteCount] = GroupSnapshotCodec.SnapshotVersion;
+            destination[GroupSnapshotCodec.SnapshotMagicByteCount] = version;
             BinaryPrimitives.WriteUInt32LittleEndian(destination[GroupSnapshotCodec.SnapshotPayloadLengthOffset..], uint.CreateTruncating(payloadLength));
         }
 

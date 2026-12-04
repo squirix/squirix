@@ -1,0 +1,113 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Persistence.Replication;
+
+/// <summary>Checks configuration activation, rewind and recovery against the durable follower log.</summary>
+public sealed class FollowerVotingLogTests
+{
+    private const string Group = "voter-change";
+    private const ulong Abc = 0b00111;
+    private const ulong Abd = 0b01011;
+
+    /// <summary>An uncommitted joint entry activates immediately and a replacement append restores its predecessor.</summary>
+    /// <param name="compact">Whether the predecessor is compacted into a snapshot before the joint entry.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RecoveredJointSuffixCanRollBack(bool compact, CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("voter-rollback");
+        await using (var log = Create(directory))
+        {
+            await log.OpenSeededAsync(cancellationToken);
+            var stable = Configuration(1, Abc, Abc);
+            await AppendAndCommitAsync(log, stable, cancellationToken);
+            if (compact)
+            {
+                var snapshot = await FollowerSnapshotScenario.CompactThroughAsync(log, directory, 1, cancellationToken);
+                _ = await Assert.That(snapshot.VotingConfiguration!.SameConfiguration(stable)).IsTrue();
+            }
+            else
+            {
+                _ = await log.AdvanceAppliedAsync(1, cancellationToken);
+            }
+
+            var joint = await log.AppendAsync(Append(Configuration(2, Abc, Abd), 1), cancellationToken);
+            _ = await Assert.That(joint.Success).IsTrue();
+        }
+
+        await using var recovered = Create(directory);
+        await recovered.OpenAsync(cancellationToken);
+        var afterRestart = await recovered.GetStatusAsync(cancellationToken);
+        _ = await Assert.That(afterRestart.CommitIndex).IsEqualTo(1UL);
+        _ = await Assert.That(afterRestart.VotingConfiguration!.Voting.NewVoters).IsEqualTo(Abd);
+
+        var overwritten = new FollowerLogEntry(2, 2, new byte[] { 1 });
+        var replace = new FollowerLogAppendRequest("a", 2, 1, 1, 1, new[] { overwritten });
+        _ = await Assert.That((await recovered.AppendAsync(replace, cancellationToken)).Success).IsTrue();
+
+        var afterReplacement = await recovered.GetStatusAsync(cancellationToken);
+        _ = await Assert.That(afterReplacement.VotingConfiguration!.Voting.NewVoters).IsEqualTo(Abc);
+        _ = await Assert.That(afterReplacement.VotingConfiguration.Index).IsEqualTo(1UL);
+    }
+
+    /// <summary>Final configuration must follow a committed joint entry and excludes removed candidates while uncommitted.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task FinalRequiresCommittedJointEntry(CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("voter-commit");
+        await using var log = Create(directory);
+        await log.OpenSeededAsync(cancellationToken);
+        await AppendAndCommitAsync(log, Configuration(1, Abc, Abc), cancellationToken);
+        _ = await Assert.That((await log.AppendAsync(Append(Configuration(2, Abc, Abd), 1), cancellationToken)).Success).IsTrue();
+
+        var premature = await log.AppendAsync(Append(Configuration(3, Abd, Abd), 1), cancellationToken);
+        _ = await Assert.That(premature.RefusalCode).IsEqualTo(FollowerLogRefusal.LogMismatch);
+
+        _ = await log.AdvanceCommitAsync(2, cancellationToken);
+        var final = await log.AppendAsync(Append(Configuration(3, Abd, Abd), 2), cancellationToken);
+        _ = await Assert.That(final.Success).IsTrue();
+        var status = await log.GetStatusAsync(cancellationToken);
+        _ = await Assert.That((status.CommitIndex, status.VotingConfiguration!.Index, status.VotingConfiguration.Voting.OldVoters))
+                        .IsEqualTo((2UL, 3UL, Abd));
+
+        var removed = await log.CheckPreVoteAsync(new ElectionVoteRequest("c", 2, 3, 1), cancellationToken);
+        var learner = await log.CheckPreVoteAsync(new ElectionVoteRequest("e", 2, 3, 1), cancellationToken);
+        var member = await log.CheckPreVoteAsync(new ElectionVoteRequest("d", 2, 3, 1), cancellationToken);
+        _ = await Assert.That((removed.RefusalCode, learner.RefusalCode, member.Granted))
+                        .IsEqualTo((FollowerLogRefusal.NotMember, FollowerLogRefusal.NotMember, true));
+    }
+
+    private static FollowerLog Create(string directory) => new(directory, Group, GroupComposition.Create(Group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+
+    private static ReplicaVotingRecord Configuration(ulong index, ulong oldVoters, ulong newVoters)
+    {
+        var voting = new ReplicaVotingConfiguration(5, oldVoters, newVoters);
+        return new ReplicaVotingRecord(index, 1, ["a", "b", "c", "d", "e"], in voting);
+    }
+
+    private static FollowerLogAppendRequest Append(ReplicaVotingRecord entry, ulong commit)
+    {
+        var payload = new byte[ReplicaVotingRecordCodec.Measure(entry)];
+        ReplicaVotingRecordCodec.Write(entry, payload);
+        var previousTerm = entry.Index == 1 ? 0UL : entry.Term;
+        return new FollowerLogAppendRequest("a", entry.Term, entry.Index - 1, previousTerm, commit, new[] { new FollowerLogEntry(entry.Index, entry.Term, payload) });
+    }
+
+    private static async Task AppendAndCommitAsync(FollowerLog log, ReplicaVotingRecord entry, CancellationToken cancellationToken)
+    {
+        _ = await Assert.That((await log.AppendAsync(Append(entry, entry.Index - 1), cancellationToken)).Success).IsTrue();
+        _ = await log.AdvanceCommitAsync(entry.Index, cancellationToken);
+    }
+}

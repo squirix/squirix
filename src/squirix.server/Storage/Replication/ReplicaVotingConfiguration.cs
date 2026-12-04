@@ -3,7 +3,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Squirix.Server.Attributes;
 
-namespace Squirix.Server.Cluster.Replication;
+namespace Squirix.Server.Storage.Replication;
 
 /// <summary>Defines the voting slots required by a stable or joint Raft configuration.</summary>
 /// <remarks>Each bit identifies one distinct member in the group's slot table. Learners have no voter bit.</remarks>

@@ -24,7 +24,10 @@ internal static class FollowerLogSnapshot
             lastIncludedIndex,
             lastIncludedIndex,
             outcomes,
-            capturedUtc);
+            capturedUtc)
+        {
+            VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+        };
     }
 
     /// <summary>Captures the durable prefix and its offsets while the log gate is held.</summary>
@@ -222,7 +225,10 @@ internal static class FollowerLogSnapshot
             lastIncludedIndex,
             lastIncludedIndex,
             outcomes,
-            capturedUtc);
+            capturedUtc)
+        {
+            VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+        };
     }
 
     private static async Task<GroupCompactionResult> CompactAsync(
@@ -246,7 +252,7 @@ internal static class FollowerLogSnapshot
 
         var included = snapshotValue.LastIncludedIndex;
 
-        journal.AdvanceBaseline(new SnapshotBaseline(included, snapshotValue.LastIncludedTerm));
+        journal.AdvanceBaseline(new SnapshotBaseline(included, snapshotValue.LastIncludedTerm, snapshotValue.VotingConfiguration));
         var removedBytes = retained.Offset - GroupLogSlots.HeaderSize;
         await RetainWalAsync(journal, owner, retained, removedBytes, snapshotValue, preparedWal, cancellationToken).ConfigureAwait(false);
 
@@ -263,7 +269,7 @@ internal static class FollowerLogSnapshot
         Guid preparedWal = default)
     {
         var snapshot = capture.Snapshot;
-        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm));
+        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration));
         var compacted = await CompactAsync(journal, owner, (capture.RetainedOffset, capture.PreviousIndex + 1UL), verified, preparedWal, cancellationToken).ConfigureAwait(false);
         return compacted.Success ? GroupCompactionOutcome.Compacted : GroupCompactionOutcome.NotReady;
     }

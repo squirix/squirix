@@ -33,6 +33,8 @@ internal static class FollowerLogElection
         return true switch
         {
             _ when request.Term < owner.Meta.CurrentTerm => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, owner.Meta.CurrentTerm),
+            _ when journal.Voting.At(owner.LastLogIndex)?.CanVote(request.CandidateId) == false =>
+                new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, owner.Meta.CurrentTerm),
             _ when request.Term == owner.Meta.CurrentTerm && owner.Meta.VotedFor.Length != 0 &&
                    !string.Equals(owner.Meta.VotedFor, request.CandidateId, StringComparison.Ordinal) => new FollowerLogVoteResult(
                 false,
@@ -53,6 +55,9 @@ internal static class FollowerLogElection
         // A stale candidate term authorizes nothing and never touches durable state.
         if (request.Term < owner.Meta.CurrentTerm)
             return new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, owner.Meta.CurrentTerm);
+
+        if (journal.Voting.At(owner.LastLogIndex)?.CanVote(request.CandidateId) == false)
+            return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, owner.Meta.CurrentTerm);
 
         // The checks run against the state a higher term would step to, before anything is written: the step clears the previous vote, so a
         // higher term can never be refused as already voted, and a grant at a higher term stores the term and the vote as one record.

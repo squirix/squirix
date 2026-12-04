@@ -71,7 +71,7 @@ internal static class FollowerLogStateInstall
         StateInstallLeader leader,
         CancellationToken cancellationToken)
     {
-        var refusal = open ? RefuseCompletion(owner, in snapshot, in leader) : FollowerLogRefusal.NotReady;
+        var refusal = open ? RefuseCompletion(journal, owner, in snapshot, in leader) : FollowerLogRefusal.NotReady;
         if (refusal != null)
             return GroupSnapshotInstallResult.Refused(refusal);
 
@@ -107,7 +107,7 @@ internal static class FollowerLogStateInstall
     {
         // Both restores precede the log replacement, so a fault during it cannot leave the in-memory map holding entries the transfer
         // discarded. The restore keeps every committed outcome whatever the idempotency capacity, which bounds new reservations only.
-        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm));
+        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration));
         owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, []);
 
         // The log holds nothing above the baseline: the transferred state is the committed prefix, and the leader sends what follows.
@@ -159,12 +159,12 @@ internal static class FollowerLogStateInstall
         {
             _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
             _ when topologyMismatch != null => topologyMismatch,
-            _ when IsMalformed(owner, in snapshot) || !journal.Snapshot.Fits(snapshot) => FollowerLogRefusal.NotReady,
+            _ when IsMalformed(journal, owner, in snapshot) || !journal.Snapshot.Fits(snapshot) => FollowerLogRefusal.NotReady,
             _ => null,
         };
     }
 
-    private static string? RefuseCompletion(IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
+    private static string? RefuseCompletion(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
     {
         var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
         var state = owner.Meta.MemberState;
@@ -175,17 +175,18 @@ internal static class FollowerLogStateInstall
             _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
             _ when topologyMismatch != null => topologyMismatch,
             _ when leader.Term < owner.Meta.CurrentTerm => FollowerLogRefusal.StaleTerm,
-            _ when IsMalformed(owner, in snapshot) => FollowerLogRefusal.NotReady,
+            _ when IsMalformed(journal, owner, in snapshot) => FollowerLogRefusal.NotReady,
             _ => null,
         };
     }
 
-    private static bool IsMalformed(IFollowerLogContext owner, in GroupSnapshot snapshot)
+    private static bool IsMalformed(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
     {
         // Terms start at 1, and a zero baseline collides with the "unverifiable term" sentinel and would make recovery discard the whole
         // durable suffix. The transferred state is authoritative for the covered prefix, so one below the durable commit index is refused:
         // durable watermarks never move back. A commit index below the included index is internally inconsistent.
-        var baselineInvalid = snapshot.LastIncludedIndex == 0UL || snapshot.LastIncludedTerm == 0UL || snapshot.CommitIndex < snapshot.LastIncludedIndex;
+        var baselineInvalid = snapshot.LastIncludedIndex == 0UL || snapshot.LastIncludedTerm == 0UL || snapshot.CommitIndex < snapshot.LastIncludedIndex ||
+                              RefusesVotingRestore(journal.Voting.At(FollowerLogAppend.EffectiveCommitIndex(owner)), in snapshot);
         var belowCommit = snapshot.LastIncludedIndex < FollowerLogAppend.EffectiveCommitIndex(owner);
 
         // A snapshot with an unresolved outcome would write invalid idempotency state to disk and poison the next recovery, and so would
@@ -214,6 +215,16 @@ internal static class FollowerLogStateInstall
         }
 
         return false;
+    }
+
+    private static bool RefusesVotingRestore(ReplicaVotingRecord? current, in GroupSnapshot snapshot)
+    {
+        var incoming = snapshot.VotingConfiguration;
+        return incoming == null
+            ? current != null
+            : !incoming.IsAtOrBefore(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm) ||
+              (current != null && (incoming.Index < current.Index || incoming.Term < current.Term ||
+                                   (incoming.Index == current.Index && !incoming.SameConfiguration(current))));
     }
 
     private static async Task StoreAsync(FollowerLogJournal journal, IFollowerLogContext owner, GroupLogMetadata candidate, CancellationToken cancellationToken)
