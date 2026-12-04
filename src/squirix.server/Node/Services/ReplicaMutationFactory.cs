@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -60,9 +61,14 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
     internal Func<bool>? HasMemberPressure { private get; init; }
 
+    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
+
     /// <inheritdoc />
     public PreparedReplicaMutation Rebuild(FollowerLogEntry entry)
     {
+        if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan))
+            return RebuildVoting(in entry);
+
         var record = DecodeRecord(entry.Payload, entry.LogIndex);
         if (record.LogIndex != entry.LogIndex || record.Term != entry.Term)
             throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries the record of another position.");
@@ -404,6 +410,17 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         // Keep the same wire headroom as state transfer for the peer envelope and framing.
         if (bytes > ReplicaTransferOptions.MessageBudgetBytes)
             throw new ServerCallException(FrameStatus.ResourceExhausted, "The distributed renewal record exceeds the replication message budget.");
+    }
+
+    private PreparedReplicaMutation RebuildVoting(in FollowerLogEntry entry)
+    {
+        if (!EntryPolicy.IsDynamic || !EntryPolicy.IsWellFormed(_groupId, in entry))
+            throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries an invalid voting configuration.");
+
+        var identity = new ReplicaOperationIdentity(
+            _groupId, "squirix:voting", ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), SHA256.HashData(entry.PayloadSpan));
+        var payload = new ReplicaMutationPayload(entry.Payload, ReadOnlyMemory<byte>.Empty, Crc32C.Compute(entry.PayloadSpan));
+        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload) { IsVotingConfiguration = true };
     }
 
     private PreparedReplicaMutation BuildUpdate(

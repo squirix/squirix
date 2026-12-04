@@ -35,7 +35,7 @@ internal sealed class ReplicaPendingApplies
     /// <param name="idempotency">Group idempotency state that resolves re-applied entries.</param>
     /// <param name="resolved">Called after a re-applied entry resolved its idempotency record.</param>
     /// <param name="recovered">
-    /// Uncommitted tail recovered at start, retained with an unresolved idempotency pin per entry, or <see langword="null" /> when the
+    /// Uncommitted tail recovered at start, retained with an unresolved idempotency pin per client entry, or <see langword="null" /> when the
     /// log tail is fully committed.
     /// </param>
     /// <exception cref="InvalidOperationException">A recovered entry cannot be pinned: its identity is retained with another fingerprint.</exception>
@@ -58,6 +58,10 @@ internal sealed class ReplicaPendingApplies
         // A same-identity retry must find the recovered entry pinned, never re-execute it: its outcome is unknown until a commit covers it.
         foreach (var entry in recovered.Mutations)
         {
+            _ = _entries.Add(entry);
+            if (entry.IsVotingConfiguration)
+                continue;
+
             var kind = GroupRecordKinds.FromScope(entry.OperationScope);
             var reserved = idempotency.Reserve(
                 entry.OperationScope,
@@ -69,8 +73,6 @@ internal sealed class ReplicaPendingApplies
                 new GroupReserveOptions(true, entry.OutcomePayload.Length));
             if (reserved != GroupIdempotencyReserveResult.Success)
                 throw new InvalidOperationException($"Recovered log entry {entry.LogIndex} cannot be pinned for idempotent retries: {reserved}.");
-
-            _ = _entries.Add(entry);
         }
     }
 
@@ -136,6 +138,9 @@ internal sealed class ReplicaPendingApplies
             // A re-applied entry's own commit already reported an unknown outcome and kept both pins. It is now committed and applied,
             // so resolve them: a same-identity retry replays the outcome instead of staying unknown until the record ages out.
             // An own entry of a run drops its operation even when its record is gone, as nothing is left to wait for.
+            if (pending.IsVotingConfiguration)
+                continue;
+
             var resolved = (foreign || resolveOwn) && _idempotency.TryResolve(pending.OperationScope, pending.OperationId, outcome, pending.LogIndex, pending.Term);
             if (resolved || (resolveOwn && !foreign))
                 _resolved(pending);

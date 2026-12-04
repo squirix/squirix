@@ -281,6 +281,9 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         for (var i = 0; i < tail.Count; i++)
         {
             var entry = tail[i];
+            if (EntryPolicy.IsDynamic && ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan))
+                continue;
+
             if (ReplicaLogCodec.DecodeBorrowed(entry.Payload) is not { } record || record.LogIndex != entry.LogIndex || record.Term != entry.Term)
             {
                 ReplicaGroupRegistryLog.TailPinSkipped(_log, groupId, entry.LogIndex, "its record cannot be read");

@@ -196,6 +196,7 @@ internal static class ReplicaGroupCommitterStarts
             new(committer.Local, committer.GroupId, term, committer.Clock, committer.Log, committer.SelectCapacityVictim)
             {
                 ReplacementAdmission = committer.ReplacementAdmission,
+                EntryPolicy = committer.Registry.EntryPolicy,
                 HasMemberPressure = committer.ReplacementAdmission == null ? null : committer.HasMemberPressure,
             };
 
