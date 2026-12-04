@@ -30,6 +30,7 @@ public sealed class DynamicProcessTests
         JoinAndTargetLoss = 2,
         MetadataQuorumLoss = 3,
         DataQuorumLoss = 4,
+        RegisterHandoff = 5,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -62,6 +63,15 @@ public sealed class DynamicProcessTests
     [Test]
     [Timeout(140_000)]
     public Task DataQuorumLossKeepsCatalogAdmission(CancellationToken token) => RunAsync(5, Scenario.DataQuorumLoss, token);
+
+    /// <summary>Checks independent client histories during real handoff and abrupt target-leader exit.</summary>
+    /// <param name="replicaCount">The number of data members per group.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(170_000)]
+    public Task RegisterHandoffKeepsLegalHistory(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.RegisterHandoff, token);
 
     private static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
     {
@@ -116,6 +126,7 @@ public sealed class DynamicProcessTests
                 Scenario.SeedAndLeaderLoss => VerifyRecoveryAsync(processes, token),
                 Scenario.MetadataQuorumLoss => VerifyMetadataQuorumLossAsync(directory, clusterId, nodes[^1], processes, token),
                 Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
+                Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, (Inspection: nodes[0], Seed: nodes[^1]), processes, token),
                 _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
             });
         }
@@ -281,6 +292,8 @@ public sealed class DynamicProcessTests
         var leader = await DynamicRouteMetrics.FindMetadataLeaderAsync(processes, token);
         var seed = cluster.Nodes[leader];
         var (key, _) = await DynamicTopologyProbe.FindRouteAsync(seed.Uri, processes.Length, token);
+        var absent = "{" + key + "}-absent";
+        var (dataGroup, _, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, key, 1, token);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(seed.Uri);
         await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
@@ -288,18 +301,40 @@ public sealed class DynamicProcessTests
         await cache.SetAsync(key, "before-data-loss", cancellationToken: token);
 
         await Task.WhenAll(processes[(leader + 1) % 3].StopAsync(token), processes[3].StopAsync(token), processes[4].StopAsync(token));
+        await DynamicRouteMetrics.WaitForAuthorityLossAsync((processes[leader], processes[(leader + 2) % 3]), dataGroup, token);
+        await AssertWriteUnacknowledgedAsync(cache.SetAsync(key, "minority-overwrite", cancellationToken: token), token);
+        await AssertWriteUnacknowledgedAsync(cache.SetAsync(absent, "minority-create", cancellationToken: token), token);
         var failure = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(key, token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
         _ = await Assert.That(failure.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded).IsTrue();
 
         using var candidate = new DynamicProcessNode("admitted");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await VerifyNewAdmissionAsync(directory, clusterId, (Candidate: candidate, Seed: seed, Replicas: processes.Length), token);
-        var missing = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(key + "-absent", token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        var missing = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(absent, token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
         _ = await Assert.That(missing.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded).IsTrue();
 
         await using var restored = await cluster.Nodes[3].StartAsync(directory, clusterId, null, processes.Length, token);
         var read = await Eventually.SucceedsAsync((Cache: cache, Key: key), static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, "before-data-loss"));
+        _ = await Assert.That((await cache.GetValueAsync(absent, token)).Found).IsFalse();
+    }
+
+    private static async Task AssertWriteUnacknowledgedAsync(Task write, CancellationToken token)
+    {
+        try
+        {
+            await write.WaitAsync(TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        }
+        catch (CommitOutcomeUnknownException)
+        {
+            return;
+        }
+        catch (SquirixTransportException error) when (error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException("A minority write returned an acknowledgement.");
     }
 
     private static async Task VerifyNewAdmissionAsync(

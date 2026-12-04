@@ -26,8 +26,7 @@ internal static class DynamicRouteMetrics
             for (var index = 0; index < 3; index++)
             {
                 var process = processes[index];
-                var body = await process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), wait.Token);
-                if (HasMetadataAuthority(body))
+                if (await ReadAuthorityAsync(process, "cluster-catalog", wait.Token) == 1)
                     return index;
             }
 
@@ -35,16 +34,41 @@ internal static class DynamicRouteMetrics
         }
     }
 
-    private static bool HasMetadataAuthority(string content)
+    internal static async Task WaitForAuthorityLossAsync((ServerProcess First, ServerProcess Second) survivors, string group, CancellationToken token)
     {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+        wait.CancelAfter(TimeSpan.FromSeconds(20));
+        while (true)
+        {
+            var first = await ReadAuthorityAsync(survivors.First, group, wait.Token);
+            var second = await ReadAuthorityAsync(survivors.Second, group, wait.Token);
+            if (first == 0 && second == 0)
+                return;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, wait.Token);
+        }
+    }
+
+    private static async Task<int?> ReadAuthorityAsync(ServerProcess process, string group, CancellationToken token)
+    {
+        // The readiness probe refreshes the per-group observations, including a 503 when quorum is lost.
+        using var ready = await process.HttpClient.GetAsync(new Uri(process.ManagementUri, "/health/ready"), token);
+        var body = await process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), token);
+        return FindAuthority(body, group);
+    }
+
+    private static int? FindAuthority(string content, string group)
+    {
+        var label = "group=\"" + group + "\"";
         foreach (var line in content.AsSpan().EnumerateLines())
         {
-            if (line.StartsWith("squirix_replication_leader_authority{") && line.Contains("group=\"cluster-catalog\"", StringComparison.Ordinal) &&
-                line.EndsWith(" 1"))
-                return true;
+            var separator = line.LastIndexOf(' ');
+            if (separator > 0 && line.StartsWith("squirix_replication_leader_authority{") && line[..separator].Contains(label, StringComparison.Ordinal) &&
+                int.TryParse(line[(separator + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var authority))
+                return authority;
         }
 
-        return false;
+        return null;
     }
 
     private static async Task VerifyReadAsync(
