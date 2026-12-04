@@ -29,4 +29,6 @@ internal readonly record struct ReplicaMemberStatus(
     internal ulong LastLogIndex { get; init; }
 
     internal ulong LastLogTerm { get; init; }
+
+    internal ReplicaVotingRecord? CommittedVoting { get; init; }
 }

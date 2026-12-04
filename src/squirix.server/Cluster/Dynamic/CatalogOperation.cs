@@ -23,4 +23,7 @@ internal enum CatalogOperation
 
     /// <summary>Records the committed prefix a learner matched.</summary>
     LearnerReady = 7,
+
+    /// <summary>Publishes the final committed voting record for a replacement.</summary>
+    LearnerPromoted = 8,
 }

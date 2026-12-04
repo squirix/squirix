@@ -80,6 +80,15 @@ internal sealed class CatalogGroupDirectory
         return new CatalogGroupDirectory(Placements.Replace(placement, verified), membership, revision);
     }
 
+    internal CatalogGroupDirectory RecordLearnerPromotion(CatalogLearnerPromotion promotion, CatalogMembership membership, ulong revision)
+    {
+        if (!_groups.TryGetValue(promotion.GroupId, out var placement) || placement.Learner is not { Promotion: null } learner || !promotion.Matches(learner))
+            return this;
+
+        var finalized = placement with { Learner = learner with { Promotion = promotion, PromotionRevision = revision } };
+        return new CatalogGroupDirectory(Placements.Replace(placement, finalized), membership, revision);
+    }
+
     internal CatalogSlotMap? CreateInitialMap(ImmutableArray<Guid> owners, ulong revision)
     {
         if (owners.IsDefaultOrEmpty || owners.Length > RedisHashSlot.Count)

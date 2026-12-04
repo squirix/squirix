@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Net.Http;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
@@ -33,14 +34,8 @@ internal sealed class CatalogLearnerProofObserver
 
     internal async Task<CatalogLearnerProof?> ObserveAsync(CatalogGroupPlan group, CatalogLearnerPlan learner, CancellationToken token)
     {
-        var self = _topology.NodeId;
-        var header = new ReplicaRpcHeader(group.StorageId, _registry.TopologyFingerprint, _topology.ConfigurationGeneration, 0, self, self);
-        var reads = new Task<ReplicaMemberStatus?>[group.Voters.Length + 1];
-        reads[0] = ReadAsync(learner.CandidateNodeId, header, token);
-        for (var i = 0; i < group.Voters.Length; i++)
-            reads[i + 1] = ReadAsync(group.Voters[i], header, token);
-
-        var statuses = await Task.WhenAll(reads).ConfigureAwait(false);
+        var header = Header(group.StorageId);
+        var statuses = await ReadGroupAsync(group, learner.CandidateNodeId, in header, token).ConfigureAwait(false);
         if (statuses[0] is not { Ready: true, MemberState: GroupMemberState.Complete, Leads: false } copy || !MatchesTopology(in copy, in header))
             return null;
 
@@ -56,9 +51,62 @@ internal sealed class CatalogLearnerProofObserver
         return null;
     }
 
+    internal async Task<CatalogLearnerPromotion?> ObservePromotionAsync(CatalogGroupPlan group, CatalogLearnerAssignment learner, CancellationToken token)
+    {
+        var header = Header(group.StorageId);
+        var statuses = await ReadGroupAsync(group, learner.Plan.CandidateNodeId, in header, token).ConfigureAwait(false);
+        if (statuses[0] is not { Ready: true, MemberState: GroupMemberState.Complete, CommittedVoting: { } candidate } copy ||
+            !MatchesTopology(in copy, in header) || !MatchesFinalVoters(group, learner.Plan, candidate) || copy.CommitIndex < candidate.Index)
+            return null;
+
+        foreach (var status in statuses)
+        {
+            if (status is { Leads: true, Ready: true, MemberState: GroupMemberState.Complete, CommittedVoting: { } committed } leader &&
+                MatchesTopology(in leader, in header) && candidate.SameConfiguration(committed) &&
+                committed.Index <= leader.CommitIndex && committed.Term <= leader.Term)
+            {
+                var promotion = new CatalogLearnerPromotion(group.GroupId, learner.Plan.OperationId, committed.Index, committed.Term);
+                return promotion.Matches(learner) ? promotion : null;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool MatchesFinalVoters(CatalogGroupPlan group, CatalogLearnerPlan learner, ReplicaVotingRecord configuration)
+    {
+        if (configuration.IsJoint || !configuration.CanVote(learner.CandidateNodeId) || configuration.CanVote(learner.ReplacedNodeId) ||
+            BitOperations.PopCount(configuration.Voting.NewVoters) != group.Voters.Length)
+            return false;
+
+        foreach (var voter in group.Voters)
+        {
+            if (!string.Equals(voter, learner.ReplacedNodeId, StringComparison.Ordinal) && !configuration.CanVote(voter))
+                return false;
+        }
+
+        return true;
+    }
+
     private static bool MatchesTopology(in ReplicaMemberStatus status, in ReplicaRpcHeader header) =>
         status.RefusalCode.Length == 0 && status.ConfigurationGeneration == header.ConfigurationGeneration &&
         status.TopologyFingerprint.Span.SequenceEqual(header.TopologyFingerprint.Span);
+
+    private ReplicaRpcHeader Header(string group)
+    {
+        var self = _topology.NodeId;
+        return new ReplicaRpcHeader(group, _registry.TopologyFingerprint, _topology.ConfigurationGeneration, 0, self, self);
+    }
+
+    private Task<ReplicaMemberStatus?[]> ReadGroupAsync(CatalogGroupPlan group, string candidate, in ReplicaRpcHeader header, CancellationToken token)
+    {
+        var reads = new Task<ReplicaMemberStatus?>[group.Voters.Length + 1];
+        reads[0] = ReadAsync(candidate, header, token);
+        for (var i = 0; i < group.Voters.Length; i++)
+            reads[i + 1] = ReadAsync(group.Voters[i], header, token);
+
+        return Task.WhenAll(reads);
+    }
 
     private async Task<ReplicaMemberStatus?> ReadAsync(string node, ReplicaRpcHeader header, CancellationToken token)
     {
@@ -94,6 +142,7 @@ internal sealed class CatalogLearnerProofObserver
             CommitIndex = status.CommitIndex,
             LastLogIndex = status.LastLogIndex,
             LastLogTerm = status.LastLogTerm,
+            CommittedVoting = status.VotingConfiguration is { } voting && voting.Index <= status.CommitIndex ? voting : null,
         };
     }
 }

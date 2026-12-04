@@ -92,10 +92,10 @@ public sealed class CatalogGroupBootstrapTests
         _ = await Assert.That(replayed.Slots).IsNull();
     }
 
-    /// <summary>A learner assignment requires a committed admission and leaves the existing voters and slot epoch intact.</summary>
+    /// <summary>Only the committed promotion changes effective voters, preserving the founding plan and serving slot epoch.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task LearnerAssignmentRecoversWithoutVoting(CancellationToken token)
+    public async Task LearnerPromotionReplaysExactly(CancellationToken token)
     {
         using var directory = new TempDirectory("catalog-learner-assignment");
         var genesis = await CreateGenesisAsync(directory, token);
@@ -103,6 +103,7 @@ public sealed class CatalogGroupBootstrapTests
         var learner = new CatalogLearnerPlan(Id(64), Group.GroupId, "n4", "n3");
         var admission = new CatalogJoinRequest(Cluster, Id(63), CatalogMembership.AdmissionVersion, Node("n4", 4));
         var verified = new CatalogLearnerProof(Group.GroupId, learner.OperationId, 2, 11);
+        var promoted = new CatalogLearnerPromotion(Group.GroupId, learner.OperationId, 13, 3);
         await using (var catalog = Open(directory, CatalogLogCommand.GroupId))
         {
             await catalog.OpenSeededAsync(token);
@@ -126,14 +127,15 @@ public sealed class CatalogGroupBootstrapTests
             _ = await catalog.AdvanceCommitAsync(9, token);
             var pending = await store.ReplayCommittedAsync(catalog, genesis, token);
             _ = await Assert.That(pending!.Groups!.Placements[0].Learner!.Proof).IsNull();
-            _ = await catalog.AdvanceCommitAsync(10, token);
+            await CommitPromotionAsync(catalog, store, genesis, promoted, token);
         }
 
         await using var restarted = Open(directory, CatalogLogCommand.GroupId);
         await restarted.OpenAsync(token);
         var recovered = await new CatalogCheckpointStore(directory).ReplayCommittedAsync(restarted, genesis, token);
         var placement = recovered!.Groups!.Placements[0];
-        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 7, verified, 10));
+        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 7, verified, 10, promoted, 13));
+        _ = await Assert.That(placement.EffectiveVoters.AsSpan().SequenceEqual(["n1", "n2", "n4"])).IsTrue();
         _ = await Assert.That(placement.Plan.Voters.AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
         _ = await Assert.That(recovered.Slots!.Revision).IsEqualTo(4UL);
     }
@@ -154,6 +156,20 @@ public sealed class CatalogGroupBootstrapTests
         _ = await Assert.That(locator.GetReplicaMembers(CatalogLogCommand.GroupId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
         _ = await Assert.That(locator.GetReplicaMembers(Group.StorageId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
         _ = await Assert.That(locator.GetReplicaMembers(wide.StorageId).AsSpan().SequenceEqual(wide.Voters.AsSpan())).IsTrue();
+    }
+
+    private static async Task CommitPromotionAsync(FollowerLog catalog, CatalogCheckpointStore store, CatalogGenesisFile genesis, CatalogLearnerPromotion promoted, CancellationToken token)
+    {
+        await AppendCatalogAsync(catalog, Command(11, CatalogOperation.LearnerPromoted) with { LearnerPromotion = promoted with { ConfigurationIndex = 11 } }, token);
+        await AppendCatalogAsync(catalog, Command(12, CatalogOperation.LearnerPromoted) with { LearnerPromotion = promoted with { OperationId = Id(69) } }, token);
+        await AppendCatalogAsync(catalog, Command(13, CatalogOperation.LearnerPromoted) with { LearnerPromotion = promoted }, token);
+        _ = await catalog.AdvanceCommitAsync(12, token);
+        var stillPending = (await store.ReplayCommittedAsync(catalog, genesis, token))!.Groups!.Placements[0];
+        _ = await Assert.That(stillPending.Learner!.Promotion).IsNull();
+        _ = await Assert.That(stillPending.EffectiveVoters.AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();
+
+        await AppendCatalogAsync(catalog, Command(14, CatalogOperation.LearnerPromoted) with { LearnerPromotion = promoted with { ConfigurationIndex = 14 } }, token);
+        _ = await catalog.AdvanceCommitAsync(14, token);
     }
 
     private static async Task<CatalogGroupProof> GetProofAsync(CatalogCheckpointStore store, string directory, CancellationToken cancellationToken)

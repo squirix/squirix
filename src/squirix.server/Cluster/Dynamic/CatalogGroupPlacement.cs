@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Immutable;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -12,4 +14,18 @@ namespace Squirix.Server.Cluster.Dynamic;
 internal sealed record CatalogGroupPlacement(CatalogGroupPlan Plan, ulong DeclaringRevision, CatalogGroupProof? Proof, ulong ReadyRevision, CatalogLearnerAssignment? Learner = null)
 {
     internal string StorageId { get; } = Plan.StorageId;
+
+    internal ImmutableArray<string> EffectiveVoters =>
+        Learner is { Promotion: not null } assignment
+            ? Plan.Voters.SetItem(Plan.Voters.IndexOf(assignment.Plan.ReplacedNodeId, 0, Plan.Voters.Length, StringComparer.Ordinal), assignment.Plan.CandidateNodeId)
+            : Plan.Voters;
+
+    internal string PreferredVoter => IsAssigned(Plan.PreferredLeader) ? Plan.PreferredLeader : EffectiveVoters[0];
+
+    internal bool IsAssigned(string nodeId) =>
+        Learner is not { } learner
+            ? Plan.Voters.AsSpan().Contains(nodeId)
+            : string.Equals(learner.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal) ||
+              ((learner.Promotion == null || !string.Equals(learner.Plan.ReplacedNodeId, nodeId, StringComparison.Ordinal)) &&
+               Plan.Voters.AsSpan().Contains(nodeId));
 }

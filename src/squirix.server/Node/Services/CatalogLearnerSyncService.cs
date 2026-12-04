@@ -36,7 +36,7 @@ internal sealed class CatalogLearnerSyncService : NodeWorkerBase
                 {
                     foreach (var placement in groups.Placements)
                     {
-                        if (placement.Learner is { } learner && _committers.FindAuthorized(placement.StorageId) is { } committer &&
+                        if (placement.Learner is { Promotion: null } learner && _committers.FindAuthorized(placement.StorageId) is { } committer &&
                             committer.Tenure is { Authorized: true } tenure)
                             await SyncAsync(committer, learner, tenure, stoppingToken).ConfigureAwait(false);
                     }

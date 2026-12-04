@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Adapters.Wire.Replication;
 
@@ -28,6 +29,7 @@ internal sealed class ReplicaBootstrapRpcGateway : IReplicaBootstrapGateway
         using var lease = _pool.LeaseChannel(nodeId, cancellationToken);
         var request = new GetReplicaStatusRequest { Header = ReplicaRpcGateway.MapHeader(in header) };
         var response = await lease.Client.SendAsync(PeerOperation.GetReplicaStatus, request, GetReplicaStatusResponse.Parser, lease.Token).ConfigureAwait(false);
+        _ = ReplicaVotingRecordCodec.TryDecode(response.CommittedVoting.Span, out var voting);
         return new ReplicaMemberStatus(
             GroupMemberStateNames.Parse(response.MemberState),
             string.Equals(response.Readiness, ReplicaReadinessNames.Ready, StringComparison.Ordinal),
@@ -40,6 +42,7 @@ internal sealed class ReplicaBootstrapRpcGateway : IReplicaBootstrapGateway
             CommitIndex = response.CommitIndex,
             LastLogIndex = response.LastLogIndex,
             LastLogTerm = response.LastLogTerm,
+            CommittedVoting = voting,
         };
     }
 

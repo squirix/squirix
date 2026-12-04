@@ -238,22 +238,24 @@ internal sealed class ReplicaFollower
 
     /// <summary>Gets the election role of this node in a served group, as the replica status reports it.</summary>
     /// <param name="groupId">Replica group identifier.</param>
+    /// <param name="term">The term the caller is reporting, when paired with the role.</param>
     /// <returns>
     /// <c language="text">leader</c> once the leader has authority, <c language="text">candidate</c> from the election until then, otherwise
     /// <c language="text">follower</c>.
     /// </returns>
     /// <exception cref="InvalidOperationException">The state holds an unnamed role value.</exception>
-    internal string RoleOf(string groupId)
+    internal string RoleOf(string groupId, ulong? term = null)
     {
         if (!_groups.TryGetState(groupId, out var state))
             return FollowerRole;
 
         var role = state.Role;
+        var view = state.ReadRoute();
         return role switch
         {
             ReplicaGroupRole.Follower => FollowerRole,
             ReplicaGroupRole.PreCandidate or ReplicaGroupRole.Candidate => CandidateRole,
-            ReplicaGroupRole.Leader => state.HasAuthority ? LeaderRole : CandidateRole,
+            ReplicaGroupRole.Leader => view.HasAuthority && (term == null || term == view.Term) ? LeaderRole : CandidateRole,
             _ => throw new InvalidOperationException($"Unsupported election role '{role}'."),
         };
     }

@@ -73,6 +73,7 @@ internal sealed class GetReplicaStatusResponse : WireMessage
     internal ulong LastLogTerm { get; set; }
     internal ulong AppliedIndex { get; set; }
     internal string MemberState { get; set; } = string.Empty;
+    internal ReadOnlyMemory<byte> CommittedVoting { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -87,6 +88,8 @@ internal sealed class GetReplicaStatusResponse : WireMessage
         writer.Unsigned(LastLogTerm);
         writer.Unsigned(AppliedIndex);
         writer.Text(MemberState);
+        if (!CommittedVoting.IsEmpty)
+            writer.Bytes(CommittedVoting);
     }
 
     internal static GetReplicaStatusResponse Read(ref WireReader reader)
@@ -103,6 +106,8 @@ internal sealed class GetReplicaStatusResponse : WireMessage
         message.LastLogTerm = reader.Unsigned();
         message.AppliedIndex = reader.Unsigned();
         message.MemberState = reader.Text();
+        if (reader.Remaining != 0)
+            message.CommittedVoting = reader.Bytes(out _);
         return message;
     }
 }

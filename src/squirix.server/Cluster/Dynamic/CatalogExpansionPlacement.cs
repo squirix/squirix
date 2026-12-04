@@ -84,7 +84,7 @@ internal static class CatalogExpansionPlacement
         var ready = false;
         foreach (var placement in groups.Placements)
         {
-            if (!placement.Plan.Voters.AsSpan().Contains(member))
+            if (!placement.EffectiveVoters.AsSpan().Contains(member))
                 continue;
 
             assignments++;

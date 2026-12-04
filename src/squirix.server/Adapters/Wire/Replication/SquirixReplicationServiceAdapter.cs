@@ -124,7 +124,7 @@ internal sealed class SquirixReplicationServiceAdapter
         return new GetReplicaStatusResponse
         {
             Term = current.CurrentTerm,
-            Role = _follower?.RoleOf(header.GroupId) ?? "follower",
+            Role = _follower?.RoleOf(header.GroupId, current.CurrentTerm) ?? "follower",
             LastLogIndex = current.LastLogIndex,
             CommitIndex = current.CommitIndex,
             Readiness = ReplicaReadinessNames.Of(current.Readiness),
@@ -134,6 +134,7 @@ internal sealed class SquirixReplicationServiceAdapter
             LastLogTerm = current.LastLogTerm,
             AppliedIndex = current.LastAppliedIndex,
             MemberState = GroupMemberStateNames.Of(current.MemberState),
+            CommittedVoting = current.VotingConfiguration is { } voting && voting.Index <= current.CommitIndex ? ReplicaVotingRecordCodec.Encode(voting) : default,
         };
     }
 

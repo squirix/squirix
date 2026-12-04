@@ -111,7 +111,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
             var command = current.Slots == null
                 ? await NextPlacementAsync(genesis, current.Groups, plans, token).ConfigureAwait(false)
-                : ExpansionCommand(genesis, current, plans.Length) ?? await LearnerProofAsync(genesis, current.Groups, token).ConfigureAwait(false);
+                : ExpansionCommand(genesis, current, plans.Length) ?? await LearnerProgressAsync(genesis, current.Groups, token).ConfigureAwait(false);
             if (command != null)
                 _ = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
         }
@@ -150,16 +150,21 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         return pending with { Operation = CatalogOperation.PublishSlots, InitialOwners = owners.MoveToImmutable() };
     }
 
-    private async Task<CatalogLogCommand?> LearnerProofAsync(CatalogLogCommand genesis, CatalogGroupDirectory? groups, CancellationToken token)
+    private async Task<CatalogLogCommand?> LearnerProgressAsync(CatalogLogCommand genesis, CatalogGroupDirectory? groups, CancellationToken token)
     {
         if (groups == null)
             return null;
 
         foreach (var placement in groups.Placements)
         {
-            if (placement.Learner is { Proof: null } learner &&
-                await _learners.ObserveAsync(placement.Plan, learner.Plan, token).ConfigureAwait(false) is { } proof)
-                return genesis with { Operation = CatalogOperation.LearnerReady, GenesisDigest = null, LearnerProof = proof };
+            if (placement.Learner is { Promotion: null } learner)
+            {
+                if (learner.Proof == null && await _learners.ObserveAsync(placement.Plan, learner.Plan, token).ConfigureAwait(false) is { } proof)
+                    return genesis with { Operation = CatalogOperation.LearnerReady, GenesisDigest = null, LearnerProof = proof };
+
+                if (learner.Proof != null && await _learners.ObservePromotionAsync(placement.Plan, learner, token).ConfigureAwait(false) is { } promotion)
+                    return genesis with { Operation = CatalogOperation.LearnerPromoted, GenesisDigest = null, LearnerPromotion = promotion };
+            }
         }
 
         return null;
@@ -191,9 +196,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
         foreach (var placement in groups.Placements)
         {
-            var assigned = placement.Plan.Voters.AsSpan().Contains(nodeId) ||
-                           string.Equals(placement.Learner?.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal);
-            if (assigned && !_registry.TryGetLog(placement.StorageId, out _))
+            if (placement.IsAssigned(nodeId) && !_registry.TryGetLog(placement.StorageId, out _))
                 await _registry.AddCatalogGroupAsync(placement, token).ConfigureAwait(false);
         }
     }

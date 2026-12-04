@@ -117,6 +117,9 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 cancellationToken);
             _ = await Assert.That(registry.TryGetLog(groupId, out var log)).IsTrue();
             await AssertCommittedVotingAsync(log!, nodes[3].NodeId, cancellationToken);
+            var promotion = recovered.Current.Groups.FindPlacement(range.GroupId)!.Learner!.Promotion;
+            var final = (await log!.GetStatusAsync(cancellationToken)).VotingConfiguration!;
+            _ = await Assert.That((promotion!.ConfigurationIndex, promotion.ConfigurationTerm)).IsEqualTo((final.Index, final.Term));
             var key = KeyInRange(in range, "suffix");
             var local = resumed.Services.Require<OwnerLocalCache>().Value;
             await (local, key).WaitUntilValueAsync(
@@ -217,6 +220,15 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             token);
 
         await AssertCommittedVotingAsync(learner, nodeId, token);
+        var catalog = hosts.Candidate.Services.Require<CatalogHostState>();
+        await catalog.WaitUntilAsync(
+            state => state.Current?.Groups?.FindPlacement(data.Range.GroupId)?.Learner?.Promotion != null,
+            TimeSpan.FromSeconds(20),
+            TimeProvider.System,
+            token);
+        var placement = catalog.Current!.Groups!.FindPlacement(data.Range.GroupId)!;
+        _ = await Assert.That(placement.IsAssigned(nodeId)).IsTrue();
+        _ = await Assert.That(placement.IsAssigned("n3")).IsFalse();
     }
 
     private static async Task AssertCommittedVotingAsync(IFollowerLog log, string node, CancellationToken token)

@@ -33,20 +33,22 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
 
     public string[] GetReplicaMembers(string groupId) => [.. Find(groupId)];
 
-    public bool IsMember(string groupId, string nodeId) => Find(groupId).Contains(nodeId) ||
-        (Guid.TryParseExact(groupId, "N", out var id) && string.Equals(_groups()?.FindPlacement(id)?.Learner?.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal));
+    public bool IsMember(string groupId, string nodeId) =>
+        string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
+            ? _members.AsSpan().Contains(nodeId)
+            : FindPlacement(groupId)?.IsAssigned(nodeId) == true;
 
-    internal string? PreferredCandidate(string groupId) =>
-        Guid.TryParseExact(groupId, "N", out var id) ? _groups()?.FindPlan(id)?.PreferredLeader : null;
+    internal string? PreferredCandidate(string groupId) => FindPlacement(groupId)?.PreferredVoter;
+
+    private CatalogGroupPlacement? FindPlacement(string groupId) =>
+        Guid.TryParseExact(groupId, "N", out var id) ? _groups()?.FindPlacement(id) : null;
 
     private ReadOnlySpan<string> Find(string groupId)
     {
         if (string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
             return _members;
 
-        ImmutableArray<string> voters = Guid.TryParseExact(groupId, "N", out var id)
-            ? _groups()?.FindPlan(id)?.Voters ?? []
-            : [];
+        ImmutableArray<string> voters = FindPlacement(groupId)?.EffectiveVoters ?? [];
         return voters.AsSpan();
     }
 }
