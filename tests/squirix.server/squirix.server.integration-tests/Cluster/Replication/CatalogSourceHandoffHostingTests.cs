@@ -79,6 +79,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         using var channel = CreateBinaryChannel(firstIsLeader ? native.First : native.Second);
         var client = new CacheWireClient(channel);
         await VerifyWriteAsync(client, frozenKey, token);
+        await RetainRemovedKeyAsync(client, source, token);
         var freeze = new ReplicaSourceHandoffRecord(1, cluster, default, ReplicaSourceHandoffAction.Freeze, intent);
         var barrier = await source.CommitSourceHandoffAsync(freeze, token);
         _ = await Assert.That(barrier).IsNotNull();
@@ -100,6 +101,20 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(reopened.Transfers[0].Batch).IsNull();
         _ = await Assert.That(reopened.Slots!.Find(slot)).IsEqualTo(owner);
         await VerifyWriteAsync(client, frozenKey, token);
+    }
+
+    private static async Task RetainRemovedKeyAsync(CacheWireClient client, ReplicaGroupCommitter source, CancellationToken token)
+    {
+        const string key = "b{handoff}";
+        await VerifyWriteAsync(client, key, token);
+        var id = RpcOperationIdentity.New();
+        var request = new RemoveAsyncRequest { CacheName = "default", Key = key, OperationId = id };
+        _ = await Assert.That((await client.RemoveAsync(request, cancellationToken: token)).Removed).IsTrue();
+        _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
+        var fingerprint = ReplicaOperationFingerprints.Remove(id, request.CacheName, key);
+        var lookup = log!.Idempotency.Lookup(request.CacheName, id, fingerprint, out var outcome);
+        _ = await Assert.That(lookup).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(Encoding.UTF8.GetString(outcome.RoutingKey.Span)).IsEqualTo(key);
     }
 
     private static async Task SealOnTargetAsync(

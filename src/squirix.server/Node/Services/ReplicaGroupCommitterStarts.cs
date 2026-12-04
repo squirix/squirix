@@ -137,7 +137,7 @@ internal static class ReplicaGroupCommitterStarts
                     return;
                 }
 
-                var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, committer.Clock, cancellationToken).ConfigureAwait(false);
+                var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, committer.Clock, cancellationToken, committer.Registry.EntryPolicy.IsDynamic).ConfigureAwait(false);
                 ReplicaCommitLog.ReplicaOutcomesRestored(committer.Log, committer.GroupId, restored);
             }
             catch

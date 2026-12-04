@@ -41,7 +41,7 @@ internal sealed class GroupOutcomeTable
     /// <param name="record">The record.</param>
     /// <returns>Its encoded size in a snapshot.</returns>
     internal static long SizeOf(in GroupIdempotencyRecord record) =>
-        GroupSnapshotStore.OutcomeEncodedLength(record.OperationScope, record.OperationId, record.OperationFingerprint.Length, record.OutcomePayload.Length);
+        GroupSnapshotStore.OutcomeEncodedLength(record.OperationScope, record.OperationId, record.OperationFingerprint.Length, record.OutcomePayload.Length, record.RoutingKey.Length);
 
     /// <summary>Exports the resolved records for a snapshot.</summary>
     /// <param name="clock">The clock the anchors were read from.</param>

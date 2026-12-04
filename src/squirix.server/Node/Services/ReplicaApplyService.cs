@@ -268,7 +268,7 @@ internal sealed class ReplicaApplyService : NodeWorkerBase
         {
             if (!log.Idempotency.OutcomesRebuilt)
             {
-                var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, _timeProvider, stoppingToken).ConfigureAwait(false);
+                var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, _timeProvider, stoppingToken, _registry.EntryPolicy.IsDynamic).ConfigureAwait(false);
                 ReplicaCommitLog.ReplicaOutcomesRestored(_log, groupId, restored);
             }
         }

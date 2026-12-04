@@ -95,7 +95,8 @@ internal sealed class ReplicaCommitBatchFormer
         mutation.OperationScope,
         mutation.OperationId,
         mutation.OperationFingerprint.Length,
-        mutation.OutcomePayload.Length);
+        mutation.OutcomePayload.Length,
+        mutation.RoutingKey.Length);
 
     /// <summary>Takes the head of the queue into the batch, unless the batch is full or the head repeats a key or an identity of it.</summary>
     /// <param name="candidate">The head of the queue.</param>

@@ -231,10 +231,11 @@ internal sealed class ReplicaGroupApplier
     /// <summary>Builds the outcome a committed record carries, refusing a record of another position.</summary>
     /// <param name="logIndex">The log index of the entry.</param>
     /// <param name="record">The decoded record of the entry.</param>
+    /// <param name="trackRoutingKey">Whether the resolved outcome can move with its key.</param>
     /// <returns>The resolved outcome.</returns>
     /// <exception cref="InvalidDataException">The record names another log index or carries no valid decision time.</exception>
-    private static GroupIdempotencyRecord BuildOutcome(ulong logIndex, in ReplicaLogRecord record) => record.LogIndex == logIndex
-        ? ReplicaOutcomeRecovery.OutcomeOf(in record)
+    private static GroupIdempotencyRecord BuildOutcome(ulong logIndex, in ReplicaLogRecord record, bool trackRoutingKey) => record.LogIndex == logIndex
+        ? ReplicaOutcomeRecovery.OutcomeOf(in record, trackRoutingKey)
         : ThrowHelper.Throw<GroupIdempotencyRecord>(new InvalidDataException($"Replica log entry {logIndex} carries the record of entry {record.LogIndex}."));
 
     /// <summary>Applies the next committed entry to memory, records its outcome when asked to, and advances the applied index to it.</summary>
@@ -282,7 +283,7 @@ internal sealed class ReplicaGroupApplier
                 throw new InvalidDataException($"Replica log entry {logIndex} evicts a key from another group.");
             effect = ReplicaCacheApplier.Resolve(in record, out entry, out encodedLength);
             if (outcomes != null)
-                outcome = BuildOutcome(logIndex, in record);
+                outcome = BuildOutcome(logIndex, in record, SourceAuthority != null);
         }
         catch (InvalidDataException error)
         {

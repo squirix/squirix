@@ -38,6 +38,9 @@ internal readonly record struct GroupIdempotencyRecord(
     ulong LogIndex,
     ulong Term)
 {
+    /// <summary>Gets the full UTF-8 key needed to move the outcome with its data, including absent keys.</summary>
+    internal ReadOnlyMemory<byte> RoutingKey { get; init; }
+
     /// <summary>Gets a value indicating whether this record is still unresolved.</summary>
     internal bool IsUnresolved => ResolvedUtc == null;
 

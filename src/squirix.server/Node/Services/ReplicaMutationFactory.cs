@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -80,7 +81,10 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         _ = ReplicaCacheApplier.ResolveEffect(in record);
         var identity = new ReplicaOperationIdentity(_groupId, record.OperationScope, record.OperationId, record.OperationFingerprint);
         var payload = new ReplicaMutationPayload(entry.Payload, record.OutcomePayload, Crc32C.Compute(entry.PayloadSpan));
-        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload);
+        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload)
+        {
+            RoutingKey = EntryPolicy.IsDynamic ? record.KeyPayload.ToArray() : default,
+        };
     }
 
     internal PreparedReplicaMutation PrepareCatalog(CatalogLogCommand command)
@@ -508,6 +512,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var outcome = record.OutcomePayload;
         var identity = new ReplicaOperationIdentity(_groupId, scope, record.OperationId, record.OperationFingerprint);
         var payload = new ReplicaMutationPayload(canonical, outcome, Crc32C.Compute(canonical));
-        return PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload);
+        var routingKey = EntryPolicy.IsDynamic && key != null ? Encoding.UTF8.GetBytes(key) : default;
+        return PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload, routingKey);
     }
 }

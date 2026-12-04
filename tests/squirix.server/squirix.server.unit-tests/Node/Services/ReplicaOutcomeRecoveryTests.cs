@@ -55,6 +55,38 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
         _ = await Assert.That(outcome.LogIndex).IsEqualTo(2UL);
     }
 
+    /// <summary>A committed removal carries its original routing key after snapshot compaction and restart.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task RemovedKeyOutcomeSurvivesCompaction(CancellationToken token)
+    {
+        using var dir = new TempDirectory("removed-key-outcome");
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        byte[] outcome = [1, 9];
+        await using (var log = await OpenAsync(dir, clock, token))
+        {
+            var remove = new ReplicaLogRecord(1, 1, "remove", Scope, Fingerprint, "user-mutation", "cache", Key, "remove", default, outcome, 0, clock.GetUtcNow().Ticks, 0);
+            var entry = new FollowerLogEntry(1, 1, ReplicaLogCodec.Encode(in remove));
+            var append = new FollowerLogAppendRequest("leader", 1, 0, 0, 0, new[] { entry });
+            _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(1, token)).Success).IsTrue();
+            _ = await Assert.That(await ReplicaOutcomeRecovery.RestoreAsync(log, clock, token, true)).IsEqualTo(1);
+            clock.Advance(TimeSpan.FromSeconds(2));
+            _ = await Assert.That((await log.AdvanceAppliedAsync(1, token)).Success).IsTrue();
+            _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+        }
+
+        await using var reopened = await OpenAsync(dir, clock, token);
+        _ = await Assert.That(await ReplicaOutcomeRecovery.RestoreAsync(reopened, clock, token, true)).IsEqualTo(0);
+        _ = await Assert.That(reopened.Idempotency.Lookup(Scope, "remove", Fingerprint, out var restored)).IsEqualTo(GroupIdempotencyLookup.Found);
+        await SequenceAssert.EqualMemoryAsync(outcome, restored.OutcomePayload);
+        await SequenceAssert.EqualMemoryAsync(Key, restored.RoutingKey);
+        _ = await Assert.That((restored.LogIndex, restored.Term)).IsEqualTo((1UL, 1UL));
+
+        clock.Advance(Retention - TimeSpan.FromSeconds(2));
+        _ = await Assert.That(reopened.Idempotency.Lookup(Scope, "remove", Fingerprint, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+    }
+
     /// <summary>Reusing the source buffer cannot change the fingerprint or result saved for retries.</summary>
     [Test]
     public async Task RecoveredOutcomeOwnsRetainedFields()
@@ -63,11 +95,12 @@ public sealed class ReplicaOutcomeRecoveryTests : ServerUnitTestBase
         var record = new ReplicaLogRecord(1UL, 1UL, "op", Scope, Fingerprint, "user-mutation", "cache", Key, "remove", default, previous, 0, DateTime.UnixEpoch.Ticks, 0);
         var source = ReplicaLogCodec.Encode(in record);
         var decoded = ReplicaLogCodec.DecodeBorrowed(source).GetValueOrDefault();
-        var outcome = ReplicaOutcomeRecovery.OutcomeOf(in decoded);
+        var outcome = ReplicaOutcomeRecovery.OutcomeOf(in decoded, true);
         Array.Clear(source);
 
         await SequenceAssert.EqualMemoryAsync(Fingerprint, outcome.OperationFingerprint);
         await SequenceAssert.EqualMemoryAsync(previous, outcome.OutcomePayload);
+        await SequenceAssert.EqualMemoryAsync(Key, outcome.RoutingKey);
     }
 
     /// <summary>

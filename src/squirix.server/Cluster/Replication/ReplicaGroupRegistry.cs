@@ -360,7 +360,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                 kind,
                 entry.LogIndex,
                 entry.Term,
-                new GroupReserveOptions(true, record.OutcomePayload.Length));
+                new GroupReserveOptions(true, record.OutcomePayload.Length, EntryPolicy.IsDynamic ? record.KeyPayload : default));
             if (reserved != GroupIdempotencyReserveResult.Success)
                 ReplicaGroupRegistryLog.TailPinSkipped(_log, groupId, entry.LogIndex, reserved == GroupIdempotencyReserveResult.FingerprintMismatch ? "its identity is held with another fingerprint" : "the idempotency state refused it");
         }

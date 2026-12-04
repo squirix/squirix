@@ -70,7 +70,7 @@ internal sealed class ReplicaPendingApplies
                 kind,
                 entry.LogIndex,
                 entry.Term,
-                new GroupReserveOptions(true, entry.OutcomePayload.Length));
+                new GroupReserveOptions(true, entry.OutcomePayload.Length, entry.RoutingKey));
             if (reserved != GroupIdempotencyReserveResult.Success)
                 throw new InvalidOperationException($"Recovered log entry {entry.LogIndex} cannot be pinned for idempotent retries: {reserved}.");
         }

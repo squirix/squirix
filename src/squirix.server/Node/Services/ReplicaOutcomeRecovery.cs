@@ -20,6 +20,7 @@ internal static class ReplicaOutcomeRecovery
     /// <param name="log">The owned group log, opened.</param>
     /// <param name="clock">The clock the decision times are read against.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="trackRoutingKey">Whether to retain the key for moves.</param>
     /// <returns>The number of outcomes restored.</returns>
     /// <exception cref="InvalidDataException">A retained committed record cannot be read back.</exception>
     /// <remarks>
@@ -41,7 +42,7 @@ internal static class ReplicaOutcomeRecovery
     ///     leader with a skewed clock may have stamped out of order with younger entries below them.
     ///     </para>
     /// </remarks>
-    internal static async Task<int> RestoreAsync(IFollowerLog log, TimeProvider clock, CancellationToken cancellationToken)
+    internal static async Task<int> RestoreAsync(IFollowerLog log, TimeProvider clock, CancellationToken cancellationToken, bool trackRoutingKey = false)
     {
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(clock);
@@ -52,7 +53,7 @@ internal static class ReplicaOutcomeRecovery
         var retention = idempotency.Retention;
         var skew = PolicyOptions.RfIdempotencyClockSkewAllowance;
         var readHorizon = retention > TimeSpan.MaxValue - skew ? TimeSpan.MaxValue : retention + skew;
-        var rebuild = new OutcomeRebuild(idempotency, now, retention, readHorizon);
+        var rebuild = new OutcomeRebuild(idempotency, now, retention, readHorizon, trackRoutingKey);
         _ = await log.VisitRecentCommittedAsync(int.MaxValue, rebuild.Visit, cancellationToken).ConfigureAwait(false);
 
         idempotency.MarkOutcomesRebuilt();
@@ -61,17 +62,17 @@ internal static class ReplicaOutcomeRecovery
 
     /// <summary>Builds the resolved outcome a committed record carries, aged from the leader time of its decision.</summary>
     /// <param name="decoded">The decoded record of a committed entry.</param>
+    /// <param name="trackRoutingKey">Whether to retain the key for moves.</param>
     /// <returns>The resolved record, whose creation and resolution times are the decision time.</returns>
     /// <exception cref="InvalidDataException">The record carries no valid decision time.</exception>
-    internal static GroupIdempotencyRecord OutcomeOf(in ReplicaLogRecord decoded)
+    internal static GroupIdempotencyRecord OutcomeOf(in ReplicaLogRecord decoded, bool trackRoutingKey = false)
     {
         var decidedUtc = ReadDecisionTime(in decoded);
-        return CopyOutcome(in decoded, GroupRecordKinds.FromScope(decoded.OperationScope), decidedUtc);
+        return CopyOutcome(in decoded, GroupRecordKinds.FromScope(decoded.OperationScope), decidedUtc, trackRoutingKey);
     }
 
-    private static GroupIdempotencyRecord CopyOutcome(in ReplicaLogRecord decoded, GroupRecordKind kind, DateTime decidedUtc)
+    private static GroupIdempotencyRecord CopyOutcome(in ReplicaLogRecord decoded, GroupRecordKind kind, DateTime decidedUtc, bool trackRoutingKey)
     {
-        // Only the fingerprint and outcome outlive the borrowed log entry.
         return new GroupIdempotencyRecord(
             decoded.OperationScope,
             decoded.OperationId,
@@ -81,7 +82,10 @@ internal static class ReplicaOutcomeRecovery
             decidedUtc,
             decidedUtc,
             decoded.LogIndex,
-            decoded.Term);
+            decoded.Term)
+        {
+            RoutingKey = trackRoutingKey ? decoded.KeyPayload.ToArray() : default,
+        };
     }
 
     private static DateTime ReadDecisionTime(in ReplicaLogRecord decoded) =>
@@ -96,14 +100,16 @@ internal static class ReplicaOutcomeRecovery
         private readonly DateTime _now;
         private readonly TimeSpan _retention;
         private readonly TimeSpan _readHorizon;
+        private readonly bool _trackRoutingKey;
         private int _clientOutcomes;
 
-        internal OutcomeRebuild(GroupIdempotencyState state, DateTime now, TimeSpan retention, TimeSpan readHorizon)
+        internal OutcomeRebuild(GroupIdempotencyState state, DateTime now, TimeSpan retention, TimeSpan readHorizon, bool trackRoutingKey)
         {
             _state = state;
             _now = now;
             _retention = retention;
             _readHorizon = readHorizon;
+            _trackRoutingKey = trackRoutingKey;
         }
 
         internal int Restored { get; private set; }
@@ -141,7 +147,7 @@ internal static class ReplicaOutcomeRecovery
             if (_retention != TimeSpan.MaxValue && outcomeAge >= _retention && !_state.OutcomesRebuilt)
                 return ++_clientOutcomes < _state.Capacity;
 
-            var record = CopyOutcome(in decoded, kind, decidedUtc);
+            var record = CopyOutcome(in decoded, kind, decidedUtc, _trackRoutingKey);
             var result = _state.RestoreOutcome(in record, outcomeAge);
             if (result == GroupOutcomeRestoreResult.Restored)
                 Restored++;

@@ -13,11 +13,11 @@ internal sealed record PreparedReplicaMutation
     /// <param name="logIndex">Reserved group log index.</param>
     /// <param name="payload">Canonical payloads.</param>
     internal PreparedReplicaMutation(ReplicaOperationIdentity identity, ulong term, ulong logIndex, ReplicaMutationPayload payload)
-        : this(identity, term, logIndex, payload, true)
+        : this(identity, term, logIndex, payload, true, default)
     {
     }
 
-    private PreparedReplicaMutation(ReplicaOperationIdentity identity, ulong term, ulong logIndex, ReplicaMutationPayload payload, bool copyBuffers)
+    private PreparedReplicaMutation(ReplicaOperationIdentity identity, ulong term, ulong logIndex, ReplicaMutationPayload payload, bool copyBuffers, ReadOnlyMemory<byte> routingKey)
     {
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(payload);
@@ -39,6 +39,7 @@ internal sealed record PreparedReplicaMutation
         CanonicalPayload = copyBuffers ? payload.CanonicalPayload.ToArray() : payload.CanonicalPayload;
         OutcomePayload = copyBuffers ? payload.OutcomePayload.ToArray() : payload.OutcomePayload;
         PayloadChecksum = payload.PayloadChecksum;
+        RoutingKey = routingKey;
     }
 
     internal ReadOnlyMemory<byte> CanonicalPayload { get; }
@@ -60,6 +61,8 @@ internal sealed record PreparedReplicaMutation
 
     internal uint PayloadChecksum { get; }
 
+    internal ReadOnlyMemory<byte> RoutingKey { get; init; }
+
     internal ulong Term { get; }
 
     /// <summary>Creates a mutation that stores the given buffers without copying them.</summary>
@@ -67,8 +70,9 @@ internal sealed record PreparedReplicaMutation
     /// <param name="term">Replica term that owns the mutation.</param>
     /// <param name="logIndex">Reserved group log index.</param>
     /// <param name="payload">Canonical payloads.</param>
+    /// <param name="routingKey">Owned UTF-8 key bytes for moves.</param>
     /// <returns>The mutation, which owns the fingerprint, canonical and outcome buffers.</returns>
     /// <remarks>The caller hands the buffers over: nobody else holds them, they are not pooled, and nobody mutates them afterwards.</remarks>
-    internal static PreparedReplicaMutation TakeOwnership(ReplicaOperationIdentity identity, ulong term, ulong logIndex, ReplicaMutationPayload payload) =>
-        new(identity, term, logIndex, payload, false);
+    internal static PreparedReplicaMutation TakeOwnership(ReplicaOperationIdentity identity, ulong term, ulong logIndex, ReplicaMutationPayload payload, ReadOnlyMemory<byte> routingKey = default) =>
+        new(identity, term, logIndex, payload, false, routingKey);
 }

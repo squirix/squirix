@@ -1,3 +1,4 @@
+using System;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Storage.Replication;
@@ -8,5 +9,6 @@ namespace Squirix.Server.Storage.Replication;
 /// bound, which bound new operations only, since refusing it would leave a logged entry unpinned and stop its group from starting.
 /// </param>
 /// <param name="OutcomeLength">The length of the outcome payload the entry will resolve with; the pin is charged its snapshot size.</param>
+/// <param name="RoutingKey">The full UTF-8 key this outcome follows during interval transfer.</param>
 [Immutable]
-internal readonly record struct GroupReserveOptions(bool AlreadyLogged, int OutcomeLength);
+internal readonly record struct GroupReserveOptions(bool AlreadyLogged, int OutcomeLength, ReadOnlyMemory<byte> RoutingKey = default);
