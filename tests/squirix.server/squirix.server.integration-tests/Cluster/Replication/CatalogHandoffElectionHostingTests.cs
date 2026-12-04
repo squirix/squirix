@@ -15,6 +15,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Cache;
 using TUnit.Assertions;
@@ -73,17 +74,24 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         using (var channel = CreateBinaryChannel(metadata.Address))
             await VerifyWriteAsync(new CacheWireClient(channel), key, token);
 
-        var sourceId = original.GroupId.ToString("N");
-        var targetId = target.ToString("N");
+        var groups = (Source: original.GroupId.ToString("N"), Target: target.ToString("N"));
+        var before = await CreateRace.FindAsync(hosts, groups, null, token);
+        await CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), token);
+
         var transfer = await StartAsync(metadata, slot, original, target, token);
         if (!loseSource)
             transfer = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
 
-        var role = loseSource ? sourceId : targetId;
-        var stopped = await FindLeaderAsync(hosts, role, null, token);
-        await stopped.App.DisposeAsync();
-        var replacement = await FindLeaderAsync(hosts, role, stopped.App, token);
-        _ = await Assert.That(replacement.Committer.Tenure!.Term).IsGreaterThan(stopped.Term);
+        var preparing = await CreateRace.FindAsync(hosts, groups, null, token);
+        await CreateRace.WaitForViewsAsync(preparing, transfer.Revision, token);
+        await CreateRace.VerifyAsync(preparing, ("frozen-before", original.Epoch, original.Epoch), (null, null), token);
+        var stopped = loseSource ? preparing.Source : preparing.Target;
+        await CreateRace.VerifyDuringExitAsync(preparing, (stopped, hosts), original.Epoch, token);
+        var elected = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
+        var replacement = loseSource ? elected.Source : elected.Target;
+        _ = await Assert.That(replacement.Term).IsGreaterThan(stopped.Term);
+        await CreateRace.WaitForViewsAsync(elected, transfer.Revision, token);
+        await CreateRace.VerifyAsync(elected, ("frozen-after", original.Epoch, original.Epoch), (null, null), token);
         var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
         await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
 
@@ -94,12 +102,8 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         var active = finished.Slots!.Find(slot);
         _ = await Assert.That(active.GroupId).IsEqualTo(target);
         _ = await Assert.That(active.Epoch).IsGreaterThan(original.Epoch);
-        var leader = await FindLeaderAsync(hosts, targetId, stopped.App, token);
-        await WaitForCatalogAsync(leader, finished.Revision, token);
-        using var targetChannel = CreateBinaryChannel(leader.Address);
-        var reader = new CacheWireClient(targetChannel);
-        var read = await reader.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: token);
-        _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
+        var activePair = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
+        await CreateRace.VerifyActivatedAsync(activePair, (original.Epoch, active.Epoch, finished.Revision), key, token);
     }
 
     private static async Task<CatalogCheckpoint> StartAsync(
@@ -202,6 +206,115 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+
+    private static class CreateRace
+    {
+        private const string KeyTag = "{handoff-election}";
+        private const string CacheName = "default";
+
+        internal static async Task<(Authority Source, Authority Target)> FindAsync(
+            (ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, ServerApplication? removed, CancellationToken token)
+        {
+            var source = await FindLeaderAsync(hosts, groups.Source, removed, token);
+            var target = await FindLeaderAsync(hosts, groups.Target, removed, token);
+            return (source, target);
+        }
+
+        internal static Task WaitForViewsAsync((Authority Source, Authority Target) pair, ulong revision, CancellationToken token) =>
+            Task.WhenAll(WaitForCatalogAsync(pair.Source, revision, token), WaitForCatalogAsync(pair.Target, revision, token));
+
+        internal static async Task VerifyAsync(
+            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, CancellationToken token)
+        {
+            var key = route.Phase + KeyTag;
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var source = AddAsync(pair.Source, (key, route.SourceEpoch, "source"), gate.Task, token);
+            var target = AddAsync(pair.Target, (key, route.TargetEpoch, "target"), gate.Task, token);
+            gate.SetResult();
+            var outcomes = await Task.WhenAll(source, target);
+            _ = await Assert.That((outcomes[0], outcomes[1])).IsEqualTo(expected).Because(route.Phase);
+            var result = $"Create race {route.Phase}: source {pair.Source.Term}/{route.SourceEpoch}={outcomes[0]?.ToString() ?? "refused"}, target {pair.Target.Term}/{route.TargetEpoch}={outcomes[1]?.ToString() ?? "refused"}";
+            await Console.Out.WriteLineAsync(result.AsMemory(), token);
+        }
+
+        internal static async Task VerifyDuringExitAsync(
+            (Authority Source, Authority Target) pair, (Authority Stopped, (ServerApplication App, Uri Address)[] Hosts) exit, ulong epoch, CancellationToken token)
+        {
+            var candidate = FindSurvivor(exit.Hosts, exit.Stopped.App);
+            var source = pair.Source.App == exit.Stopped.App ? pair.Source with { Address = candidate } : pair.Source;
+            var target = pair.Target.App == exit.Stopped.App ? pair.Target with { Address = candidate } : pair.Target;
+            var stopped = exit.Stopped.App.DisposeAsync();
+            try
+            {
+                await VerifyAsync((source, target), ("electing", epoch, epoch), (null, null), token);
+            }
+            finally
+            {
+                await stopped;
+            }
+        }
+
+        internal static async Task VerifyActivatedAsync(
+            (Authority Source, Authority Target) pair, (ulong SourceEpoch, ulong TargetEpoch, ulong Revision) route, string priorKey, CancellationToken token)
+        {
+            await WaitForViewsAsync(pair, route.Revision, token);
+            await VerifyAsync(pair, ("active", route.SourceEpoch, route.TargetEpoch), (null, true), token);
+            using var channel = CreateBinaryChannel(pair.Target.Address);
+            var reader = new CacheWireClient(channel);
+            var read = await reader.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = priorKey }, cancellationToken: token);
+            _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
+            await VerifyStoredAsync(reader, token);
+        }
+
+        private static async Task<bool?> AddAsync(Authority authority, (string Key, ulong Epoch, string Value) write, Task gate, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(authority.Address);
+            var add = new TryAddEntryAsyncRequest
+            {
+                CacheName = CacheName,
+                Key = write.Key,
+                OperationId = RpcOperationIdentity.New(),
+                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = write.Value } },
+            };
+            var direct = new ClusterDirectCall
+            {
+                Operation = BinaryOperation.TryAddEntry,
+                Hint = new ClusterDirectHint(authority.Committer.GroupId, write.Epoch, authority.Term),
+                PayloadMessage = add,
+            };
+
+            await gate.WaitAsync(token);
+            try
+            {
+                var response = await channel.ExchangeAsync(BinaryOperation.ClusterCall, direct, TryAddAsyncResponse.Parser, null, token);
+                return response.Added;
+            }
+            catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+            {
+                return null;
+            }
+        }
+
+        private static Uri FindSurvivor((ServerApplication App, Uri Address)[] hosts, ServerApplication stopped)
+        {
+            foreach (var (app, address) in hosts)
+            {
+                if (app != stopped)
+                    return address;
+            }
+
+            throw new InvalidOperationException("No host remains to receive the stale direct routing hint.");
+        }
+
+        private static async Task VerifyStoredAsync(CacheWireClient client, CancellationToken token)
+        {
+            foreach (var (phase, value) in new (string Phase, string? Value)[] { ("before", "source"), ("frozen-before", null), ("electing", null), ("frozen-after", null), ("active", "target") })
+            {
+                var read = await client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = phase + KeyTag }, cancellationToken: token);
+                _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((value != null, value)).Because(phase);
+            }
+        }
+    }
 
     private sealed record Authority(ServerApplication App, Uri Address, ReplicaGroupCommitter Committer, ulong Term);
 }
