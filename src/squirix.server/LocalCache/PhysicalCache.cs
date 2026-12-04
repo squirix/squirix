@@ -404,7 +404,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         _footprint?.Release(in node);
 
         if (node.Policy is { } bounded)
-            _eviction.Remove(in node, bounded);
+            _eviction.Remove(bounded);
 
         node.MarkRemoved();
         _deadlines.CompactLocked();

@@ -56,7 +56,7 @@ internal sealed class CacheEviction<T>
         var scopeKey = ScopeOf(key);
         if (!_scopes!.TryGetValue(scopeKey, out var scope))
         {
-            scope = new EvictionScope<T>(_eviction.Policy);
+            scope = new EvictionScope<T>(_eviction.Policy, scopeKey);
             _scopes.Add(scopeKey, scope);
         }
 
@@ -101,11 +101,13 @@ internal sealed class CacheEviction<T>
         return node.Occupant;
     }
 
-    internal void Remove(in CacheSlot<T> node, EvictionNode<T> bounded)
+    internal void Remove(EvictionNode<T> bounded)
     {
         bounded.Scope.Remove(bounded);
+
+        // Ownership may have moved since the entry was added. Retire the scope that actually held it.
         if (bounded.Scope.Count == 0 && _scopes != null)
-            _ = _scopes.Remove(ScopeOf(node.Key));
+            _ = _scopes.Remove(bounded.Scope.Key);
     }
 
     private (string Namespace, string Group) ScopeOf(CacheKey key) => (_eviction.EvictOnMemoryPressure ? string.Empty : key.Namespace, _groupForKey?.Invoke(key) ?? string.Empty);
