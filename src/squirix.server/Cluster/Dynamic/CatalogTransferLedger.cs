@@ -64,6 +64,17 @@ internal static class CatalogTransferLedger
         }
     }
 
+    internal static CatalogTransferClaim? Find(ImmutableArray<CatalogTransferClaim> transfers, int slot)
+    {
+        foreach (var claim in transfers)
+        {
+            if (claim.Slot == slot)
+                return claim;
+        }
+
+        return null;
+    }
+
     private static CatalogCheckpoint Claim(CatalogCheckpoint state, CatalogGroupDirectory groups, CatalogSlotMap slots, CatalogTransferCommand command, ulong revision)
     {
         var owner = slots.Find(command.Slot);
@@ -132,15 +143,4 @@ internal static class CatalogTransferLedger
         };
 
     private static bool HasVoterChange(CatalogGroupDirectory groups, Guid group) => groups.FindPlacement(group)?.Learner is { Promotion: null };
-
-    private static CatalogTransferClaim? Find(ImmutableArray<CatalogTransferClaim> transfers, int slot)
-    {
-        foreach (var claim in transfers)
-        {
-            if (claim.Slot == slot)
-                return claim;
-        }
-
-        return null;
-    }
 }

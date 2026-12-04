@@ -99,6 +99,10 @@ internal static class ReplicaGroupCommitterCommits
             await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
             using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
             using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var batch = FindAuthorizedBatch(committer, command.ClusterId, command.Intent, command.Intent.Source);
+            if (!AuthorizesSource(batch, command))
+                return null;
+
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
             if (command.Action == ReplicaSourceHandoffAction.Freeze &&
                 source.Read(command.Intent.Slot)?.Frozen is { } existing && existing.Intent == command.Intent)
@@ -118,6 +122,10 @@ internal static class ReplicaGroupCommitterCommits
             await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
             using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
             using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var batch = FindAuthorizedBatch(committer, command.ClusterId, command.Intent, command.Intent.Target);
+            if (!AuthorizesTarget(batch, command))
+                return null;
+
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
             if (command.Action == ReplicaTargetStageAction.Seal && !await ValidateStageAsync(log, command, cancellationToken).ConfigureAwait(false))
                 return null;
@@ -410,6 +418,34 @@ internal static class ReplicaGroupCommitterCommits
     /// <returns><see langword="true" /> when the outcome is unknown.</returns>
     internal static bool IsPostAppendOutcome(Exception error) =>
         error is InvalidOperationException && error.Message.StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+
+    private static CatalogTransferBatch? FindAuthorizedBatch(ReplicaGroupCommitter owner, Guid cluster, HandoffInterval intent, Guid participant)
+    {
+        var catalog = owner.ReadCatalog?.Invoke();
+        if (catalog?.ClusterId != cluster || !Guid.TryParseExact(owner.GroupId, "N", out var group) || group != participant)
+            return null;
+
+        var claim = CatalogTransferLedger.Find(catalog.Transfers, intent.Slot);
+        return claim?.Names(intent) == true ? claim.Batch : null;
+    }
+
+    private static bool AuthorizesSource(CatalogTransferBatch? batch, ReplicaSourceHandoffRecord command) =>
+        command.Action switch
+        {
+            ReplicaSourceHandoffAction.Freeze => batch?.DecisionIndex == 0,
+            ReplicaSourceHandoffAction.Abort => batch?.IsAborted == true && batch.DecisionIndex == command.DecisionIndex,
+            ReplicaSourceHandoffAction.Retire => batch?.Decision is { } decision && batch.DecisionIndex == command.DecisionIndex &&
+                                                 command.Freeze == decision.Freeze && command.Ready == decision.Ready,
+            _ => false,
+        };
+
+    private static bool AuthorizesTarget(CatalogTransferBatch? batch, ReplicaTargetStageRecord command) =>
+        command.Action switch
+        {
+            ReplicaTargetStageAction.Chunk or ReplicaTargetStageAction.Seal => batch?.DecisionIndex == 0,
+            ReplicaTargetStageAction.Abort => batch?.IsAborted == true && batch.DecisionIndex == command.AbortIndex,
+            _ => false,
+        };
 
     private static async Task<bool> ValidateStageAsync(IFollowerLog log, ReplicaTargetStageRecord seal, CancellationToken token)
     {

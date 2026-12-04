@@ -25,6 +25,10 @@ internal sealed record CatalogTransferClaim(
     ulong CursorIndex = 0,
     CatalogTransferBatch? Batch = null)
 {
+    internal bool Names(HandoffInterval intent) =>
+        Batch != null && Slot == intent.Slot && Source == intent.Source && Target == intent.Target && Epoch == intent.Epoch &&
+        ClaimIndex == intent.ClaimIndex && Cursor == intent.Lower && Batch.AttemptIndex == intent.AttemptIndex && Batch.Upper == intent.Upper;
+
     internal bool IsValid(CatalogSlotMap slots, CatalogGroupDirectory groups, ulong revision) =>
         HasShape(revision) && groups.HasProof(Source) && groups.HasProof(Target) && Holds(slots);
 

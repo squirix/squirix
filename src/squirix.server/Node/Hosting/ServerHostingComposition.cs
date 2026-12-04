@@ -569,6 +569,7 @@ internal static class ServerHostingComposition
         {
             var topology = sp.Require<TopologyOptions>();
             var physical = sp.Require<PhysicalCache<StoredValue>>();
+            var catalog = sp.Find<CatalogHostState>();
             return new ReplicaGroupCommitter(
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<IReplicaGroupLocator>(),
@@ -578,6 +579,7 @@ internal static class ServerHostingComposition
                 new ReplicaTopologyStamp(fingerprint.AsMemory(), topology.ConfigurationGeneration),
                 sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupCommitter>())
             {
+                ReadCatalog = catalog == null ? null : () => catalog.Current,
                 TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
                 SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),

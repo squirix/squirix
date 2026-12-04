@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -90,6 +91,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         // caller token: the commit budget bounds the wait before the append, and the commit itself is budget-bounded.
         _expiration = new Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>>>(CreateExpiration, LazyThreadSafetyMode.ExecutionAndPublication);
     }
+
+    internal Func<CatalogCheckpoint?>? ReadCatalog { get; init; }
 
     /// <summary>Gets or initializes the applier of the led group, which this committer drives for as long as it leads the group.</summary>
     /// <remarks>
