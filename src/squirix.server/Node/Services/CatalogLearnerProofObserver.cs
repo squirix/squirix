@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Immutable;
 using System.IO;
 using System.Net.Http;
 using System.Numerics;
@@ -71,10 +72,14 @@ internal sealed class CatalogLearnerProofObserver
         return null;
     }
 
-    internal async Task<CatalogLearnerProof?> ObserveAsync(CatalogGroupPlan group, CatalogLearnerPlan learner, CancellationToken token)
+    internal Task<CatalogLearnerProof?> ObserveAsync(CatalogGroupPlan group, CatalogLearnerPlan learner, CancellationToken token) =>
+        ObserveAsync(group.StorageId, group.Voters, learner, token);
+
+    internal async Task<CatalogLearnerProof?> ObserveAsync(
+        string storageId, ImmutableArray<string> voters, CatalogLearnerPlan learner, CancellationToken token)
     {
-        var header = Header(group.StorageId);
-        var statuses = await ReadGroupAsync(group, learner.CandidateNodeId, in header, token).ConfigureAwait(false);
+        var header = Header(storageId);
+        var statuses = await ReadGroupAsync(voters, learner.CandidateNodeId, in header, token).ConfigureAwait(false);
         if (statuses[0] is not { Ready: true, MemberState: GroupMemberState.Complete, Leads: false, CommitIndex: >= 2 } copy ||
             !MatchesTopology(in copy, in header) || copy.CommitIndex > copy.LastLogIndex)
             return null;
@@ -86,7 +91,7 @@ internal sealed class CatalogLearnerProofObserver
             {
                 // Both authenticated members have committed this prefix in the same group. Their uncommitted tails can move independently.
                 var sharedCommit = Math.Min(leader.CommitIndex, copy.CommitIndex);
-                return new CatalogLearnerProof(group.GroupId, learner.OperationId, leader.Term, sharedCommit);
+                return new CatalogLearnerProof(learner.GroupId, learner.OperationId, leader.Term, sharedCommit);
             }
         }
 
@@ -96,7 +101,7 @@ internal sealed class CatalogLearnerProofObserver
     internal async Task<CatalogLearnerPromotion?> ObservePromotionAsync(CatalogGroupPlan group, CatalogLearnerAssignment learner, CancellationToken token)
     {
         var header = Header(group.StorageId);
-        var statuses = await ReadGroupAsync(group, learner.Plan.CandidateNodeId, in header, token).ConfigureAwait(false);
+        var statuses = await ReadGroupAsync(group.Voters, learner.Plan.CandidateNodeId, in header, token).ConfigureAwait(false);
         if (statuses[0] is not { Ready: true, MemberState: GroupMemberState.Complete, CommittedVoting: { } candidate } copy ||
             !MatchesTopology(in copy, in header) || !MatchesFinalVoters(group, learner.Plan, candidate) || copy.CommitIndex < candidate.Index)
             return null;
@@ -140,12 +145,13 @@ internal sealed class CatalogLearnerProofObserver
         return new ReplicaRpcHeader(group, _registry.TopologyFingerprint, _topology.ConfigurationGeneration, 0, self, self);
     }
 
-    private Task<ReplicaMemberStatus?[]> ReadGroupAsync(CatalogGroupPlan group, string candidate, in ReplicaRpcHeader header, CancellationToken token)
+    private Task<ReplicaMemberStatus?[]> ReadGroupAsync(
+        ImmutableArray<string> voters, string candidate, in ReplicaRpcHeader header, CancellationToken token)
     {
-        var reads = new Task<ReplicaMemberStatus?>[group.Voters.Length + 1];
+        var reads = new Task<ReplicaMemberStatus?>[voters.Length + 1];
         reads[0] = ReadAsync(candidate, header, token);
-        for (var i = 0; i < group.Voters.Length; i++)
-            reads[i + 1] = ReadAsync(group.Voters[i], header, token);
+        for (var i = 0; i < voters.Length; i++)
+            reads[i + 1] = ReadAsync(voters[i], header, token);
 
         return Task.WhenAll(reads);
     }

@@ -53,8 +53,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, resp: manifest.Voters[0].RespAddress);
-            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, resp: manifest.Voters[1].RespAddress);
+            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null));
+            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null));
             await VerifyHandoffAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
             await RespCutover.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
             await ByteBudget.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), token);

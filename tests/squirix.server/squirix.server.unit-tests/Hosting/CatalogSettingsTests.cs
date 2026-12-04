@@ -57,6 +57,25 @@ public sealed class CatalogSettingsTests
         _ = await Assert.That(copied.Join.RespAddress).IsEqualTo(options.Join.RespAddress);
     }
 
+    /// <summary>Operator-approved metadata replacement settings are validated and copied without aliasing.</summary>
+    [Test]
+    public async Task CopiesMetadataReplacement()
+    {
+        var options = Bootstrap();
+        var operation = Guid.NewGuid();
+        var intent = new SquirixServerMetadataReplacementOptions { OperationId = operation, CandidateNodeId = "d", ReplacedNodeId = "c" };
+        options.MetadataReplacement = intent;
+        options.Validate();
+
+        var copied = new SquirixServerOptions();
+        Configurator.CopyOptions(options, copied);
+        intent.CandidateNodeId = "c";
+        _ = await Assert.That(options.TryValidate(out var failures)).IsFalse();
+        _ = await Assert.That(failures[0]).Contains("distinct node IDs", StringComparison.Ordinal);
+        var stored = copied.MetadataReplacement!;
+        _ = await Assert.That((stored.OperationId, stored.CandidateNodeId, stored.ReplacedNodeId)).IsEqualTo((operation, "d", "c"));
+    }
+
     /// <summary>Rejects static ring settings and durability or election options that are incompatible with bootstrap.</summary>
     /// <param name="fault">The incompatible configuration field.</param>
     /// <exception cref="InvalidOperationException">The requested fixture is unknown.</exception>

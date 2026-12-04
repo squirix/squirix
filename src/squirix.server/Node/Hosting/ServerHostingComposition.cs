@@ -472,7 +472,7 @@ internal static class ServerHostingComposition
             if (genesis == null)
                 ReplicaGroupBootstrapRegistration.Add(services);
             else
-                CatalogHosting.RegisterBootstrap(services, persistence.DataDir, genesis, cluster.NodeId, joined);
+                CatalogHosting.RegisterBootstrap(services, persistence.DataDir, genesis, cluster.NodeId, joined, args.MetadataReplacement);
             _ = services.RunService(static sp => new ReplicaApplyService(
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<ReplicaGroupAppliers>(),

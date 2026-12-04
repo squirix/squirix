@@ -168,7 +168,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         string directory,
         CancellationToken cancellationToken,
         (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-        Uri? resp = null)
+        (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement) configuration = default)
     {
         var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = 3 };
         var (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
@@ -181,6 +181,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 options.DynamicClusterEnabled = true;
                 options.GenesisManifestPath = path;
                 options.Join = joining?.Settings;
+                options.MetadataReplacement = configuration.Replacement;
                 options.ClusterId = joining?.Cluster.ToString("D") ?? "cluster";
                 options.ReplicaCount = 3;
                 options.ReplicationEnabled = true;
@@ -195,12 +196,12 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 args.MtlsOptions = mtls;
                 args.Certificate = certificate;
                 args.ManagementUri = new Uri("https://127.0.0.1:0");
-                args.RespUri = resp;
+                args.RespUri = configuration.Resp;
                 args.ServerCertificate = DevelopmentCertificate.Shared;
             },
             cancellationToken);
         ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
-        if (resp != null)
+        if (configuration.Resp is { } resp)
             ListenPortPool.IntegrationTests.ReleasePort(resp.Port);
 
         var application = services.BuildNode();

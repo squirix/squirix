@@ -29,4 +29,10 @@ internal enum CatalogOperation
 
     /// <summary>Orders one conditional slot transfer transition.</summary>
     Transfer = 9,
+
+    /// <summary>Adds an operator-authorized learner to the metadata group.</summary>
+    AssignMetadataLearner = 10,
+
+    /// <summary>Commits the metadata prefix held by the nonvoting learner.</summary>
+    MetadataLearnerReady = 11,
 }

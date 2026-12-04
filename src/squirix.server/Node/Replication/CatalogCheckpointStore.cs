@@ -42,12 +42,12 @@ internal sealed class CatalogCheckpointStore
     private readonly string _tempPath;
     private readonly GroupSnapshotStore _logSnapshots;
 
-    internal CatalogCheckpointStore(string dataDirectory)
+    internal CatalogCheckpointStore(string dataDirectory, string? checkpointName = null)
     {
         var directory = FilePathValidator.ResolveValidatedDirectoryPath(dataDirectory);
-        _firstPath = PathEx.Combine(directory, FirstName);
-        _secondPath = PathEx.Combine(directory, SecondName);
-        _tempPath = PathEx.Combine(directory, TempName);
+        _firstPath = PathEx.Combine(directory, checkpointName == null ? FirstName : checkpointName + ".0");
+        _secondPath = PathEx.Combine(directory, checkpointName == null ? SecondName : checkpointName + ".1");
+        _tempPath = PathEx.Combine(directory, checkpointName == null ? TempName : checkpointName + FileExtensions.Temp);
         _logSnapshots = new GroupSnapshotStore(directory, CatalogLogCommand.GroupId);
     }
 
@@ -73,9 +73,15 @@ internal sealed class CatalogCheckpointStore
         var membershipRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[MembershipRevisionOffset..]);
         var slotBytes = count * RangeSize;
         var slots = ReadSlots(bytes.Slice(HeaderSize, slotBytes), slotRevision, count);
-        var (membership, groups, transfers, voting) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision);
+        var (membership, groups, transfers, voting, learners) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision);
 
-        var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership) { Groups = groups, Transfers = transfers, MetadataVoting = voting };
+        var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership)
+        {
+            Groups = groups,
+            Transfers = transfers,
+            MetadataVoting = voting,
+            MetadataLearners = learners,
+        };
         checkpoint.Validate();
         return checkpoint;
     }
@@ -227,8 +233,16 @@ internal sealed class CatalogCheckpointStore
 
     private static byte[] EncodeState(CatalogCheckpoint checkpoint)
     {
+        var learners = checkpoint.MetadataLearners.IsDefaultOrEmpty ? default : checkpoint.MetadataLearners;
         var state = checkpoint.Membership is { } membership
-            ? JsonSerializer.SerializeToUtf8Bytes(new CatalogCheckpointPayload(membership.Admissions, checkpoint.Groups?.Placements ?? [], checkpoint.Transfers, checkpoint.MetadataVoting), CatalogCheckpointJsonContext.Default.Payload)
+            ? JsonSerializer.SerializeToUtf8Bytes(
+                new CatalogCheckpointPayload(
+                    membership.Admissions,
+                    checkpoint.Groups?.Placements ?? [],
+                    checkpoint.Transfers,
+                    checkpoint.MetadataVoting,
+                    learners),
+                CatalogCheckpointJsonContext.Default.Payload)
             : [];
         return state.Length <= MaximumStateBytes ? state : throw new InvalidDataException("Catalog state exceeds the checkpoint limit.");
     }
@@ -281,11 +295,11 @@ internal sealed class CatalogCheckpointStore
         return new CatalogSlotMap(revision, ranges.MoveToImmutable());
     }
 
-    private static (CatalogMembership? Membership, CatalogGroupDirectory? Groups, ImmutableArray<CatalogTransferClaim> Transfers, CatalogMetadataVoting? MetadataVoting) ReadState(
+    private static (CatalogMembership? Membership, CatalogGroupDirectory? Groups, ImmutableArray<CatalogTransferClaim> Transfers, CatalogMetadataVoting? MetadataVoting, ImmutableArray<CatalogLearnerAssignment> Learners) ReadState(
         ReadOnlySpan<byte> bytes, Guid cluster, ulong membershipRevision, ulong revision)
     {
         if (bytes.IsEmpty)
-            return membershipRevision == 0 ? (null, null, [], null) : throw new InvalidDataException("Catalog checkpoint is missing its membership.");
+            return membershipRevision == 0 ? (null, null, [], null, []) : throw new InvalidDataException("Catalog checkpoint is missing its membership.");
         if (bytes.Length > MaximumStateBytes)
             throw new InvalidDataException("Catalog state exceeds the checkpoint limit.");
 
@@ -297,7 +311,7 @@ internal sealed class CatalogCheckpointStore
 
             var membership = new CatalogMembership(cluster, membershipRevision, payload.Admissions);
             var groups = payload.Groups.IsEmpty ? null : new CatalogGroupDirectory(payload.Groups, membership, revision);
-            return (membership, groups, payload.Transfers.IsDefault ? [] : payload.Transfers, payload.MetadataVoting);
+            return (membership, groups, payload.Transfers.IsDefault ? [] : payload.Transfers, payload.MetadataVoting, payload.MetadataLearners.IsDefault ? [] : payload.MetadataLearners);
         }
         catch (JsonException exception)
         {

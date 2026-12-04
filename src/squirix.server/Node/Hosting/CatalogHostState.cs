@@ -15,15 +15,20 @@ internal sealed class CatalogHostState
 {
     private readonly CatalogGenesisStore _genesisStore;
     private readonly CatalogCheckpointStore _checkpointStore;
+    private readonly CatalogCheckpointStore _learnerCheckpointStore;
     private readonly CatalogJoinStore _joinStore;
     private readonly CatalogJoinReceipt? _joined;
+    private CatalogReplicaState? _state;
 
-    internal CatalogHostState(string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined)
+    internal CatalogHostState(
+        string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined, CatalogLearnerPlan? proposedMetadataLearner = null)
     {
         _genesisStore = new CatalogGenesisStore(directory);
         _checkpointStore = new CatalogCheckpointStore(directory);
+        _learnerCheckpointStore = new CatalogCheckpointStore(directory, "cluster-catalog-learner-checkpoint");
         _joinStore = new CatalogJoinStore(directory);
         Manifest = manifest;
+        ProposedMetadataLearner = proposedMetadataLearner;
         _joined = joined;
         LocalNodeId = localNodeId;
         Joined = joined switch
@@ -36,14 +41,23 @@ internal sealed class CatalogHostState
 
     internal CatalogGenesisFile? Genesis { get; private set; }
 
-    internal CatalogReplicaState? State { get; private set; }
+    internal CatalogReplicaState? State => Volatile.Read(ref _state);
 
     internal CatalogJoinedReplica? Joined { get; }
 
     internal string LocalNodeId { get; }
     internal GenesisManifest Manifest { get; }
+    internal CatalogLearnerPlan? ProposedMetadataLearner { get; }
 
-    internal CatalogCheckpoint? Current => State?.Current ?? Joined?.Current;
+    internal CatalogCheckpoint? Current
+    {
+        get
+        {
+            var raft = State?.Current;
+            var mirrored = Joined?.Current;
+            return mirrored != null && (raft == null || mirrored.Revision > raft.Revision) ? mirrored : raft;
+        }
+    }
 
     internal bool IsMetadataVoter(string nodeId) => Current?.MetadataVoting?.CanVote(nodeId) ?? Manifest.IsVoter(nodeId);
 
@@ -62,20 +76,43 @@ internal sealed class CatalogHostState
     }
 
     internal Task<CatalogGroupProof?> ObserveGroupAsync(Guid groupId, IFollowerLog log, ulong electedTerm, CancellationToken cancellationToken) =>
-        _checkpointStore.ObserveReadyGroupAsync(groupId, log, electedTerm, cancellationToken);
+        (State != null && Joined != null ? _learnerCheckpointStore : _checkpointStore)
+            .ObserveReadyGroupAsync(groupId, log, electedTerm, cancellationToken);
 
     internal async Task AttachAsync(ReplicaGroupRegistry registry, ReplicaGroupAppliers appliers, CancellationToken cancellationToken)
     {
         if (Joined != null)
+        {
+            await AttachLearnerAsync(registry, appliers, cancellationToken).ConfigureAwait(false);
             return;
-        if (Genesis is not { } genesis || !registry.TryGetLog(CatalogLogCommand.GroupId, out var log))
+        }
+
+        if (!registry.TryGetLog(CatalogLogCommand.GroupId, out var log))
             throw new InvalidOperationException("Catalog startup requires authorized metadata storage.");
 
-        var state = new CatalogReplicaState(_checkpointStore, genesis, log);
-        await state.RecoverAsync(cancellationToken).ConfigureAwait(false);
+        await AttachAsync(_checkpointStore, log, appliers, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal Task AttachLearnerAsync(ReplicaGroupRegistry registry, ReplicaGroupAppliers appliers, CancellationToken token)
+    {
+        var current = Joined?.Current;
+        var candidate = current == null ? null : CatalogMetadataLearners.Pending(current.MetadataLearners)?.Plan.CandidateNodeId;
+        var needed = current != null && (current.MetadataVoting?.CanVote(LocalNodeId) == true || string.Equals(candidate, LocalNodeId, StringComparison.Ordinal));
+        return State == null && needed
+            ? registry.AddCatalogGroupAsync(null, token, (current!, (log, stopping) => AttachAsync(_learnerCheckpointStore, log, appliers, stopping)))
+            : Task.CompletedTask;
+    }
+
+    private async Task AttachAsync(CatalogCheckpointStore store, IFollowerLog log, ReplicaGroupAppliers appliers, CancellationToken token)
+    {
+        if (Genesis is not { } genesis)
+            throw new InvalidOperationException("Catalog startup requires an authenticated cluster identity.");
+
+        var state = new CatalogReplicaState(store, genesis, log);
+        await state.RecoverAsync(token).ConfigureAwait(false);
         log.Idempotency.MarkOutcomesRebuilt();
-        appliers.For(CatalogLogCommand.GroupId).Catalog = state;
-        State = state;
+        appliers.AttachCatalog(state);
+        Volatile.Write(ref _state, state);
     }
 
     private async Task ConfirmJoinIdentityAsync(CancellationToken cancellationToken)
@@ -83,5 +120,7 @@ internal sealed class CatalogHostState
         var loaded = await _joinStore.ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
         if (loaded == null || loaded.Admission != _joined!.Admission || !string.Equals(loaded.Digest, _joined.Digest, StringComparison.Ordinal))
             throw new InvalidDataException("Catalog startup requires the originally admitted joining volume.");
+
+        Genesis = new CatalogGenesisFile(LocalNodeId, loaded.Admission.Node.Incarnation, loaded.Manifest, loaded.Digest);
     }
 }

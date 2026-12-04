@@ -9,6 +9,7 @@ using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;
@@ -79,6 +80,9 @@ internal sealed class ReplicaGroupAppliers
     internal ReplicaGroupApplier For(string groupId) => _registry.ExplicitMetadataGenesis && _registry.TryGetLog(groupId, out _)
         ? _appliers.GetOrAdd(groupId, _create)
         : _appliers[groupId];
+
+    internal void AttachCatalog(CatalogReplicaState catalog) =>
+        _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;
 
     private ulong? LocalApplied(string group) => _registry.TryGetLog(group, out _) ? For(group).AppliedIndex : null;
 }

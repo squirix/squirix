@@ -32,7 +32,12 @@ internal sealed class CatalogLearnerSyncService : NodeWorkerBase
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                if (_catalog.Current?.Groups is { } groups)
+                var current = _catalog.Current;
+                if (current != null && CatalogMetadataLearners.Pending(current.MetadataLearners) is { } meta &&
+                    _committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } metadataTenure } metadata)
+                    await SyncAsync(metadata, meta, metadataTenure, stoppingToken).ConfigureAwait(false);
+
+                if (current?.Groups is { } groups)
                 {
                     foreach (var placement in groups.Placements)
                     {

@@ -124,9 +124,10 @@ internal static class CatalogHosting
         _ = services.Use(new ReadinessCheck("catalog_map", static sp => new ReadyMap(sp.Require<CatalogHostState>())));
     }
 
-    internal static void RegisterBootstrap(NodeServices services, string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined)
+    internal static void RegisterBootstrap(
+        NodeServices services, string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined, CatalogLearnerPlan? proposedMetadataLearner)
     {
-        _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined));
+        _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined, proposedMetadataLearner));
         var voter = joined == null && manifest.IsVoter(localNodeId);
         _ = services.Own<IHandoffPeerHandler>(static sp => new CatalogHandoffParticipant(sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>()));
         _ = services.Own(static sp => new CatalogJoinService(
@@ -144,21 +145,18 @@ internal static class CatalogHosting
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
         _ = services.RunService(sp => new CatalogBootstrapService(
             sp.Require<CatalogHostState>(),
-            sp.Require<ReplicaGroupRegistry>(),
+            (sp.Require<ReplicaGroupRegistry>(), sp.Require<ReplicaGroupAppliers>()),
             sp.Require<ReplicaGroupCommitters>(),
             sp.Require<ServerClientPool>(),
             sp.Require<TimeProvider>(),
             voter ? null : new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>()),
             sp.Require<CatalogLearnerProofObserver>()));
-        if (voter)
-        {
-            _ = services.RunService(sp => new CatalogHandoffWorker(
-                sp.Require<CatalogHostState>(),
-                sp.Require<ReplicaGroupCommitters>(),
-                new CatalogHandoffPeerClient(
-                    localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
-                sp.Require<TimeProvider>()));
-        }
+        _ = services.RunService(sp => new CatalogHandoffWorker(
+            sp.Require<CatalogHostState>(),
+            sp.Require<ReplicaGroupCommitters>(),
+            new CatalogHandoffPeerClient(
+                localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
+            sp.Require<TimeProvider>()));
 
         _ = services.RunService(static sp => new CatalogLearnerSyncService(
             sp.Require<CatalogHostState>(),

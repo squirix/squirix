@@ -201,27 +201,49 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         return true;
     }
 
-    internal async Task AddCatalogGroupAsync(CatalogGroupPlacement placement, CancellationToken cancellationToken)
+    internal async Task AddCatalogGroupAsync(
+        CatalogGroupPlacement? placement,
+        CancellationToken token,
+        (CatalogCheckpoint View, Func<IFollowerLog, CancellationToken, Task> Attach)? metadata = null)
     {
-        if (!ExplicitMetadataGenesis || _options.LocalNodeId is not { } local)
-            throw new InvalidOperationException("Opening a data group requires a committed local replica assignment.");
+        if (!ExplicitMetadataGenesis || LocalNodeId is not { } local)
+            throw new InvalidOperationException("Opening a group requires a committed local replica assignment.");
 
-        var plan = placement.Plan;
-        var learner = string.Equals(placement.Learner?.Plan.CandidateNodeId, local, StringComparison.Ordinal);
-        if (!placement.IsAssigned(local))
+        if (metadata is { View: var committed })
+        {
+            if (!string.Equals(CatalogMetadataLearners.Pending(committed.MetadataLearners)?.Plan.CandidateNodeId, local, StringComparison.Ordinal) &&
+                committed.MetadataVoting?.CanVote(local) != true)
+                throw new InvalidOperationException("Opening a metadata learner requires a committed local assignment.");
+        }
+        else if (placement?.IsAssigned(local) != true)
+        {
             throw new InvalidOperationException("Opening a data group requires a committed local replica assignment.");
+        }
 
-        using var guard = await _groupChanges.LockAsync(cancellationToken).ConfigureAwait(false);
+        var plan = placement?.Plan;
+        var groupId = plan?.StorageId ?? CatalogLogCommand.GroupId;
+        var learner = metadata != null || string.Equals(placement?.Learner?.Plan.CandidateNodeId, local, StringComparison.Ordinal);
+        using var guard = await _groupChanges.LockAsync(token).ConfigureAwait(false);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var groups = OpenedGroups;
-        var groupId = plan.StorageId;
         if (groups.ContainsKey(groupId))
             return;
 
-        var opened = await OpenGroupAsync(groupId, cancellationToken, plan, learner).ConfigureAwait(false);
-        var updated = new Dictionary<string, GroupState>(groups, StringComparer.Ordinal) { [groupId] = opened };
-        Volatile.Write(ref _groups, updated.ToFrozenDictionary(StringComparer.Ordinal));
-        Interlocked.Exchange(ref _changed, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).SetResult();
+        var opened = await OpenGroupAsync(groupId, token, plan, learner).ConfigureAwait(false);
+        try
+        {
+            if (metadata is { Attach: var attach })
+                await attach(opened.Log, token).ConfigureAwait(false);
+
+            var updated = new Dictionary<string, GroupState>(groups, StringComparer.Ordinal) { [groupId] = opened };
+            Volatile.Write(ref _groups, updated.ToFrozenDictionary(StringComparer.Ordinal));
+            Interlocked.Exchange(ref _changed, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).SetResult();
+        }
+        catch
+        {
+            await opened.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>Creates and opens every group log for durable replication.</summary>
@@ -312,14 +334,14 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         FollowerLog? log = null;
         try
         {
-            var composition = plan == null ? _composition : GroupComposition.Create(groupId);
+            var composition = plan == null && !learner ? _composition : GroupComposition.Create(groupId);
             log = new FollowerLog(_root, groupId, composition, _loggerFactory.CreateLogger<FollowerLog>(), _options);
             await log.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             // Refused before the committer applies anything from the log.
             await log.AdoptTopologyAsync(TopologyFingerprint, _generation, cancellationToken).ConfigureAwait(false);
             var metadata = ExplicitMetadataGenesis && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal);
-            if (metadata || (plan != null && !learner))
+            if (!learner && (metadata || plan != null))
             {
                 var voters = plan?.Voters ?? MetadataGenesisVoters;
                 var origin = plan?.PreferredLeader ?? voters[0];

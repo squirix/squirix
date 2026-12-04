@@ -23,9 +23,15 @@ internal static class CatalogLogApply
     }
 
     private static CatalogCheckpoint ApplyCatalogCommand(CatalogCheckpoint? state, CatalogGenesisFile genesis, CatalogLogCommand command) =>
-        command.Operation == CatalogOperation.Genesis
-            ? ApplyGenesis(state, genesis, command)
-            : ApplyMutation(state, command);
+        command.Operation switch
+        {
+            CatalogOperation.Genesis => ApplyGenesis(state, genesis, command),
+            CatalogOperation.AssignMetadataLearner when state?.Membership != null =>
+                CatalogMetadataLearners.Assign(state, command.Learner!, genesis.Manifest, command.Index),
+            CatalogOperation.MetadataLearnerReady when state?.Membership != null =>
+                CatalogMetadataLearners.RecordProof(state, command.LearnerProof!, command.Index),
+            _ => ApplyMutation(state, command),
+        };
 
     private static CatalogCheckpoint ApplyMutation(CatalogCheckpoint? state, CatalogLogCommand command) =>
         state?.Membership is { } membership
@@ -82,7 +88,7 @@ internal static class CatalogLogApply
         if (voting.Index > 1)
         {
             projection.Validate(state?.Membership, voting.Index);
-            return state! with { MetadataVoting = projection };
+            return ApplyReplacement(state!, genesis, voting) with { MetadataVoting = projection };
         }
 
         foreach (var voter in projection.Voters)
@@ -92,6 +98,41 @@ internal static class CatalogLogApply
         }
 
         return state ?? new CatalogCheckpoint(genesis.ClusterId, entry.LogIndex, null, null);
+    }
+
+    private static CatalogCheckpoint ApplyReplacement(CatalogCheckpoint state, GenesisManifest genesis, ReplicaVotingRecord voting)
+    {
+        if (CatalogMetadataLearners.Pending(state.MetadataLearners) is not { } learner)
+            return state;
+
+        var (incoming, leaving) = (learner.Plan.CandidateNodeId, learner.Plan.ReplacedNodeId);
+        if (learner.Proof == null || learner.ProofRevision >= voting.Index ||
+            !voting.CanVoteInNewConfiguration(incoming) || voting.CanVoteInNewConfiguration(leaving) || voting.CanVote(leaving) != voting.IsJoint)
+            throw new InvalidDataException("Committed metadata voting disagrees with its authorized replacement.");
+
+        ValidateRetainedVoters(state.MetadataVoting, genesis, voting, leaving);
+
+        return voting.IsJoint ? state : CatalogMetadataLearners.Complete(state, learner, voting.Index, voting.Term);
+    }
+
+    private static void ValidateRetainedVoters(CatalogMetadataVoting? previous, GenesisManifest genesis, ReplicaVotingRecord voting, string leaving)
+    {
+        if (previous != null)
+        {
+            foreach (var voter in previous.Voters)
+            {
+                if (!string.Equals(voter, leaving, StringComparison.Ordinal) && !voting.CanVoteInNewConfiguration(voter))
+                    throw new InvalidDataException("Committed metadata voting omitted a retained voter.");
+            }
+        }
+        else
+        {
+            foreach (var voter in genesis.Voters)
+            {
+                if (!string.Equals(voter.NodeId, leaving, StringComparison.Ordinal) && !voting.CanVoteInNewConfiguration(voter.NodeId))
+                    throw new InvalidDataException("Committed metadata voting omitted a retained voter.");
+            }
+        }
     }
 
     private static ReplicaVotingRecord DecodeVoting(in FollowerLogEntry entry)

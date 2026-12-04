@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Observability.Metrics;
@@ -26,6 +27,12 @@ internal static class NodeConfiguration
                 args.DynamicGenesis = genesis;
                 args.DynamicJoin = options.Join;
                 args.DynamicJoinReceipt = joined;
+                if (options.MetadataReplacement is { } replacement)
+                {
+                    var clusterId = genesis?.ClusterId ?? joined?.Manifest.ClusterId ?? Guid.Parse(options.ClusterId);
+                    args.MetadataReplacement = new CatalogLearnerPlan(replacement.OperationId, clusterId, replacement.CandidateNodeId, replacement.ReplacedNodeId);
+                }
+
                 args.Eviction = options.Eviction;
                 if (options.ExpirationSweepIntervalMilliseconds > 0)
                     args.ExpirationSweepInterval = TimeSpan.FromMilliseconds(options.ExpirationSweepIntervalMilliseconds);

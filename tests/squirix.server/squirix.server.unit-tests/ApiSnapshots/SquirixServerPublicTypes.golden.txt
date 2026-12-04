@@ -55,6 +55,7 @@ M:Squirix.Server.SquirixServer::StartAsync(System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServerBackpressureOptions::.ctor()
 M:Squirix.Server.SquirixServerJoinOptions::.ctor()
 M:Squirix.Server.SquirixServerJournalOptions::.ctor()
+M:Squirix.Server.SquirixServerMetadataReplacementOptions::.ctor()
 M:Squirix.Server.SquirixServerOptions::.ctor()
 M:Squirix.Server.SquirixServerOptions::TryValidate(System.Collections.Generic.IReadOnlyList<System.String>&)
 M:Squirix.Server.SquirixServerOptions::UsePersistence(System.String)
@@ -123,6 +124,12 @@ P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxBatch:System.Int32.g
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxBatch:System.Int32.set
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxWait:System.TimeSpan.get
 P:Squirix.Server.SquirixServerJournalOptions::GroupCommitMaxWait:System.TimeSpan.set
+P:Squirix.Server.SquirixServerMetadataReplacementOptions::CandidateNodeId:System.String.get
+P:Squirix.Server.SquirixServerMetadataReplacementOptions::CandidateNodeId:System.String.set
+P:Squirix.Server.SquirixServerMetadataReplacementOptions::OperationId:System.Guid.get
+P:Squirix.Server.SquirixServerMetadataReplacementOptions::OperationId:System.Guid.set
+P:Squirix.Server.SquirixServerMetadataReplacementOptions::ReplacedNodeId:System.String.get
+P:Squirix.Server.SquirixServerMetadataReplacementOptions::ReplacedNodeId:System.String.set
 P:Squirix.Server.SquirixServerOptions::AutomaticFailoverEnabled:System.Boolean.get
 P:Squirix.Server.SquirixServerOptions::AutomaticFailoverEnabled:System.Boolean.set
 P:Squirix.Server.SquirixServerOptions::Backpressure:Squirix.Server.SquirixServerBackpressureOptions.get
@@ -147,6 +154,8 @@ P:Squirix.Server.SquirixServerOptions::Journal:Squirix.Server.SquirixServerJourn
 P:Squirix.Server.SquirixServerOptions::Journal:Squirix.Server.SquirixServerJournalOptions.set
 P:Squirix.Server.SquirixServerOptions::MemoryAccountingEnabled:System.Nullable<System.Boolean>.get
 P:Squirix.Server.SquirixServerOptions::MemoryAccountingEnabled:System.Nullable<System.Boolean>.set
+P:Squirix.Server.SquirixServerOptions::MetadataReplacement:Squirix.Server.SquirixServerMetadataReplacementOptions.get
+P:Squirix.Server.SquirixServerOptions::MetadataReplacement:Squirix.Server.SquirixServerMetadataReplacementOptions.set
 P:Squirix.Server.SquirixServerOptions::MetricsEnabled:System.Boolean.get
 P:Squirix.Server.SquirixServerOptions::MetricsEnabled:System.Boolean.set
 P:Squirix.Server.SquirixServerOptions::NodeId:System.String.get
@@ -192,6 +201,7 @@ T:Squirix.Server.SquirixServer
 T:Squirix.Server.SquirixServerBackpressureOptions
 T:Squirix.Server.SquirixServerJoinOptions
 T:Squirix.Server.SquirixServerJournalOptions
+T:Squirix.Server.SquirixServerMetadataReplacementOptions
 T:Squirix.Server.SquirixServerOptions
 T:Squirix.Server.SquirixServerPeerOptions
 T:Squirix.Server.Storage.Journaling.Abstractions.JournalPostEnqueueFaultException

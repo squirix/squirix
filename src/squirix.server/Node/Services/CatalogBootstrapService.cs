@@ -20,6 +20,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private static readonly TimeSpan PendingTransferSync = TimeSpan.FromMilliseconds(25);
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupRegistry _registry;
+    private readonly ReplicaGroupAppliers _appliers;
     private readonly ReplicaGroupCommitters _committers;
     private readonly TimeProvider _clock;
     private readonly ServerClientPool _peers;
@@ -29,7 +30,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
     internal CatalogBootstrapService(
         CatalogHostState catalog,
-        ReplicaGroupRegistry registry,
+        (ReplicaGroupRegistry Registry, ReplicaGroupAppliers Appliers) replication,
         ReplicaGroupCommitters committers,
         ServerClientPool peers,
         TimeProvider clock,
@@ -37,7 +38,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         CatalogLearnerProofObserver learners)
     {
         _catalog = catalog;
-        _registry = registry;
+        (_registry, _appliers) = replication;
         _committers = committers;
         _clock = clock;
         _peers = peers;
@@ -73,7 +74,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private async Task RunReconciliationAsync(CancellationToken stoppingToken)
     {
         var joined = _catalog.Joined;
-        var genesis = joined == null ? _catalog.Genesis : null;
+        var genesis = _catalog.Genesis;
         if (genesis == null && (joined == null || _seedClient == null))
             throw new InvalidOperationException("The catalog bootstrap worker requires an open metadata log or joined replica.");
 
@@ -92,10 +93,14 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
             }
 
             await OpenLocalGroupsAsync(_catalog.LocalNodeId, current?.Groups, stoppingToken).ConfigureAwait(false);
-            if (joined != null)
+            if (joined != null && _catalog.State?.Current?.MetadataVoting?.CanVote(_catalog.LocalNodeId) != true)
+            {
                 await joined.SynchronizeAsync(_seedClient!, stoppingToken).ConfigureAwait(false);
-            else if (request != null && _committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer)
-                await ReconcilePlacementAsync(committer, request, current, plans, stoppingToken).ConfigureAwait(false);
+                await _catalog.AttachLearnerAsync(_registry, _appliers, stoppingToken).ConfigureAwait(false);
+            }
+
+            if (request != null && _committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer)
+                await ReconcilePlacementAsync(committer, request, _catalog.State?.Current, plans, stoppingToken).ConfigureAwait(false);
 
             await WaitForReconciliationAsync(joined?.Current, stoppingToken).ConfigureAwait(false);
         }
@@ -117,7 +122,8 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
             var command = current.Slots == null
                 ? await NextPlacementAsync(genesis, current.Groups, plans, token).ConfigureAwait(false)
-                : ExpansionCommand(genesis, current, plans.Length) ?? await ObserveNewGroupsAsync(genesis, current.Groups, token).ConfigureAwait(false) ??
+                : await MetadataProgressAsync(genesis, current, token).ConfigureAwait(false) ??
+                  ExpansionCommand(genesis, current, plans.Length) ?? await ObserveNewGroupsAsync(genesis, current.Groups, token).ConfigureAwait(false) ??
                   await LearnerProgressAsync(genesis, current.Groups, token).ConfigureAwait(false);
             if (command != null)
                 _ = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
@@ -198,6 +204,24 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
         var status = await log.GetStatusAsync(token).ConfigureAwait(false);
         return await _catalog.ObserveGroupAsync(plan.GroupId, log, status.CurrentTerm, token).ConfigureAwait(false);
+    }
+
+    private async Task<CatalogLogCommand?> MetadataProgressAsync(CatalogLogCommand genesis, CatalogCheckpoint current, CancellationToken token)
+    {
+        var request = genesis with { GenesisDigest = null };
+        if (CatalogMetadataLearners.Pending(current.MetadataLearners) is { } learner)
+        {
+            var voters = current.MetadataVoting?.Voters ?? _registry.MetadataGenesisVoters;
+            return learner.Proof == null &&
+                await _learners.ObserveAsync(CatalogLogCommand.GroupId, voters, learner.Plan, token).ConfigureAwait(false) is { } proof &&
+                proof.CommitIndex >= learner.Revision
+                    ? request with { Operation = CatalogOperation.MetadataLearnerReady, LearnerProof = proof }
+                    : null;
+        }
+
+        return _catalog.ProposedMetadataLearner is { } plan && CatalogMetadataLearners.CanAssign(current, plan, _catalog.Manifest)
+            ? request with { Operation = CatalogOperation.AssignMetadataLearner, Learner = plan }
+            : null;
     }
 
     private void RegisterAdmittedPeers(CatalogMembership membership, string self)

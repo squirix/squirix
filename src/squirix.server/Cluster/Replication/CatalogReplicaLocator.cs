@@ -37,10 +37,17 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
 
     public bool IsMember(string groupId, string nodeId) =>
         string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
-            ? _current()?.MetadataVoting?.CanVote(nodeId) ?? _members.AsSpan().Contains(nodeId)
+            ? IsMetadataMember(nodeId)
             : FindPlacement(groupId)?.IsAssigned(nodeId) == true;
 
     internal string? PreferredCandidate(string groupId) => FindPlacement(groupId)?.PreferredVoter;
+
+    private bool IsMetadataMember(string nodeId)
+    {
+        var current = _current();
+        return (current?.MetadataVoting?.CanVote(nodeId) ?? _members.AsSpan().Contains(nodeId)) ||
+            (current != null && string.Equals(CatalogMetadataLearners.Pending(current.MetadataLearners)?.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal));
+    }
 
     private CatalogGroupPlacement? FindPlacement(string groupId) =>
         Guid.TryParseExact(groupId, "N", out var id) ? _current()?.Groups?.FindPlacement(id) : null;

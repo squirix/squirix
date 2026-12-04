@@ -109,6 +109,25 @@ elects a replacement. A Redis client can discover primaries with `CLUSTER SLOTS`
 A data group requires its own voting majority to elect a leader and serve quorum operations. Admissions, placement changes and ownership publication
 require a metadata majority. A slot in an unfinished transfer can temporarily return `TRYAGAIN` on the RESP listener.
 
+## Replace a metadata voter
+
+After the catalog admits `d`, configure the same `MetadataReplacement` request inside `Squirix.Cluster` on the eligible metadata coordinators.
+Keep the existing metadata majority available while restarting the configured nodes.
+
+```json
+{
+  "MetadataReplacement": {
+    "OperationId": "1ae64495-731c-46d1-8370-605cf7e8e33f",
+    "CandidateNodeId": "d",
+    "ReplacedNodeId": "c"
+  }
+}
+```
+
+Choose an operation ID once and retain it across retries. The metadata leader commits the assignment before copying to `d`.
+The voting change follows the verified copy through joint and final consensus. Once the assignment is committed, following leaders resume it from
+the catalog without a copy of the startup option. Keep the candidate's volume so the new metadata quorum can also recover without a seed.
+
 ## Run the RF3 example in Compose
 
 Start the development example from the repository root.
