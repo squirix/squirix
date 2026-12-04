@@ -71,6 +71,26 @@ public sealed class NativeClusterTopologyTests
         _ = await Assert.That(committed.RouteFor(0)?.Address.AbsoluteUri).IsEqualTo(replacement);
     }
 
+    /// <summary>One group without a visible leader cannot block a newer route for another group.</summary>
+    [Test]
+    public async Task LeaderlessGroupDoesNotBlockOtherRoutes()
+    {
+        var established = NativeClusterTopology.Parse(Describe(Source, 3, 4));
+        var report = Describe(Target, 4, 5);
+        report.Groups[0].LeaderNodeId = string.Empty;
+        report.Groups[0].LeaderTerm = 0;
+        var candidate = NativeClusterTopology.Parse(report);
+        _ = await Assert.That(candidate.CanReplace(established)).IsTrue();
+        var accepted = candidate.RetainTermBounds(established);
+        _ = await Assert.That(accepted.RouteFor(0)?.Address.AbsoluteUri).IsEqualTo(Second);
+
+        var staleSource = Describe(Target, 4, 5);
+        staleSource.Groups[0].LeaderTerm = 3;
+        _ = await Assert.That(NativeClusterTopology.Parse(staleSource).CanReplace(accepted)).IsFalse();
+        staleSource.Groups[0].LeaderTerm = 4;
+        _ = await Assert.That(NativeClusterTopology.Parse(staleSource).CanReplace(accepted)).IsTrue();
+    }
+
     /// <summary>A map that omits even the last slot is rejected as malformed.</summary>
     [Test]
     public async Task RejectsSlotCoverageGap()

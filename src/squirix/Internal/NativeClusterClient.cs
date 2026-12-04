@@ -226,6 +226,7 @@ internal sealed class NativeClusterClient : IAsyncDisposable
 
     private async ValueTask<NativeClusterTopology> PublishAsync(NativeClusterTopology next, NativeClusterTopology? expected)
     {
+        next = next.RetainTermBounds(expected);
         Task retirement;
         lock (_lifetime)
         {

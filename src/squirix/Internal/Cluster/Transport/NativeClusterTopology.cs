@@ -109,11 +109,31 @@ internal sealed class NativeClusterTopology
 
         foreach (var (id, group) in prior._groups)
         {
-            if (_groups.TryGetValue(id, out var known) && known.Term < group.Term)
+            if (_groups.TryGetValue(id, out var known) && known.Term != 0 && known.Term < group.Term)
                 return false;
         }
 
         return (Revision != prior.Revision || HasSameMembers(prior)) && KeepsSlotOrder(prior);
+    }
+
+    internal NativeClusterTopology RetainTermBounds(NativeClusterTopology? prior)
+    {
+        if (prior == null)
+            return this;
+
+        Dictionary<string, Group>? groups = null;
+        foreach (var (id, group) in _groups)
+        {
+            if (group.Leader != null || !prior._groups.TryGetValue(id, out var previous) || previous.Term <= group.Term)
+                continue;
+
+            groups ??= new Dictionary<string, Group>(_groups, StringComparer.Ordinal);
+            groups[id] = group with { Term = previous.Term };
+        }
+
+        return groups == null
+            ? this
+            : new NativeClusterTopology(Cluster, Revision, _ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints);
     }
 
     private static Dictionary<string, Uri> ReadNodes(List<ClusterTopologyNode> entries)
