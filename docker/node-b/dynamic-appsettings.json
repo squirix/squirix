@@ -1,0 +1,17 @@
+{
+  "Squirix": {
+    "Cluster": {
+      "ClusterId": "c8cb61ef-c00a-42c0-890d-abf25c8cd8b2",
+      "NodeId": "B",
+      "Uri": "https://squirix-node-b:5000/",
+      "ReplicaCount": 3,
+      "DynamicClusterEnabled": true,
+      "PersistenceEnabled": true,
+      "ReplicationEnabled": true,
+      "AutomaticFailoverEnabled": true,
+      "QuorumReadsEnabled": true,
+      "GenesisManifestPath": "genesis.json",
+      "DataDirectory": "/data"
+    }
+  }
+}

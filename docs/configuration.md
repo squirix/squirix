@@ -1,5 +1,7 @@
 # Configuration
 
+See [dynamic cluster setup](dynamic-cluster.md) for the explicit genesis and join settings used with fresh persistent volumes.
+
 Squirix validates node configuration before serving traffic. See [Validation failures](#validation-failures) for
 examples of configuration errors that stop startup.
 

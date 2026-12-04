@@ -5,6 +5,12 @@
 Accepted for M8-01. Product election runs only behind the opt-in `AutomaticFailoverEnabled` switch, which was gated on
 this ADR and on the protocol-model explorer reporting no unexpected counterexamples within documented bounds.
 
+## Dynamic deployments
+
+The opt-in [dynamic cluster](../dynamic-cluster.md) stores membership, group readiness and slot ownership in a separately replicated catalog.
+Data groups keep their own logs and quorum authority. They admit a learner before joint voting. A committed joint configuration requires a majority
+of each voter set before the final configuration can commit with its new majority. The metadata and data groups have separate failure domains.
+
 ## Context
 
 Squirix introduces replica sets (RF 1–5) with majority durability and leader authority. A prior informal idea of

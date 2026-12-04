@@ -10,6 +10,13 @@ Remote applications connect with `SquirixClient.ConnectAsync` and one or more bo
 - **Not shards:** do not list independent partitions as bootstrap endpoints. Key placement is owned by the server
   cluster, not the client URL list.
 
+## Direct routing in a dynamic cluster
+
+Set `SquirixClientOptions.ClusterRoutingEnabled = true` and provide reachable HTTPS seed URLs. After discovery, the SDK routes supported single-key
+operations to the advertised leader for the key's slot. The server checks the request's group, slot epoch and leader term. An explicit redirect refreshes
+the route and permits one retry with the same operation ID. A write with an ambiguous transport outcome is returned to the caller without replay.
+Redis hash tags select the slot, and the cache name still scopes the stored key. See the [dynamic cluster setup](dynamic-cluster.md).
+
 ## Connect semantics
 
 - Warm-up succeeds when **any** configured endpoint is reachable (configuration order).

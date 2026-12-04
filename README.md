@@ -110,7 +110,8 @@ Replicated deployments require persistence and internode mTLS; writes reach a du
 With quorum reads enabled, the leader confirms its read index with a majority before reading local memory.
 
 See [Clustering](docs/clustering.md), [Persistence](docs/persistence.md),
-and [Consistency](docs/consistency.md) for configuration and guarantees.
+and [Consistency](docs/consistency.md) for configuration and guarantees. For live admission and slot routing, see the
+[dynamic cluster setup](docs/dynamic-cluster.md).
 
 ## Microsoft distributed caching
 

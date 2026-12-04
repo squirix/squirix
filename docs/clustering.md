@@ -1,6 +1,8 @@
 # Clustering and routing
 
-squirix v0.1 uses **static cluster topology** with **consistent-hash single-owner routing**. Each key maps to one
+See [dynamic cluster setup](dynamic-cluster.md) for fresh volumes, metadata voters, slot routing and online admission.
+
+The original deployment mode uses **static cluster topology** with **consistent-hash single-owner routing**. Each key maps to one
 owner node for the lifetime of a routing configuration.
 
 ## Static topology

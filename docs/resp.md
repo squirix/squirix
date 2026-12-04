@@ -2,14 +2,14 @@
 
 Squirix exposes a RESP2 and RESP3 endpoint over TCP at `127.0.0.1:6379` by default.
 It serves single-key cache operations using the same routing, replication, and storage
-as the Squirix client endpoint. The receiving node routes each command to the owner or leader of its key.
+as the Squirix client endpoint. With static topology, the receiving node routes each command to the owner or leader of its key.
 In a replicated cluster, write replies follow the Squirix replication commit policy.
 If the server cannot establish whether a write took effect, it returns `ERR commit outcome unknown`.
 Check the current cache state before deciding whether to repeat the write.
 
 ## Configure the listener
 
-The Redis client connects in standalone mode. Squirix handles cluster routing internally.
+For static deployments, the Redis client connects in standalone mode. For dynamic deployments, configure a [Redis Cluster client](#redis-cluster-clients).
 Set `Squirix.Resp` in `appsettings.json` to override the defaults.
 A discovered `appsettings.json` can contain RESP settings without a `Squirix.Cluster` section.
 
@@ -95,6 +95,13 @@ var cache = connection.GetDatabase(0);
 ```
 
 Reconnect with a renewed JWT when the token expires.
+
+## Redis Cluster clients
+
+For a [dynamic cluster](dynamic-cluster.md), use its advertised `rediss://` addresses as seeds and enable cluster routing in the Redis client.
+`CLUSTER SLOTS` and `CLUSTER SHARDS` advertise serving primaries. Slots use Redis CRC16 and hash tags, so keys with the same nonempty `{tag}` share a slot.
+Squirix returns `MOVED` when ownership moves, or `ASK` for a temporary route to a staged target. For an ASK redirect, send `ASKING` and the redirected
+command on the same connection. If the server returns `TRYAGAIN`, back off before retrying within the application's request budget.
 
 ## Commands and data
 
