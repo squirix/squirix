@@ -1,5 +1,6 @@
 using System;
 using Squirix.Server.Attributes;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -20,13 +21,16 @@ internal sealed record CatalogTransferClaim(
     Guid Target,
     ulong Epoch,
     ulong ClaimIndex,
-    CatalogTransferBoundary? Cursor = null,
+    HandoffBoundary? Cursor = null,
     ulong CursorIndex = 0,
     CatalogTransferBatch? Batch = null)
 {
     internal bool IsValid(CatalogSlotMap slots, CatalogGroupDirectory groups, ulong revision) =>
-        Slot is >= 0 and < RedisHashSlot.Count && Source != Target && Epoch is > 0 and < ulong.MaxValue && ClaimIndex != 0 && ClaimIndex <= revision &&
-        groups.HasProof(Source) && groups.HasProof(Target) && Holds(slots) &&
+        HasShape(revision) && groups.HasProof(Source) && groups.HasProof(Target) && Holds(slots);
+
+    internal bool HasShape(ulong revision) =>
+        Slot is >= 0 and < RedisHashSlot.Count && Source != Guid.Empty && Target != Guid.Empty && Source != Target &&
+        Epoch is > 0 and < ulong.MaxValue && ClaimIndex != 0 && ClaimIndex <= revision &&
         (Cursor == null ? CursorIndex == 0 : CursorIndex > ClaimIndex && CursorIndex <= revision && Cursor.IsValid()) &&
         Batch?.IsValid(Math.Max(ClaimIndex, CursorIndex), revision, Cursor) != false;
 

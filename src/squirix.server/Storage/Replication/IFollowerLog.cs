@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -34,6 +35,13 @@ internal interface IFollowerLog : IAsyncDisposable
     /// caller that acts on it relies on the log, which checks its readiness again under its gate.
     /// </returns>
     FollowerLogReadiness Readiness { get; }
+
+    /// <summary>Reads the source handoff interval fences through one retained committed index.</summary>
+    /// <param name="index">The exact log boundary the reader already observed.</param>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The immutable fences at that boundary.</returns>
+    ValueTask<ImmutableArray<ReplicaSourceHandoffSlot>> ReadSourceFencesAsync(ulong index, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ImmutableArray<ReplicaSourceHandoffSlot>.Empty);
 
     /// <summary>Records that the owner of the group offered this unseeded copy a place in the first start of the group.</summary>
     /// <param name="topologyFingerprint">Owner topology fingerprint.</param>

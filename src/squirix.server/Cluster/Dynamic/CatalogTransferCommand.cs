@@ -1,5 +1,6 @@
 using System;
 using Squirix.Server.Attributes;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -25,9 +26,9 @@ internal sealed record CatalogTransferCommand(
     Guid Source = default,
     Guid Target = default,
     ulong Epoch = 0,
-    CatalogTransferBoundary? Upper = null,
+    HandoffBoundary? Upper = null,
     CatalogTransferDecision? Decision = null,
-    CatalogTransferPosition? Observation = null,
+    HandoffLogPosition? Observation = null,
     ulong CursorIndex = 0)
 {
     internal bool HasShape() => Slot is >= 0 and < RedisHashSlot.Count && (Action == CatalogTransferAction.Claim ? IsClaim() : IsTransition());

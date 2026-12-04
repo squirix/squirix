@@ -26,13 +26,24 @@ internal readonly record struct ReplicaEntryPolicy
         record is { CacheName.Length: 0, KeyPayload.IsEmpty: true, MutationPayload.IsEmpty: true, ExpiresUtcTicks: 0 } &&
         record.OutcomePayload.Span.SequenceEqual("\0\0\0\0\0"u8);
 
-    internal bool IsWellFormed(string groupId, in FollowerLogEntry entry) =>
-        IsDynamic && ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan)
-            ? IsVotingRecord(in entry)
-            : IsGroupRecord(groupId, in entry);
+    internal bool IsWellFormed(string groupId, in FollowerLogEntry entry)
+    {
+        var payload = entry.PayloadSpan;
+        return IsDynamic switch
+        {
+            true when ReplicaVotingRecordCodec.HasMarker(payload) => IsVotingRecord(in entry),
+            true when ReplicaSourceHandoffCodec.HasMarker(payload) => IsSourceHandoffRecord(groupId, in entry),
+            _ => IsGroupRecord(groupId, in entry),
+        };
+    }
 
     private static bool IsVotingRecord(in FollowerLogEntry entry) =>
         ReplicaVotingRecordCodec.TryDecode(entry.PayloadSpan, out var voting) && voting.Index == entry.LogIndex && voting.Term == entry.Term;
+
+    private bool IsSourceHandoffRecord(string groupId, in FollowerLogEntry entry) =>
+        Guid.TryParseExact(groupId, "N", out var group) &&
+        ReplicaSourceHandoffCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var record) &&
+        record.ClusterId == _clusterId && record.Intent.Source == group;
 
     private bool IsGroupRecord(string groupId, in FollowerLogEntry entry) =>
         IsDynamic && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)

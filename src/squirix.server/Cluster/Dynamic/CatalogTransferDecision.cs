@@ -1,4 +1,5 @@
 using Squirix.Server.Attributes;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
@@ -7,8 +8,8 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="Ready">The target's committed manifest position.</param>
 /// <param name="ManifestDigest">The lowercase hex SHA-256 digest of the entire staged interval.</param>
 [Immutable]
-internal sealed record CatalogTransferDecision(CatalogTransferPosition Freeze, CatalogTransferPosition Ready, string ManifestDigest)
+internal sealed record CatalogTransferDecision(HandoffLogPosition Freeze, HandoffLogPosition Ready, string ManifestDigest)
 {
     internal bool IsValid() => Freeze.IsValid() && Ready.IsValid() &&
-        ManifestDigest is { Length: 64 } && CatalogTransferBoundary.IsHex(ManifestDigest);
+        ManifestDigest is { Length: 64 } && HandoffBoundary.IsHex(ManifestDigest);
 }

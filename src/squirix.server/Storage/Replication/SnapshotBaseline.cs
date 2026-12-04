@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.IO;
 using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Storage.Replication;
@@ -7,4 +9,17 @@ namespace Squirix.Server.Storage.Replication;
 /// <param name="LastIncludedTerm">The term of the entry at <paramref name="LastIncludedIndex" />.</param>
 /// <param name="VotingConfiguration">The latest configuration at the compacted boundary.</param>
 [Immutable]
-internal sealed record SnapshotBaseline(ulong LastIncludedIndex, ulong LastIncludedTerm, ReplicaVotingRecord? VotingConfiguration = null);
+internal sealed record SnapshotBaseline(ulong LastIncludedIndex, ulong LastIncludedTerm, ReplicaVotingRecord? VotingConfiguration = null)
+{
+    internal ImmutableArray<ReplicaSourceHandoffSlot> SourceFences { get; init; } = [];
+
+    internal static SnapshotBaseline From(in GroupSnapshot snapshot)
+    {
+        ImmutableArray<ReplicaSourceHandoffSlot> fences = [];
+        var invalid = !snapshot.SourceFenceImage.IsEmpty &&
+                      !ReplicaSourceHandoffCodec.TryUnpack(snapshot.SourceFenceImage.Span, snapshot.GroupId, snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, out fences);
+        return invalid
+            ? throw new InvalidDataException("Group snapshot carries invalid source handoff fences.")
+            : new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration) { SourceFences = fences };
+    }
+}

@@ -343,7 +343,8 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         for (var i = 0; i < tail.Count; i++)
         {
             var entry = tail[i];
-            if (EntryPolicy.IsDynamic && (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan) || CatalogLogCodec.HasMarker(entry.PayloadSpan)))
+            if (EntryPolicy.IsDynamic && (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan) || CatalogLogCodec.HasMarker(entry.PayloadSpan) ||
+                                       ReplicaSourceHandoffCodec.HasMarker(entry.PayloadSpan)))
                 continue;
 
             if (ReplicaLogCodec.DecodeBorrowed(entry.Payload) is not { } record || record.LogIndex != entry.LogIndex || record.Term != entry.Term)

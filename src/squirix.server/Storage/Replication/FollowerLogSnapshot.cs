@@ -27,6 +27,7 @@ internal static class FollowerLogSnapshot
             capturedUtc)
         {
             VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+            SourceFenceImage = CaptureSourceFences(journal, lastIncludedIndex),
         };
     }
 
@@ -210,6 +211,12 @@ internal static class FollowerLogSnapshot
             : null;
     }
 
+    private static ReadOnlyMemory<byte> CaptureSourceFences(FollowerLogJournal journal, ulong through)
+    {
+        var fences = journal.SourceHandoff.At(through);
+        return fences.IsEmpty ? default : ReplicaSourceHandoffCodec.Pack(fences);
+    }
+
     private static GroupSnapshot BuildSnapshotFromBaseline(FollowerLogJournal journal, IFollowerLogContext owner, ulong lastIncludedIndex)
     {
         // The covered index may be the snapshot base itself, whose frame was already compacted away.
@@ -228,6 +235,7 @@ internal static class FollowerLogSnapshot
             capturedUtc)
         {
             VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+            SourceFenceImage = CaptureSourceFences(journal, lastIncludedIndex),
         };
     }
 
@@ -250,9 +258,7 @@ internal static class FollowerLogSnapshot
         if (RefuseCompactionSnapshot(owner, journal, in snapshotValue) is { } refusal)
             return new GroupCompactionResult(false, null, refusal);
 
-        var included = snapshotValue.LastIncludedIndex;
-
-        journal.AdvanceBaseline(new SnapshotBaseline(included, snapshotValue.LastIncludedTerm, snapshotValue.VotingConfiguration));
+        journal.AdvanceBaseline(SnapshotBaseline.From(in snapshotValue));
         var removedBytes = retained.Offset - GroupLogSlots.HeaderSize;
         await RetainWalAsync(journal, owner, retained, removedBytes, snapshotValue, preparedWal, cancellationToken).ConfigureAwait(false);
 
@@ -269,7 +275,7 @@ internal static class FollowerLogSnapshot
         Guid preparedWal = default)
     {
         var snapshot = capture.Snapshot;
-        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration));
+        owner.RestoreBaseline(SnapshotBaseline.From(in snapshot));
         var compacted = await CompactAsync(journal, owner, (capture.RetainedOffset, capture.PreviousIndex + 1UL), verified, preparedWal, cancellationToken).ConfigureAwait(false);
         return compacted.Success ? GroupCompactionOutcome.Compacted : GroupCompactionOutcome.NotReady;
     }

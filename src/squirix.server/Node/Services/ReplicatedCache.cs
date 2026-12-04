@@ -50,8 +50,9 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
     {
-        await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var fence = await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var entry = await _inner.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        fence?.RequireServing(cacheName, key);
         return IsExpired(entry?.ExpiresUtc) ? await ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false) : entry;
     }
 
@@ -64,8 +65,9 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
     {
-        await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var fence = await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var read = await _inner.GetValueWithDeadlineAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        fence?.RequireServing(cacheName, key);
         if (!IsExpired(read.ExpiresUtc))
             return new NodeCacheValueResult<StoredValue>(read.Found, read.Value);
 
@@ -77,8 +79,9 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
     {
-        await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var fence = await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var read = await _inner.GetValueWithDeadlineAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        fence?.RequireServing(cacheName, key);
         if (!IsExpired(read.ExpiresUtc))
             return read;
 
@@ -212,8 +215,9 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     internal async ValueTask<NodeCacheEntryPeek<StoredValue>> PeekFencedEntryAsync(string cacheName, string key, CancellationToken cancellationToken)
     {
-        await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var fence = await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var entry = await _inner.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        fence?.RequireServing(cacheName, key);
         return new NodeCacheEntryPeek<StoredValue>(entry, IsExpired(entry?.ExpiresUtc));
     }
 
@@ -262,9 +266,21 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// <param name="cacheName">Target cache name.</param>
     /// <param name="key">Target key.</param>
     /// <param name="cancellationToken">Cancellation token for this read.</param>
-    /// <returns>A task that completes when the read may run.</returns>
-    private ValueTask FenceReadAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-        _quorumReads ? new ValueTask(_committers.ForKey(cacheName, key).ConfirmReadAsync(cancellationToken)) : _committers.EnsureSeededAsync(cancellationToken);
+    /// <returns>The applied source authority to recheck before exposing the result, if it can change.</returns>
+    private async ValueTask<ReplicaSourceAuthority?> FenceReadAsync(string cacheName, string key, CancellationToken cancellationToken)
+    {
+        if (!_quorumReads)
+        {
+            await _committers.EnsureSeededAsync(cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+
+        var committer = _committers.ForKey(cacheName, key);
+        await committer.ConfirmReadAsync(cancellationToken).ConfigureAwait(false);
+        var fence = committer.Applier.SourceAuthority;
+        fence?.RequireServing(cacheName, key);
+        return fence;
+    }
 
     /// <summary>Tells whether the leader clock has passed the deadline of a stored entry.</summary>
     /// <param name="expiresUtc">The deadline of the stored entry, or <see langword="null" /> for none or no entry.</param>

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
@@ -46,7 +47,13 @@ internal sealed class ReplicaGroupAppliers
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(metrics);
         _registry = registry;
-        _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics) { Owners = owners };
+        _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics)
+        {
+            Owners = owners,
+            SourceAuthority = registry.EntryPolicy.IsDynamic && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
+                ? new ReplicaSourceAuthority()
+                : null,
+        };
         var served = registry.GroupIds;
         for (var i = 0; i < served.Count; i++)
             _ = _appliers.GetOrAdd(served[i], _create);

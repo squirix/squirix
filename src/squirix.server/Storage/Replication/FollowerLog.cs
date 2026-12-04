@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
@@ -480,6 +481,15 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
         return FollowerLogRead.GetRetention(_journal, this);
+    }
+
+    /// <inheritdoc />
+    async ValueTask<ImmutableArray<ReplicaSourceHandoffSlot>> IFollowerLog.ReadSourceFencesAsync(ulong index, CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        return index > _meta.CommitIndex || index < _journal.SnapshotBaseline.LastIncludedIndex
+            ? throw new ArgumentOutOfRangeException(nameof(index), "Source fences require a retained committed boundary.")
+            : _journal.SourceHandoff.At(index);
     }
 
     /// <inheritdoc />

@@ -1,0 +1,140 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Composition;
+using Squirix.Server.Errors;
+using Squirix.Server.IntegrationTests.Support;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Binary;
+using Squirix.Transport.Wire;
+using Squirix.Transport.Wire.Cache;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
+
+namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+
+/// <summary>The source fence uses the same Raft path and native client call paths as a cache mutation.</summary>
+public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
+{
+    /// <summary>A committed interval fence refuses point reads and writes while another interval in the same slot remains available.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task FrozenIntervalRefusesLiveTraffic(CancellationToken token)
+    {
+        ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
+        ClusterIdentity? identity = null;
+        var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+        using var ownedIdentity = identity!;
+        var cluster = new Guid(115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        var manifest = new GenesisManifest(1, cluster, [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+        using var firstDirectory = new TempDirectory("handoff-source-first");
+        using var secondDirectory = new TempDirectory("handoff-source-second");
+        using var manifestDirectory = new TempDirectory("handoff-source-bootstrap");
+        var path = Path.Join(manifestDirectory, "genesis.json");
+        try
+        {
+            await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token);
+            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token);
+            await VerifyHandoffAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
+        }
+        finally
+        {
+            foreach (var node in nodes)
+                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+        }
+    }
+
+    private static async Task VerifyHandoffAsync(
+        (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, Guid cluster, CancellationToken token)
+    {
+        const string frozenKey = "a{handoff}";
+        const string availableKey = "z{handoff}";
+        var slot = RedisHashSlot.GetSlot(frozenKey);
+        _ = await Assert.That(RedisHashSlot.GetSlot(availableKey)).IsEqualTo(slot);
+        var catalog = hosts.First.Services.Require<CatalogHostState>();
+        await catalog.WaitUntilAsync(static view => view.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+        var state = catalog.Current!;
+        var owner = state.Slots!.Find(slot);
+        var target = OtherGroup(state.Groups!, owner.GroupId);
+        var leaders = (hosts.First.Services.Require<ReplicaGroupCommitters>(), hosts.Second.Services.Require<ReplicaGroupCommitters>());
+        var (metadata, _) = await AuthorizedAsync(leaders, CatalogLogCommand.GroupId, token);
+        var intent = await BeginAsync(metadata, cluster, slot, owner, target, token);
+
+        var (source, firstIsLeader) = await AuthorizedAsync(leaders, owner.GroupId.ToString("N"), token);
+        using var channel = CreateBinaryChannel(firstIsLeader ? native.First : native.Second);
+        var client = new CacheWireClient(channel);
+        await VerifyWriteAsync(client, frozenKey, token);
+        var freeze = new ReplicaSourceHandoffRecord(1, cluster, default, ReplicaSourceHandoffAction.Freeze, intent);
+        _ = await Assert.That(await source.CommitSourceHandoffAsync(freeze, token)).IsNotNull();
+        await VerifyRefusedAsync(client, frozenKey, token);
+        await VerifyWriteAsync(client, availableKey, token);
+
+        var abort = new CatalogTransferCommand(CatalogTransferAction.AbortBatch, slot, intent.ClaimIndex, intent.AttemptIndex);
+        var decision = await metadata.CommitCatalogAsync(Command(cluster, abort), token);
+        var release = freeze with { Action = ReplicaSourceHandoffAction.Abort, DecisionIndex = decision.Transfers[0].Batch!.DecisionIndex };
+        _ = await Assert.That(await source.CommitSourceHandoffAsync(release, token)).IsNotNull();
+        var observation = abort with { Action = CatalogTransferAction.ObserveAbort, Observation = source.Applier.SourceAuthority!.Read(slot)!.LastPosition };
+        var reopened = await metadata.CommitCatalogAsync(Command(cluster, observation), token);
+        _ = await Assert.That(reopened.Transfers[0].Batch).IsNull();
+        _ = await Assert.That(reopened.Slots!.Find(slot)).IsEqualTo(owner);
+        await VerifyWriteAsync(client, frozenKey, token);
+    }
+
+    private static async Task VerifyRefusedAsync(CacheWireClient client, string key, CancellationToken token)
+    {
+        var read = client.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: token);
+        var readError = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(read, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        var write = client.SetEntryAsync(CreateWrite(key), cancellationToken: token);
+        var writeError = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(write, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That((readError.StatusCode, readError.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
+        _ = await Assert.That((writeError.StatusCode, writeError.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
+    }
+
+    private static async Task<HandoffInterval> BeginAsync(
+        ReplicaGroupCommitter metadata, Guid cluster, int slot, CatalogSlotRange owner, Guid target, CancellationToken token)
+    {
+        var request = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, target, owner.Epoch);
+        var claimed = (await metadata.CommitCatalogAsync(Command(cluster, request), token)).Transfers[0];
+        var upper = new HandoffBoundary(Convert.ToHexStringLower(Encoding.UTF8.GetBytes("default")), Convert.ToHexStringLower(Encoding.UTF8.GetBytes("m{handoff}")));
+        var begin = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, slot, claimed.ClaimIndex, 0, Upper: upper);
+        var pending = (await metadata.CommitCatalogAsync(Command(cluster, begin), token)).Transfers[0];
+        return new HandoffInterval(slot, owner.GroupId, target, owner.Epoch, pending.ClaimIndex, pending.Batch!.AttemptIndex, pending.Cursor, pending.Batch.Upper);
+    }
+
+    private static async Task<(ReplicaGroupCommitter Owner, bool First)> AuthorizedAsync(
+        (ReplicaGroupCommitters First, ReplicaGroupCommitters Second) nodes, string group, CancellationToken token)
+    {
+        await (nodes, group).WaitUntilAsync(
+            static state => state.nodes.First.FindAuthorized(state.group) != null || state.nodes.Second.FindAuthorized(state.group) != null,
+            token);
+        return nodes.First.FindAuthorized(group) is { } found ? (found, true) : (nodes.Second.FindAuthorized(group)!, false);
+    }
+
+    private static Guid OtherGroup(CatalogGroupDirectory groups, Guid source)
+    {
+        foreach (var placement in groups.Placements)
+        {
+            if (placement.Plan.GroupId != source && placement.Proof != null)
+                return placement.Plan.GroupId;
+        }
+
+        throw new InvalidOperationException("The catalog did not publish a second ready group.");
+    }
+
+    private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
+        new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+}

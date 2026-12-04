@@ -82,6 +82,8 @@ internal sealed class ReplicaGroupApplier
 
     internal CatalogReplicaState? Catalog { get; set; }
 
+    internal ReplicaSourceAuthority? SourceAuthority { get; init; }
+
     /// <summary>Gets the identifier of the replica group whose entries this applier applies.</summary>
     internal string GroupId { get; }
 
@@ -157,11 +159,15 @@ internal sealed class ReplicaGroupApplier
         ArgumentNullException.ThrowIfNull(log);
         if (!_seeded)
         {
+            SourceAuthority?.Restore(await log.ReadSourceFencesAsync(durableAppliedIndex, cancellationToken).ConfigureAwait(false));
+
             _advanced.Notify(durableAppliedIndex);
             _seeded = true;
         }
         else if (durableAppliedIndex > AppliedIndex)
         {
+            SourceAuthority?.Restore(await log.ReadSourceFencesAsync(durableAppliedIndex, cancellationToken).ConfigureAwait(false));
+
             var from = AppliedIndex;
             _advanced.Notify(durableAppliedIndex);
             ReplicaMaintenanceLog.ReplicaAppliedIndexReseeded(_log, GroupId, from, durableAppliedIndex);
@@ -191,7 +197,7 @@ internal sealed class ReplicaGroupApplier
     internal void ResetTo(ulong index)
     {
         _advanced.Notify(index);
-        _seeded = true;
+        _seeded = SourceAuthority == null;
         _ = Interlocked.Increment(ref _reseeds);
     }
 
@@ -269,6 +275,16 @@ internal sealed class ReplicaGroupApplier
                 if (!ReplicaVotingRecordCodec.TryDecode(canonicalPayload.Span, out var configuration) || configuration.Index != logIndex)
                     throw new InvalidDataException($"Replica log entry {logIndex} carries an invalid voting configuration.");
 
+                _advanced.Notify(logIndex);
+                return;
+            }
+
+            if (ReplicaSourceHandoffCodec.HasMarker(canonicalPayload.Span))
+            {
+                if (SourceAuthority == null || !ReplicaSourceHandoffCodec.TryDecode(canonicalPayload.Span, logIndex, 0, out var command))
+                    throw new InvalidDataException($"Replica log entry {logIndex} carries an invalid source handoff command.");
+
+                SourceAuthority.Apply(command);
                 _advanced.Notify(logIndex);
                 return;
             }

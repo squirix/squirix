@@ -63,6 +63,8 @@ internal sealed class FollowerLogJournal : IDisposable
 
     internal ReplicaVotingHistory Voting { get; }
 
+    internal ReplicaSourceHandoffHistory SourceHandoff { get; } = new();
+
     public void Dispose() => WalShutdown.Dispose();
 
     /// <summary>Enumerates retained committed frame locations newest first without preparing unvisited locations.</summary>
@@ -86,18 +88,22 @@ internal sealed class FollowerLogJournal : IDisposable
     internal void AddEntry(in FollowerLogEntry entry, long offset, ulong term)
     {
         // Callers hold _gate; the entry and its offset are written as one paired mutation.
-        _entryOffsets[entry.LogIndex] = (offset, term);
+        AddEntryOffset(entry.LogIndex, offset, term, entry.PayloadSpan);
         _entries[entry.LogIndex] = entry;
-        Voting.Record(entry.LogIndex, term, entry.PayloadSpan);
     }
 
-    internal void AddEntryOffset(ulong index, long offset, ulong term) => _entryOffsets[index] = (offset, term);
+    internal void AddEntryOffset(ulong index, long offset, ulong term, ReadOnlySpan<byte> payload = default)
+    {
+        Voting.Record(index, term, payload);
+        SourceHandoff.Record(index, term, payload);
+        _entryOffsets[index] = (offset, term);
+    }
 
     internal void AdvanceBaseline(SnapshotBaseline baseline)
     {
         // Callers hold _gate; this is the single paired mutation of the baseline and both indexes.
         RemoveEntriesThroughCore(baseline.LastIncludedIndex);
-        Voting.RestoreBaseline(baseline);
+        RestoreBaseline(baseline);
     }
 
     internal void ShiftOffsets(long removedBytes)
@@ -117,6 +123,7 @@ internal sealed class FollowerLogJournal : IDisposable
         _entries.Clear();
         _entryOffsets.Clear();
         Voting.ClearSuffix();
+        SourceHandoff.ClearSuffix();
     }
 
     /// <summary>Collects the committed entries in the exclusive <paramref name="appliedIndex" /> to inclusive <paramref name="commitIndex" /> range.</summary>
@@ -225,6 +232,7 @@ internal sealed class FollowerLogJournal : IDisposable
     {
         RemoveEntriesAboveCore(index);
         Voting.RemoveAbove(index);
+        SourceHandoff.RemoveAbove(index);
     }
 
     /// <summary>
@@ -233,7 +241,11 @@ internal sealed class FollowerLogJournal : IDisposable
     /// releases it, while recovery and installation rebuild both indexes from the retained tail afterward.
     /// </summary>
     /// <param name="baseline">The restored snapshot baseline.</param>
-    internal void RestoreBaseline(SnapshotBaseline baseline) => Voting.RestoreBaseline(baseline);
+    internal void RestoreBaseline(SnapshotBaseline baseline)
+    {
+        Voting.RestoreBaseline(baseline);
+        SourceHandoff.RestoreBaseline(baseline);
+    }
 
     /// <summary>Finds the start of a retained consecutive term run, without crossing the snapshot boundary.</summary>
     /// <param name="index">The index whose run is sought.</param>

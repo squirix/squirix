@@ -5,6 +5,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
@@ -168,7 +169,7 @@ public sealed class CatalogGroupBootstrapTests
         using var directory = new TempDirectory("catalog-slot-activation");
         var genesis = await CreateGenesisAsync(directory, token);
         var store = new CatalogCheckpointStore(directory);
-        var upper = new CatalogTransferBoundary("ff", "af");
+        var upper = new HandoffBoundary("ff", "af");
         await using (var log = Open(directory, CatalogLogCommand.GroupId))
         {
             await PrepareServingMapAsync(log, genesis, token);

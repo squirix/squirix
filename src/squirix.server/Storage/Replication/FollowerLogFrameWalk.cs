@@ -207,8 +207,7 @@ internal static class FollowerLogFrameWalk
             if (DivergentBoundary(journal, logIndex, term) is { } divergent)
                 return divergent;
 
-            journal.AddEntryOffset(logIndex, lastValidEnd, term);
-            journal.Voting.Record(logIndex, term, frame.Slice(payloadStart, payloadLength));
+            journal.AddEntryOffset(logIndex, lastValidEnd, term, frame.Slice(payloadStart, payloadLength));
             owner.LastLogIndex = logIndex;
             return null;
         }

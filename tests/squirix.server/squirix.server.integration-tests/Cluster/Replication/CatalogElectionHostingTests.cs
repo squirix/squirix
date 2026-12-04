@@ -134,6 +134,68 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         }
     }
 
+    internal static async Task VerifyWriteAsync(CacheWireClient client, string key, CancellationToken cancellationToken)
+    {
+        await (Client: client, Request: CreateWrite(key)).WaitUntilValueAsync(
+            static (state, token) => TryWriteAsync(state.Client, state.Request, token),
+            cancellationToken);
+        await VerifyReadAsync(client, key, cancellationToken);
+    }
+
+    internal static SetEntryAsyncRequest CreateWrite(string key) => new()
+    {
+        OperationId = RpcOperationIdentity.New(),
+        CacheName = "default",
+        Key = key,
+        Entry = new NodeCacheEntry<object?> { Value = "catalog-ready", Version = 1 }.MapToWire(),
+    };
+
+    internal static async Task<ServerApplication> StartVoterAsync(
+        ClusterIdentity identity,
+        (ClusterNode Node, ServerPeer[] Peers) members,
+        string? path,
+        string directory,
+        CancellationToken cancellationToken,
+        (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null)
+    {
+        var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = 3 };
+        var (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
+        var services = TestNodeBuilder.CreateServices();
+        _ = await services.ConfigureNodeAsync(
+            options =>
+            {
+                options.NodeId = members.Node.NodeId;
+                options.Uri = members.Node.Uri;
+                options.DynamicClusterEnabled = true;
+                options.GenesisManifestPath = path;
+                options.Join = joining?.Settings;
+                options.ClusterId = joining?.Cluster.ToString("D") ?? "cluster";
+                options.ReplicaCount = 3;
+                options.ReplicationEnabled = true;
+                options.AutomaticFailoverEnabled = true;
+                options.QuorumReadsEnabled = true;
+                options.UsePersistence(directory);
+            },
+            null,
+            false,
+            args =>
+            {
+                args.MtlsOptions = mtls;
+                args.Certificate = certificate;
+                args.ManagementUri = new Uri("https://127.0.0.1:0");
+                args.ServerCertificate = DevelopmentCertificate.Shared;
+            },
+            cancellationToken);
+        ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
+        var application = services.BuildNode();
+        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(
+            application, static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token), cancellationToken);
+        return application;
+    }
+
+    internal static CatalogNodeIdentity Voter(ServerPeer peer, int disk) =>
+        new(peer.NodeId, Id(disk), peer.InterNodeUri!, peer.Uri, new UriBuilder("rediss", peer.Uri.Host, ListenPortPool.IntegrationTests.AllocatePort()).Uri);
+
     private static async Task<CatalogAdmission> JoinCandidateAsync(
         ClusterIdentity identity, (ClusterNode Node, ServerPeer[] Peers) members, (ServerApplication First, ServerApplication Second) hosts, string directory, Guid cluster, CancellationToken token)
     {
@@ -358,22 +420,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         await VerifyReadAsync(new CacheWireClient(reader), key, cancellationToken);
     }
 
-    private static async Task VerifyWriteAsync(CacheWireClient client, string key, CancellationToken cancellationToken)
-    {
-        await (Client: client, Request: CreateWrite(key)).WaitUntilValueAsync(
-            static (state, token) => TryWriteAsync(state.Client, state.Request, token),
-            cancellationToken);
-        await VerifyReadAsync(client, key, cancellationToken);
-    }
-
-    private static SetEntryAsyncRequest CreateWrite(string key) => new()
-    {
-        OperationId = RpcOperationIdentity.New(),
-        CacheName = "default",
-        Key = key,
-        Entry = new NodeCacheEntry<object?> { Value = "catalog-ready", Version = 1 }.MapToWire(),
-    };
-
     private static async ValueTask<bool> TryWriteAsync(CacheWireClient client, SetEntryAsyncRequest request, CancellationToken token)
     {
         try
@@ -477,52 +523,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(first.State.Current.Slots!.Revision).IsEqualTo(currentSlotRevision);
         _ = await Assert.That(second.State.Current.Slots!.Revision).IsEqualTo(currentSlotRevision);
     }
-
-    private static async Task<ServerApplication> StartVoterAsync(
-        ClusterIdentity identity,
-        (ClusterNode Node, ServerPeer[] Peers) members,
-        string? path,
-        string directory,
-        CancellationToken cancellationToken,
-        (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null)
-    {
-        var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = 3 };
-        var (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
-        var services = TestNodeBuilder.CreateServices();
-        _ = await services.ConfigureNodeAsync(
-            options =>
-            {
-                options.NodeId = members.Node.NodeId;
-                options.Uri = members.Node.Uri;
-                options.DynamicClusterEnabled = true;
-                options.GenesisManifestPath = path;
-                options.Join = joining?.Settings;
-                options.ClusterId = joining?.Cluster.ToString("D") ?? "cluster";
-                options.ReplicaCount = 3;
-                options.ReplicationEnabled = true;
-                options.AutomaticFailoverEnabled = true;
-                options.QuorumReadsEnabled = true;
-                options.UsePersistence(directory);
-            },
-            null,
-            false,
-            args =>
-            {
-                args.MtlsOptions = mtls;
-                args.Certificate = certificate;
-                args.ManagementUri = new Uri("https://127.0.0.1:0");
-                args.ServerCertificate = DevelopmentCertificate.Shared;
-            },
-            cancellationToken);
-        ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
-        var application = services.BuildNode();
-        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(
-            application, static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token), cancellationToken);
-        return application;
-    }
-
-    private static CatalogNodeIdentity Voter(ServerPeer peer, int disk) =>
-        new(peer.NodeId, Id(disk), peer.InterNodeUri!, peer.Uri, new UriBuilder("rediss", peer.Uri.Host, ListenPortPool.IntegrationTests.AllocatePort()).Uri);
 
     private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }

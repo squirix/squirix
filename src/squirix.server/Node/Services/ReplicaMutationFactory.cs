@@ -62,12 +62,15 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
     internal Func<bool>? HasMemberPressure { private get; init; }
 
+    internal ReplicaSourceAuthority? SourceAuthority { private get; init; }
+
     internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
     /// <inheritdoc />
     public PreparedReplicaMutation Rebuild(FollowerLogEntry entry)
     {
-        if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan) || CatalogLogCodec.HasMarker(entry.PayloadSpan))
+        if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan) || CatalogLogCodec.HasMarker(entry.PayloadSpan) ||
+            ReplicaSourceHandoffCodec.HasMarker(entry.PayloadSpan))
             return RebuildControl(in entry);
 
         var record = DecodeRecord(entry.Payload, entry.LogIndex);
@@ -470,7 +473,13 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     {
         if (SelectCapacityVictim != null && key != null && entry != null &&
             (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) || string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
-            record = record with { EvictedKey = SelectCapacityVictim(new CacheKey(record.CacheName, key))?.Key };
+        {
+            var victim = SelectCapacityVictim(new CacheKey(record.CacheName, key));
+            if (victim is { } chosen)
+                SourceAuthority?.RequireServing(chosen.Namespace, chosen.Key);
+
+            record = record with { EvictedKey = victim?.Key };
+        }
 
         byte[] canonical;
         if (entry == null)

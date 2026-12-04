@@ -113,6 +113,13 @@ internal static class ReplicaOutcomeRecovery
             if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
                 return ValidateVotingRecord(logIndex, term, payload.Span);
 
+            if (ReplicaSourceHandoffCodec.HasMarker(payload.Span))
+            {
+                return ReplicaSourceHandoffCodec.TryDecode(payload.Span, logIndex, term, out _)
+                    ? true
+                    : throw new InvalidDataException("A durable source handoff command is inconsistent.");
+            }
+
             var decoded = DecodeCommitted(logIndex, term, payload);
             var decidedUtc = ReadDecisionTime(in decoded);
             var age = _now - decidedUtc;

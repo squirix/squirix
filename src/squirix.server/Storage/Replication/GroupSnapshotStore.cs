@@ -127,7 +127,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
     {
         const int headerLen = GroupSnapshotCodec.SnapshotHeaderByteCount;
         var payloadLength = destination.Length - headerLen - GroupSnapshotCodec.Crc32ByteCount;
-        var version = snapshot.VotingConfiguration == null ? GroupSnapshotCodec.SnapshotVersion : GroupSnapshotCodec.VotingVersion;
+        var version = GroupSnapshotCodec.VersionFor(in snapshot);
         GroupSnapshotEncoder.WriteSnapshotFileHeader(destination[..headerLen], payloadLength, version);
         GroupSnapshotEncoder.EncodeSnapshot(destination.Slice(headerLen, payloadLength), in snapshot);
         var crc = Crc32C.Compute(destination.Slice(headerLen, payloadLength));
@@ -407,6 +407,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Snapshot version with a durable voting configuration following committed outcomes.</summary>
         internal const byte VotingVersion = 7;
 
+        /// <summary>Format including the source's interval and old epoch fences.</summary>
+        internal const byte SourceFenceVersion = 8;
+
         /// <summary>Length-prefix byte count for a 16-bit-prefixed UTF-8 string field.</summary>
         internal const int String16LengthPrefixByteCount = 2;
 
@@ -421,6 +424,13 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         /// <summary>Byte count of the snapshot format version field.</summary>
         private const int SnapshotVersionByteCount = 1;
+
+        internal static byte VersionFor(in GroupSnapshot snapshot) => snapshot switch
+        {
+            { SourceFenceImage.IsEmpty: false } => SourceFenceVersion,
+            { VotingConfiguration: not null } => VotingVersion,
+            _ => SnapshotVersion,
+        };
 
         /// <summary>Computes the encoded length of one committed outcome from the lengths of its variable fields.</summary>
         /// <param name="scopeBytes">The UTF-8 length of the operation scope.</param>
@@ -467,6 +477,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 var outcome = outcomes[i];
                 length += ComputeOutcomeEncodedLength(in outcome);
             }
+
+            if (!snapshot.SourceFenceImage.IsEmpty)
+                length += sizeof(int) + snapshot.SourceFenceImage.Length;
 
             return length > int.MaxValue
                 ? throw new InvalidOperationException($"Replica group snapshot encoded length {length} exceeds the maximum.")
@@ -521,11 +534,11 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             observedVersion = fileBytes[SnapshotMagicByteCount];
             failure = "snapshot-version-unsupported";
-            if (observedVersion is not (SnapshotVersion or VotingVersion))
+            if (observedVersion is not (SnapshotVersion or VotingVersion or SourceFenceVersion))
                 return false;
 
             failure = "snapshot-payload-undecodable";
-            if (!GroupSnapshotDecoder.TryDecodeSnapshot(payload, materialize, observedVersion == VotingVersion, out snapshot))
+            if (!GroupSnapshotDecoder.TryDecodeSnapshot(payload, materialize, observedVersion, out snapshot))
                 return false;
 
             failure = null;
@@ -554,10 +567,10 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Decodes the payload fields and committed idempotency outcomes.</summary>
         /// <param name="buffer">The snapshot payload bytes without the trailing checksum.</param>
         /// <param name="materialize">Whether to copy the topology fingerprint and committed outcomes.</param>
-        /// <param name="hasVotingConfiguration">Whether the image ends with a durable voting record.</param>
+        /// <param name="version">The format specifying the fields retained after the outcomes.</param>
         /// <param name="snapshot">The decoded snapshot when the payload is valid.</param>
         /// <returns><see langword="true" /> when the payload is structurally valid; otherwise <see langword="false" />.</returns>
-        internal static bool TryDecodeSnapshot(ReadOnlySpan<byte> buffer, bool materialize, bool hasVotingConfiguration, out GroupSnapshot snapshot)
+        internal static bool TryDecodeSnapshot(ReadOnlySpan<byte> buffer, bool materialize, byte version, out GroupSnapshot snapshot)
         {
             snapshot = default;
             if (!GroupSnapshotPrimitiveReader.TryReadSnapshotHeader(buffer, out var header))
@@ -584,16 +597,8 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             if (!TryReadOutcomes(buffer, ref offset, outcomeCount, in header, materialize, out var outcomes))
                 return false;
 
-            ReplicaVotingRecord? voting = null;
-            if (hasVotingConfiguration)
-            {
-                if (!ReplicaVotingRecordCodec.TryDecode(buffer[offset..], out voting) || !voting.IsAtOrBefore(header.LastIncludedIndex, header.LastIncludedTerm))
-                    return false;
-            }
-            else if (offset != buffer.Length)
-            {
+            if (!TryDecodeTail(buffer[offset..], version, in header, groupId, out var tail))
                 return false;
-            }
 
             var ownedFingerprint = materialize ? BufferEx.CopyToOwned(fingerprint) : null;
             snapshot = new GroupSnapshot(
@@ -606,9 +611,52 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 outcomes ?? [],
                 header.CapturedUtc)
             {
-                VotingConfiguration = voting,
+                VotingConfiguration = tail.Voting,
+                SourceFenceImage = materialize ? BufferEx.CopyToOwned(tail.SourceFences) : default,
             };
             return true;
+        }
+
+        private static bool TryDecodeTail(ReadOnlySpan<byte> tail, byte version, in SnapshotHeader header, string group, out SnapshotTail decoded)
+        {
+            decoded = default;
+            ReadOnlySpan<byte> fences = default;
+            if (version == GroupSnapshotCodec.SourceFenceVersion)
+            {
+                if (!TryReadSourceFences(tail, in header, group, out fences))
+                    return false;
+
+                tail = tail[..^(fences.Length + sizeof(int))];
+            }
+
+            ReplicaVotingRecord? voting = null;
+            if (version == GroupSnapshotCodec.VotingVersion || (version == GroupSnapshotCodec.SourceFenceVersion && !tail.IsEmpty))
+            {
+                if (!ReplicaVotingRecordCodec.TryDecode(tail, out voting) || !voting.IsAtOrBefore(header.LastIncludedIndex, header.LastIncludedTerm))
+                    return false;
+            }
+            else if (!tail.IsEmpty)
+            {
+                return false;
+            }
+
+            decoded = new SnapshotTail(voting, fences);
+            return true;
+        }
+
+        private static bool TryReadSourceFences(ReadOnlySpan<byte> tail, scoped in SnapshotHeader header, string group, out ReadOnlySpan<byte> fences)
+        {
+            fences = default;
+            if (tail.Length < sizeof(int))
+                return false;
+
+            var count = BinaryPrimitives.ReadInt32LittleEndian(tail[^sizeof(int)..]);
+            var end = tail.Length - sizeof(int);
+            if (count <= 0 || count > end)
+                return false;
+
+            fences = tail.Slice(end - count, count);
+            return ReplicaSourceHandoffCodec.TryUnpack(fences, group, header.LastIncludedIndex, header.LastIncludedTerm, out var slots) && !slots.IsEmpty;
         }
 
         /// <summary>Reads and validates one committed idempotency outcome from a snapshot payload.</summary>
@@ -714,6 +762,19 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         [Immutable]
         private readonly record struct OutcomeTimes(DateTime Created, DateTime? Resolved, ulong LogIndex, ulong Term);
+
+        private readonly ref struct SnapshotTail
+        {
+            internal SnapshotTail(ReplicaVotingRecord? voting, ReadOnlySpan<byte> sourceFences)
+            {
+                Voting = voting;
+                SourceFences = sourceFences;
+            }
+
+            internal ReplicaVotingRecord? Voting { get; }
+
+            internal ReadOnlySpan<byte> SourceFences { get; }
+        }
     }
 
     /// <summary>Snapshot payload encoding primitives for replica-group snapshot files.</summary>
@@ -755,7 +816,17 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             }
 
             if (snapshot.VotingConfiguration is { } voting)
-                ReplicaVotingRecordCodec.Write(voting, buffer[offset..]);
+            {
+                var length = ReplicaVotingRecordCodec.Measure(voting);
+                ReplicaVotingRecordCodec.Write(voting, buffer.Slice(offset, length));
+                offset += length;
+            }
+
+            if (!snapshot.SourceFenceImage.IsEmpty)
+            {
+                snapshot.SourceFenceImage.Span.CopyTo(buffer[offset..]);
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], snapshot.SourceFenceImage.Length);
+            }
         }
 
         /// <summary>Writes the snapshot file header: magic, version, and payload length.</summary>

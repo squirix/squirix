@@ -1,0 +1,67 @@
+using System;
+using System.Collections.Frozen;
+using System.Collections.Immutable;
+using System.Text;
+using System.Threading;
+using Squirix.Server.Attributes;
+using Squirix.Server.Errors;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>The source's applied interval fences. The applier publishes a new view before advancing its applied index.</summary>
+[ThreadSafe]
+internal sealed class ReplicaSourceAuthority
+{
+    private View _current = new([]);
+
+    internal void Restore(ImmutableArray<ReplicaSourceHandoffSlot> fences) => Volatile.Write(ref _current, new View(fences));
+
+    internal void Apply(ReplicaSourceHandoffRecord command)
+    {
+        var view = Volatile.Read(ref _current);
+        var changed = ReplicaSourceHandoffState.Apply(view.Fences, command);
+        if (!changed.Equals(view.Fences))
+            Restore(changed);
+    }
+
+    internal ReplicaSourceHandoffSlot? Read(int slot) =>
+        Volatile.Read(ref _current).BySlot.TryGetValue(slot, out var fence) ? fence : null;
+
+    internal void RequireServing(string cacheName, string key)
+    {
+        if (Blocks(cacheName, key))
+            throw ServerOpContract.SlotTransferInProgress();
+    }
+
+    internal bool Blocks(string cacheName, string key)
+    {
+        var view = Volatile.Read(ref _current);
+        if (view.Fences.IsEmpty || !view.BySlot.TryGetValue(RedisHashSlot.GetSlot(key), out var fence))
+            return false;
+
+        if (fence.RetiredAll)
+            return true;
+        if (fence.RetiredUpper == null && fence.Frozen == null)
+            return false;
+
+        var candidate = new HandoffBoundary(Convert.ToHexStringLower(Encoding.UTF8.GetBytes(cacheName)), Convert.ToHexStringLower(Encoding.UTF8.GetBytes(key)));
+        return fence.RetiredUpper?.IsAfter(candidate) == true ||
+               (fence.Frozen is { } active && active.Intent.Lower?.IsAfter(candidate) != true && active.Intent.Upper?.IsAfter(candidate) != false);
+    }
+
+    private sealed class View
+    {
+        internal View(ImmutableArray<ReplicaSourceHandoffSlot> fences)
+        {
+            Fences = fences;
+            BySlot = fences.ToFrozenDictionary(static fence => fence.Slot);
+        }
+
+        internal ImmutableArray<ReplicaSourceHandoffSlot> Fences { get; }
+
+        internal FrozenDictionary<int, ReplicaSourceHandoffSlot> BySlot { get; }
+    }
+}

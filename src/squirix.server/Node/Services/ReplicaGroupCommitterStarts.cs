@@ -215,6 +215,7 @@ internal static class ReplicaGroupCommitterStarts
             {
                 ReplacementAdmission = committer.ReplacementAdmission,
                 EntryPolicy = committer.Registry.EntryPolicy,
+                SourceAuthority = committer.Applier.SourceAuthority,
                 HasMemberPressure = committer.ReplacementAdmission == null ? null : committer.HasMemberPressure,
             };
 

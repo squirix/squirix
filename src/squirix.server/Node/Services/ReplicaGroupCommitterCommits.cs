@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
 using Squirix.Transport.Binary;
@@ -88,6 +89,25 @@ internal static class ReplicaGroupCommitterCommits
             return catalog.Current is { } published && published.Revision >= stamped.Index
                 ? published
                 : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");
+        }
+
+        internal async Task<HandoffLogPosition?> CommitSourceHandoffAsync(ReplicaSourceHandoffRecord command, CancellationToken cancellationToken)
+        {
+            if (committer.Applier.SourceAuthority is not { } source || committer.Election == null)
+                throw new InvalidOperationException("A source fence requires an elected dynamic data group.");
+
+            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            if (command.Action == ReplicaSourceHandoffAction.Freeze &&
+                source.Read(command.Intent.Slot)?.Frozen is { } existing && existing.Intent == command.Intent)
+                return existing.Position;
+
+            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, ReplicaSourceHandoffCodec.Encode(command with { Position = stamp }));
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
+            return source.Read(command.Intent.Slot)?.LastPosition == stamp ? stamp : null;
         }
 
         /// <summary>Runs the expiry of several keys under one hold of the commit gate: decides each on the leader clock and commits the tombstones of the expired entries as one run.</summary>
@@ -331,6 +351,7 @@ internal static class ReplicaGroupCommitterCommits
                 NodeCacheEntry<StoredValue>? current;
                 try
                 {
+                    committer.Applier.SourceAuthority?.RequireServing(keys[i].CacheName, keys[i].Key);
                     (tombstone, current) = await factory.PrepareExpireAsync(keys[i].CacheName, keys[i].Key, firstIndex + ulong.CreateChecked(batch.Run.Count), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested)

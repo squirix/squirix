@@ -107,7 +107,7 @@ internal static class FollowerLogStateInstall
     {
         // Both restores precede the log replacement, so a fault during it cannot leave the in-memory map holding entries the transfer
         // discarded. The restore keeps every committed outcome whatever the idempotency capacity, which bounds new reservations only.
-        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration));
+        owner.RestoreBaseline(SnapshotBaseline.From(in snapshot));
         owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, []);
 
         // The log holds nothing above the baseline: the transferred state is the committed prefix, and the leader sends what follows.
