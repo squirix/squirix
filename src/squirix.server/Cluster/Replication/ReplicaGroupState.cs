@@ -104,6 +104,8 @@ internal sealed class ReplicaGroupState
 
     internal int Capacity => _followerContact.Length;
 
+    internal string? PreferredInitialLeader { get; init; }
+
     /// <summary>Gets the election role of this node in the group.</summary>
     internal ReplicaGroupRole Role
     {

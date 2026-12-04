@@ -430,6 +430,15 @@ internal sealed class ReplicaGroupElection
             _started = true;
             _state.BecomeFollower(status.CurrentTerm, false);
             Arm();
+            if (status is { CurrentTerm: 1, LastLogIndex: 1, VotingConfiguration: { Index: 1, Term: 1 } } &&
+                _state.PreferredInitialLeader is { } preferred)
+            {
+                // A new catalog group gives its preferred voter a head start. Each later election uses the ordinary timers.
+                _timeout = string.Equals(preferred, _header.SenderNodeId, StringComparison.Ordinal)
+                    ? _state.Options.HeartbeatInterval
+                    : _timeout + _state.Options.ElectionTimeout;
+            }
+
             return new ElectionOutcome(ElectionEvent.None, status.CurrentTerm);
         }
 

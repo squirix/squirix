@@ -96,9 +96,9 @@ internal static class DynamicRegisterHandoff
 
         await WaitForProgressAsync(history, cutoverAt, token);
         var (victim, victimTerm) = await DynamicTopologyProbe.FindLeaderAsync(cluster.Joined.Uri, Moving, targetEpoch, null, token);
-        var failed = cluster.Joined.Uri == victim ? cluster.Joined : FindProcess(cluster.Originals, victim);
+        _ = await Assert.That(victim).IsEqualTo(cluster.Joined.Uri);
         var faultAt = Stopwatch.GetTimestamp();
-        await failed.StopAsync(token);
+        await cluster.Joined.StopAsync(token);
         var survivor = FindSurvivor(cluster.Originals, victim);
         var (promoted, promotedTerm) = await DynamicTopologyProbe.FindLeaderAsync(survivor.Uri, Moving, targetEpoch, victim, token);
         _ = await Assert.That(promotedTerm).IsGreaterThan(victimTerm);
@@ -198,17 +198,6 @@ internal static class DynamicRegisterHandoff
         var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
         _ = Directory.CreateDirectory(results);
         return Path.Join(results, replicas.ToString(CultureInfo.InvariantCulture) + "-replicas-handoff");
-    }
-
-    private static ServerProcess FindProcess(ServerProcess[] processes, Uri endpoint)
-    {
-        foreach (var process in processes)
-        {
-            if (process.Uri == endpoint)
-                return process;
-        }
-
-        throw new InvalidOperationException("The public topology named a leader outside the started process fixture.");
     }
 
     private static ServerProcess FindSurvivor(ServerProcess[] processes, Uri victim) =>

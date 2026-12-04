@@ -47,8 +47,16 @@ internal static class ElectionTestDoubles
     /// <param name="options">The election timing; <see cref="Options" /> unless set.</param>
     /// <param name="seeded">Whether the copy is complete; otherwise it stays unseeded, as on a fresh disk.</param>
     /// <param name="assessed">Whether the apply loop already looked at the group; otherwise the node waits for it before it campaigns.</param>
+    /// <param name="preferredInitialLeader">The catalog preference for the first election.</param>
     /// <returns>The opened scope.</returns>
-    internal static async Task<ElectionScope> OpenAsync(string groupId, int replicaCount, IReplicaVoteGateway votes, ElectionTimerOptions? options = null, bool seeded = true, bool assessed = true)
+    internal static async Task<ElectionScope> OpenAsync(
+        string groupId,
+        int replicaCount,
+        IReplicaVoteGateway votes,
+        ElectionTimerOptions? options = null,
+        bool seeded = true,
+        bool assessed = true,
+        string? preferredInitialLeader = null)
     {
         var dir = new TempDirectory("squirix-election-driver");
         FollowerLog? log = null;
@@ -66,7 +74,7 @@ internal static class ElectionTestDoubles
                 await log.OpenAsync(CancellationToken.None);
 
             var time = new FakeTimeProvider();
-            var state = new ReplicaGroupState(replicaCount, options ?? Options, time);
+            var state = new ReplicaGroupState(replicaCount, options ?? Options, time) { PreferredInitialLeader = preferredInitialLeader };
             if (assessed)
                 state.ApplyBlock.Assess();
 

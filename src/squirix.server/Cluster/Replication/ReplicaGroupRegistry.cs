@@ -344,7 +344,11 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
                     _ = eligibility.TryMarkReady(r, in zero);
             }
 
-            var state = new GroupState(log, eligibility, new ReplicaApplySignal(), new ReplicaGroupState(replicaCount, Election, ElectionClock, plan == null ? null : PolicyOptions.MaxReplicaCount + 1), new ReplicaTransferHold(), learner);
+            var election = new ReplicaGroupState(replicaCount, Election, ElectionClock, plan == null ? null : PolicyOptions.MaxReplicaCount + 1)
+            {
+                PreferredInitialLeader = plan?.PreferredLeader,
+            };
+            var state = new GroupState(log, eligibility, new ReplicaApplySignal(), election, new ReplicaTransferHold(), learner);
             log = null;
             return state;
         }
