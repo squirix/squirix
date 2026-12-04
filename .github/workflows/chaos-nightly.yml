@@ -58,6 +58,12 @@ jobs:
                     --results-directory "$CONTROLS_ROOT/model-results" \
                     "-bl:$CONTROLS_ROOT/model-controls-{}.binlog"
 
+            - name: Verify slot handoff and single-writer model
+              run: |
+                  dotnet test --project tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj \
+                    --treenode-filter '/*/*/HandoffModelTests/*' --report-trx --minimum-expected-tests 16 --zero-tests-policy strict \
+                    --results-directory "$CONTROLS_ROOT/handoff-results"
+
             - name: Verify leadership transfer policy controls
               run: |
                   dotnet test --project tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj \
