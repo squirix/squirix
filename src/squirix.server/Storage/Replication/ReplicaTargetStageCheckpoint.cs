@@ -83,7 +83,7 @@ internal static class ReplicaTargetStageCheckpoint
         var intent = ReadIntent(ref reader);
         var position = ReadPosition(ref reader);
         var abort = reader.Unsigned();
-        if (!intent.IsValid() || intent.Target != group || !position.IsValid() || position.Index > index || position.Term > term ||
+        if (!intent.IsValid() || (intent.Target != group && intent.Source != group) || !position.IsValid() || position.Index > index || position.Term > term ||
             (position.Index == index && position.Term != term))
             return null;
 

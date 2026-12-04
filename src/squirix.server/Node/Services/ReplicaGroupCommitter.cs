@@ -96,6 +96,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
     internal IJournalDurabilityCoordinator? HandoffDurability { get; init; }
 
+    internal ReplicaSourceImageCopy? SourceImageCopy { get; init; }
+
     /// <summary>Gets or initializes the applier of the led group, which this committer drives for as long as it leads the group.</summary>
     /// <remarks>
     /// The applier lives as long as the node, so its applied index survives a replaced coordinator; while this committer leads the group

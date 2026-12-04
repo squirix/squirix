@@ -53,7 +53,7 @@ internal readonly record struct ReplicaEntryPolicy
     private bool IsTargetStageRecord(string groupId, in FollowerLogEntry entry) =>
         Guid.TryParseExact(groupId, "N", out var group) &&
         ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var record) &&
-        record.ClusterId == _clusterId && record.Intent.Target == group;
+        record.ClusterId == _clusterId && (record.SourceImage ? record.Intent.Source : record.Intent.Target) == group;
 
     private bool IsGroupRecord(string groupId, in FollowerLogEntry entry) =>
         IsDynamic && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)

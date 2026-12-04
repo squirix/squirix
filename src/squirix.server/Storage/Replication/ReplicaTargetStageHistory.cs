@@ -108,8 +108,8 @@ internal sealed class ReplicaTargetStageHistory
         if (record.Action == ReplicaTargetStageAction.Abort)
             return Aborted(record);
 
-        if (record.Action == ReplicaTargetStageAction.Activate)
-            return Activate(current, record) ?? previous;
+        if (record.FinishesImage)
+            return Finish(current, record) ?? previous;
 
         if (current == null && record.Sequence != 0)
             return previous;
@@ -138,7 +138,7 @@ internal sealed class ReplicaTargetStageHistory
                (incoming == previous.Intent ? previous.IsTerminal : !previous.IsTerminal || incoming.AttemptIndex <= previous.Intent.AttemptIndex);
     }
 
-    private static ReplicaTargetStageState? Activate(ReplicaTargetStageState? current, ReplicaTargetStageRecord record) =>
+    private static ReplicaTargetStageState? Finish(ReplicaTargetStageState? current, ReplicaTargetStageRecord record) =>
         current?.AcceptsActivation(record) == true
             ? current with { FirstIndex = 0, LastPosition = record.Position, ActivationDecisionIndex = record.ActivationDecisionIndex, ChunkIndexes = [] }
             : null;

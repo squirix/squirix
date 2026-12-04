@@ -1,0 +1,169 @@
+using System;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Core;
+using Squirix.Server.LocalCache;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>Persists an exact source image before transferring its bytes to the target log.</summary>
+internal sealed class ReplicaSourceImageCopy
+{
+    private readonly ILocalCacheSnapshotReader<StoredValue> _local;
+
+    internal ReplicaSourceImageCopy(ILocalCacheSnapshotReader<StoredValue> local)
+    {
+        _local = local;
+    }
+
+    internal static async Task<ReplicaTargetStageState?> CopyAsync(
+        IFollowerLog source, ReplicaTargetStageState image, ReplicaGroupCommitter target, Guid cluster, CancellationToken token)
+    {
+        if (image.Ready == null || image.IsTerminal || !Guid.TryParseExact(source.GroupId, "N", out var sourceGroup) ||
+            sourceGroup != image.Intent.Source || !target.Registry.TryGetLog(target.GroupId, out var targetLog))
+            return null;
+
+        var prior = await ReadStageAsync(targetLog, image.Intent.Slot, token).ConfigureAwait(false);
+        if (prior?.Intent != image.Intent || prior.IsTerminal)
+            prior = null;
+
+        if (prior != null && prior.SourceFreeze != image.SourceFreeze)
+            return null;
+
+        if (prior?.Ready != null)
+            return prior.ChunkCount == image.ChunkCount && string.Equals(prior.Digest, image.Digest, StringComparison.Ordinal) ? prior : null;
+
+        var copied = prior?.ChunkCount ?? 0;
+        if (copied > image.ChunkCount || !await MatchesPrefixAsync(source, image, copied, prior?.Digest, token).ConfigureAwait(false))
+            return null;
+
+        var chunk = new ReplicaTargetStageRecord(1, cluster, default, ReplicaTargetStageAction.Chunk, image.Intent, image.SourceFreeze);
+        for (; copied < image.ChunkCount; copied++)
+        {
+            var bytes = await ReplicaHandoffImageReader.ReadChunkAsync(source, image, copied, token).ConfigureAwait(false);
+            if (await target.CommitTargetStageAsync(chunk with { Sequence = copied, Payload = bytes }, token).ConfigureAwait(false) == null)
+                return null;
+        }
+
+        return await target.CommitTargetStageAsync(
+            chunk with { Action = ReplicaTargetStageAction.Seal, Sequence = image.ChunkCount, Digest = image.Digest }, token).ConfigureAwait(false);
+    }
+
+    internal static Task<ReplicaTargetStageState?> ReleaseAsync(
+        ReplicaGroupCommitter source, ReplicaTargetStageState image, Guid cluster, ulong decision, CancellationToken token)
+    {
+        var release = new ReplicaTargetStageRecord(
+            1,
+            cluster,
+            default,
+            ReplicaTargetStageAction.ReleaseSource,
+            image.Intent,
+            image.SourceFreeze,
+            image.ChunkCount,
+            Digest: image.Digest,
+            ActivationDecisionIndex: decision,
+            SealedAt: image.Ready);
+        return source.CommitSourceImageAsync(release, token);
+    }
+
+    internal async Task<ReplicaTargetStageState?> CaptureAsync(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze, CancellationToken token)
+    {
+        if (source.Applier.SourceAuthority?.Read(freeze.Intent.Slot)?.Frozen is not { } active || active.Intent != freeze.Intent ||
+            active.Position != freeze.Position || !source.Registry.TryGetLog(source.GroupId, out var log))
+            return null;
+
+        var previous = await ReadStageAsync(log, freeze.Intent.Slot, token).ConfigureAwait(false);
+        if (previous?.Intent == freeze.Intent)
+            return previous is { IsTerminal: false, Ready: not null } && previous.SourceFreeze == freeze.Position ? previous : null;
+
+        var writer = new Writer(source, freeze);
+        if (!await CaptureEntriesAsync(freeze.Intent, writer, token).ConfigureAwait(false))
+            return null;
+
+        foreach (var outcome in log.Idempotency.ExportResolved(out _, freeze.Position.Index))
+        {
+            if (!outcome.RoutingKey.IsEmpty && HandoffInterval.Contains(freeze.Intent, outcome.OperationScope, outcome.RoutingKey.Span))
+            {
+                var item = new ReplicaHandoffImageItem(Outcome: outcome);
+                if (!await writer.AppendAsync(ReplicaHandoffImageCodec.Encode(in item), token).ConfigureAwait(false))
+                    return null;
+            }
+        }
+
+        return await writer.SealAsync(token).ConfigureAwait(false);
+    }
+
+    private static async Task<ReplicaTargetStageState?> ReadStageAsync(IFollowerLog log, int slot, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        return await log.ReadTargetStageAsync(slot, status.CommitIndex, token).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> MatchesPrefixAsync(
+        IFollowerLog source, ReplicaTargetStageState image, int chunks, string? expected, CancellationToken token)
+    {
+        var digest = ReplicaTargetStageDigest.Empty;
+        for (var index = 0; index < chunks; index++)
+        {
+            var bytes = await ReplicaHandoffImageReader.ReadChunkAsync(source, image, index, token).ConfigureAwait(false);
+            digest = ReplicaTargetStageDigest.Extend(digest, ReplicaTargetStageDigest.Hash(bytes.Span));
+        }
+
+        return (chunks == 0 && expected == null) || string.Equals(digest, expected, StringComparison.Ordinal);
+    }
+
+    private async Task<bool> CaptureEntriesAsync(HandoffInterval interval, Writer writer, CancellationToken token)
+    {
+        await foreach (var (key, entry) in _local.EnumerateLiveAsync(token).ConfigureAwait(false))
+        {
+            var keyBytes = Encoding.UTF8.GetBytes(key.Key);
+            if (!HandoffInterval.Contains(interval, key.Namespace, keyBytes))
+                continue;
+
+            var state = new ReplicaStateEntry(key.Namespace, keyBytes, ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0);
+            var item = new ReplicaHandoffImageItem(state);
+            if (!await writer.AppendAsync(ReplicaHandoffImageCodec.Encode(in item), token).ConfigureAwait(false))
+                return false;
+        }
+
+        return true;
+    }
+
+    private sealed class Writer
+    {
+        private readonly ReplicaGroupCommitter _source;
+        private readonly ReplicaTargetStageRecord _chunk;
+        private string _digest = ReplicaTargetStageDigest.Empty;
+        private int _sequence;
+
+        internal Writer(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze)
+        {
+            _source = source;
+            _chunk = new ReplicaTargetStageRecord(1, freeze.ClusterId, default, ReplicaTargetStageAction.Chunk, freeze.Intent, freeze.Position);
+        }
+
+        internal async Task<bool> AppendAsync(ReadOnlyMemory<byte> bytes, CancellationToken token)
+        {
+            while (!bytes.IsEmpty)
+            {
+                var length = Math.Min(bytes.Length, ReplicaTargetStageRecord.MaximumChunkBytes);
+                var result = await _source.CommitSourceImageAsync(_chunk with { Sequence = _sequence, Payload = bytes[..length] }, token).ConfigureAwait(false);
+                if (result == null)
+                    return false;
+
+                _digest = result.Digest;
+                _sequence++;
+                bytes = bytes[length..];
+            }
+
+            return true;
+        }
+
+        internal Task<ReplicaTargetStageState?> SealAsync(CancellationToken token) =>
+            _source.CommitSourceImageAsync(_chunk with { Action = ReplicaTargetStageAction.Seal, Sequence = _sequence, Digest = _digest }, token);
+    }
+}

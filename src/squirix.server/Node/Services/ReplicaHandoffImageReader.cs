@@ -25,6 +25,21 @@ internal sealed class ReplicaHandoffImageReader
         _stage = stage;
     }
 
+    internal static async ValueTask<ReadOnlyMemory<byte>> ReadChunkAsync(
+        IFollowerLog log, ReplicaTargetStageState stage, int sequence, CancellationToken token)
+    {
+        var index = stage.ChunkIndexes[sequence];
+        var read = await log.ReadEntriesAsync(index, 1, token).ConfigureAwait(false);
+        if (!read.Retained || read.CommitIndex < index || read.Entries.Count != 1)
+            throw new InvalidDataException("A committed stage is missing its WAL chunk.");
+
+        var entry = read.Entries[0];
+        var matches = ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var part) &&
+                      part.Action == ReplicaTargetStageAction.Chunk && part.Intent == stage.Intent && part.SourceFreeze == stage.SourceFreeze &&
+                      part.Sequence == sequence && entry.LogIndex == index;
+        return matches ? part!.Payload : throw new InvalidDataException("A WAL chunk does not match the staged interval.");
+    }
+
     internal async Task ValidateAsync(CancellationToken token)
     {
         var entries = new HashSet<(string Cache, string Key)>();
@@ -84,18 +99,7 @@ internal sealed class ReplicaHandoffImageReader
         if (_sequence >= _stage.ChunkIndexes.Length)
             return false;
 
-        var index = _stage.ChunkIndexes[_sequence];
-        var read = await _log.ReadEntriesAsync(index, 1, token).ConfigureAwait(false);
-        if (!read.Retained || read.CommitIndex < index || read.Entries.Count != 1)
-            throw new InvalidDataException("A committed target stage is missing its WAL chunk.");
-
-        var entry = read.Entries[0];
-        if (!ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var part) ||
-            part.Action != ReplicaTargetStageAction.Chunk || part.Intent != _stage.Intent || part.SourceFreeze != _stage.SourceFreeze ||
-            part.Sequence != _sequence || entry.LogIndex != index)
-            throw new InvalidDataException("A target WAL chunk does not match the staged interval.");
-
-        _chunk = part.Payload;
+        _chunk = await ReadChunkAsync(_log, _stage, _sequence, token).ConfigureAwait(false);
         _sequence++;
         return true;
     }

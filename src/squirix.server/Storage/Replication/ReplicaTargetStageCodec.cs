@@ -34,6 +34,7 @@ internal static class ReplicaTargetStageCodec
             ReplicaTargetStageAction.Seal => 2,
             ReplicaTargetStageAction.Abort => 3,
             ReplicaTargetStageAction.Activate => 4,
+            ReplicaTargetStageAction.ReleaseSource => 5,
             _ => throw new InvalidDataException("Unknown target stage action."),
         });
         WriteIntent(ref writer, record.Intent);
@@ -42,11 +43,14 @@ internal static class ReplicaTargetStageCodec
         writer.Bytes(record.Payload);
         writer.Text(record.Digest ?? string.Empty);
         writer.Unsigned(record.AbortIndex);
-        if (record.Action == ReplicaTargetStageAction.Activate)
+        if (record.FinishesImage)
         {
             writer.Unsigned(record.ActivationDecisionIndex);
             WritePosition(ref writer, record.SealedAt!.Value);
         }
+
+        if (record.SourceImage)
+            writer.Byte(1);
 
         return buffer.WrittenCount <= MaximumEntryBytes
             ? WireReader.CopyBytes(buffer.WrittenSpan)
@@ -73,8 +77,16 @@ internal static class ReplicaTargetStageCodec
                 reader.Bytes(out _),
                 ReadDigest(ref reader),
                 reader.Unsigned());
-            if (decoded.Action == ReplicaTargetStageAction.Activate)
+            if (decoded.FinishesImage)
                 decoded = decoded with { ActivationDecisionIndex = reader.Unsigned(), SealedAt = ReadPosition(ref reader) };
+
+            if (reader.Remaining != 0)
+            {
+                if (reader.Byte() != 1)
+                    return false;
+
+                decoded = decoded with { SourceImage = true };
+            }
 
             if (reader.Remaining != 0 || !decoded.HasShape() || index != decoded.Position.Index || (term != 0 && term != decoded.Position.Term))
                 return false;
@@ -100,6 +112,7 @@ internal static class ReplicaTargetStageCodec
         2 => ReplicaTargetStageAction.Seal,
         3 => ReplicaTargetStageAction.Abort,
         4 => ReplicaTargetStageAction.Activate,
+        5 => ReplicaTargetStageAction.ReleaseSource,
         _ => throw new InvalidDataException("Unknown target stage action."),
     };
 }

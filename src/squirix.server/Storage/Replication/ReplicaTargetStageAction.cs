@@ -14,4 +14,7 @@ internal enum ReplicaTargetStageAction
 
     /// <summary>Activates the exact sealed image chosen by the committed catalog decision.</summary>
     Activate = 4,
+
+    /// <summary>Releases the frozen source image after that source retired the exact activated interval.</summary>
+    ReleaseSource = 5,
 }
