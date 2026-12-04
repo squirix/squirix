@@ -70,9 +70,9 @@ public sealed class InterNodeMtlsTests
         await using var clientA = await cluster.ConnectClientAsync("nodeA", cancellationToken);
         var cacheA = await clientA.GetCacheAsync<object?>("orders", cancellationToken);
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cacheA.SetAsync(rejectedKey, "blocked", cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        await AssertForwardRejectedAsync(ex);
+        await AssertForwardRejectedOrUnknownAsync(cacheA.SetAsync(rejectedKey, "blocked", cancellationToken: cancellationToken), cancellationToken);
+        var rejectedOwner = await cluster.GetCacheAsync<object?>("orders", "nodeC", cancellationToken);
+        _ = await Assert.That((await rejectedOwner.GetValueAsync(rejectedKey, cancellationToken)).Found).IsFalse();
 
         // Only node C is distrusted: traffic to healthy node B keeps flowing through node A.
         var healthyKey = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy("orders", "nodeB", "e2e-trusted-node-b");
@@ -91,9 +91,9 @@ public sealed class InterNodeMtlsTests
         var cache = await ConnectForForwardingAsync(cluster, cancellationToken);
         var key = KeyOwnerHelper.TwoNode.FindKeyOwnedBy("orders", "nodeB", "e2e-untrusted-server");
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.SetAsync(key, "blocked", cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-
-        await AssertForwardRejectedAsync(ex);
+        await AssertForwardRejectedOrUnknownAsync(cache.SetAsync(key, "blocked", cancellationToken: cancellationToken), cancellationToken);
+        var rejectedOwner = await cluster.GetCacheAsync<object?>("orders", "nodeB", cancellationToken);
+        _ = await Assert.That((await rejectedOwner.GetValueAsync(key, cancellationToken)).Found).IsFalse();
     }
 
     /// <summary>Verifies expired peer certificates are rejected for internode forwarding.</summary>
