@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text;
@@ -36,6 +37,13 @@ internal sealed class ReplicaSourceAuthority
 
     internal ReplicaSourceHandoffSlot? Read(int slot) =>
         Volatile.Read(ref _current).BySlot.TryGetValue(slot, out var fence) ? fence : null;
+
+    internal bool RetiresReplay(ulong index, string cacheName, ReadOnlySpan<byte> key)
+    {
+        var fence = Read(RedisHashSlot.GetSlot(key));
+        return fence != null && index < fence.LastPosition.Index &&
+               (fence.RetiredAll || fence.RetiredUpper?.IsAfter(HandoffBoundary.FromKey(cacheName, key)) == true);
+    }
 
     internal void RequireServing(string cacheName, string key)
     {

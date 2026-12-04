@@ -1,15 +1,18 @@
 using System;
 using System.Globalization;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -170,6 +173,53 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
 
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
         await SequenceAssert.EqualAsync(["k1", "k2", "k3"], cache.Applied.ToArray(), StringComparer.Ordinal);
+    }
+
+    /// <summary>A committed source retirement prevents replay over a value already installed by the colocated target.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task CatchUpKeepsColocatedTargetValue(CancellationToken token)
+    {
+        const string moved = "a{replay}";
+        const string stays = "z{replay}";
+        using var dir = new TempDirectory("squirix-applier-retired-source");
+        var source = Guid.NewGuid();
+        var group = source.ToString("N");
+        await using var log = new FollowerLog(dir, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(token);
+        var scope = new HandoffInterval(RedisHashSlot.GetSlot(moved), source, Guid.NewGuid(), 1, 3, 4, null, HandoffBoundary.FromKey("cache", "m{replay}"u8));
+        var cache = new StubCache();
+        await cache.SetEntryAsync(NewOperationId(), "cache", moved, Entry("latest-on-target"), token);
+        await AppendRetiredPrefixAsync(log, scope, (moved, stays), token);
+
+        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, group, "n1") { SourceAuthority = new ReplicaSourceAuthority() };
+        await applier.CatchUpAsync(log, 0, 4, token);
+        var imported = await cache.GetEntryAsync("cache", moved, token);
+        var retained = await cache.GetEntryAsync("cache", stays, token);
+        _ = await Assert.That((Encoding.UTF8.GetString(imported!.Value.Memory.Span), Encoding.UTF8.GetString(retained!.Value.Memory.Span)))
+            .IsEqualTo(("latest-on-target", "unmoved-source"));
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(4UL);
+    }
+
+    private static async Task AppendRetiredPrefixAsync(
+        FollowerLog log, HandoffInterval scope, (string Moved, string Stays) keys, CancellationToken token)
+    {
+        var cluster = Guid.NewGuid();
+        var factory = new ReplicaMutationFactory(new StubCache(), "n1", 1UL, TimeProvider.System, NullLogger.Instance);
+        var old = factory.PrepareSet(NewOperationId(), "cache", keys.Moved, Entry("obsolete-source"), 1);
+        var unmoved = factory.PrepareSet(NewOperationId(), "cache", keys.Stays, Entry("unmoved-source"), 2);
+        var freeze = new ReplicaSourceHandoffRecord(1, cluster, new(3, 1), ReplicaSourceHandoffAction.Freeze, scope);
+        var retire = new ReplicaSourceHandoffRecord(1, cluster, new(4, 1), ReplicaSourceHandoffAction.Retire, scope, 5, freeze.Position, new(9, 2), new(10, 2));
+        FollowerLogEntry[] entries =
+        [
+            new(1, 1, old.CanonicalPayload),
+            new(2, 1, unmoved.CanonicalPayload),
+            new(3, 1, ReplicaSourceHandoffCodec.Encode(freeze)),
+            new(4, 1, ReplicaSourceHandoffCodec.Encode(retire)),
+        ];
+        var append = new FollowerLogAppendRequest("n1", 1, 0, 0, 0, entries);
+        _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
+        _ = await Assert.That((await log.AdvanceCommitAsync(4, token)).Success).IsTrue();
     }
 
     private static string Key(ulong logIndex) => $"k{logIndex.ToString(CultureInfo.InvariantCulture)}";
