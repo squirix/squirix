@@ -5,7 +5,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Logging;
 using Squirix.Server.Storage.Replication;
 
@@ -151,7 +150,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             var view = _registry.TryGetState(header.GroupId, out var election) ? election.ReadRoute() : default;
             var refusal = ReplicaTransferAdmission.Refusal(in header, in baseline, in status, in view) ?? ReplaceHeld(slot, in header);
-            if (refusal == null && _sink.IsJournalBusy)
+            if (refusal == null && !_registry.EntryPolicy.IsCatalogGroup(header.GroupId) && _sink.IsJournalBusy)
                 refusal = _sink.IsSnapshotFailed ? RefusalCodes.JournalFull : RefusalCodes.JournalBusy;
 
             if (refusal == null && !await _sink.EnterAsync(header.GroupId, cancellationToken).ConfigureAwait(false))
@@ -362,7 +361,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
 
         // The sink awaits the journal durability barrier before it reports what it wrote, so the complete record below follows the barrier.
-        var totals = await _sink.SealAsync(ticket.Header.GroupId, cancellationToken).ConfigureAwait(false);
+        var snapshot = ticket.Snapshot;
+        var catalog = !snapshot.CatalogImage.IsEmpty;
+        var totals = catalog ? default : await _sink.SealAsync(ticket.Header.GroupId, cancellationToken).ConfigureAwait(false);
         if (totals.EntryCount != message.EntryCount || totals.Crc != message.EntriesCrc)
         {
             ReplicaTransferLog.TotalsMismatch(_log, _nodeId, ticket.Header, new ReplicaStateTotals(message.EntryCount, message.EntriesCrc), totals);
@@ -374,6 +375,8 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return Fail(group.Slot, ticket, installed.Refusal, term);
 
         // The apply driver is still held, so no pass runs between the complete record and the reseed.
+        if (catalog)
+            _sink.AdoptCatalog(in snapshot);
         _sink.ResetAppliedTo(ticket.Header.GroupId, ticket.Baseline.Index);
         ticket.Entries = totals.EntryCount;
         _ = group.Slot.Drop(ticket, ReplicaTransferEnd.Completed);
@@ -423,6 +426,11 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         // A malformed image ends the transfer before anything durable was written: the copy is untouched.
         if (!ticket.TryDecode(_options.MaxSnapshotBytes, out var failure))
             return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, failure, "Snapshot");
+
+        var snapshot = ticket.Snapshot;
+        var catalog = _registry.EntryPolicy.IsCatalogGroup(snapshot.GroupId);
+        if (catalog == snapshot.CatalogImage.IsEmpty || (catalog && !_sink.ValidatesCatalog(in snapshot)))
+            return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "snapshot-catalog-mismatch", "Snapshot");
 
         ticket.ReleaseImage();
         ticket.Phase = ReplicaTransferPhase.Wipe;
@@ -477,8 +485,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         {
             slot = null;
             log = null;
-            if (Volatile.Read(ref _disposed) != 0 || (_registry.EntryPolicy.IsDynamic && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)) ||
-                !_registry.TryGetLog(groupId, out log))
+            if (Volatile.Read(ref _disposed) != 0 || !_registry.TryGetLog(groupId, out log))
                 return false;
 
             if (!_slots.TryGetValue(groupId, out slot))
@@ -511,7 +518,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             ticket.InstallBegun = true;
         }
 
-        var step = await _sink.WipeStepAsync(ticket.Header.GroupId, _options.WipeStepKeys, cancellationToken).ConfigureAwait(false);
+        var step = ticket.Snapshot.CatalogImage.IsEmpty
+            ? await _sink.WipeStepAsync(ticket.Header.GroupId, _options.WipeStepKeys, cancellationToken).ConfigureAwait(false)
+            : ReplicaWipeStep.Done;
         if (step == ReplicaWipeStep.JournalBusy)
             return _sink.IsSnapshotFailed ? Fail(group.Slot, ticket, RefusalCodes.JournalFull, term) : Refuse(ticket.Header.GroupId, term, RefusalCodes.JournalBusy);
 
@@ -537,6 +546,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     {
         if (ticket.Phase != ReplicaTransferPhase.Entries)
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
+
+        if (!ticket.Snapshot.CatalogImage.IsEmpty)
+            return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "catalog-snapshot-cannot-write-cache-entries", "Entries");
 
         // A resent batch is the batch the journal took in part: it continues from the first entry not written.
         var start = ticket.ResumeAt;

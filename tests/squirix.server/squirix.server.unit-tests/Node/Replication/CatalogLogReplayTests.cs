@@ -125,6 +125,47 @@ public sealed class CatalogLogReplayTests
         _ = await Assert.That((await log.GetStatusAsync(cancellationToken)).LastAppliedIndex).IsEqualTo(4UL);
     }
 
+    /// <summary>A metadata snapshot anchors replay of the committed suffix when no earlier projection survives.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task CompactedCatalogRestoresSuffix(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-snapshot-replay");
+        var genesis = await CreateGenesisAsync(directory, token);
+        var store = new CatalogCheckpointStore(directory);
+        await using (var log = OpenLog(directory))
+        {
+            await log.OpenSeededAsync(token);
+            await AppendAsync(log, Genesis(genesis, 1), 0, token);
+            await AppendAsync(log, Admission(2, "d", 4), 1, token);
+            _ = await log.AdvanceCommitAsync(2, token);
+            var replica = new CatalogReplicaState(store, genesis, log);
+            await replica.RecoverAsync(token);
+            var (outcome, cut) = await log.CaptureCompactionAsync(2, token);
+            _ = await Assert.That(outcome).IsEqualTo(GroupCompactionOutcome.Compacted);
+            var capture = cut!.Value;
+            var initial = capture.Snapshot;
+            capture = capture with { Snapshot = replica.AttachImage(in initial)!.Value };
+            using var publication = (await log.PrepareCompactionAsync(capture, token))!;
+            _ = await Assert.That(await log.CompactPreparedAsync(capture, publication, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            await AppendAsync(log, Admission(3, "e", 5), 2, token);
+            await AppendAsync(log, Admission(4, "f", 6), 3, token);
+            _ = await log.AdvanceCommitAsync(3, token);
+            _ = await store.ReplayCommittedAsync(log, genesis, token);
+        }
+
+        File.Delete(Path.Join(directory, CatalogCheckpointStore.FirstName));
+        File.Delete(Path.Join(directory, CatalogCheckpointStore.SecondName));
+        await using var restarted = OpenLog(directory);
+        await restarted.OpenAsync(token);
+        var catalog = (await store.ReplayCommittedAsync(restarted, genesis, token))!;
+        _ = await Assert.That(catalog.Revision).IsEqualTo(3UL);
+        _ = await Assert.That(catalog.Membership!.Contains("d")).IsTrue();
+        _ = await Assert.That(catalog.Membership.Contains("e")).IsTrue();
+        _ = await Assert.That(catalog.Membership.Contains("f")).IsFalse();
+        _ = await Assert.That((await restarted.GetStatusAsync(token)).LastAppliedIndex).IsEqualTo(3UL);
+    }
+
     private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken)
     {
         var manifest = new GenesisManifest(1, Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]);

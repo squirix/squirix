@@ -30,6 +30,8 @@ internal readonly record struct ReplicaEntryPolicy
         ReplicaVotingRecordCodec.HasMarker(payload) || CatalogLogCodec.HasMarker(payload) ||
         ReplicaSourceHandoffCodec.HasMarker(payload) || ReplicaTargetStageCodec.HasMarker(payload);
 
+    internal bool IsCatalogGroup(string group) => IsDynamic && string.Equals(group, CatalogLogCommand.GroupId, StringComparison.Ordinal);
+
     internal bool IsWellFormed(string groupId, in FollowerLogEntry entry)
     {
         var payload = entry.PayloadSpan;
@@ -56,7 +58,7 @@ internal readonly record struct ReplicaEntryPolicy
         record.ClusterId == _clusterId && (record.SourceImage ? record.Intent.Source : record.Intent.Target) == group;
 
     private bool IsGroupRecord(string groupId, in FollowerLogEntry entry) =>
-        IsDynamic && string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
+        IsCatalogGroup(groupId)
             ? IsCatalogRecord(in entry)
             : ReplicaLogCodec.IsWellFormed(entry.PayloadSpan, entry.LogIndex, entry.Term);
 

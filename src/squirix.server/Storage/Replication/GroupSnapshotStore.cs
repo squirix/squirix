@@ -417,6 +417,9 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Format binding retained outcomes to their routing keys.</summary>
         internal const byte RoutingKeyVersion = 10;
 
+        /// <summary>Format containing the durable metadata catalog at its Raft boundary.</summary>
+        internal const byte CatalogVersion = 11;
+
         /// <summary>Length-prefix byte count for a 16-bit-prefixed UTF-8 string field.</summary>
         internal const int String16LengthPrefixByteCount = 2;
 
@@ -434,6 +437,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         internal static byte VersionFor(in GroupSnapshot snapshot) => snapshot switch
         {
+            { CatalogImage.IsEmpty: false } => CatalogVersion,
             _ when GroupSnapshotRoutingKeys.Measure(snapshot.CommittedOutcomes) != 0 => RoutingKeyVersion,
             { TargetStageImage.IsEmpty: false } => TargetStageVersion,
             { SourceFenceImage.IsEmpty: false } => SourceFenceVersion,
@@ -489,10 +493,21 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             var routingLength = GroupSnapshotRoutingKeys.Measure(outcomes);
             length += routingLength;
-            if (routingLength != 0 || !snapshot.TargetStageImage.IsEmpty)
+            if (!snapshot.CatalogImage.IsEmpty)
+            {
+                if (routingLength != 0 || !snapshot.SourceFenceImage.IsEmpty || !snapshot.TargetStageImage.IsEmpty)
+                    throw new InvalidDataException("A metadata snapshot cannot carry slot routing keys or handoff data.");
+
+                length += sizeof(int) + snapshot.CatalogImage.Length;
+            }
+            else if (routingLength != 0 || !snapshot.TargetStageImage.IsEmpty)
+            {
                 length += (2 * sizeof(int)) + snapshot.SourceFenceImage.Length + snapshot.TargetStageImage.Length;
+            }
             else if (!snapshot.SourceFenceImage.IsEmpty)
+            {
                 length += sizeof(int) + snapshot.SourceFenceImage.Length;
+            }
 
             return length > int.MaxValue
                 ? throw new InvalidOperationException($"Replica group snapshot encoded length {length} exceeds the maximum.")
@@ -547,7 +562,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             observedVersion = fileBytes[SnapshotMagicByteCount];
             failure = "snapshot-version-unsupported";
-            if (observedVersion is not (SnapshotVersion or VotingVersion or SourceFenceVersion or TargetStageVersion or RoutingKeyVersion))
+            if (observedVersion is not (SnapshotVersion or VotingVersion or SourceFenceVersion or TargetStageVersion or RoutingKeyVersion or CatalogVersion))
                 return false;
 
             failure = "snapshot-payload-undecodable";
@@ -630,6 +645,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 VotingConfiguration = tail.Voting,
                 SourceFenceImage = materialize ? BufferEx.CopyToOwned(tail.SourceFences) : default,
                 TargetStageImage = materialize ? BufferEx.CopyToOwned(tail.TargetStages) : default,
+                CatalogImage = materialize ? BufferEx.CopyToOwned(tail.Catalog) : default,
             };
             return true;
         }
@@ -639,7 +655,15 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             decoded = default;
             ReadOnlySpan<byte> fences = default;
             ReadOnlySpan<byte> stages = default;
-            if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion)
+            ReadOnlySpan<byte> catalog = default;
+            if (version == GroupSnapshotCodec.CatalogVersion)
+            {
+                if (!TryReadCatalog(tail, out catalog))
+                    return false;
+
+                tail = tail[..^(catalog.Length + sizeof(int))];
+            }
+            else if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion)
             {
                 if (!TryReadStageImages(tail, in header, group, version, out fences, out stages))
                     return false;
@@ -657,7 +681,22 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             if (!TryReadVoting(tail, version, in header, out var voting))
                 return false;
 
-            decoded = new SnapshotTail(voting, fences, stages);
+            decoded = new SnapshotTail(voting, fences, stages, catalog);
+            return true;
+        }
+
+        private static bool TryReadCatalog(ReadOnlySpan<byte> tail, out ReadOnlySpan<byte> catalog)
+        {
+            catalog = default;
+            var end = tail.Length - sizeof(int);
+            if (end <= 0)
+                return false;
+
+            var length = BinaryPrimitives.ReadInt32LittleEndian(tail[end..]);
+            if (length <= 0 || length > end)
+                return false;
+
+            catalog = tail.Slice(end - length, length);
             return true;
         }
 
@@ -821,11 +860,12 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         private readonly ref struct SnapshotTail
         {
-            internal SnapshotTail(ReplicaVotingRecord? voting, ReadOnlySpan<byte> sourceFences, ReadOnlySpan<byte> targetStages)
+            internal SnapshotTail(ReplicaVotingRecord? voting, ReadOnlySpan<byte> sourceFences, ReadOnlySpan<byte> targetStages, ReadOnlySpan<byte> catalog)
             {
                 Voting = voting;
                 SourceFences = sourceFences;
                 TargetStages = targetStages;
+                Catalog = catalog;
             }
 
             internal ReplicaVotingRecord? Voting { get; }
@@ -833,6 +873,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             internal ReadOnlySpan<byte> SourceFences { get; }
 
             internal ReadOnlySpan<byte> TargetStages { get; }
+            internal ReadOnlySpan<byte> Catalog { get; }
         }
     }
 
@@ -885,7 +926,15 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 offset += length;
             }
 
-            WriteHandoffImages(buffer[offset..], snapshot.SourceFenceImage.Span, snapshot.TargetStageImage.Span, version);
+            if (version == GroupSnapshotCodec.CatalogVersion)
+            {
+                snapshot.CatalogImage.Span.CopyTo(buffer[offset..]);
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], snapshot.CatalogImage.Length);
+            }
+            else
+            {
+                WriteHandoffImages(buffer[offset..], snapshot.SourceFenceImage.Span, snapshot.TargetStageImage.Span, version);
+            }
         }
 
         /// <summary>Writes the snapshot file header: magic, version, and payload length.</summary>

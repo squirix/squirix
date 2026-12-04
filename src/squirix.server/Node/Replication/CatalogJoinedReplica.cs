@@ -85,18 +85,6 @@ internal sealed class CatalogJoinedReplica
             (_admission == null ? membership.FindGenesisAdmission(_request.Node) == null : membership.FindReceipt(_request, _request.Node.NodeId) != _admission))
             throw new InvalidDataException("Catalog checkpoint does not retain the durable member identity.");
 
-        var initialMembers = 0;
-        foreach (var entry in membership.Admissions)
-        {
-            if (entry.OperationId != Guid.Empty)
-                continue;
-            if (_manifest.RequireMember(entry.Node.NodeId) != entry.Node)
-                throw new InvalidDataException("Catalog checkpoint changed a genesis member identity.");
-
-            initialMembers++;
-        }
-
-        if (initialMembers != _manifest.DataReplicaCount)
-            throw new InvalidDataException("Catalog checkpoint omitted a genesis member identity.");
+        _manifest.ValidateMembers(membership);
     }
 }

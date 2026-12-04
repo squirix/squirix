@@ -40,6 +40,7 @@ internal sealed class CatalogCheckpointStore
     private readonly string _firstPath;
     private readonly string _secondPath;
     private readonly string _tempPath;
+    private readonly GroupSnapshotStore _logSnapshots;
 
     internal CatalogCheckpointStore(string dataDirectory)
     {
@@ -47,6 +48,7 @@ internal sealed class CatalogCheckpointStore
         _firstPath = PathEx.Combine(directory, FirstName);
         _secondPath = PathEx.Combine(directory, SecondName);
         _tempPath = PathEx.Combine(directory, TempName);
+        _logSnapshots = new GroupSnapshotStore(directory, CatalogLogCommand.GroupId);
     }
 
     internal static CatalogCheckpoint Decode(ReadOnlySpan<byte> bytes)
@@ -109,17 +111,18 @@ internal sealed class CatalogCheckpointStore
         if (!string.Equals(log.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
             throw new InvalidDataException("Catalog recovery requires the reserved metadata group.");
 
-        var checkpoint = await ReadAsync(cancellationToken).ConfigureAwait(false);
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        var position = ValidateReplayStart(checkpoint, genesis, in status);
-
+        var (checkpoint, position) = await ReadReplayStartAsync(log, genesis, status, through == ulong.MaxValue, cancellationToken).ConfigureAwait(false);
         if (position > status.LastAppliedIndex)
             await AdvanceAppliedAsync(log, position, cancellationToken).ConfigureAwait(false);
 
         var target = Math.Min(through, status.CommitIndex);
         while (position < target)
         {
-            var entries = await log.GetCommittedEntriesAsync(position, ReplayBatch, cancellationToken).ConfigureAwait(false);
+            // After restart, entries through the durable applied watermark may only have retained disk offsets.
+            var entries = position < status.LastAppliedIndex
+                ? (await log.ReadEntriesAsync(position + 1, ReplayBatch, cancellationToken).ConfigureAwait(false)).Entries
+                : await log.GetCommittedEntriesAsync(position, ReplayBatch, cancellationToken).ConfigureAwait(false);
             if (entries.Count == 0)
                 throw new InvalidDataException("Catalog log is missing part of its committed suffix.");
 
@@ -134,7 +137,7 @@ internal sealed class CatalogCheckpointStore
             }
 
             if (checkpoint != null)
-                checkpoint = await PersistAppliedAsync(log, checkpoint with { Revision = position }, cancellationToken).ConfigureAwait(false);
+                checkpoint = await PersistAppliedAsync(log, checkpoint with { Revision = position }, status.LastAppliedIndex, cancellationToken).ConfigureAwait(false);
         }
 
         return checkpoint;
@@ -291,21 +294,55 @@ internal sealed class CatalogCheckpointStore
         }
     }
 
-    private static ulong ValidateReplayStart(CatalogCheckpoint? checkpoint, CatalogGenesisFile genesis, in FollowerLogStatus status)
+    private static ulong ValidateReplayStart(CatalogCheckpoint? checkpoint, CatalogGenesisFile genesis, in FollowerLogStatus status, bool restored)
     {
         if (checkpoint != null && checkpoint.ClusterId != genesis.Manifest.ClusterId)
             throw new InvalidDataException("Catalog checkpoint belongs to a different genesis.");
 
         var position = checkpoint?.Revision ?? 0;
-        return position >= status.LastAppliedIndex && position <= status.CommitIndex
+        return (restored || position >= status.LastAppliedIndex) && position <= status.CommitIndex
             ? position
             : throw new InvalidDataException("Catalog checkpoint does not match the durable log boundary.");
     }
 
-    private async Task<CatalogCheckpoint> PersistAppliedAsync(IFollowerLog log, CatalogCheckpoint checkpoint, CancellationToken cancellationToken)
+    private async Task<(CatalogCheckpoint? Checkpoint, ulong Position)> ReadReplayStartAsync(
+        IFollowerLog log, CatalogGenesisFile genesis, FollowerLogStatus status, bool recover, CancellationToken cancellationToken)
+    {
+        var checkpoint = await ReadAsync(cancellationToken).ConfigureAwait(false);
+        var before = checkpoint?.Revision ?? 0;
+        var checkSnapshot = before < status.LastAppliedIndex || (recover && before < status.CommitIndex);
+        var snapshotIndex = checkSnapshot ? (await log.GetRetentionAsync(cancellationToken).ConfigureAwait(false)).SnapshotIndex : 0;
+        if (snapshotIndex > status.CommitIndex)
+            throw new InvalidDataException("The metadata snapshot is ahead of the committed Raft boundary.");
+
+        var restored = snapshotIndex > before;
+        if (restored)
+            checkpoint = await ReadSnapshotAsync(genesis.Manifest, snapshotIndex, cancellationToken).ConfigureAwait(false);
+
+        return (checkpoint, ValidateReplayStart(checkpoint, genesis, in status, restored));
+    }
+
+    private async Task<CatalogCheckpoint> ReadSnapshotAsync(GenesisManifest manifest, ulong index, CancellationToken token)
+    {
+        var durable = await _logSnapshots.ReadPublishedAsync(token).ConfigureAwait(false);
+        if (durable is not { CatalogImage.IsEmpty: false } snapshot || snapshot.LastIncludedIndex != index)
+            throw new InvalidDataException("The metadata snapshot does not match the retained log boundary.");
+
+        var checkpoint = Decode(snapshot.CatalogImage.Span);
+        if (checkpoint.Revision != index || checkpoint.Membership == null)
+            throw new InvalidDataException("The metadata catalog image does not cover the snapshot index.");
+
+        manifest.ValidateMembers(checkpoint.Membership);
+        await WriteAsync(checkpoint, token).ConfigureAwait(false);
+        return checkpoint;
+    }
+
+    private async Task<CatalogCheckpoint> PersistAppliedAsync(IFollowerLog log, CatalogCheckpoint checkpoint, ulong alreadyApplied, CancellationToken cancellationToken)
     {
         await WriteAsync(checkpoint, cancellationToken).ConfigureAwait(false);
-        await AdvanceAppliedAsync(log, checkpoint.Revision, cancellationToken).ConfigureAwait(false);
+        if (checkpoint.Revision > alreadyApplied)
+            await AdvanceAppliedAsync(log, checkpoint.Revision, cancellationToken).ConfigureAwait(false);
+
         return checkpoint;
     }
 

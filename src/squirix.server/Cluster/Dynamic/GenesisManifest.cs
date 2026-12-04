@@ -78,4 +78,24 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
 
         throw new InvalidDataException("The local node is absent from the genesis membership.");
     }
+
+    internal void ValidateMembers(CatalogMembership membership)
+    {
+        if (membership.ClusterId != ClusterId)
+            throw new InvalidDataException("Catalog membership belongs to a different cluster.");
+
+        var count = 0;
+        foreach (var entry in membership.Admissions)
+        {
+            if (entry.OperationId != Guid.Empty)
+                continue;
+            if (RequireMember(entry.Node.NodeId) != entry.Node)
+                throw new InvalidDataException("Catalog checkpoint changed a genesis member identity.");
+
+            count++;
+        }
+
+        if (count != DataReplicaCount)
+            throw new InvalidDataException("Catalog checkpoint omitted a genesis member identity.");
+    }
 }

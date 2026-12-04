@@ -28,6 +28,31 @@ internal sealed class CatalogReplicaState
 
     internal CatalogCheckpoint? Current => Volatile.Read(ref _current);
 
+    internal GroupSnapshot? AttachImage(in GroupSnapshot boundary) =>
+        Current is { } captured && captured.Revision == boundary.LastIncludedIndex
+            ? boundary with { CatalogImage = CatalogCheckpointStore.Pack(captured) }
+            : null;
+
+    internal bool ValidatesImage(in GroupSnapshot snapshot)
+    {
+        try
+        {
+            var installed = DecodeImage(in snapshot);
+            var known = Current;
+            if (known?.Revision == installed.Revision)
+                return CatalogCheckpointStore.Pack(known).AsSpan().SequenceEqual(snapshot.CatalogImage.Span);
+
+            known?.ValidateSuccessor(installed);
+            return true;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    internal void AdoptImage(in GroupSnapshot snapshot) => Volatile.Write(ref _current, DecodeImage(in snapshot));
+
     internal async Task RecoverAsync(CancellationToken cancellationToken)
     {
         var recovered = await _store.ReplayCommittedAsync(_log, _genesis, cancellationToken).ConfigureAwait(false);
@@ -46,5 +71,15 @@ internal sealed class CatalogReplicaState
 
         var applied = await _store.ReplayThroughAsync(_log, _genesis, index, cancellationToken).ConfigureAwait(false);
         Volatile.Write(ref _current, applied);
+    }
+
+    private CatalogCheckpoint DecodeImage(in GroupSnapshot snapshot)
+    {
+        var installed = CatalogCheckpointStore.Decode(snapshot.CatalogImage.Span);
+        if (installed.Revision != snapshot.LastIncludedIndex || installed.Membership == null)
+            throw new InvalidDataException("The catalog image does not match the Raft snapshot boundary.");
+
+        _genesis.Manifest.ValidateMembers(installed.Membership);
+        return installed;
     }
 }

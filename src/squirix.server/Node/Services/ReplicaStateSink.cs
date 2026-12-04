@@ -13,6 +13,7 @@ using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Services;
@@ -88,7 +89,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     /// <remarks>Waits for local recovery first: a journal replay that ran after the wipe could insert keys the wipe removed.</remarks>
     public async ValueTask<bool> EnterAsync(string groupId, CancellationToken cancellationToken)
     {
-        await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+        if (_appliers.For(groupId).Catalog == null)
+            await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
         if (_committers.Leads(groupId))
             return false;
 
@@ -109,6 +111,12 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
 
     /// <inheritdoc />
     public void ResetAppliedTo(string groupId, ulong index) => _appliers.For(groupId).ResetTo(index);
+
+    /// <inheritdoc />
+    public bool ValidatesCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog?.ValidatesImage(in snapshot) == true;
+
+    /// <inheritdoc />
+    public void AdoptCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog!.AdoptImage(in snapshot);
 
     /// <inheritdoc />
     public async ValueTask<ReplicaStateTotals> SealAsync(string groupId, CancellationToken cancellationToken)

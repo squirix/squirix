@@ -60,8 +60,17 @@ internal static class ReplicaGroupCommitterTransfer
             if (capture.Snapshot.LastIncludedIndex != committer.Applier.AppliedIndex)
                 return (ReplicaTransferOutcome.PendingApply, default);
 
-            pin.Hold(capture.Snapshot.LastIncludedIndex);
-            return (ReplicaTransferOutcome.Transferred, capture.Snapshot);
+            var snapshot = capture.Snapshot;
+            if (committer.Applier.Catalog is { } catalog)
+            {
+                if (catalog.AttachImage(in snapshot) is not { } image)
+                    return (ReplicaTransferOutcome.PendingApply, default);
+
+                snapshot = image;
+            }
+
+            pin.Hold(snapshot.LastIncludedIndex);
+            return (ReplicaTransferOutcome.Transferred, snapshot);
         }
 
         /// <summary>Flushes the applied index once nothing waits to be applied and the idempotency outcomes of the log are rebuilt.</summary>
