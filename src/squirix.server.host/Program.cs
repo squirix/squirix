@@ -47,7 +47,7 @@ internal static class Program
                     _ => throw new InvalidOperationException($"Unknown command '{command.Name}'. Run 'squirix-server help'."),
                 };
             }
-            catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or IOException or UnauthorizedAccessException or ArgumentException)
+            catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
             {
                 await WriteConsoleLineAsync(Console.Error, $"[Squirix.Server] Error: {ex.Message}").ConfigureAwait(false);
                 return 1;

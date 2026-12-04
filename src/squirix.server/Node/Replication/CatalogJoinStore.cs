@@ -30,6 +30,12 @@ internal sealed class CatalogJoinStore
         _receiptPath = PathEx.Combine(_directory, ReceiptName);
     }
 
+    internal async Task CheckFreshStartupAsync(CancellationToken token)
+    {
+        if (await ReadRequestAsync(token).ConfigureAwait(false) == null)
+            RequireFreshVolume();
+    }
+
     internal async Task<CatalogJoinRequest> PrepareAsync(Guid clusterId, CatalogNodeIdentity configured, CancellationToken token)
     {
         var request = await ReadRequestAsync(token).ConfigureAwait(false);
@@ -40,10 +46,7 @@ internal sealed class CatalogJoinStore
                 : throw new InvalidDataException("The configured cluster or advertised node differs from the durable join attempt.");
         }
 
-        if (File.Exists(PathEx.Combine(_directory, CatalogGenesisStore.GenesisName)) || File.Exists(_receiptPath))
-            throw new InvalidDataException("The volume already has durable cluster identity.");
-
-        CatalogGenesisStore.EnsureFreshDirectory(_directory);
+        RequireFreshVolume();
         var pending = new CatalogJoinRequest(clusterId, Guid.NewGuid(), CatalogMembership.AdmissionVersion, configured with { Incarnation = Guid.NewGuid() });
         ValidateRequest(pending);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(pending, CatalogGenesisJsonContext.Default.CatalogJoinRequest);
@@ -121,6 +124,14 @@ internal sealed class CatalogJoinStore
 
     private static Task PublishAsync(string path, byte[] bytes, CancellationToken token) =>
         CatalogGenesisStore.PublishIdentityFileAsync(path + FileExtensions.Temp, path, bytes, token);
+
+    private void RequireFreshVolume()
+    {
+        if (File.Exists(PathEx.Combine(_directory, CatalogGenesisStore.GenesisName)) || File.Exists(_receiptPath))
+            throw new InvalidDataException("The volume already has durable cluster identity.");
+
+        CatalogGenesisStore.EnsureFreshDirectory(_directory);
+    }
 
     private async Task<CatalogJoinRequest?> ReadRequestAsync(CancellationToken token)
     {

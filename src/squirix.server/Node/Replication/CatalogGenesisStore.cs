@@ -69,7 +69,7 @@ internal sealed class CatalogGenesisStore
         var hasOrphanCatalog = File.Exists(PathEx.Combine(directory, CatalogCheckpointStore.FirstName)) ||
                                File.Exists(PathEx.Combine(directory, CatalogCheckpointStore.SecondName));
         if (hasLegacyState || hasOrphanCatalog)
-            throw new InvalidDataException("A new cluster identity requires an empty data volume.");
+            throw new InvalidDataException("A new cluster identity requires an empty data volume. Configure a new data directory for the dynamic cluster.");
     }
 
     internal static async Task PublishIdentityFileAsync(string tempPath, string path, byte[] bytes, CancellationToken cancellationToken)
@@ -119,6 +119,12 @@ internal sealed class CatalogGenesisStore
         var bytes = JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
         await PublishIdentityFileAsync(_tempPath, _path, bytes, cancellationToken).ConfigureAwait(false);
         return genesis;
+    }
+
+    internal async Task CheckFreshStartupAsync(CancellationToken cancellationToken)
+    {
+        if (await ReadAsync(cancellationToken).ConfigureAwait(false) == null)
+            EnsureFreshDirectory(_directory);
     }
 
     internal Task<CatalogGenesisFile?> ReadAsync(CancellationToken cancellationToken) =>

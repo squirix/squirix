@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Storage;
+using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
@@ -107,6 +108,23 @@ public sealed class CatalogJoinStoreTests
         _ = await Assert.That(reopened.Current!.Revision).IsEqualTo(9UL);
         _ = await Assert.That(reopened.Current.Membership!.FindReceipt(request, request.Node.NodeId)).IsEqualTo(receipt);
         _ = await Assert.That((await new CatalogCheckpointStore(directory).ReadAsync(token))!.Revision).IsEqualTo(9UL);
+    }
+
+    /// <summary>A new join attempt leaves no identity files in a legacy volume before a lock is taken.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task JoinRefusesLegacyVolumeBeforeLock(CancellationToken token)
+    {
+        using var directory = new TempDirectory("join-legacy-volume");
+        var legacy = Path.Join(directory, Ledger.CurrentFileName);
+        byte[] original = [13, 14, 15];
+        await File.WriteAllBytesAsync(legacy, original, token);
+        var validation = new CatalogJoinStore(directory).CheckFreshStartupAsync(token);
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(validation, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That(File.Exists(Path.Join(directory, DataDirectoryLock.LockFileName))).IsFalse();
+        _ = await Assert.That(File.Exists(Path.Join(directory, CatalogJoinStore.RequestName))).IsFalse();
+        var after = await File.ReadAllBytesAsync(legacy, token);
+        _ = await Assert.That(after.AsSpan().SequenceEqual(original)).IsTrue();
     }
 
     private static async Task RejectAsync(Task attempt, CancellationToken token) =>

@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage;
+using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
@@ -118,6 +119,45 @@ public sealed class CatalogSettingsTests
             TimeProvider.System,
             cancellationToken);
         _ = await Assert.That(failure.Message).Contains("requires an explicit GenesisManifestPath", StringComparison.Ordinal);
+    }
+
+    /// <summary>Explicit startup refuses persisted legacy data before acquiring a directory lock.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task GenesisRefusesLegacyVolumeBeforeLock(CancellationToken token)
+    {
+        using var volume = new TempDirectory("catalog-legacy-volume");
+        using var configuration = new TempDirectory("catalog-legacy-settings");
+        var legacy = Path.Join(volume, Ledger.CurrentFileName);
+        byte[] original = [10, 11, 12];
+        await File.WriteAllBytesAsync(legacy, original, token);
+        var options = Bootstrap();
+        options.GenesisManifestPath = Path.Join(configuration, "genesis.json");
+        const string manifest = "{" +
+            "\"Version\": 1," +
+            "\"ClusterId\": \"00000000-0000-0000-0000-000000000011\"," +
+            "\"Voters\": [" +
+            "{" +
+            "\"NodeId\": \"n1\", \"Incarnation\": \"00000000-0000-0000-0000-000000000001\", \"NativeAddress\": \"https://localhost:6100/\"," +
+            "\"PeerAddress\": \"https://localhost:6200/\", \"RespAddress\": \"rediss://localhost:6300/\"" +
+            "}," +
+            "{" +
+            "\"NodeId\": \"n2\", \"Incarnation\": \"00000000-0000-0000-0000-000000000002\", \"NativeAddress\": \"https://localhost:6101/\"," +
+            "\"PeerAddress\": \"https://localhost:6201/\", \"RespAddress\": \"rediss://localhost:6301/\"" +
+            "}," +
+            "{" +
+            "\"NodeId\": \"n3\", \"Incarnation\": \"00000000-0000-0000-0000-000000000003\", \"NativeAddress\": \"https://localhost:6102/\"," +
+            "\"PeerAddress\": \"https://localhost:6202/\", \"RespAddress\": \"rediss://localhost:6302/\"" +
+            "}" +
+            "]" +
+            "}";
+        await File.WriteAllTextAsync(options.GenesisManifestPath, manifest, token);
+        var attempt = CatalogHosting.ReadStartupIdentityAsync(options, new PersistenceOptions { DataDir = volume }, token);
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(attempt, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        _ = await Assert.That(failure.Message).Contains("Configure a new data directory", StringComparison.Ordinal);
+        _ = await Assert.That(File.Exists(Path.Join(volume, DataDirectoryLock.LockFileName))).IsFalse();
+        var after = await File.ReadAllBytesAsync(legacy, token);
+        _ = await Assert.That(after.AsSpan().SequenceEqual(original)).IsTrue();
     }
 
     private static SquirixServerOptions Bootstrap() => new()

@@ -64,6 +64,9 @@ internal static class CatalogHosting
         {
             var directory = options.SettingsFilePath is { } settings ? Path.GetDirectoryName(settings)! : Directory.GetCurrentDirectory();
             var manifest = await CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(file, directory), cancellationToken).ConfigureAwait(false);
+            if (persistence != null)
+                await new CatalogGenesisStore(persistence.DataDir).CheckFreshStartupAsync(cancellationToken).ConfigureAwait(false);
+
             return (manifest, null);
         }
 
@@ -86,13 +89,14 @@ internal static class CatalogHosting
             !Guid.TryParse(cluster.ClusterId, out var clusterId) || clusterId == Guid.Empty)
             throw new InvalidOperationException("Joining requires a persistent volume, seed settings and the existing cluster UUID.");
 
+        var store = new CatalogJoinStore(persistence.DataDir);
+        await store.CheckFreshStartupAsync(token).ConfigureAwait(false);
         var seeds = ValidateSeeds(join.Seeds, cluster.NodeId);
         var mtls = args.MtlsOptions ?? MtlsOptionsResolver.ResolveFromEnvironment();
         ReplicationActivationGuard.ThrowIfDisallowed(cluster.ReplicaCount, true, mtls, cluster.ReplicationEnabled);
         using var loaded = args.Certificate == null ? MtlsCertificate.Load(mtls, cluster.Uri.Port, true, cluster.NodeId) : null;
         var client = new CatalogSeedClient(args.Certificate ?? loaded!, TimeProvider.System);
         using var directoryLock = DataDirectoryLock.Acquire(persistence.DataDir);
-        var store = new CatalogJoinStore(persistence.DataDir);
         var configured = new CatalogNodeIdentity(cluster.NodeId, Guid.Empty, join.PeerAddress, join.NativeAddress, join.RespAddress);
         var request = await store.PrepareAsync(clusterId, configured, token).ConfigureAwait(false);
         var saved = await store.ReadReceiptAsync(token).ConfigureAwait(false);
