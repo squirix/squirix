@@ -142,6 +142,12 @@ The separate `dynamic-cluster-balance` job allows the RF3 expansion to finish mo
 the final allocation of 4,096 slots per group, and the values acknowledged before the join. Its `dynamic-cluster-balance-attempt-*` artifact includes
 the tested revision, TRX with progress observations and the final `rf3-whole-balance.json`.
 
+The dynamic correctness job also collects RF3 and RF5 TLS RESP3 samples in `*replicas-resp-handoff.json`. The same Redis client reads and
+writes a moving and a stationary key while the extra node joins. After handoff it observes automatic recovery following the abrupt loss of the moving
+key's elected leader. The performance workflow runs these cases separately and uploads `resp-handoff-performance-attempt-*`. Each result includes
+steady GET/SET latency and throughput, the join samples, physical point requests, redirects, forwards and the time to the first successful read
+after the leader exits.
+
 ## Nightly graceful-stop measurements
 
 The performance workflow runs 30 graceful stops per configuration on the same runner with the product election timing.

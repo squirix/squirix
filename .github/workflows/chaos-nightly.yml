@@ -112,7 +112,7 @@ jobs:
               shell: pwsh
               run: |
                   $expected = @{
-                    'dynamic-process' = 9
+                    'dynamic-process' = 11
                     'dynamic-hosting' = 7
                   }
                   foreach ($suite in $expected.Keys) {
@@ -130,6 +130,10 @@ jobs:
                   $replicaCounts = @(3, 5)
                   foreach ($replicas in $replicaCounts) {
                     $prefix = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-handoff"
+                    $resp = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-resp-handoff.json"
+                    if (!(Test-Path $resp)) {
+                      throw "Missing RESP handoff measurements for RF$replicas."
+                    }
                     if (!(Test-Path "$prefix.fault.json")) {
                       throw "Missing dynamic handoff fault evidence for RF$replicas."
                     }

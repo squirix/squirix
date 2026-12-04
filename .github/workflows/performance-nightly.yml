@@ -352,3 +352,48 @@ jobs:
                   name: dynamic-routing-${{ matrix.keys }}-attempt-${{ github.run_attempt }}
                   path: ${{ runner.temp }}/dynamic-routing-performance/**
                   if-no-files-found: error
+
+
+    resp-handoff-performance:
+        needs: revision
+        name: RESP handoff and abrupt recovery (Windows / Net10.0)
+        runs-on: windows-latest
+        timeout-minutes: 25
+        env:
+            SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/resp-handoff
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.revision.outputs.commit }}
+                  persist-credentials: false
+            - uses: ./.github/actions/setup-sdk
+              with:
+                  net10-runtime: "true"
+            - name: Measure live join, slot movement and abrupt leader exit
+              shell: pwsh
+              run: |
+                  New-Item -ItemType Directory -Force $env:SQUIRIX_DYNAMIC_TEST_RESULTS | Out-Null
+                  [ordered]@{
+                    tested = "$(git rev-parse HEAD)"
+                    workflow = $env:GITHUB_WORKFLOW_SHA
+                  } | ConvertTo-Json | Set-Content (Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS 'revision.json')
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release `
+                    --treenode-filter '/*/*/DynamicProcessTests/RespClientRecoversAfterSlotMove' `
+                    --minimum-expected-tests 2 --zero-tests-policy strict `
+                    --results-directory $env:SQUIRIX_DYNAMIC_TEST_RESULTS --report-trx --report-trx-filename resp-handoff.trx
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  foreach ($replicas in @(3, 5)) {
+                    $evidence = Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS "$replicas-replicas-resp-handoff.json"
+                    $result = Get-Content -Raw $evidence | ConvertFrom-Json
+                    if ($result.replicas -ne $replicas -or $result.recovery.replacementTerm -le $result.recovery.victimTerm) {
+                      throw "Missing RESP recovery evidence for RF$replicas."
+                    }
+                    "RF$replicas completed $($result.joinObservation.movingWrites) moving-key writes during join and recovered its first read in $([int]$result.recovery.firstSuccessfulReadMs) ms" >> $env:GITHUB_STEP_SUMMARY
+                  }
+            - name: Upload RESP handoff measurements
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: resp-handoff-performance-attempt-${{ github.run_attempt }}
+                  path: TestResults/resp-handoff/**
+                  if-no-files-found: error

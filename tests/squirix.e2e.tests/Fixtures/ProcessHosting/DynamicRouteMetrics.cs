@@ -49,6 +49,26 @@ internal static class DynamicRouteMetrics
         }
     }
 
+    internal static async Task<(long Requests, long Redirects, long Forwards)> ReadRespTrafficAsync(
+        ServerProcess[] processes, ServerProcess? offline, CancellationToken token)
+    {
+        var requests = 0L;
+        var redirects = 0L;
+        var forwards = 0L;
+        foreach (var process in processes)
+        {
+            if (ReferenceEquals(process, offline))
+                continue;
+
+            var body = await process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), token);
+            requests += Find(body, "squirix_resp_cluster_requests_total");
+            redirects += Find(body, "squirix_resp_cluster_redirects_total");
+            forwards += Find(body, "squirix_owner_forwards_total");
+        }
+
+        return (requests, redirects, forwards);
+    }
+
     private static async Task<int?> ReadAuthorityAsync(ServerProcess process, string group, CancellationToken token)
     {
         // The readiness probe refreshes the per-group observations, including a 503 when quorum is lost.

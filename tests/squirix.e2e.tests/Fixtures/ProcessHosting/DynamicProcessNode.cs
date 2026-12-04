@@ -21,6 +21,7 @@ internal sealed class DynamicProcessNode : IDisposable
     }
 
     internal Uri Uri => _native.Uri;
+    internal Uri RespUri => new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri;
     internal string NodeId { get; }
 
     public void Dispose()
@@ -36,7 +37,7 @@ internal sealed class DynamicProcessNode : IDisposable
         ["Incarnation"] = _incarnation,
         ["NativeAddress"] = _native.Uri.AbsoluteUri,
         ["PeerAddress"] = _peer.Uri.AbsoluteUri,
-        ["RespAddress"] = new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri.AbsoluteUri,
+        ["RespAddress"] = RespUri.AbsoluteUri,
     };
 
     internal Task<ServerProcess> JoinAsync(string directory, Guid clusterId, DynamicProcessNode seed, int replicaCount, CancellationToken token) =>
@@ -45,7 +46,7 @@ internal sealed class DynamicProcessNode : IDisposable
             ["Seeds"] = new JsonArray(new JsonObject { [nameof(NodeId)] = seed.NodeId, [nameof(Uri)] = seed._peer.Uri.AbsoluteUri }),
             ["PeerAddress"] = _peer.Uri.AbsoluteUri,
             ["NativeAddress"] = _native.Uri.AbsoluteUri,
-            ["RespAddress"] = new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri.AbsoluteUri,
+            ["RespAddress"] = RespUri.AbsoluteUri,
         });
 
     internal Task<ServerProcess> StartAsync(string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token, JsonObject? join = null)

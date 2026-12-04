@@ -1,0 +1,256 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using StackExchange.Redis;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+
+namespace Squirix.E2ETests.Cluster;
+
+/// <summary>Measures one moving and one stationary key through a real Redis client's recovery.</summary>
+internal static class DynamicRespHandoff
+{
+    private const string Moving = "process4193";
+    private const string Stationary = "{dynamic-join-stationary}resp";
+    private const int Pairs = 32;
+
+    internal static async Task RunAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
+    {
+        await using var redis = await ConnectAsync(nodes, token);
+        var cache = redis.GetDatabase();
+        await WarmAsync(cache, "confirmed", token);
+        var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Moving, 1, token);
+        var (stationaryGroup, stationaryEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Stationary, 1, token);
+        var before = await MeasureAsync(cache, processes, null, token);
+
+        using var candidate = new DynamicProcessNode("resp-candidate");
+        await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
+        var joinTraffic = await DynamicRouteMetrics.ReadRespTrafficAsync(processes, null, token);
+        var joinAt = Stopwatch.GetTimestamp();
+        var observing = ObserveJoinAsync(cache, nodes[0].Uri, sourceEpoch, token);
+        await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
+        var ((targetGroup, targetEpoch, targetVoters), observedAt, during) = await observing;
+        _ = await Assert.That(targetGroup).IsNotEqualTo(sourceGroup);
+        _ = await Assert.That(Array.IndexOf(targetVoters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        var (retainedGroup, retainedEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, Stationary, stationaryEpoch, token);
+        _ = await Assert.That((retainedGroup, retainedEpoch)).IsEqualTo((stationaryGroup, stationaryEpoch));
+        ServerProcess[] members = [.. processes, joined];
+        await AddJoinTrafficAsync(during, members, joinTraffic, token);
+        var cutover = await MeasureAsync(cache, members, null, token);
+        var (offline, recovery) = await RecoverAsync(cache, members, (joined.Uri, targetEpoch), token);
+        var after = await MeasureAsync(cache, members, offline, token);
+        var result = new JsonObject
+        {
+            ["replicas"] = nodes.Length,
+            ["movingKey"] = Moving,
+            ["stationaryKey"] = Stationary,
+            ["sourceEpoch"] = sourceEpoch,
+            ["targetEpoch"] = targetEpoch,
+            ["joinToObservationMs"] = Stopwatch.GetElapsedTime(joinAt, observedAt).TotalMilliseconds,
+            ["beforeJoin"] = before,
+            ["joinObservation"] = during,
+            ["afterMove"] = cutover,
+            ["afterExit"] = after,
+            ["recovery"] = recovery,
+        };
+        await SaveAsync(directory, nodes.Length, result, token);
+    }
+
+    private static Task<ConnectionMultiplexer> ConnectAsync(DynamicProcessNode[] nodes, CancellationToken token)
+    {
+        var options = new ConfigurationOptions
+        {
+            AbortOnConnectFail = true,
+            Ssl = true,
+            SslHost = "localhost",
+            Protocol = RedisProtocol.Resp3,
+        };
+        foreach (var node in nodes)
+            options.EndPoints.Add(node.RespUri.Host, node.RespUri.Port);
+
+        if (LoopbackHttp.CreateTlsOptions().RemoteCertificateValidationCallback is { } validate)
+            options.CertificateValidation += validate;
+
+        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(token);
+    }
+
+    private static async Task WarmAsync(IDatabase cache, string value, CancellationToken token)
+    {
+        await WarmKeyAsync(cache, Moving, value, token);
+        await WarmKeyAsync(cache, Stationary, value, token);
+    }
+
+    private static async Task WarmKeyAsync(IDatabase cache, string key, string value, CancellationToken token)
+    {
+        _ = await Assert.That(await cache.StringSetAsync(key, value).WaitAsync(token)).IsTrue();
+        _ = await Assert.That(await cache.StringGetAsync(key).WaitAsync(token)).IsEqualTo((RedisValue)value);
+    }
+
+    private static async Task<((string GroupId, ulong Epoch, string[] Voters) Placement, long ObservedAt, JsonObject Samples)> ObserveJoinAsync(
+        IDatabase cache, Uri inspection, ulong epoch, CancellationToken token)
+    {
+        var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection, Moving, epoch + 1, token);
+        var reads = new List<double>();
+        var writes = new List<double>();
+        var stationaryPairs = 0;
+        var unavailable = 0;
+        var start = Stopwatch.GetTimestamp();
+        do
+        {
+            await WarmKeyAsync(cache, Stationary, "confirmed", token);
+            stationaryPairs++;
+            try
+            {
+                var read = Stopwatch.GetTimestamp();
+                _ = await Assert.That(await cache.StringGetAsync(Moving).WaitAsync(token)).IsEqualTo((RedisValue)"confirmed");
+                reads.Add(Stopwatch.GetElapsedTime(read).TotalMilliseconds);
+                var write = Stopwatch.GetTimestamp();
+                _ = await Assert.That(await cache.StringSetAsync(Moving, "confirmed").WaitAsync(token)).IsTrue();
+                writes.Add(Stopwatch.GetElapsedTime(write).TotalMilliseconds);
+            }
+            catch (Exception error) when (IsTransition(error))
+            {
+                unavailable++;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, token);
+        }
+        while (!placement.IsCompleted);
+
+        var moved = await placement;
+        var observedAt = Stopwatch.GetTimestamp();
+        _ = await Assert.That(reads.Count).IsGreaterThan(0);
+        _ = await Assert.That(writes.Count).IsGreaterThan(0);
+        reads.Sort();
+        writes.Sort();
+        var samples = new JsonObject
+        {
+            ["movingReads"] = reads.Count,
+            ["movingWrites"] = writes.Count,
+            ["movingRetries"] = unavailable,
+            ["movingReadsP99Ms"] = reads[(((reads.Count * 99) + 99) / 100) - 1],
+            ["movingWritesP99Ms"] = writes[(((writes.Count * 99) + 99) / 100) - 1],
+            ["movingWritesPerSecond"] = writes.Count / Stopwatch.GetElapsedTime(start, observedAt).TotalSeconds,
+            ["stationaryReads"] = stationaryPairs,
+            ["stationaryWrites"] = stationaryPairs,
+        };
+        return (moved, observedAt, samples);
+    }
+
+    private static async Task AddJoinTrafficAsync(
+        JsonObject samples, ServerProcess[] members, (long Requests, long Redirects, long Forwards) before, CancellationToken token)
+    {
+        var (requests, redirects, forwards) = await DynamicRouteMetrics.ReadRespTrafficAsync(members, null, token);
+        samples["requests"] = requests - before.Requests;
+        samples["redirects"] = redirects - before.Redirects;
+        samples["forwards"] = forwards - before.Forwards;
+        _ = await Assert.That(forwards - before.Forwards).IsEqualTo(0L);
+    }
+
+    private static async Task<JsonObject> MeasureAsync(IDatabase cache, ServerProcess[] members, ServerProcess? offline, CancellationToken token)
+    {
+        // Warm the client's routing before opening the scope of the physical counter comparison.
+        await WarmAsync(cache, "confirmed", token);
+        var (beforeRequests, beforeRedirects, beforeForwards) = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
+        var reads = new double[Pairs];
+        var writes = new double[Pairs];
+        var start = Stopwatch.GetTimestamp();
+        for (var i = 0; i < Pairs; i++)
+        {
+            var key = (i & 1) == 0 ? Moving : Stationary;
+            var write = Stopwatch.GetTimestamp();
+            _ = await Assert.That(await cache.StringSetAsync(key, "confirmed").WaitAsync(token)).IsTrue();
+            writes[i] = Stopwatch.GetElapsedTime(write).TotalMilliseconds;
+            var read = Stopwatch.GetTimestamp();
+            _ = await Assert.That(await cache.StringGetAsync(key).WaitAsync(token)).IsEqualTo((RedisValue)"confirmed");
+            reads[i] = Stopwatch.GetElapsedTime(read).TotalMilliseconds;
+        }
+
+        var elapsed = Stopwatch.GetElapsedTime(start);
+        var (afterRequests, afterRedirects, afterForwards) = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
+        var traffic = (Requests: afterRequests - beforeRequests, Redirects: afterRedirects - beforeRedirects, Forwards: afterForwards - beforeForwards);
+        _ = await Assert.That(traffic).IsEqualTo((2L * Pairs, 0L, 0L));
+        Array.Sort(reads);
+        Array.Sort(writes);
+        return new JsonObject
+        {
+            ["reads"] = Pairs,
+            ["writes"] = Pairs,
+            ["readsP50Ms"] = reads[(Pairs / 2) - 1],
+            ["readsP95Ms"] = reads[^2],
+            ["readsP99Ms"] = reads[^1],
+            ["writesP50Ms"] = writes[(Pairs / 2) - 1],
+            ["writesP95Ms"] = writes[^2],
+            ["writesP99Ms"] = writes[^1],
+            ["writesPerSecond"] = Pairs / elapsed.TotalSeconds,
+            ["requests"] = traffic.Requests,
+            ["redirects"] = traffic.Redirects,
+            ["forwards"] = traffic.Forwards,
+        };
+    }
+
+    private static async Task<(ServerProcess Offline, JsonObject Evidence)> RecoverAsync(
+        IDatabase cache, ServerProcess[] members, (Uri Inspection, ulong Epoch) placement, CancellationToken token)
+    {
+        var (victim, term) = await DynamicTopologyProbe.FindLeaderAsync(placement.Inspection, Moving, placement.Epoch, null, token);
+        var offline = Array.Find(members, process => process.Uri == victim) ?? ThrowUnknownLeader();
+        var start = Stopwatch.GetTimestamp();
+        await offline.StopAsync(token);
+        var survivor = members[0].Uri == victim ? members[1].Uri : members[0].Uri;
+        var (confirmed, firstReadAt) = await ReadAfterExitAsync(cache, Moving, token);
+        var (stationary, _) = await ReadAfterExitAsync(cache, Stationary, token);
+        var (replacement, newTerm) = await DynamicTopologyProbe.FindLeaderAsync(survivor, Moving, placement.Epoch, victim, token);
+        _ = await Assert.That(confirmed).IsEqualTo((RedisValue)"confirmed");
+        _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
+        _ = await Assert.That(newTerm).IsGreaterThan(term);
+        return (offline, new JsonObject
+        {
+            ["victim"] = victim.AbsoluteUri,
+            ["victimTerm"] = term,
+            ["replacement"] = replacement.AbsoluteUri,
+            ["replacementTerm"] = newTerm,
+            ["firstSuccessfulReadMs"] = Stopwatch.GetElapsedTime(start, firstReadAt).TotalMilliseconds,
+        });
+    }
+
+    private static async Task<(RedisValue Value, long ObservedAt)> ReadAfterExitAsync(IDatabase cache, string key, CancellationToken token)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+        wait.CancelAfter(TimeSpan.FromSeconds(30));
+        while (true)
+        {
+            try
+            {
+                var read = await cache.StringGetAsync(key).WaitAsync(wait.Token);
+                return (read, Stopwatch.GetTimestamp());
+            }
+            catch (Exception error) when (IsTransition(error))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, wait.Token);
+            }
+        }
+    }
+
+    private static bool IsTransition(Exception error) =>
+        error is RedisConnectionException or RedisTimeoutException ||
+        (error is RedisServerException && error.Message.StartsWith("TRYAGAIN", StringComparison.Ordinal));
+
+    private static ServerProcess ThrowUnknownLeader() =>
+        throw new InvalidOperationException("The moved slot leader was not provisioned.");
+
+    private static async Task SaveAsync(string directory, int replicas, JsonObject evidence, CancellationToken token)
+    {
+        var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
+        _ = Directory.CreateDirectory(results);
+        var path = Path.Join(results, replicas.ToString(CultureInfo.InvariantCulture) + "-replicas-resp-handoff.json");
+        await File.WriteAllTextAsync(path, evidence.ToJsonString(), token);
+    }
+}
