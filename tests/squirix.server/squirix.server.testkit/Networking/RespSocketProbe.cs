@@ -6,9 +6,8 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.TestKit.Networking;
 
-namespace Squirix.Server.IntegrationTests.Support;
+namespace Squirix.Server.TestKit.Networking;
 
 /// <summary>Keeps one real RESP connection open to observe raw redirect and ASKING behavior.</summary>
 internal sealed class RespSocketProbe : IAsyncDisposable

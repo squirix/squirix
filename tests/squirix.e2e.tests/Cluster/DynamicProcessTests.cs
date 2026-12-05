@@ -62,6 +62,9 @@ public sealed class DynamicProcessTests
 
         /// <summary>Tests rejection of another manifest on a previously initialized voter.</summary>
         ConflictingGenesis = 12,
+
+        /// <summary>Partitions the actual admitted leader's peer sockets.</summary>
+        AdmittedPeerPartition = 13,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -192,6 +195,7 @@ public sealed class DynamicProcessTests
                 Scenario.ExpiryClockFault => DynamicClockProcessTests.VerifyAsync(directory, clusterId, nodes, token),
                 Scenario.ActiveDiskLoss => DynamicDiskProcessTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.ConflictingGenesis => DynamicGenesisProcessTests.VerifyAsync((directory, clusterId), nodes, processes, token),
+                Scenario.AdmittedPeerPartition => DynamicPartitionProcessTests.VerifyAsync((directory, clusterId), nodes, processes, token),
                 Scenario.WholeBalance => DynamicWholeBalanceTests.VerifyAsync(directory, clusterId, (nodes[0], nodes[^1]), nodes.Length, token),
                 _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
             });

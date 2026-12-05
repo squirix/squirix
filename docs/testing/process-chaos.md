@@ -196,6 +196,12 @@ restarts from its remaining state without a seed and restores the local group fr
 The conflicting-genesis process case verifies refusal of a changed peer address on an existing volume. It checks that the durable genesis bytes
 stay identical and a seedless restart restores the voter set, slot epoch and previously acknowledged value.
 
+The explicit Linux `DynamicPartitionProcessTests` case requires a disposable container already configured with its own network administration
+capability. It first isolates the joined primary's peer sockets while the old process and its client endpoints stay reachable. An original voter
+wins a higher term and acknowledges a new value. A second loopback fault separates all peers. Direct Native and RESP reads and writes fail at each
+voter. Healing preserves both confirmed values and the original epoch. Both protocols still report the attempted fresh key absent.
+The two local `rf*-admitted-peer-partition.json` summaries record both terms, the number of voters probed and the recovered authority.
+
 ## Nightly graceful-stop measurements
 
 The performance workflow runs 30 graceful stops per configuration on the same runner with the product election timing.

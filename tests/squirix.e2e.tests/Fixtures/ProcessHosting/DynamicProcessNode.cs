@@ -17,14 +17,17 @@ internal sealed class DynamicProcessNode : IDisposable
     private readonly ProcessPortReservation _resp = ProcessPortReservation.Reserve();
     private readonly Guid _incarnation = Guid.NewGuid();
     private readonly string? _clockAdjustmentPath;
+    private readonly bool _isolatedUser;
 
-    internal DynamicProcessNode(string nodeId, string? clockAdjustmentPath = null)
+    internal DynamicProcessNode(string nodeId, string? clockAdjustmentPath = null, bool isolatedUser = false)
     {
         NodeId = nodeId;
         _clockAdjustmentPath = clockAdjustmentPath;
+        _isolatedUser = isolatedUser;
     }
 
     internal Uri Uri => _native.Uri;
+    internal int PeerPort => _peer.Uri.Port;
     internal Uri RespUri => new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri;
     internal string NodeId { get; }
 
@@ -85,6 +88,9 @@ internal sealed class DynamicProcessNode : IDisposable
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 var settings = Settings(directory, clusterId, manifest, replicaCount, join, metadataReplacement);
                 await File.WriteAllTextAsync(Path.Join(start.WorkingDirectory, "appsettings.json"), settings.ToJsonString(), stopping);
+                if (_isolatedUser)
+                    await LinuxPeerPartition.UseTestUserAsync(start, directory, NodeId, stopping);
+
                 _peer.ReleaseForStart();
                 _resp.ReleaseForStart();
             },
