@@ -39,7 +39,7 @@ public sealed class DynamicWholeBalanceTests
         const string stationary = "{balance-stationary-10}balanced";
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(nodes.Inspection.Uri);
-        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-balance", token);
         await cache.SetAsync(moving, "moving-confirmed", cancellationToken: token);
         await cache.SetAsync(stationary, "stationary-confirmed", cancellationToken: token);

@@ -237,7 +237,7 @@ public sealed class DynamicProcessTests
         _ = await Assert.That(steadyGroup).IsNotEqualTo(sourceGroup);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(nodes[0].Uri);
-        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-process", token);
         await cache.SetAsync(key, value, cancellationToken: token);
 
@@ -304,13 +304,13 @@ public sealed class DynamicProcessTests
         var initial = FindProcess(processes, leader);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(initial.Uri);
-        var tls = LoopbackHttp.CreateTlsOptions();
+        var tls = DynamicProcessTls.CreateClientOptions();
         await using var client = await SquirixClient.ConnectAsync(options, tls, token);
         var cache = await client.GetCacheAsync<string>("dynamic-process", token);
         await cache.SetAsync(key, "confirmed", cancellationToken: token);
         await DynamicRouteMetrics.VerifyDirectReadAsync(processes, null, (cache, key, "confirmed"), token);
         var follower = processes[0] == initial ? processes[1] : processes[0];
-        await using (var legacy = await LoopbackConnect.ConnectAsync(follower.Uri, token))
+        await using (var legacy = await SquirixClient.ConnectAsync(new SquirixClientOptions { Endpoints = { follower.Uri } }, tls, token))
         {
             var legacyCache = await legacy.GetCacheAsync<string>("dynamic-process", token);
             await DynamicRouteMetrics.VerifyLegacyForwardAsync(follower, (legacyCache, key, "confirmed"), token);
@@ -339,7 +339,7 @@ public sealed class DynamicProcessTests
         var (key, _) = await DynamicTopologyProbe.FindRouteAsync(endpoint, processes.Length, token);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(endpoint);
-        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-process", token);
         await cache.SetAsync(key, "before-metadata-loss", cancellationToken: token);
 
@@ -379,7 +379,7 @@ public sealed class DynamicProcessTests
         var (dataGroup, _, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, key, 1, token);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(seed.Uri);
-        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-process", token);
         await cache.SetAsync(key, "before-data-loss", cancellationToken: token);
 

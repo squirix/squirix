@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IdentityModel.Tokens.Jwt;
 using System.IO;
 using System.Net.Http;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading;
@@ -24,7 +25,7 @@ internal sealed class ServerProcess : IAsyncDisposable
     private readonly ProcessPortReservation _port;
     private readonly ProcessPortReservation _management;
 
-    private ServerProcess(Process process, DirectoryInfo directory, ProcessPortReservation port, ProcessPortReservation management, string? bearerToken)
+    private ServerProcess(Process process, DirectoryInfo directory, ProcessPortReservation port, ProcessPortReservation management, string? bearerToken, SslClientAuthenticationOptions? tls)
     {
         _process = process;
         _directory = directory;
@@ -33,6 +34,8 @@ internal sealed class ServerProcess : IAsyncDisposable
         Uri = port.Uri;
         BearerToken = bearerToken;
         _handler = new SocketsHttpHandler { UseProxy = false };
+        if (tls != null)
+            _handler.SslOptions = tls;
         HttpClient = new HttpClient(_handler, false) { BaseAddress = management.Uri };
         _output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         _errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -86,12 +89,14 @@ internal sealed class ServerProcess : IAsyncDisposable
     /// <param name="cancellationToken">Cancellation token for startup.</param>
     /// <param name="configure">Optional child-process configuration applied before startup.</param>
     /// <param name="clientPort">Optional preassigned client port transferred to the running process.</param>
+    /// <param name="tls">TLS trust settings for the management endpoint, when the fixture assigns its own certificate.</param>
     /// <returns>The running process, owned by the caller.</returns>
     internal static async Task<ServerProcess> StartAsync(
         bool authenticated,
         CancellationToken cancellationToken,
         Func<ProcessStartInfo, CancellationToken, Task>? configure = null,
-        ProcessPortReservation? clientPort = null)
+        ProcessPortReservation? clientPort = null,
+        SslClientAuthenticationOptions? tls = null)
     {
         var hostPath = FindHostPath();
         var port = clientPort ?? ProcessPortReservation.Reserve();
@@ -124,7 +129,7 @@ internal sealed class ServerProcess : IAsyncDisposable
             port.ReleaseForStart();
             management.ReleaseForStart();
             process = Process.Start(start) ?? ThrowStartFailed();
-            server = new ServerProcess(process, directory, port, management, bearerToken);
+            server = new ServerProcess(process, directory, port, management, bearerToken, tls);
             await server.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
             return server;
         }

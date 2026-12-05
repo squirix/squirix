@@ -27,8 +27,8 @@ internal static class DynamicRegisterHandoff
     {
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(nodes[0].Uri);
-        await using var writer = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
-        await using var reader = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        await using var writer = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
+        await using var reader = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var writeCache = await writer.GetCacheAsync<long>("dynamic-history", token);
         var readCache = await reader.GetCacheAsync<long>("dynamic-history", token);
         var workload = new RegisterWorkload(writeCache, readCache, [Moving, Stationary]) { Pace = TimeSpan.FromMilliseconds(100) };

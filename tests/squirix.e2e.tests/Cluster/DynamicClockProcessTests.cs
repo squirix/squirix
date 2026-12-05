@@ -55,7 +55,7 @@ public sealed class DynamicClockProcessTests
 
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(inspection);
-        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-clock", token);
         var deadline = await ConfirmValuesAsync(cache, token);
         var confirmation = await StepClockAsync(cache, clock, deadline, token);

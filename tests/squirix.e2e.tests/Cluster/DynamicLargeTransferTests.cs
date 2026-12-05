@@ -38,7 +38,7 @@ public sealed class DynamicLargeTransferTests
     {
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(nodes[0].Uri);
-        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-large", token);
         var (source, oldEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Key(0), 1, token);
         await SeedAsync(cache, token);

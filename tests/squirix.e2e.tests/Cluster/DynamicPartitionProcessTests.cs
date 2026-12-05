@@ -66,7 +66,7 @@ public sealed class DynamicPartitionProcessTests
         _ = await Assert.That(former.Endpoint).IsEqualTo(joined.Uri);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(seed);
-        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>(Cache, token);
         await cache.SetAsync(Key, "before-peer-cut", cancellationToken: token);
         await VerifyRespWritableAsync(candidate.RespUri, "before-peer-cut-resp", token);

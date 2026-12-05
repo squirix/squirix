@@ -76,7 +76,7 @@ internal static class DynamicRespHandoff
         foreach (var node in nodes)
             options.EndPoints.Add(node.RespUri.Host, node.RespUri.Port);
 
-        if (LoopbackHttp.CreateTlsOptions().RemoteCertificateValidationCallback is { } validate)
+        if (DynamicProcessTls.CreateClientOptions().RemoteCertificateValidationCallback is { } validate)
             options.CertificateValidation += validate;
 
         return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(token);

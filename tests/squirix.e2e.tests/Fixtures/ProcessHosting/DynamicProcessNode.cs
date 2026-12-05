@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.TestKit.Networking;
 
 namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 
@@ -23,6 +24,7 @@ internal sealed class DynamicProcessNode : IDisposable
     {
         NodeId = nodeId;
         PeerUri = _peer.Uri;
+        DynamicProcessTls.RegisterNativePort(_native.Uri.Port);
         _clockAdjustmentPath = clockAdjustmentPath;
         _isolatedUser = isolatedUser;
     }
@@ -35,6 +37,7 @@ internal sealed class DynamicProcessNode : IDisposable
 
     public void Dispose()
     {
+        DynamicProcessTls.ReleaseNativePort(_native.Uri.Port);
         _native.Dispose();
         _peer.Dispose();
         _resp.Dispose();
@@ -70,11 +73,10 @@ internal sealed class DynamicProcessNode : IDisposable
                 start.Environment["SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT"] = _peer.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CERT_PFX_PATH"] = path;
                 start.Environment["SQUIRIX_CLUSTER_MTLS_CA_PATH"] = Path.Join(directory, "ca.pem");
-                if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_LOCALHOST_TLS_PFX") is { } localCertificate)
-                {
-                    start.Environment["SQUIRIX_TLS_CERTIFICATE_PATH"] = localCertificate;
-                    start.Environment["SQUIRIX_TLS_CERTIFICATE_PASSWORD"] = "dynamic-process-test";
-                }
+                var localCertificate = Path.Join(start.WorkingDirectory, "localhost.pfx");
+                await DynamicProcessTls.WriteCertificateAsync(localCertificate, stopping);
+                start.Environment["SQUIRIX_TLS_CERTIFICATE_PATH"] = localCertificate;
+                _ = start.Environment.Remove("SQUIRIX_TLS_CERTIFICATE_PASSWORD");
 
                 if (_clockAdjustmentPath != null)
                 {
@@ -96,7 +98,8 @@ internal sealed class DynamicProcessNode : IDisposable
                 _peer.ReleaseForStart();
                 _resp.ReleaseForStart();
             },
-            _native);
+            _native,
+            DynamicProcessTls.CreateClientOptions());
     }
 
     private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount, JsonObject? join, JsonObject? metadataReplacement)
