@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
@@ -18,6 +19,8 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using TUnit.Mocks;
+using TUnit.Mocks.Generated;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Node.Services;
@@ -262,6 +265,71 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>An incomplete committed source prefix cannot replace a target value or resurrect a key absent from its image.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task SplitReplayKeepsTargetValueAndAbsence(CancellationToken token)
+    {
+        const string ns = "cache";
+        const string replaced = "a{split-replay}";
+        const string deleted = "b{split-replay}";
+        using var dir = new TempDirectory("squirix-applier-split-replay");
+        var source = Guid.NewGuid();
+        var group = source.ToString("N");
+        await using var log = new FollowerLog(dir, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(token);
+        await using var journal = await StallableJournal.CreateAsync(dir, false, token);
+        var harness = new FusedWriteHarness(dir, journal);
+        var scope = new HandoffInterval(RedisHashSlot.GetSlot(replaced), source, Guid.NewGuid(), 1, 3, 4, null, HandoffBoundary.FromKey(ns, "m{split-replay}"u8));
+        var target = scope.Target.ToString("N");
+        var owner = INodeLocator.Mock(MockBehavior.Strict);
+        _ = owner.GetOwner(ns, replaced).Returns(target);
+        _ = owner.GetOwner(ns, deleted).Returns(target);
+        var fresh = new ReplicaEntryOrigin(scope.Target, 9);
+        await harness.Cache.SetEntryAsync(NewOperationId(), ns, replaced, Entry("fresh-target").WithReplicaOrigin(in fresh), null, (true, null), token);
+        var applier = new ReplicaGroupApplier(harness.Cache, NullLogger.Instance, group, "n1")
+        {
+            Owners = owner.Object,
+            ReplicaGroup = source,
+            SourceAuthority = new ReplicaSourceAuthority(),
+            SourceRetirement = new ReplicaSourceRetirement(harness.Cache, harness.Physical),
+        };
+        await applier.CatchUpAsync(log, 0, 0, token);
+
+        var last = await AppendRetiredPrefixAsync(log, scope, (replaced, deleted), false, token, 2);
+        var deferred = false;
+        try
+        {
+            await applier.CatchUpAsync(log, 0, 2, token);
+        }
+        catch (ReplicaUnseededException)
+        {
+            deferred = true;
+        }
+
+        await AssertTargetAsync(harness.Physical);
+        _ = await Assert.That(deferred).IsTrue();
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(0UL);
+
+        _ = await Assert.That((await log.AdvanceCommitAsync(last, token)).Success).IsTrue();
+        await applier.CatchUpAsync(log, 0, last, token);
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(last);
+        await AssertTargetAsync(harness.Physical);
+        await journal.ShutdownAsync();
+        await AssertTargetAsync(await harness.RecoverAsync(token));
+
+        async Task AssertTargetAsync(PhysicalCache<StoredValue> memory)
+        {
+            var current = memory.GetEntry(new CacheKey(ns, replaced), token);
+            var absent = memory.GetEntry(new CacheKey(ns, deleted), token);
+            var currentValue = current == null ? null : Encoding.UTF8.GetString(current.Value.Memory.Span);
+            var absentValue = absent == null ? null : Encoding.UTF8.GetString(absent.Value.Memory.Span);
+            (string? Value, string? DeletedValue) expected = ("fresh-target", null);
+            _ = await Assert.That((currentValue, absentValue)).IsEqualTo(expected);
+            _ = await Assert.That(current?.ReplicaOrigin == fresh).IsTrue();
+        }
+    }
+
     private static async Task AssertRetiredAsync(
         PhysicalCache<StoredValue> physical, string reclaimed, (string Key, ReplicaEntryOrigin Origin)[] retained, CancellationToken token)
     {
@@ -277,7 +345,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     private static async Task<ulong> AppendRetiredPrefixAsync(
-        FollowerLog log, HandoffInterval scope, (string Moved, string Stays) keys, bool laterFreeze, CancellationToken token)
+        FollowerLog log, HandoffInterval scope, (string Moved, string Stays) keys, bool laterFreeze, CancellationToken token, ulong? committed = null)
     {
         var cluster = Guid.NewGuid();
         var factory = new ReplicaMutationFactory(new StubCache(), "n1", 1UL, TimeProvider.System, NullLogger.Instance);
@@ -302,7 +370,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         var append = new FollowerLogAppendRequest("n1", 1, 0, 0, 0, entries);
         _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
         var through = ulong.CreateChecked(entries.Length);
-        _ = await Assert.That((await log.AdvanceCommitAsync(through, token)).Success).IsTrue();
+        _ = await Assert.That((await log.AdvanceCommitAsync(committed ?? through, token)).Success).IsTrue();
         return through;
     }
 
