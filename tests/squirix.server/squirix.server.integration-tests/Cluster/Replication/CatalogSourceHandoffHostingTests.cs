@@ -183,11 +183,12 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         _ = await Assert.That((await delayedClient.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("catalog-ready");
 
         proxy.Hold(ProxyDirection.UpstreamToClient);
-        var delayedWrite = SetDelayedWriteAsync(delayedClient, delayedKey, token);
+        var delayedWrite = SourceReplies.WriteAsync(delayedClient, delayedKey, token);
         await proxy.WaitUntilHeldAsync(ProxyDirection.UpstreamToClient, token);
         _ = await Assert.That(delayedWrite.IsCompleted).IsFalse();
         _ = await Assert.That((await clients.Source.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("delayed-source");
 
+        var uncertain = await SourceReplies.DropCreateReplyAsync(clients.Source, clients.SourceAddress, token);
         var move = new CatalogTransferClaim(prior.Intent.Slot, prior.Intent.Source, prior.Intent.Target, prior.Intent.Epoch, prior.Intent.ClaimIndex);
         var leaders = (groups.Source, groups.Target);
         var first = await StartIntervalAsync(metadata, leaders, move, prior.Intent.Upper, prior.ClusterId, token);
@@ -213,18 +214,10 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var active = activated.Slots!.Find(last.Intent.Slot);
         _ = await Assert.That(active.GroupId).IsEqualTo(last.Intent.Target);
         await VerifyMovedValuesAsync(clients.Target, removed.OperationId, token);
-        _ = await Assert.That(delayedWrite.IsCompleted).IsFalse();
-        proxy.Release(ProxyDirection.UpstreamToClient);
-        await delayedWrite;
+        await SourceReplies.DeliverAsync(proxy, delayedWrite);
         _ = await Assert.That((await clients.Target.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("catalog-ready");
+        await SourceReplies.VerifyCreateReplayAsync(clients.Target, uncertain, token);
         return active;
-    }
-
-    private static async Task SetDelayedWriteAsync(CacheWireClient client, string key, CancellationToken token)
-    {
-        var request = CreateWrite(key);
-        request.Entry = request.Entry.GetValueOrDefault() with { Value = new CacheValue { StringValue = "delayed-source" } };
-        _ = await client.SetEntryAsync(request, cancellationToken: token);
     }
 
     private static async Task<ReplicaSourceHandoffRecord> StartIntervalAsync(
@@ -430,6 +423,62 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+
+    private static class SourceReplies
+    {
+        internal static async Task DeliverAsync(TcpPartitionProxy proxy, Task delayedWrite)
+        {
+            _ = await Assert.That(delayedWrite.IsCompleted).IsFalse();
+            proxy.Release(ProxyDirection.UpstreamToClient);
+            await delayedWrite;
+        }
+
+        internal static async Task<TryAddEntryAsyncRequest> DropCreateReplyAsync(CacheWireClient source, Uri address, CancellationToken token)
+        {
+            var request = new TryAddEntryAsyncRequest
+            {
+                CacheName = "default",
+                Key = "c{handoff}",
+                OperationId = RpcOperationIdentity.New(),
+                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "created-on-source" } },
+            };
+            var read = new GetValueAsyncRequest { CacheName = request.CacheName, Key = request.Key };
+            var upstream = new IPEndPoint(IPAddress.Loopback, address.Port);
+            await using var proxy = TcpPartitionProxy.StartListening(upstream, token);
+            using var caller = CreateBinaryChannel(new UriBuilder(address) { Port = proxy.ListenEndPoint.Port }.Uri);
+            var transported = new CacheWireClient(caller);
+            _ = await Assert.That((await transported.GetValueAsync(read, cancellationToken: token)).Found).IsFalse();
+            proxy.Hold(ProxyDirection.UpstreamToClient);
+            var ambiguous = transported.AddEntryIfAbsentAsync(request, cancellationToken: token);
+            await proxy.WaitUntilHeldAsync(ProxyDirection.UpstreamToClient, token);
+            _ = await Assert.That(ambiguous.IsCompleted).IsFalse();
+            _ = await Assert.That((await source.GetValueAsync(read, cancellationToken: token)).Value?.StringValue).IsEqualTo("created-on-source");
+            await proxy.PartitionAsync();
+            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(ambiguous, TimeSpan.FromSeconds(8), TimeProvider.System, token);
+            _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+            return request;
+        }
+
+        internal static async Task VerifyCreateReplayAsync(CacheWireClient target, TryAddEntryAsyncRequest request, CancellationToken token)
+        {
+            var read = new GetValueAsyncRequest { CacheName = request.CacheName, Key = request.Key };
+            _ = await Assert.That((await target.GetValueAsync(read, cancellationToken: token)).Value?.StringValue).IsEqualTo("created-on-source");
+            var remove = new RemoveAsyncRequest { CacheName = request.CacheName, Key = request.Key, OperationId = RpcOperationIdentity.New() };
+            _ = await Assert.That((await target.RemoveAsync(remove, cancellationToken: token)).Removed).IsTrue();
+            _ = await Assert.That((await target.AddEntryIfAbsentAsync(request, cancellationToken: token)).Added).IsTrue();
+            _ = await Assert.That((await target.GetValueAsync(read, cancellationToken: token)).Found).IsFalse().Because("replaying the retained operation must not resurrect the deleted key");
+            request.OperationId = RpcOperationIdentity.New();
+            _ = await Assert.That((await target.AddEntryIfAbsentAsync(request, cancellationToken: token)).Added).IsTrue();
+            _ = await Assert.That((await target.GetValueAsync(read, cancellationToken: token)).Value?.StringValue).IsEqualTo("created-on-source");
+        }
+
+        internal static async Task WriteAsync(CacheWireClient client, string key, CancellationToken token)
+        {
+            var request = CreateWrite(key);
+            request.Entry = request.Entry.GetValueOrDefault() with { Value = new CacheValue { StringValue = "delayed-source" } };
+            _ = await client.SetEntryAsync(request, cancellationToken: token);
+        }
+    }
 
     private static class Reverse
     {
