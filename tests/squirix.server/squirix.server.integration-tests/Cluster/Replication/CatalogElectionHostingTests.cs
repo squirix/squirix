@@ -473,8 +473,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private static Task VerifyReadAsync(CacheWireClient client, string key, CancellationToken token) =>
-        (Client: client, Key: key).WaitUntilValueAsync(
+    private static Task VerifyReadAsync(CacheWireClient client, string key, CancellationToken token, bool waitForCutover = false) =>
+        (Client: client, Key: key, WaitForCutover: waitForCutover).WaitUntilValueAsync(
             static async (state, cancellationToken) =>
             {
                 try
@@ -485,7 +485,9 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                     _ = await Assert.That(response.Value!.StringValue).IsEqualTo("catalog-ready");
                     return true;
                 }
-                catch (ServerCallException exception) when (IsNoLeader(exception))
+                catch (ServerCallException exception) when (IsNoLeader(exception) ||
+                    (state.WaitForCutover && exception.StatusCode == FrameStatus.Unavailable &&
+                     string.Equals(exception.Message, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal)))
                 {
                     return false;
                 }
@@ -637,7 +639,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 TimeProvider.System,
                 token);
             _ = await Assert.That(catalog.Current!.Slots!.Find(moved.Move.Slot).Epoch).IsEqualTo(moved.Move.Epoch + 1);
-            await VerifyReadAsync(client, moved.Key, token);
+            await VerifyReadAsync(client, moved.Key, token, true);
             await VerifyTopologyAsync(catalog, moved.Move, client, token);
         }
 
