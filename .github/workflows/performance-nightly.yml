@@ -389,7 +389,10 @@ jobs:
                     if ($result.replicas -ne $replicas -or $result.recovery.replacementTerm -le $result.recovery.victimTerm) {
                       throw "Missing RESP recovery evidence for RF$replicas."
                     }
-                    "RF$replicas completed $($result.joinObservation.movingWrites) moving-key writes during join and recovered its first read in $([int]$result.recovery.firstSuccessfulReadMs) ms" >> $env:GITHUB_STEP_SUMMARY
+                    if ($result.recovery.authorityObservedMs -le 0 -or $result.recovery.firstSuccessfulReadMs -le 0) {
+                        throw "RF$replicas did not record both RESP recovery observations."
+                    }
+                    "RF$replicas RESP completed $($result.joinObservation.movingWrites) moving-key writes during join. After leader exit, a new authority was observed at $([int]$result.recovery.authorityObservedMs) ms and the first client read succeeded at $([int]$result.recovery.firstSuccessfulReadMs) ms." >> $env:GITHUB_STEP_SUMMARY
                   }
             - name: Measure the independent native SDK history
               shell: pwsh
@@ -405,7 +408,10 @@ jobs:
                     if ($result.duringJoin.moving.writes -le 0 -or $result.afterRecovery.moving.reads -le 0) {
                       throw "Missing native handoff measurements for RF$replicas."
                     }
-                    "RF$replicas native SDK first read after abrupt leader exit took $([int]$result.firstSuccessfulReadMs) ms" >> $env:GITHUB_STEP_SUMMARY
+                    if ($result.authorityObservedMs -le 0 -or $result.firstSuccessfulReadMs -le 0) {
+                        throw "RF$replicas did not record both Native recovery observations."
+                    }
+                    "RF$replicas Native authority was observed at $([int]$result.authorityObservedMs) ms after leader exit. The first SDK read succeeded at $([int]$result.firstSuccessfulReadMs) ms." >> $env:GITHUB_STEP_SUMMARY
                   }
             - name: Upload slot handoff measurements
               if: always()

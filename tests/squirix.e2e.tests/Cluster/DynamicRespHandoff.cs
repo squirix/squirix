@@ -227,9 +227,12 @@ internal static class DynamicRespHandoff
         var start = Stopwatch.GetTimestamp();
         await offline.StopAsync(token);
         var survivor = members[0].Uri == victim ? members[1].Uri : members[0].Uri;
-        var (confirmed, firstReadAt) = await ReadAfterExitAsync(cache, Moving, token);
+        var reading = ReadAfterExitAsync(cache, Moving, token);
+        var observing = ObserveAuthorityAsync(survivor, placement.Epoch, victim, token);
+        await Task.WhenAll(reading, observing);
+        var (confirmed, firstReadAt) = await reading;
+        var (replacement, newTerm, authorityObservedAt) = await observing;
         var (stationary, _) = await ReadAfterExitAsync(cache, Stationary, token);
-        var (replacement, newTerm) = await DynamicTopologyProbe.FindLeaderAsync(survivor, Moving, placement.Epoch, victim, token);
         _ = await Assert.That(confirmed).IsEqualTo((RedisValue)"confirmed");
         _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
         _ = await Assert.That(newTerm).IsGreaterThan(term);
@@ -239,8 +242,16 @@ internal static class DynamicRespHandoff
             ["victimTerm"] = term,
             ["replacement"] = replacement.AbsoluteUri,
             ["replacementTerm"] = newTerm,
+            ["authorityObservedMs"] = Stopwatch.GetElapsedTime(start, authorityObservedAt).TotalMilliseconds,
             ["firstSuccessfulReadMs"] = Stopwatch.GetElapsedTime(start, firstReadAt).TotalMilliseconds,
         });
+    }
+
+    private static async Task<(Uri Endpoint, ulong Term, long ObservedAt)> ObserveAuthorityAsync(
+        Uri survivor, ulong epoch, Uri former, CancellationToken token)
+    {
+        var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(survivor, Moving, epoch, former, token);
+        return (endpoint, term, Stopwatch.GetTimestamp());
     }
 
     private static async Task<(RedisValue Value, long ObservedAt)> ReadAfterExitAsync(IDatabase cache, string key, CancellationToken token)

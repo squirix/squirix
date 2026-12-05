@@ -32,6 +32,7 @@ internal static class DynamicHandoffTiming
             ["cutoverAt"] = timing.Cutover,
             ["faultAt"] = timing.Fault,
             ["authorityObservedAt"] = timing.Recovered,
+            ["authorityObservedMs"] = Stopwatch.GetElapsedTime(timing.Fault, timing.Recovered).TotalMilliseconds,
             ["beforeJoin"] = await ReportAsync(artifacts, keys, (timing.Start, timing.Join)),
             ["duringJoin"] = await ReportAsync(artifacts, keys, (timing.Join, timing.Cutover)),
             ["afterCutover"] = await ReportAsync(artifacts, keys, (timing.Cutover, timing.Fault)),
@@ -83,14 +84,18 @@ internal static class DynamicHandoffTiming
             ["reads"] = readTimes.Count,
             ["writes"] = writeTimes.Count,
             ["ambiguousWrites"] = ambiguous,
-            ["readsP99Ms"] = Percentile99(readTimes),
-            ["writesP99Ms"] = Percentile99(writeTimes),
+            ["readsP50Ms"] = Percentile(readTimes, 50),
+            ["readsP95Ms"] = Percentile(readTimes, 95),
+            ["readsP99Ms"] = Percentile(readTimes, 99),
+            ["writesP50Ms"] = Percentile(writeTimes, 50),
+            ["writesP95Ms"] = Percentile(writeTimes, 95),
+            ["writesP99Ms"] = Percentile(writeTimes, 99),
             ["writesPerSecond"] = writeTimes.Count / Stopwatch.GetElapsedTime(window.Start, window.End).TotalSeconds,
         });
     }
 
-    private static double? Percentile99(List<double> sorted) =>
-        sorted.Count == 0 ? null : sorted[(((sorted.Count * 99) + 99) / 100) - 1];
+    private static double? Percentile(List<double> sorted, int percentile) =>
+        sorted.Count == 0 ? null : sorted[(((sorted.Count * percentile) + 99) / 100) - 1];
 
     private static double FirstRecoveredRead(RegisterRead[] reads, string key, long fault)
     {

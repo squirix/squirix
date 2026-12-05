@@ -174,8 +174,9 @@ the abrupt loss of the moving key's elected leader. The performance workflow rep
 histories in `slot-handoff-performance-attempt-*`. Each result includes
 steady GET/SET latency and throughput, the join samples, physical point requests, redirects, forwards and the time to the first successful read
 after the leader exits. The `native-handoff.trx` and matching `*.timing.json` reports use independent client history timestamps to measure
-successful reads and writes before join, during join, after cutover and after recovery. They record per-key p99, acknowledged write throughput
-and time to the first successful native read after the process exits.
+successful reads and writes before join, during join, after cutover and after recovery. They report per-key p50, p95 and p99 alongside acknowledged
+write throughput. The Native and RESP recovery reports measure the first externally observed higher-term route and the first successful client read
+from the SIGKILL request.
 
 The Linux process-chaos image also runs the RF3 and RF5 dynamic handoff and election cases with separate server processes and private volumes.
 Its `dynamic-handoff/` evidence contains Native histories before and after a disk-preserving seedless restart, RESP measurements
