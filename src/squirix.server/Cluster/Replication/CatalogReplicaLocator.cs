@@ -22,8 +22,6 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
 
     public int ReplicaCount => _members.Length;
 
-    internal ImmutableArray<string> InitialMetadataVoters => [.. _members];
-
     public void GetReplicaGroup(string originalOwnerNodeId, Span<string> destination)
     {
         var members = Find(originalOwnerNodeId);
@@ -39,6 +37,8 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
         string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
             ? IsMetadataMember(nodeId)
             : FindPlacement(groupId)?.IsAssigned(nodeId) == true;
+
+    internal ImmutableArray<string> GetInitialMetadataVoters() => [.. _members];
 
     internal string? PreferredCandidate(string groupId) => FindPlacement(groupId)?.PreferredVoter;
 

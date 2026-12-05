@@ -84,7 +84,7 @@ public sealed class DynamicVoteElectionTests
     private static int CountTarget(ScriptedVotes votes, string node)
     {
         var count = 0;
-        foreach (var call in votes.Calls)
+        foreach (var call in votes.GetCalls())
         {
             if (string.Equals(call.NodeId, node, StringComparison.Ordinal))
                 count++;
