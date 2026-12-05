@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
@@ -84,6 +86,17 @@ internal sealed class ReplicaGroupAppliers
     internal ReplicaGroupApplier For(string groupId) => _registry.ExplicitMetadataGenesis && _registry.TryGetLog(groupId, out _)
         ? _appliers.GetOrAdd(groupId, _create)
         : _appliers[groupId];
+
+    internal async Task WaitForReplayEffectsAsync(CancellationToken token)
+    {
+        if (!_registry.EntryPolicy.IsDynamic)
+            return;
+
+        foreach (var (_, applier) in _appliers)
+        {
+            using var settled = await applier.ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
+        }
+    }
 
     internal void AttachCatalog(CatalogReplicaState catalog) =>
         _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;

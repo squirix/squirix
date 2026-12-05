@@ -15,6 +15,7 @@ using Squirix.Server.Node.Replication;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
@@ -85,6 +86,8 @@ internal sealed class ReplicaGroupApplier
     /// A committer that leads its own group statically never takes it: no apply loop runs for that group.
     /// </remarks>
     internal ReplicaDriverLease DriverLease { get; } = new();
+
+    internal AsyncLock ReplayEffectGate { get; } = new();
 
     internal CatalogReplicaState? Catalog { get; set; }
 
@@ -377,6 +380,8 @@ internal sealed class ReplicaGroupApplier
         int? encodedLength,
         CancellationToken token)
     {
+        // A target snapshot waits for physical effects that passed the earlier owner check.
+        using var replay = await ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
         var victim = record.EvictedKey;
         if (victim != null && RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, Encoding.UTF8.GetBytes(victim)))
             victim = null;

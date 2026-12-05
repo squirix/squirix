@@ -134,7 +134,13 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxExamined);
         var work = _work[groupId];
-        var cursor = work.Cursor ??= _entries.EnumerateKeysAsync(groupId, CancellationToken.None).GetAsyncEnumerator(CancellationToken.None);
+        if (work.Cursor == null)
+        {
+            await _appliers.WaitForReplayEffectsAsync(cancellationToken).ConfigureAwait(false);
+            work.Cursor = _entries.EnumerateKeysAsync(groupId, CancellationToken.None).GetAsyncEnumerator(CancellationToken.None);
+        }
+
+        var cursor = work.Cursor;
         for (var examined = 0; examined < maxExamined; examined++)
         {
             cancellationToken.ThrowIfCancellationRequested();
