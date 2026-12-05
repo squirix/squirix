@@ -128,7 +128,7 @@ public sealed class DynamicPartitionProcessTests
         var leader = await DynamicTopologyProbe.FindLeaderAsync(expected.Inspection, Key, epoch, null, token);
         var serving = Array.Find(nodes, node => node.Uri == leader.Endpoint);
         _ = await Assert.That(serving).IsNotNull();
-        await using var redis = await RespSocketProbe.ConnectAsync(serving!.RespUri, token);
+        await using var redis = await RespSocketProbe.ConnectAsync(serving!.RespUri, token, DynamicProcessTls.CreateClientOptions());
         _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo("confirmed-majority-resp");
         _ = await Assert.That(await redis.SendAsync(token, "GET", Absent)).IsEqualTo("$-1");
         return leader;
@@ -152,7 +152,7 @@ public sealed class DynamicPartitionProcessTests
     private static async Task VerifyMinorityAsync((Uri Native, Uri Resp) endpoint, (string Group, ulong Epoch, ulong Term) hint, CancellationToken token)
     {
         await DynamicMinorityNativeProbe.VerifyAsync(endpoint.Native, hint, Cache, [Key, Absent], token);
-        await using var redis = await RespSocketProbe.ConnectAsync(endpoint.Resp, token);
+        await using var redis = await RespSocketProbe.ConnectAsync(endpoint.Resp, token, DynamicProcessTls.CreateClientOptions());
         var read = new[] { "GET", Key };
         var write = new[] { "SET", Key, "forbidden-minority-write" };
         foreach (var key in new[] { Key, Absent })
@@ -166,7 +166,7 @@ public sealed class DynamicPartitionProcessTests
 
     private static async Task VerifyRespWritableAsync(Uri endpoint, string value, CancellationToken token)
     {
-        await using var redis = await RespSocketProbe.ConnectAsync(endpoint, token);
+        await using var redis = await RespSocketProbe.ConnectAsync(endpoint, token, DynamicProcessTls.CreateClientOptions());
         _ = await Assert.That(await redis.SendAsync(token, "SET", Key, value)).IsEqualTo("+OK");
         _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo(value);
     }

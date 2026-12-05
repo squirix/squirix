@@ -30,7 +30,7 @@ internal sealed class RespSocketProbe : IAsyncDisposable
         _socket.Dispose();
     }
 
-    internal static async Task<RespSocketProbe> ConnectAsync(Uri endpoint, CancellationToken token)
+    internal static async Task<RespSocketProbe> ConnectAsync(Uri endpoint, CancellationToken token, SslClientAuthenticationOptions? tls = null)
     {
         var socket = new TcpClient { NoDelay = true };
         SslStream? stream = null;
@@ -38,7 +38,7 @@ internal sealed class RespSocketProbe : IAsyncDisposable
         {
             await socket.ConnectAsync(endpoint.IdnHost, endpoint.Port, token);
             stream = new SslStream(socket.GetStream(), false);
-            var tls = LoopbackHttp.CreateTlsOptions();
+            tls ??= LoopbackHttp.CreateTlsOptions();
             tls.TargetHost = endpoint.IdnHost;
             await stream.AuthenticateAsClientAsync(tls, token);
             return new RespSocketProbe(socket, stream);
