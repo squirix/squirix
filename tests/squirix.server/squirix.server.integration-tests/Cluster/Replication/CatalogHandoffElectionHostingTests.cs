@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -127,7 +126,8 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         if (loss.LoseSource || loss.Shared != null)
             return null;
 
-        var large = loss.Large ? await LargeTargetState.StoreAsync(activePair.Target.Address, tag, token) : null;
+        using var client = loss.Large ? CreateBinaryChannel(activePair.Target.Address) : null;
+        var large = client != null ? await LargeReplicaImage.StoreAsync(new CacheWireClient(client), tag, token) : null;
         var snapshot = await CompactCommittedPrefixAsync(activePair.Target, token);
         return new RecoveryTarget(stopped.Address, groups.Target, key, snapshot, large);
     }
@@ -317,68 +317,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 
     private sealed record SharedPrimary(string Tag, Guid TargetGroup);
 
-    private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through, LargeTargetState? Large);
-
-    private sealed record LargeTargetState(string Tag, DateTime Expiry, string OperationId)
-    {
-        private const string Cache = "large-snapshot";
-        private const string Markers = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.-";
-        private const int Payload = 1024 * 1024;
-
-        internal static async Task<LargeTargetState> StoreAsync(Uri endpoint, string tag, CancellationToken token)
-        {
-            var expiry = DateTimeOffset.FromUnixTimeMilliseconds(TimeProvider.System.GetUtcNow().AddMinutes(20).ToUnixTimeMilliseconds()).UtcDateTime;
-            var remembered = RpcOperationIdentity.New();
-            using var channel = CreateBinaryChannel(endpoint);
-            var client = new CacheWireClient(channel);
-            for (var index = 0; index < Markers.Length; index++)
-            {
-                var request = new TryAddEntryAsyncRequest
-                {
-                    CacheName = Cache,
-                    Key = Key(tag, index),
-                    OperationId = index == 0 ? remembered : RpcOperationIdentity.New(),
-                    Entry = new CacheEntryWire { Value = new CacheValue { StringValue = new string(Markers[index], Payload) }, ExpiresUtc = expiry },
-                };
-                _ = await Assert.That((await client.AddEntryIfAbsentAsync(request, cancellationToken: token)).Added).IsTrue();
-            }
-
-            return new LargeTargetState(tag, expiry, remembered);
-        }
-
-        internal async Task VerifyAsync(ServerApplication blank, string group, CancellationToken token)
-        {
-            var registry = blank.Services.Require<ReplicaGroupRegistry>();
-            _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
-            var retained = false;
-            foreach (var outcome in log!.Idempotency.ExportResolved(out _))
-            {
-                if (!string.Equals(outcome.OperationId, OperationId, StringComparison.Ordinal))
-                    continue;
-
-                retained = outcome.IsResolved;
-                break;
-            }
-
-            _ = await Assert.That(retained).IsTrue();
-            long bytesRestored = 0;
-            var cache = blank.Services.Require<OwnerLocalCache>().Value;
-            for (var index = 0; index < Markers.Length; index++)
-            {
-                var key = Key(Tag, index);
-                var entry = await cache.GetEntryAsync(Cache, key, token);
-                _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(Expiry).Because(key);
-                var bytes = entry!.Value.Bytes;
-                bytesRestored += bytes.Length;
-                _ = await Assert.That(bytes.Length).IsEqualTo(Payload).Because(key);
-                _ = await Assert.That(bytes.AsSpan().IndexOfAnyExcept(byte.CreateChecked(Markers[index]))).IsEqualTo(-1).Because(key);
-            }
-
-            _ = await Assert.That(bytesRestored).IsGreaterThan(GroupSnapshotStore.DefaultMaxSnapshotBytes);
-        }
-
-        private static string Key(string tag, int index) => string.Create(CultureInfo.InvariantCulture, $"large-{index:D2}{tag}");
-    }
+    private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through, LargeReplicaImage? Large);
 
     private static class CreateRace
     {
