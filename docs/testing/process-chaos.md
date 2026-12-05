@@ -187,6 +187,9 @@ It also records the joining node elected in an existing group after the incumben
 For each width, `rf*-clock-expiry.json` records a four-minute wall-clock step limited to the joined leader after slot activation.
 The original deadline is still in the future on the unadjusted clock when the client observes the miss. After that leader receives SIGKILL,
 the higher-term successor retains the expiration and serves a same-slot control value and a newly acknowledged create.
+The `rf*-active-disk-loss.json` schedules stop the joined leader, remove its active group directory from the configured storage path and record
+the newer leader. That leader reads the old confirmed value and acknowledges an overwrite with the old WAL out of reach. The original node
+restarts from its remaining state without a seed and restores the local group from the live quorum.
 
 ## Nightly graceful-stop measurements
 

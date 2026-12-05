@@ -37,11 +37,11 @@ internal static class DynamicJoinedFollower
         var previous = Array.Find(cluster.Originals, node => node.Uri == incumbent.Endpoint);
         _ = await Assert.That(previous).IsNotNull();
         var follower = (Leader: previous!, Group: group, Peer: cluster.Candidate.NodeId);
-        await follower.WaitUntilValueAsync(static (state, stopping) => FollowerIsCurrentAsync(state, stopping), TimeSpan.FromSeconds(25), token);
+        await WaitForCurrentCopyAsync(follower, token);
         var (stale, fresh) = PickOtherVoters(cluster.Nodes, voters, incumbent.Endpoint);
         await StopAsync(cluster.Originals, stale, token);
         _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(cluster.Joined.Uri, Key, epoch, null, token)).IsEqualTo(incumbent);
-        await follower.WaitUntilValueAsync(static (state, stopping) => FollowerIsCurrentAsync(state, stopping), TimeSpan.FromSeconds(25), token);
+        await WaitForCurrentCopyAsync(follower, token);
         await register.Cache.SetAsync(Key, Confirmed, cancellationToken: token);
 
         // The write now survives on the exact live quorum. Leave the joining replica as its only live member.
@@ -77,6 +77,9 @@ internal static class DynamicJoinedFollower
             }
         }
     }
+
+    internal static Task WaitForCurrentCopyAsync((ServerProcess Leader, string Group, string Peer) follower, CancellationToken token) =>
+        follower.WaitUntilValueAsync(static (state, stopping) => FollowerIsCurrentAsync(state, stopping), TimeSpan.FromSeconds(25), token);
 
     private static async ValueTask<bool> FollowerIsCurrentAsync((ServerProcess Leader, string Group, string Peer) state, CancellationToken token)
     {
