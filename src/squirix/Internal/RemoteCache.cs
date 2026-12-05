@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
@@ -192,6 +193,9 @@ internal sealed class RemoteCache<T> : ICache<T>
     public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default) =>
         _rpc.ScanAsync(pageSize, cursor, cancellationToken);
 
+    public Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken = default) =>
+        _rpc.ClearAsync(cancellationToken);
+
     public Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
         IReadOnlyList<KeyValuePair<string, T?>> entries,
         CacheEntryOptions? options = null,
@@ -320,6 +324,11 @@ internal sealed class RemoteCache<T> : ICache<T>
                 ? cluster.Scans.ReadAsync(_cacheName, pageSize, cursor, cancellationToken)
                 : throw ScanNotSupported();
 
+        internal Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken) =>
+            _cluster is { } cluster
+                ? cluster.Scans.ClearAsync(_cacheName, cancellationToken)
+                : throw ScanNotSupported();
+
         internal async ValueTask<NativeClusterTopology?> BatchTopologyAsync(CancellationToken cancellationToken) =>
             _cluster == null ? null : await _cluster.GetBatchTopologyAsync(cancellationToken).ConfigureAwait(false);
 
@@ -370,7 +379,7 @@ internal sealed class RemoteCache<T> : ICache<T>
             Entry = WireMapping.CreateWireEntry(value, _serializer),
         };
 
-        private static NotSupportedException ScanNotSupported() => new("Enable native cluster routing to scan a cache.");
+        private static NotSupportedException ScanNotSupported() => new("Enable native cluster routing to scan or clear a cache.");
 
         private async ValueTask<TResult> ExecuteWithFailoverAsync<TState, TResult>(
             Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,

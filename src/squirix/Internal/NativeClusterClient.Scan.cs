@@ -31,16 +31,9 @@ internal sealed partial class NativeClusterClient
             ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, ClusterScanContract.MaximumPageSize);
             var previous = ValidateCursor(cacheName, cursor);
 
-            var budget = DeadlineBudget.Start((_client._fallback.Clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime, _client._fallback.Clock);
-            var view = Volatile.Read(ref _client._view) ?? await _client.RefreshAsync(null, budget, token).ConfigureAwait(false);
-            if (previous is { } prior && prior.Cluster != view.Cluster)
-                throw ChangedScanRevision();
-
-            var revision = await FenceScanAsync(view, cacheName, previous?.Revision ?? 0, budget, token).ConfigureAwait(false);
-            if (revision != view.Revision)
-                view = await _client.RefreshAsync(view, budget, token).ConfigureAwait(false);
-            if (revision != view.Revision)
-                throw NoRoute();
+            var budget = BeginBudget();
+            var view = await PrepareAsync(cacheName, previous, budget, token).ConfigureAwait(false);
+            var revision = view.Revision;
 
             var groups = view.ServingGroups();
             var group = previous?.Group ?? 0;
@@ -69,6 +62,17 @@ internal sealed partial class NativeClusterClient
             _ = await FenceScanAsync(view, cacheName, revision, budget, token).ConfigureAwait(false);
             var next = group < groups.Length ? new NativeScanCursor(view.Cluster, revision, cacheName, group, after).Encode() : null;
             return new CacheScanPage(keys.ToImmutable(), next);
+        }
+
+        internal async Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(string cacheName, CancellationToken token)
+        {
+            var view = await PrepareAsync(cacheName, null, BeginBudget(), token).ConfigureAwait(false);
+            var groups = view.ServingGroups();
+            var results = new Task<CacheClearGroupResult>[groups.Length];
+            for (var i = 0; i < groups.Length; i++)
+                results[i] = ClearGroupAsync(view, groups[i], cacheName, token);
+
+            return [.. await Task.WhenAll(results).ConfigureAwait(false)];
         }
 
         private static NativeScanCursor? ValidateCursor(string cacheName, string? cursor)
@@ -104,6 +108,75 @@ internal sealed partial class NativeClusterClient
             new(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterScanContract.RevisionChangedDetail));
 
         private static Uri NoScanLeader() => throw NoRoute();
+
+        private DeadlineBudget BeginBudget()
+        {
+            var clock = _client._fallback.Clock;
+            return DeadlineBudget.Start((clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime, clock);
+        }
+
+        private async ValueTask<NativeClusterTopology> PrepareAsync(string cacheName, NativeScanCursor? previous, DeadlineBudget budget, CancellationToken token)
+        {
+            var view = Volatile.Read(ref _client._view) ?? await _client.RefreshAsync(null, budget, token).ConfigureAwait(false);
+            if (previous is { } prior && prior.Cluster != view.Cluster)
+                throw ChangedScanRevision();
+
+            var revision = await FenceScanAsync(view, cacheName, previous?.Revision ?? 0, budget, token).ConfigureAwait(false);
+            if (revision != view.Revision)
+                view = await _client.RefreshAsync(view, budget, token).ConfigureAwait(false);
+
+            return revision == view.Revision ? view : throw NoRoute();
+        }
+
+        private Task<CacheClearGroupResult> ClearGroupAsync(NativeClusterTopology view, string group, string cacheName, CancellationToken token) =>
+            RemoteClearGroup.RunAsync(
+                group,
+                (Scan: this, View: view, Group: group, Name: cacheName),
+                static (state, after, stopping) => state.Scan.ReadClearPageAsync(state.View, state.Group, state.Name, after, stopping),
+                static (state, key, stopping) => state.Scan.RemoveFromGroupAsync(state.View, state.Group, state.Name, key, stopping),
+                token);
+
+        private async ValueTask<ClusterScanResponse> ReadClearPageAsync(
+            NativeClusterTopology view, string group, string cacheName, string after, CancellationToken token)
+        {
+            const int limit = ClusterScanContract.MaximumPageSize;
+            var page = await ScanGroupAsync(view, group, cacheName, after, limit, BeginBudget(), token).ConfigureAwait(false);
+            return IsValidPage(page, view, group, after, limit)
+                ? page
+                : throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid cluster scan response."));
+        }
+
+        private async ValueTask<bool> RemoveFromGroupAsync(
+            NativeClusterTopology view, string group, string cacheName, string key, CancellationToken token)
+        {
+            var current = Volatile.Read(ref _client._view);
+            if (current?.Revision != view.Revision)
+                throw ChangedScanRevision();
+
+            var route = current.RouteFor(RedisHashSlot.GetSlot(key));
+            if (route == null || !string.Equals(route.Value.Hint.GroupId, group, StringComparison.Ordinal))
+                throw ChangedScanRevision();
+
+            try
+            {
+                // Removing through a newer owner would change the scope of a partly completed clear.
+                // Keep this attempt on its group and do not retry ambiguous writes.
+                var budget = BeginBudget();
+                var selected = route.Value;
+                var result = await _client.SendToEndpointAsync(
+                    in selected,
+                    static (client, request, options) => client.RemoveAsync(request, in options),
+                    new RemoveAsyncRequest { CacheName = cacheName, Key = key, OperationId = RpcOperationIdentity.New() },
+                    in budget,
+                    token).ConfigureAwait(false);
+                return result.Removed;
+            }
+            catch (SquirixTransportException failure)
+            {
+                RemoteRpcErrorMapper.Map(failure);
+                throw;
+            }
+        }
 
         private async ValueTask<ulong> FenceScanAsync(NativeClusterTopology view, string cacheName, ulong revision, DeadlineBudget budget, CancellationToken token)
         {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
@@ -227,6 +228,13 @@ public sealed class SquirixClient : ISquirixClient
         {
             _throwIfDisposed();
             return _inner.ScanAsync(pageSize, cursor, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.ClearAsync(cancellationToken);
         }
 
         /// <inheritdoc />

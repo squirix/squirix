@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -166,6 +167,18 @@ public interface ICache<T>
     /// <exception cref="NotSupportedException">This cache implementation does not support dynamic cluster scans.</exception>
     Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This cache does not support cluster scans.");
+
+    /// <summary>Clears this cache across the serving groups of a dynamic cluster.</summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Each serving group's acknowledged removal count and first failure, when present.</returns>
+    /// <remarks>
+    /// A metadata quorum confirms a stable routing revision before removals begin. An active transfer prevents a new clear from starting.
+    /// Groups proceed independently under their current authority. Check each group for failures or ambiguous mutations.
+    /// Keys written concurrently may remain, and cancellation can occur after some removals have committed.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">This cache implementation does not support dynamic cluster clear.</exception>
+    Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This cache does not support cluster clear.");
 
     /// <summary>Sets independent keys and returns a separate outcome for each entry in input order.</summary>
     /// <param name="entries">The keys and values to write.</param>

@@ -83,6 +83,7 @@ M:Squirix.ICache`1::TouchAsync(System.String,System.TimeSpan,System.Threading.Ca
 M:Squirix.ICache`1::TryAddAsync(System.String,!!0,Squirix.CacheEntryOptions,System.Threading.CancellationToken)
 M:Squirix.ICache`1::UpdateAsync(System.String,!!0,System.Threading.CancellationToken)
 M:Squirix.ICache`1::GetManyAsync(System.Collections.Generic.IReadOnlyList<System.String>,System.Threading.CancellationToken)
+M:Squirix.ICache`1::ClearAsync(System.Threading.CancellationToken)
 M:Squirix.ICache`1::ScanAsync(System.Int32,System.String,System.Threading.CancellationToken)
 M:Squirix.ICache`1::SetManyAsync(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<System.String,!!0>>,Squirix.CacheEntryOptions,System.Threading.CancellationToken)
 M:Squirix.ICache`1::TryUpdateAsync(System.String,!!0,System.String,System.Threading.CancellationToken)
@@ -177,3 +178,19 @@ P:Squirix.CacheScanPage::Keys:System.Collections.Immutable.ImmutableArray<System
 P:Squirix.CacheScanPage::Keys:System.Collections.Immutable.ImmutableArray<System.String>.set
 P:Squirix.CacheScanPage::NextCursor:System.String.get
 P:Squirix.CacheScanPage::NextCursor:System.String.set
+T:Squirix.CacheClearGroupResult
+M:Squirix.CacheClearGroupResult::.ctor(System.String,System.Int64,System.Exception)
+M:Squirix.CacheClearGroupResult::Deconstruct(System.String&,System.Int64&,System.Exception&)
+M:Squirix.CacheClearGroupResult::Equals(Squirix.CacheClearGroupResult)
+M:Squirix.CacheClearGroupResult::Equals(System.Object)
+M:Squirix.CacheClearGroupResult::GetHashCode()
+M:Squirix.CacheClearGroupResult::ToString()
+M:Squirix.CacheClearGroupResult::op_Equality(Squirix.CacheClearGroupResult,Squirix.CacheClearGroupResult)
+M:Squirix.CacheClearGroupResult::op_Inequality(Squirix.CacheClearGroupResult,Squirix.CacheClearGroupResult)
+P:Squirix.CacheClearGroupResult::Error:System.Exception.get
+P:Squirix.CacheClearGroupResult::Error:System.Exception.set
+P:Squirix.CacheClearGroupResult::GroupId:System.String.get
+P:Squirix.CacheClearGroupResult::GroupId:System.String.set
+P:Squirix.CacheClearGroupResult::RemovedCount:System.Int64.get
+P:Squirix.CacheClearGroupResult::RemovedCount:System.Int64.set
+P:Squirix.CacheClearGroupResult::Succeeded:System.Boolean.get
