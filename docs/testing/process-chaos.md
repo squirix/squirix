@@ -161,6 +161,8 @@ A staged 66 MiB handoff also resumes after the first target chunk commits and th
 verifies the surviving staged prefix before activation, and returns the former voter with empty storage.
 Two whole-cluster restart cases retain the frozen interval and its catalog claim across seedless recovery. One restarts before the decision and one after
 it. Both resume the same transfer, advance the epoch once and preserve the acknowledged value.
+Another hosted case delays two successful peer replies until the source and target groups have elected new leaders and completed the transfer.
+The old host still refuses writes when the replies arrive, and the destination retains its acknowledged data.
 
 The separate `dynamic-cluster-balance` matrix runs the RF3 and RF5 expansions to completion. It checks all 16,384 slots and reads values
 acknowledged before the join. The four RF3 groups each receive 4,096 slots. The six RF5 groups receive 2,730 or 2,731 slots each.

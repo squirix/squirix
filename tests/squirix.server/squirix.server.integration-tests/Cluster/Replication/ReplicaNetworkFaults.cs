@@ -12,10 +12,11 @@ using Squirix.Server.TestKit;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-/// <summary>Controls metadata voting and appends while leaving other groups on the ordinary peer transport.</summary>
-internal sealed class MetadataNetwork
+/// <summary>Controls selected raft links while leaving unrelated groups on the ordinary peer transport.</summary>
+internal sealed class ReplicaNetworkFaults
 {
     private Link? _link;
+    private HeldReplies? _held;
 
     internal Action<TestServiceCollection> Bind(string from, Action<TestServiceCollection>? configure = null) => services =>
     {
@@ -36,6 +37,13 @@ internal sealed class MetadataNetwork
         return current;
     }
 
+    internal HeldReplies Arm(string leader, (string Group, ulong Term) source, (string Group, ulong Term) target)
+    {
+        var held = new HeldReplies(leader, new HeldReply(source.Group, source.Term), new HeldReply(target.Group, target.Term));
+        Volatile.Write(ref _held, held);
+        return held;
+    }
+
     internal void ObservePreVote(string from, string to, in ReplicaRpcHeader header)
     {
         var current = Volatile.Read(ref _link);
@@ -43,11 +51,89 @@ internal sealed class MetadataNetwork
             current.Observe(from, to);
     }
 
+    private HeldReplies? HoldReply(string sender, in ReplicaRpcHeader header)
+    {
+        var held = Volatile.Read(ref _held);
+        return held?.Intercept(sender, header.GroupId, header.Term) == true ? held : null;
+    }
+
     private void RequireLink(string from, string to, in ReplicaRpcHeader header)
     {
-        if (string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) &&
-            Volatile.Read(ref _link)?.Contains(from, to) == false)
-            throw new IOException("The scheduled metadata link is partitioned.");
+        if ((string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) &&
+             Volatile.Read(ref _link)?.Contains(from, to) == false) ||
+            Volatile.Read(ref _held)?.Cuts(from, to, header.GroupId) == true)
+            throw new IOException("The scheduled replica link is partitioned.");
+    }
+
+    internal sealed class HeldReplies : IDisposable
+    {
+        private readonly string _leader;
+        private readonly HeldReply _source;
+        private readonly HeldReply _target;
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _isolated;
+
+        internal HeldReplies(string leader, HeldReply source, HeldReply target)
+        {
+            _leader = leader;
+            _source = source;
+            _target = target;
+        }
+
+        public void Dispose()
+        {
+            Volatile.Write(ref _isolated, 0);
+            Release();
+        }
+
+        internal void Isolate() => Volatile.Write(ref _isolated, 1);
+
+        internal void Release() => _ = _release.TrySetResult();
+
+        internal Task WaitForRepliesAsync(CancellationToken token) =>
+            Task.WhenAll(_source.Held, _target.Held).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+
+        internal Task WaitForDeliveryAsync(CancellationToken token) =>
+            Task.WhenAll(_source.Delivered, _target.Delivered).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+
+        internal bool Cuts(string from, string to, string group) =>
+            Volatile.Read(ref _isolated) != 0 && (MatchesLeader(from) || MatchesLeader(to)) && (_source.Owns(group) || _target.Owns(group));
+
+        internal bool Intercept(string sender, string group, ulong term) =>
+            MatchesLeader(sender) && (_source.Intercept(group, term) || _target.Intercept(group, term));
+
+        internal async Task DeliverAsync(string group)
+        {
+            await _release.Task;
+            var reply = _source.Owns(group) ? _source : _target;
+            reply.MarkDelivered();
+        }
+
+        private bool MatchesLeader(string node) => string.Equals(node, _leader, StringComparison.Ordinal);
+    }
+
+    internal sealed class HeldReply
+    {
+        private readonly string _group;
+        private readonly ulong _term;
+        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal HeldReply(string group, ulong term)
+        {
+            _group = group;
+            _term = term;
+        }
+
+        internal Task Held => _held.Task;
+
+        internal Task Delivered => _delivered.Task;
+
+        internal bool Owns(string group) => string.Equals(group, _group, StringComparison.Ordinal);
+
+        internal bool Intercept(string group, ulong term) => term == _term && Owns(group) && _held.TrySetResult();
+
+        internal void MarkDelivered() => _ = _delivered.TrySetResult();
     }
 
     internal sealed record Link(string Left, string Right)
@@ -77,9 +163,9 @@ internal sealed class MetadataNetwork
     {
         private readonly ReplicaRpcGateway _inner;
         private readonly string _from;
-        private readonly MetadataNetwork _limits;
+        private readonly ReplicaNetworkFaults _limits;
 
-        internal Gateway(ReplicaRpcGateway inner, string from, MetadataNetwork limits)
+        internal Gateway(ReplicaRpcGateway inner, string from, ReplicaNetworkFaults limits)
         {
             _inner = inner;
             _from = from;
@@ -90,7 +176,11 @@ internal sealed class MetadataNetwork
         {
             _limits.RequireLink(_from, nodeId, in header);
             var reply = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken);
-            _limits.RequireLink(_from, nodeId, in header);
+            if (reply.Success && _limits.HoldReply(_from, in header) is { } held)
+                await held.DeliverAsync(header.GroupId);
+            else
+                _limits.RequireLink(_from, nodeId, in header);
+
             return reply;
         }
 

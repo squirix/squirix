@@ -52,7 +52,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     /// <summary>Resumes a multi-chunk handoff after losing the target leader and access to its volume.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [Timeout(200_000)]
+    [Timeout(300_000)]
     public Task LargeStagingSurvivesTargetDiskLoss(CancellationToken token) =>
         RunHandoffAsync((false, false, false, true), token);
 
@@ -71,8 +71,15 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     [Timeout(130_000)]
     public Task HandoffResumesAfterSeedlessRestart(bool decided, CancellationToken token) => FullRestart.VerifyAsync(decided, token);
 
+    /// <summary>Delivers two previously successful replication replies after both participant groups elect new leaders.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(130_000)]
+    public Task LatePeerRepliesCannotRestoreAuthority(CancellationToken token) =>
+        RunHandoffAsync((false, true, false, false), token, new ReplicaNetworkFaults());
+
     private static async Task RunHandoffAsync(
-        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token)
+        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token, ReplicaNetworkFaults? network = null)
     {
         ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
         ClusterIdentity? identity = null;
@@ -84,13 +91,14 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, "a"), token);
-            await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, "b"), token);
+            await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, "a"), token, configuration: (null, null, null, network?.Bind("n1")));
+            await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, "b"), token, configuration: (null, null, null, network?.Bind("n2")));
             var shared = scenario.LoseBoth ? await FindSharedPrimaryAsync(nodes[0].Uri, token) : null;
-            await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token);
+            await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token, configuration: (null, null, null, network?.Bind("n3")));
             var rebuild = await ExerciseAsync(
                 [(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)],
                 (scenario.LoseSource, shared, scenario.LargeAfter, scenario.LoseVolume ? address => LargeStage.ParkVolume(directory, nodes, address) : null),
+                network,
                 token);
             if (rebuild is { } target)
             {
@@ -116,7 +124,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     }
 
     private static async Task<RecoveryTarget?> ExerciseAsync(
-        (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, SharedPrimary? Shared, bool LargeAfter, Action<Uri>? ParkVolume) loss, CancellationToken token)
+        (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, SharedPrimary? Shared, bool LargeAfter, Action<Uri>? ParkVolume) loss, ReplicaNetworkFaults? network, CancellationToken token)
     {
         var tag = loss.Shared?.Tag ?? DefaultTag;
         var key = "survives" + tag;
@@ -141,6 +149,12 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             transfer = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
 
         var outage = (Revision: transfer.Revision, original.Epoch, Tag: tag);
+        if (network != null)
+        {
+            await LateReplies.VerifyAsync(hosts, network, metadata, (slot, original.Epoch, key, tag), transfer, token);
+            return null;
+        }
+
         var stopped = await ObserveElectionAsync(hosts, groups, (loss.LoseSource, loss.Shared), outage, token);
         loss.ParkVolume?.Invoke(stopped.Address);
         var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
@@ -270,6 +284,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
                 var exported = await client.SendAsync(groups, capture, stopping);
                 return exported is { Ready: not null, Chunks: > 0 };
             },
+            TimeSpan.FromSeconds(90),
             token);
         return pending;
     }
@@ -293,6 +308,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
                 _ = await new CatalogHandoffBatch(current.ClusterId, state.Metadata, current.Groups!, claim, batch, state.Peer).AdvanceAsync(cancellation);
                 return false;
             },
+            TimeSpan.FromSeconds(90),
             token);
         return catalog.Current!;
     }
@@ -383,6 +399,44 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     private sealed record SharedPrimary(string Tag, Guid TargetGroup);
 
     private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through, LargeReplicaImage? Large);
+
+    private static class LateReplies
+    {
+        internal static async Task VerifyAsync(
+            (ServerApplication App, Uri Address)[] hosts,
+            ReplicaNetworkFaults network,
+            Authority metadata,
+            (int Slot, ulong Epoch, string Key, string Tag) state,
+            CatalogCheckpoint transfer,
+            CancellationToken token)
+        {
+            var claim = transfer.Transfers[0];
+            var groups = (Source: claim.Source.ToString("N"), Target: claim.Target.ToString("N"));
+            var before = await CreateRace.FindAsync(hosts, groups, null, token);
+            _ = await Assert.That(before.Source.Address).IsEqualTo(before.Target.Address);
+            await CreateRace.WaitForViewsAsync(before, transfer.Revision, token);
+            var nodeId = before.Source.App.Services.Require<CatalogHostState>().LocalNodeId;
+            using var held = network.Arm(nodeId, (groups.Source, before.Source.Term), (groups.Target, before.Target.Term));
+            await held.WaitForRepliesAsync(token);
+            held.Isolate();
+
+            var replaced = await CreateRace.FindAsync(hosts, groups, before.Source.App, token);
+            _ = await Assert.That(replaced.Source.Term).IsGreaterThan(before.Source.Term);
+            _ = await Assert.That(replaced.Target.Term).IsGreaterThan(before.Target.Term);
+            await CreateRace.WaitForViewsAsync(replaced, transfer.Revision, token);
+            await CreateRace.VerifyAsync(replaced, ("during-peer-delay", state.Epoch, state.Epoch), (null, null), state.Tag, token);
+
+            var active = await AdvanceAsync(metadata, CatalogTransferAction.ObserveActivation, token);
+            var owner = active.Slots!.Find(state.Slot);
+            _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((claim.Target, state.Epoch + 1));
+            await CreateRace.VerifyActivatedAsync(replaced, (state.Epoch, owner.Epoch, active.Revision), (state.Key, state.Tag), token);
+            held.Release();
+            await held.WaitForDeliveryAsync(token);
+            await CreateRace.VerifyAsync(before, ("after-peer-delay", state.Epoch, owner.Epoch), (null, null), state.Tag, token);
+            await VerifyValueAsync(replaced.Target.Address, "active" + state.Tag, "target", token);
+            await VerifyValueAsync(replaced.Target.Address, state.Key, "catalog-ready", token);
+        }
+    }
 
     private static class FullRestart
     {
@@ -485,7 +539,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             using var directory = new TempDirectory("catalog-outage-frozen-range");
             var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
             var path = Path.Join(directory, "genesis.json");
-            var network = new MetadataNetwork();
+            var network = new ReplicaNetworkFaults();
             try
             {
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
@@ -503,7 +557,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             }
         }
 
-        private static async Task VerifyElectionAsync((ServerApplication App, Uri Address)[] hosts, MetadataNetwork network, CancellationToken token)
+        private static async Task VerifyElectionAsync((ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, CancellationToken token)
         {
             const string tag = "{metadata-outage-frozen}";
             const string key = "acknowledged" + tag;

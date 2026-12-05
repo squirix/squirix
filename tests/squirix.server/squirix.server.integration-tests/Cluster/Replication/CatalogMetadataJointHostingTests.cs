@@ -47,7 +47,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         var candidate = Voter(peers[3], 4);
         var path = Path.Join(root, "genesis.json");
         var operation = new SquirixServerMetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
-        var faults = new MetadataNetwork();
+        var faults = new ReplicaNetworkFaults();
         var join = new SquirixServerJoinOptions
         {
             PeerAddress = candidate.PeerAddress,
@@ -88,7 +88,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         (ClusterNode[] Nodes, ServerPeer[] Peers) members,
         ServerApplication[] hosts,
         (string Root, Guid ClusterId) layout,
-        (MetadataNetwork Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
+        (ReplicaNetworkFaults Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
         CancellationToken token)
     {
         foreach (var host in hosts)
@@ -160,7 +160,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
 
     private static async Task TestMajoritiesAsync(
         ServerApplication[] hosts,
-        (MetadataNetwork Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
+        (ReplicaNetworkFaults Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
         CancellationToken token,
         ulong? beforeRestart = null)
     {
@@ -207,7 +207,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
     private static async Task VerifyIsolatedPairAsync(
         (ServerApplication First, ServerApplication Second) hosts,
         (IFollowerLog First, IFollowerLog Second) logs,
-        (MetadataNetwork.Link Link, ulong Index) expected,
+        (ReplicaNetworkFaults.Link Link, ulong Index) expected,
         CancellationToken token)
     {
         await expected.Link.Ballots.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
