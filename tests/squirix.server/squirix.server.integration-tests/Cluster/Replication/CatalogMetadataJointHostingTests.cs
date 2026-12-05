@@ -5,18 +5,22 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
+using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Utils;
+using Squirix.Transport.Binary;
+using Squirix.Transport.Wire.Cache;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -28,10 +32,13 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
 {
     /// <summary>Neither half majority can re-elect or commit, while the two common voters can finish the transition.</summary>
+    /// <param name="restart">Whether all hosts restart from their durable volumes during joint voting.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [Timeout(150_000)]
-    public async Task JointMajoritiesCannotActSeparately(CancellationToken token)
+    [Arguments(false)]
+    [Arguments(true)]
+    [Timeout(180_000)]
+    public async Task JointMajoritiesCannotActSeparately(bool restart, CancellationToken token)
     {
         ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri()), new("n4", GetNextHttpUri())];
         ClusterIdentity? identity = null;
@@ -59,7 +66,14 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
             await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, operation, null, faults.Bind("n3")));
             await a.Services.Require<CatalogHostState>().WaitUntilAsync(static view => view.Current?.Slots != null, token);
             await using var d = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (join, manifest.ClusterId), (null, operation, null, faults.Bind("n4")));
-            await TestMajoritiesAsync([a, b, c, d], (faults, operation.OperationId), token);
+            ServerApplication[] hosts = [a, b, c, d];
+            await VotingProgress.AdvanceAsync(hosts, true, token);
+            var log = await WaitForJointAsync(a, token);
+            var joint = (await log.GetStatusAsync(token)).VotingConfiguration!;
+            if (restart)
+                await RestartJointAsync(owned, (nodes, peers), hosts, (root, manifest.ClusterId), (faults, operation.OperationId, joint), token);
+            else
+                await TestMajoritiesAsync(hosts, (faults, operation.OperationId, joint), token);
         }
         finally
         {
@@ -71,29 +85,101 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private static async Task TestMajoritiesAsync(
-        ServerApplication[] hosts, (Network Fault, Guid Operation) scenario, CancellationToken token)
+    private static async Task RestartJointAsync(
+        ClusterIdentity identity,
+        (ClusterNode[] Nodes, ServerPeer[] Peers) members,
+        ServerApplication[] hosts,
+        (string Root, Guid ClusterId) layout,
+        (Network Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
+        CancellationToken token)
     {
-        await VotingProgress.AdvanceAsync(hosts, true, token);
+        foreach (var host in hosts)
+        {
+            var log = await WaitForJointAsync(host, token);
+            _ = await Assert.That(ReplicaVotingRecord.Matches(scenario.Joint, (await log.GetStatusAsync(token)).VotingConfiguration)).IsTrue();
+        }
+
+        var compacted = await VotingProgress.CompactAsync(hosts, scenario.Joint.Index, token);
+        using (var channel = CreateBinaryChannel(members.Nodes[0].Uri))
+            await VerifyWriteAsync(new CacheWireClient(channel), "persisted-during-joint", token);
+
+        var ceiling = await ReadJointCommitAsync(hosts, scenario.Joint, token);
+        _ = scenario.Fault.Connect("n1", "n3");
+        var stopping = new Task[hosts.Length];
+        for (var index = 0; index < hosts.Length; index++)
+            stopping[index] = hosts[index].DisposeAsync().AsTask();
+        await Task.WhenAll(stopping);
+        var (nodes, peers) = members;
+        await using var a = await StartVoterAsync(identity, (nodes[0], peers), null, Path.Join(layout.Root, "a"), token, configuration: (null, null, null, scenario.Fault.Bind("n1")));
+        await using var b = await StartVoterAsync(identity, (nodes[1], peers), null, Path.Join(layout.Root, "b"), token, configuration: (null, null, null, scenario.Fault.Bind("n2")));
+        await using var c = await StartVoterAsync(identity, (nodes[2], peers), null, Path.Join(layout.Root, "c"), token, configuration: (null, null, null, scenario.Fault.Bind("n3")));
+        await using var d = await StartVoterAsync(identity, (nodes[3], peers), null, Path.Join(layout.Root, "d"), token, (null, layout.ClusterId), (null, null, null, scenario.Fault.Bind("n4")));
+        ServerApplication[] restarted = [a, b, c, d];
+        await VerifyRecoveredSnapshotAsync(restarted, compacted, token);
+        await TestMajoritiesAsync(restarted, scenario, token, ceiling);
+        using var restored = CreateBinaryChannel(nodes[0].Uri);
+        var read = new GetValueAsyncRequest { CacheName = "default", Key = "persisted-during-joint" };
+        var client = new CacheWireClient(restored);
+        await (Client: client, Request: read).WaitUntilValueAsync(
+            static async (state, stopping) =>
+            {
+                try
+                {
+                    var value = await state.Client.GetValueAsync(state.Request, cancellationToken: stopping);
+                    _ = await Assert.That((value.Found, value.Value?.StringValue)).IsEqualTo((true, "catalog-ready"));
+                    return true;
+                }
+                catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable &&
+                    string.Equals(error.Message, "cluster_route_unavailable", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            },
+            token);
+    }
+
+    private static async Task VerifyRecoveredSnapshotAsync(
+        ServerApplication[] hosts, (string NodeId, ulong SnapshotIndex) expected, CancellationToken token)
+    {
+        var owner = Array.Find(hosts, host => string.Equals(host.Services.Require<CatalogHostState>().LocalNodeId, expected.NodeId, StringComparison.Ordinal));
+        var log = await WaitForJointAsync(ThrowHelper.Required(owner, "The compacted voter did not restart."), token);
+        _ = await Assert.That((await log.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(expected.SnapshotIndex);
+    }
+
+    private static async Task<ulong> ReadJointCommitAsync(ServerApplication[] hosts, ReplicaVotingRecord joint, CancellationToken token)
+    {
+        var commit = joint.Index;
+        foreach (var host in hosts)
+        {
+            var log = await WaitForJointAsync(host, token);
+            var status = await log.GetStatusAsync(token);
+            _ = await Assert.That(ReplicaVotingRecord.Matches(joint, status.VotingConfiguration)).IsTrue();
+            commit = Math.Max(commit, status.CommitIndex);
+        }
+
+        return commit;
+    }
+
+    private static async Task TestMajoritiesAsync(
+        ServerApplication[] hosts,
+        (Network Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
+        CancellationToken token,
+        ulong? beforeRestart = null)
+    {
         var logs = new IFollowerLog[hosts.Length];
         for (var index = 0; index < hosts.Length; index++)
             logs[index] = await WaitForJointAsync(hosts[index], token);
 
-        var first = await logs[0].GetStatusAsync(token);
-        var joint = first.VotingConfiguration!;
+        var joint = scenario.Joint;
         _ = await Assert.That((joint.IsJoint, joint.CanVote("n3"), joint.CanVoteInNewConfiguration("n3"), joint.CanVoteInNewConfiguration("n4")))
             .IsEqualTo((true, true, false, true));
-        foreach (var log in logs)
-        {
-            var status = await log.GetStatusAsync(token);
-            _ = await Assert.That(ReplicaVotingRecord.Matches(joint, status.VotingConfiguration)).IsTrue();
-            _ = await Assert.That(status.CommitIndex).IsLessThanOrEqualTo(joint.Index);
-        }
-
+        var observed = await ReadJointCommitAsync(hosts, joint, token);
+        var ceiling = beforeRestart ?? observed;
+        _ = await Assert.That(observed).IsLessThanOrEqualTo(ceiling);
         var old = scenario.Fault.Connect("n1", "n3");
-        await VerifyIsolatedPairAsync((hosts[0], hosts[2]), (logs[0], logs[2]), (old, joint.Index), token);
+        await VerifyIsolatedPairAsync((hosts[0], hosts[2]), (logs[0], logs[2]), (old, ceiling), token);
         var next = scenario.Fault.Connect("n1", "n4");
-        await VerifyIsolatedPairAsync((hosts[0], hosts[3]), (logs[0], logs[3]), (next, joint.Index), token);
+        await VerifyIsolatedPairAsync((hosts[0], hosts[3]), (logs[0], logs[3]), (next, ceiling), token);
 
         _ = scenario.Fault.Connect("n1", "n2");
         await VotingProgress.AdvanceAsync([hosts[0], hosts[1]], false, token);
@@ -164,6 +250,39 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
                 },
                 TimeSpan.FromSeconds(60),
                 token);
+
+        internal static async Task<(string NodeId, ulong SnapshotIndex)> CompactAsync(ServerApplication[] hosts, ulong joint, CancellationToken token)
+        {
+            (string NodeId, ulong SnapshotIndex) result = default;
+            await (Hosts: hosts, Joint: joint).WaitUntilValueAsync(
+                async (state, stopping) =>
+                {
+                    foreach (var host in state.Hosts)
+                    {
+                        var group = host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId);
+                        if (group == null || !group.Registry.TryGetLog(CatalogLogCommand.GroupId, out var log))
+                            continue;
+
+                        var status = await log.GetStatusAsync(stopping);
+                        if (status.CommitIndex < state.Joint || status.VotingConfiguration is not { IsJoint: true })
+                            continue;
+
+                        var journal = host.Services.Require<IJournalCoordinator>();
+                        _ = await group.CompactOwnedLogAsync(new ReplicaLogCompactionPolicy(1, 1, 1), journal, stopping);
+                        var snapshot = (await log.GetRetentionAsync(stopping)).SnapshotIndex;
+                        if (snapshot < state.Joint)
+                            continue;
+
+                        result = (host.Services.Require<CatalogHostState>().LocalNodeId, snapshot);
+                        return true;
+                    }
+
+                    return false;
+                },
+                TimeSpan.FromSeconds(30),
+                token);
+            return result;
+        }
 
         private static async Task<bool> ProgressAsync(ServerApplication host, bool joint, CancellationToken token)
         {

@@ -146,7 +146,8 @@ The Windows and Linux dynamic jobs also replace an RF3 metadata voter and confir
 seedless restart. The `rf3-metadata-replacement.json` artifact records the committed operation ID, replaced voter, replacement and the observed
 leader at each admission.
 The hosted suite also checks the joint configuration before finalization. Separate old and new majorities cannot elect a leader or advance the WAL.
-Restoring the link between the two common voters lets the cluster finish the replacement.
+Restoring the link between the two common voters lets the cluster finish the replacement. A second case repeats those checks after every host restarts seedless
+with the joint configuration preserved in the WALs and a compacted metadata snapshot.
 
 The Windows hosted checks partition the TCP peer links of live RF3 and RF5 voters. They verify that the isolated former leader and voters without quorum
 refuse direct Native and RESP reads and writes. The majority acknowledges a conflicting write in a higher term, and both protocols return the majority's
