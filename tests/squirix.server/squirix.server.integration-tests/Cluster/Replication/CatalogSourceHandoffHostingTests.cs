@@ -705,7 +705,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var catalog = hosts.First.Services.Require<CatalogHostState>().Current!;
             var owner = catalog.Slots!.Find(slot);
             var registries = (hosts.First.Services.Require<ReplicaGroupCommitters>(), hosts.Second.Services.Require<ReplicaGroupCommitters>());
-            var (metadata, _) = await AuthorizedAsync(registries, CatalogLogCommand.GroupId, token);
+            var (metadata, metadataFirst) = await AuthorizedAsync(registries, CatalogLogCommand.GroupId, token);
             var (source, sourceFirst) = await AuthorizedAsync(registries, owner.GroupId.ToString("N"), token);
             var targetFirst = !sourceFirst;
             var participants = sourceFirst ? (hosts.First, hosts.Second) : (hosts.Second, hosts.First);
@@ -720,6 +720,10 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", UntouchedKey, "untouched-value")).IsEqualTo("+OK");
             await VerifyConditionalOwnersAsync((oldClient, newClient), false, token);
             await VerifyRespAtomicRemoveAsync(oldClient, token);
+            var metadataEndpoint = metadataFirst ? native.First : native.Second;
+            using var scan = CreateBinaryChannel(metadataEndpoint);
+            var before = await ReadScanAsync(scan, cluster, token);
+            _ = await Assert.That(before.Revision).IsGreaterThan(0UL);
 
             var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, destination, owner.Epoch);
             var planned = (await metadata.CommitCatalogAsync(Command(cluster, claim), token)).Transfers[0];
@@ -727,7 +731,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(replica.TryGetLog(source.GroupId, out var export)).IsTrue();
             var peers = (Source: source, Target: target, ExportReplica: export!);
             var wrongCatalog = (targetFirst ? hosts.Second : hosts.First).Services.Require<CatalogHostState>();
-            var endpoints = (Target: targetUri, Wrong: Endpoint(hosts, !targetFirst), WrongCatalog: wrongCatalog);
+            var endpoints = (Metadata: metadataEndpoint, PriorRevision: before.Revision, Target: targetUri, Wrong: Endpoint(hosts, !targetFirst), WrongCatalog: wrongCatalog);
             var sourceHost = sourceFirst ? hosts.First : hosts.Second;
             var targetHost = targetFirst ? hosts.First : hosts.Second;
             var direct = (
@@ -738,6 +742,55 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             await VerifySplitThenMovedAsync(metadata, peers, planned, cluster, endpoints, connections, token);
             var targetExpiry = await ReadIsolatedExpiryAsync((direct.Target.Endpoint, targetHost), token);
             _ = await Assert.That(targetExpiry.Ticks).IsEqualTo(expiry.Ticks);
+        }
+
+        private static async Task VerifyFrozenScanAsync(Uri metadata, Guid cluster, ulong priorRevision, CancellationToken token)
+        {
+            var expired = ReadScanAtAsync(metadata, cluster, token, priorRevision);
+            var stale = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(expired, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((stale.StatusCode, stale.Message)).IsEqualTo(
+                (FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail));
+
+            var current = ReadScanAtAsync(metadata, cluster, token);
+            var frozen = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(current, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((frozen.StatusCode, frozen.Message)).IsEqualTo(
+                (FrameStatus.Aborted, ClusterScanContract.TransferActiveDetail));
+        }
+
+        private static async Task VerifyCompletedScanAsync(
+            (Uri Metadata, Uri Target) endpoints, (Guid Cluster, ulong Revision, string Group) active, CancellationToken token)
+        {
+            using var metadata = CreateBinaryChannel(endpoints.Metadata);
+            using var target = CreateBinaryChannel(endpoints.Target);
+            var revision = await ReadScanAsync(metadata, active.Cluster, token, active.Revision);
+            _ = await Assert.That(revision.Revision).IsEqualTo(active.Revision);
+            var page = await ReadScanAsync(target, active.Cluster, token, active.Revision, active.Group);
+            _ = await Assert.That(page.Revision).IsEqualTo(active.Revision);
+            _ = await Assert.That(page.Keys.Contains(Key)).IsTrue();
+            _ = await Assert.That(page.Keys.Contains(FrozenKey)).IsTrue();
+            _ = await Assert.That(page.Keys.Contains(UntouchedKey)).IsTrue();
+            _ = await Assert.That(page.Keys.Contains(BlockedWriteKey)).IsFalse();
+        }
+
+        private static async Task<ClusterScanResponse> ReadScanAtAsync(
+            Uri endpoint, Guid cluster, CancellationToken token, ulong revision = 0)
+        {
+            using var channel = CreateBinaryChannel(endpoint);
+            return await ReadScanAsync(channel, cluster, token, revision);
+        }
+
+        private static Task<ClusterScanResponse> ReadScanAsync(
+            PublicBinaryChannel channel, Guid cluster, CancellationToken token, ulong revision = 0, string group = "")
+        {
+            var request = new ClusterScanRequest
+            {
+                CacheName = "resp",
+                ClusterId = cluster.ToString("N"),
+                GroupId = group,
+                Revision = revision,
+                Limit = 16,
+            };
+            return channel.ExchangeAsync(BinaryOperation.ClusterScan, request, ClusterScanResponse.Parser, null, token);
         }
 
         private static Uri Endpoint((ServerApplication First, ServerApplication Second) hosts, bool first) =>
@@ -786,7 +839,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target, IFollowerLog ExportReplica) peers,
             CatalogTransferClaim planned,
             Guid cluster,
-            (Uri Target, Uri Wrong, CatalogHostState WrongCatalog) endpoints,
+            (Uri Metadata, ulong PriorRevision, Uri Target, Uri Wrong, CatalogHostState WrongCatalog) endpoints,
             ((RespSocketProbe Source, RespSocketProbe Target) Resp,
                 ((Uri Endpoint, ClusterDirectHint Hint) Source, (Uri Endpoint, ClusterDirectHint Hint) Target) Direct) clients,
             CancellationToken token)
@@ -805,6 +858,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
             var middleBoundary = HandoffBoundary.FromKey("resp", "t{resp-move}"u8);
             var middle = await StartIntervalAsync(metadata, leaders, partial.Transfers[0], middleBoundary, cluster, token);
+            await VerifyFrozenScanAsync(endpoints.Metadata, cluster, endpoints.PriorRevision, token);
             await VerifyHeldRespAsync(clients.Resp, token);
             await VerifyHeldNativeAsync(clients.Direct, token);
             await VerifyFrozenOwnersAsync(clients.Resp, token);
@@ -820,6 +874,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var complete = await ActivateAsync(metadata, leaders, last, final, token);
             await WaitCatalogAsync(leaders.Source, complete.Revision, token);
             await WaitCatalogAsync(leaders.Target, complete.Revision, token);
+            await VerifyCompletedScanAsync((endpoints.Metadata, clients.Direct.Target.Endpoint), (cluster, complete.Revision, leaders.Target.GroupId), token);
             await (endpoints.WrongCatalog, complete.Revision).WaitUntilAsync(
                 static state => state.WrongCatalog.Current?.Revision >= state.Revision,
                 token);
