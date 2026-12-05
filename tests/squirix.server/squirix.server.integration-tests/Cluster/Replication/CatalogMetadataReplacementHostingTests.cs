@@ -60,9 +60,10 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
             await using var candidate = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (joining, manifest.ClusterId));
             var finalized = await WaitForReplacementAsync(candidate, replacement.OperationId, token);
             await WaitForRetiredLogAsync(retired, retiredLog!, token);
+            await VerifyRetiredNodeDataAsync(nodes[2].Uri, token);
             await second.DisposeAsync();
             var advanced = await VerifyQuorumAsync((first, candidate), manifest, finalized, token);
-            await VerifyMirroredDataAsync(third, nodes[2].Uri, advanced, token);
+            await VerifyMirroredRevisionAsync(third, advanced, token);
             await third.DisposeAsync();
             await using var retiredRestart = await StartVoterAsync(owned, (nodes[2], peers), null, Path.Join(root, "c"), token);
             _ = await Assert.That(retiredRestart.Services.Require<ReplicaGroupRegistry>().TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
@@ -92,14 +93,17 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
             TimeProvider.System,
             token);
 
-    private static async Task VerifyMirroredDataAsync(ServerApplication retired, Uri native, ulong revision, CancellationToken token)
+    private static async Task VerifyMirroredRevisionAsync(ServerApplication retired, ulong revision, CancellationToken token)
     {
         var mirror = retired.Services.Require<CatalogHostState>();
         await (Mirror: mirror, Revision: revision).WaitUntilAsync(static state => state.Mirror.Current?.Revision >= state.Revision, token);
         _ = await Assert.That(mirror.Current!.Membership!.Contains("n3")).IsTrue();
+    }
 
+    private static async Task VerifyRetiredNodeDataAsync(Uri native, CancellationToken token)
+    {
         using var channel = CreateBinaryChannel(native);
-        await VerifyWriteAsync(new CacheWireClient(channel), "retired-metadata-data-probe", token);
+        await VerifyWriteAsync(new CacheWireClient(channel), "{dynamic-join-steady-2}retired-metadata", token);
     }
 
     private static async Task<ulong> WaitForReplacementAsync(ServerApplication candidate, Guid operation, CancellationToken token)

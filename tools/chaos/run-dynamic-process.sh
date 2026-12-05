@@ -33,6 +33,12 @@ dotnet exec /app/client/Squirix.E2ETests.dll \
     --minimum-expected-tests 6 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-handoff.trx
 
+dotnet exec /app/client/Squirix.E2ETests.dll \
+    --treenode-filter '/*/*/DynamicMetadataReplacementTests/*' \
+    --minimum-expected-tests 1 --zero-tests-policy strict \
+    --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-metadata-replacement.trx
+test -s "$output/rf3-metadata-replacement.json"
+
 for rf in 3 5; do
     prefix="$output/$rf-replicas-handoff"
     test -s "$prefix.fault.json"

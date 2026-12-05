@@ -23,7 +23,7 @@ internal static class DynamicRouteMetrics
         wait.CancelAfter(TimeSpan.FromSeconds(15));
         while (true)
         {
-            for (var index = 0; index < 3; index++)
+            for (var index = 0; index < processes.Length; index++)
             {
                 var process = processes[index];
                 if (await ReadAuthorityAsync(process, "cluster-catalog", wait.Token) == 1)

@@ -16,10 +16,10 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
     ["server-unit"] = ("tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj", "/*/*/*/*[Suite!=Stress]", true),
     ["server-integration"] = ("tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj", string.Empty, true),
     ["smoke"] = (e2e, "/*/*/*/*[Suite=Smoke]", true),
-    ["dynamic-process"] = (e2e, "/*/*/DynamicProcessTests/*", true),
+    ["dynamic-process"] = (e2e, "/*/*/(DynamicProcessTests)|(DynamicMetadataReplacementTests)/*", true),
     ["dynamic-hosting"] = (
         "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
-        "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffElectionHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(CatalogSourceHandoffHostingTests)/*",
+        "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffElectionHostingTests)|(CatalogMetadataReplacementHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(CatalogSourceHandoffHostingTests)/*",
         true),
     ["e2e-single-node"] = (e2e, "/*/Squirix.E2ETests.Cache.SingleNode*/*/*[Suite!=Stress]", true),
     ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/*/*[Suite!=Stress]", true),

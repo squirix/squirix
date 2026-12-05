@@ -49,7 +49,8 @@ internal sealed class DynamicProcessNode : IDisposable
             ["RespAddress"] = RespUri.AbsoluteUri,
         });
 
-    internal Task<ServerProcess> StartAsync(string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token, JsonObject? join = null)
+    internal Task<ServerProcess> StartAsync(
+        string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token, JsonObject? join = null, JsonObject? metadataReplacement = null)
     {
         var path = Path.Join(directory, NodeId + ".pfx");
         return ServerProcess.StartAsync(
@@ -69,7 +70,7 @@ internal sealed class DynamicProcessNode : IDisposable
                 start.ArgumentList.Add("--metrics");
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
-                var settings = Settings(directory, clusterId, manifest, replicaCount, join);
+                var settings = Settings(directory, clusterId, manifest, replicaCount, join, metadataReplacement);
                 await File.WriteAllTextAsync(Path.Join(start.WorkingDirectory, "appsettings.json"), settings.ToJsonString(), stopping);
                 _peer.ReleaseForStart();
                 _resp.ReleaseForStart();
@@ -77,7 +78,7 @@ internal sealed class DynamicProcessNode : IDisposable
             _native);
     }
 
-    private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount, JsonObject? join)
+    private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount, JsonObject? join, JsonObject? metadataReplacement)
     {
         var options = new JsonObject
         {
@@ -96,6 +97,8 @@ internal sealed class DynamicProcessNode : IDisposable
             options["GenesisManifestPath"] = manifest;
         if (join != null)
             options["Join"] = join;
+        if (metadataReplacement != null)
+            options["MetadataReplacement"] = metadataReplacement.DeepClone();
 
         return new JsonObject
         {

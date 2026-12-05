@@ -113,8 +113,8 @@ jobs:
               shell: pwsh
               run: |
                   $expected = @{
-                    'dynamic-process' = 11
-                    'dynamic-hosting' = 7
+                    'dynamic-process' = 12
+                    'dynamic-hosting' = 9
                   }
                   foreach ($suite in $expected.Keys) {
                     [xml]$report = Get-Content -Raw "TestResults/$suite.trx"
@@ -128,6 +128,10 @@ jobs:
             - name: Replay dynamic handoff histories offline
               shell: pwsh
               run: |
+                  $metadata = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/rf3-metadata-replacement.json"
+                  if (!(Test-Path $metadata)) {
+                    throw "Missing RF3 metadata replacement and seedless admission evidence."
+                  }
                   $replicaCounts = @(3, 5)
                   foreach ($replicas in $replicaCounts) {
                     $prefix = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-handoff"

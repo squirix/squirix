@@ -24,16 +24,35 @@ namespace Squirix.E2ETests.Cluster;
 [Property("Suite", "Smoke")]
 public sealed class DynamicProcessTests
 {
-    private enum Scenario
+    /// <summary>Chooses the process schedule in the shared cluster fixture.</summary>
+    internal enum Scenario
     {
+        /// <summary>Loses the observed client seed and serving data leader.</summary>
         SeedAndLeaderLoss = 1,
+
+        /// <summary>Loses the target leader after a moved-slot write.</summary>
         JoinAndTargetLoss = 2,
+
+        /// <summary>Removes the majority of catalog voters.</summary>
         MetadataQuorumLoss = 3,
+
+        /// <summary>Removes the majority of data voters.</summary>
         DataQuorumLoss = 4,
+
+        /// <summary>Checks the recorded point-operation history during handoff.</summary>
         RegisterHandoff = 5,
+
+        /// <summary>Waits for balanced placement across all groups.</summary>
         WholeBalance = 6,
+
+        /// <summary>Checks Redis routing and recovery after handoff.</summary>
         RespHandoff = 7,
+
+        /// <summary>Moves a slot whose data exceeds one wire message.</summary>
         LargeTransfer = 8,
+
+        /// <summary>Replaces a metadata voter and restarts the new majority without seeds.</summary>
+        MetadataReplacement = 9,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -89,7 +108,7 @@ public sealed class DynamicProcessTests
 
     internal static Task RunLargeTransferAsync(CancellationToken token) => RunAsync(3, Scenario.LargeTransfer, token);
 
-    private static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
+    internal static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
     {
         using var directory = new TempDirectory("native-dynamic-process");
         var nodes = new DynamicProcessNode[replicaCount];
@@ -105,6 +124,19 @@ public sealed class DynamicProcessTests
             foreach (var node in nodes)
                 node?.Dispose();
         }
+    }
+
+    internal static async ValueTask<bool> HasLocalGroupAsync(ServerProcess process, string groupId, CancellationToken token)
+    {
+        await using var stream = await process.HttpClient.GetStreamAsync(new Uri(process.ManagementUri, "/health/ready/details"), token);
+        using var details = await JsonDocument.ParseAsync(stream, cancellationToken: token);
+        foreach (var group in details.RootElement.GetProperty("replicaGroups").EnumerateArray())
+        {
+            if (string.Equals(group.GetProperty("groupId").GetString(), groupId, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
     }
 
     private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, Scenario scenario, CancellationToken token)
@@ -128,9 +160,11 @@ public sealed class DynamicProcessTests
         foreach (var node in nodes)
             await File.WriteAllBytesAsync(Path.Join(directory, node.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(node.NodeId), token);
 
+        var operation = scenario == Scenario.MetadataReplacement ? Guid.NewGuid() : Guid.Empty;
+        var replacement = operation != Guid.Empty ? DynamicMetadataReplacementTests.ReplacementOptions(operation) : null;
         var starting = new Task<ServerProcess>[nodes.Length];
         for (var i = 0; i < starting.Length; i++)
-            starting[i] = nodes[i].StartAsync(directory, clusterId, path, nodes.Length, token);
+            starting[i] = nodes[i].StartAsync(directory, clusterId, path, nodes.Length, token, metadataReplacement: replacement);
 
         try
         {
@@ -141,6 +175,7 @@ public sealed class DynamicProcessTests
                 Scenario.JoinAndTargetLoss => VerifyJoinAsync(directory, clusterId, nodes, processes, token),
                 Scenario.SeedAndLeaderLoss => VerifyRecoveryAsync(processes, token),
                 Scenario.MetadataQuorumLoss => VerifyMetadataQuorumLossAsync(directory, clusterId, nodes[^1], processes, token),
+                Scenario.MetadataReplacement => DynamicMetadataReplacementTests.VerifyAsync((directory, clusterId, operation), nodes, processes, token),
                 Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
                 Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, nodes, processes, token),
                 Scenario.RespHandoff => DynamicRespHandoff.RunAsync(directory, clusterId, nodes, processes, token),
@@ -167,19 +202,6 @@ public sealed class DynamicProcessTests
             var hasMetadata = await HasLocalGroupAsync(process, "cluster-catalog", token);
             _ = await Assert.That(hasMetadata).IsEqualTo(i < 3);
         }
-    }
-
-    private static async ValueTask<bool> HasLocalGroupAsync(ServerProcess process, string groupId, CancellationToken token)
-    {
-        await using var stream = await process.HttpClient.GetStreamAsync(new Uri(process.ManagementUri, "/health/ready/details"), token);
-        using var details = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-        foreach (var group in details.RootElement.GetProperty("replicaGroups").EnumerateArray())
-        {
-            if (string.Equals(group.GetProperty("groupId").GetString(), groupId, StringComparison.Ordinal))
-                return true;
-        }
-
-        return false;
     }
 
     private static async Task VerifyJoinAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
