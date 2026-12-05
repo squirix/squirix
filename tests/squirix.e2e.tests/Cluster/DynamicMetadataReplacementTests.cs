@@ -70,9 +70,7 @@ public sealed class DynamicMetadataReplacementTests
         var seed = lead == 0 ? voters.Original : voters.Candidate;
         using var applicant = new DynamicProcessNode(nodeId);
         await WriteCertificateAsync(settings.Directory, applicant, token);
-        await using var admitted = await applicant.JoinAsync(settings.Directory, settings.Cluster, seed, Replicas, token);
-        var receipt = Path.Join(settings.Directory, applicant.NodeId, "cluster-join-receipt");
-        _ = await Assert.That(File.Exists(receipt)).IsTrue();
+        await DynamicAdmissionProbe.JoinAsync(settings.Directory, settings.Cluster, applicant, seed, Replicas, token);
         _ = await Assert.That(await DynamicProcessTests.HasLocalGroupAsync(processes[1], CatalogGroup, token)).IsTrue();
         return seed.NodeId;
     }

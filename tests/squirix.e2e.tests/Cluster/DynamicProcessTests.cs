@@ -380,7 +380,7 @@ public sealed class DynamicProcessTests
 
         using var candidate = new DynamicProcessNode("admitted");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
-        await VerifyNewAdmissionAsync(directory, clusterId, (Candidate: candidate, Seed: seed, Replicas: processes.Length), token);
+        await DynamicAdmissionProbe.JoinAsync(directory, clusterId, candidate, seed, processes.Length, token);
         var missing = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.GetValueAsync(absent, token), TimeSpan.FromSeconds(25), TimeProvider.System, token);
         _ = await Assert.That(missing.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded).IsTrue();
 
@@ -406,40 +406,6 @@ public sealed class DynamicProcessTests
         }
 
         throw new InvalidOperationException("A minority write returned an acknowledgement.");
-    }
-
-    private static async Task VerifyNewAdmissionAsync(
-        string directory, Guid clusterId, (DynamicProcessNode Candidate, DynamicProcessNode Seed, int Replicas) join, CancellationToken token)
-    {
-        var receipt = Path.Join(directory, join.Candidate.NodeId, "cluster-join-receipt");
-        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var started = StartCandidateAsync();
-        try
-        {
-            await (Started: started, Receipt: receipt).WaitUntilAsync(
-                static state => File.Exists(state.Receipt) || state.Started.IsCompleted,
-                TimeSpan.FromSeconds(25),
-                TimeProvider.System,
-                token);
-            _ = await Assert.That(File.Exists(receipt)).IsTrue();
-        }
-        finally
-        {
-            await stopping.CancelAsync();
-            try
-            {
-                await started;
-            }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested && stopping.IsCancellationRequested)
-            {
-                // Admission is durable even when data quorum keeps the joining process from becoming ready.
-            }
-        }
-
-        async Task StartCandidateAsync()
-        {
-            await using var admitted = await join.Candidate.JoinAsync(directory, clusterId, join.Seed, join.Replicas, stopping.Token);
-        }
     }
 
     private static ServerProcess FindProcess(ServerProcess[] processes, Uri leader)
