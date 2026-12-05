@@ -29,7 +29,7 @@ internal static class DynamicRegisterHandoff
         options.Endpoints.Add(nodes[0].Uri);
         await using var writer = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         await using var reader = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
-        var (writeCache, readCache, versioned, scan) = await PrepareClientsAsync(writer, reader, token);
+        var (writeCache, readCache, versioned, scan, atomic) = await PrepareClientsAsync(writer, reader, token);
         var workload = new RegisterWorkload(writeCache, readCache, [Moving, Stationary]) { Pace = TimeSpan.FromMilliseconds(100) };
         var prefix = ResultPrefix(directory, processes.Length);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -63,7 +63,7 @@ internal static class DynamicRegisterHandoff
                 (directory, clusterId, [.. nodes, candidate], [.. processes, joined]),
                 (Moving: (targetGroup, targetEpoch), Stationary: (stationaryGroup, stationaryEpoch)),
                 (Writer: writeCache, Reader: readCache, workload.History),
-                versioned,
+                (versioned, atomic),
                 token);
         }
         catch
@@ -82,14 +82,15 @@ internal static class DynamicRegisterHandoff
         _ = await Assert.That(await RegisterHistoryFile.CheckAsync(prefix + ".history.json", token)).IsEmpty();
     }
 
-    private static async Task<(ICache<long> Write, ICache<long> Read, VersionedHandoff Versioned, ScanHandoff Scan)> PrepareClientsAsync(
+    private static async Task<(ICache<long> Write, ICache<long> Read, VersionedHandoff Versioned, ScanHandoff Scan, AtomicRemoveHandoff Atomic)> PrepareClientsAsync(
         ISquirixClient writer, ISquirixClient reader, CancellationToken token)
     {
         var writeCache = await writer.GetCacheAsync<long>("dynamic-history", token);
         var readCache = await reader.GetCacheAsync<long>("dynamic-history", token);
         var versioned = await VersionedHandoff.CreateAsync(writer, Moving, token);
         var scan = await ScanHandoff.CreateAsync(writer, (Moving, Stationary), token);
-        return (writeCache, readCache, versioned, scan);
+        var atomic = await AtomicRemoveHandoff.VerifyAsync(writer, reader, Moving, token);
+        return (writeCache, readCache, versioned, scan, atomic);
     }
 
     private static async Task<(Uri Endpoint, string Group, ulong Epoch, (long Cutover, long Fault, long Recovered) Timing)> ReplayTargetExitAsync(
@@ -151,7 +152,7 @@ internal static class DynamicRegisterHandoff
         (string Directory, Guid ClusterId, DynamicProcessNode[] Nodes, ServerProcess[] Processes) cluster,
         ((string Group, ulong Epoch) Moving, (string Group, ulong Epoch) Stationary) placements,
         (ICache<long> Writer, ICache<long> Reader, RegisterHistory History) registers,
-        VersionedHandoff versioned,
+        (VersionedHandoff Versioned, AtomicRemoveHandoff Atomic) checks,
         CancellationToken token)
     {
         var stops = new Task[cluster.Processes.Length];
@@ -168,8 +169,9 @@ internal static class DynamicRegisterHandoff
             var restored = await Task.WhenAll(starting);
             await VerifyRestartedKeyAsync((Moving, placements.Moving), restored[^1].Uri, registers, token);
             await VerifyRestartedKeyAsync((Stationary, placements.Stationary), restored[^1].Uri, registers, token);
-            await versioned.VerifyAfterRestartAsync(token);
-            await versioned.VerifyBatchAfterMoveAsync(Stationary, token);
+            await checks.Versioned.VerifyAfterRestartAsync(token);
+            await checks.Versioned.VerifyBatchAfterMoveAsync(Stationary, token);
+            await checks.Atomic.VerifyAbsentAsync(token);
         }
         finally
         {

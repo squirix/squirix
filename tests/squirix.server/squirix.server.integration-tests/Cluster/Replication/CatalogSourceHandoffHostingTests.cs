@@ -719,6 +719,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", FrozenKey, new string('v', FrozenValueBytes))).IsEqualTo("+OK");
             _ = await Assert.That(await oldClient.SendAsync(token, "SET", UntouchedKey, "untouched-value")).IsEqualTo("+OK");
             await VerifyConditionalOwnersAsync((oldClient, newClient), false, token);
+            await VerifyRespAtomicRemoveAsync(oldClient, token);
 
             var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, destination, owner.Epoch);
             var planned = (await metadata.CommitCatalogAsync(Command(cluster, claim), token)).Transfers[0];
@@ -791,6 +792,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             CancellationToken token)
         {
             var leaders = (peers.Source, peers.Target);
+            var deletion = await CommitAtomicBeforeMoveAsync(clients.Direct.Source, token);
             var upper = HandoffBoundary.FromKey("resp", "m{resp-move}"u8);
             var next = await StartIntervalAsync(metadata, leaders, planned, upper, cluster, token);
             var first = await CopyFrozenImageAsync(peers, next, token);
@@ -798,7 +800,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var partial = await ActivateAsync(metadata, leaders, next, first, token);
             await WaitCatalogAsync(leaders.Source, partial.Revision, token);
             await WaitCatalogAsync(leaders.Target, partial.Revision, token);
-            await VerifyAskingAsync(clients.Resp, endpoints.Target, planned.Slot, token);
+            await VerifySplitClientsAsync(clients, endpoints.Target, planned.Slot, token);
+            await VerifyAtomicReplayAfterMoveAsync(clients.Direct.Target, deletion, token);
 
             var middleBoundary = HandoffBoundary.FromKey("resp", "t{resp-move}"u8);
             var middle = await StartIntervalAsync(metadata, leaders, partial.Transfers[0], middleBoundary, cluster, token);
@@ -974,6 +977,84 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             write.Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = Encoding.UTF8.GetBytes(value) } };
             var direct = new ClusterDirectCall { Operation = BinaryOperation.SetEntry, Hint = hint, PayloadMessage = write };
             return channel.ExchangeAsync(BinaryOperation.ClusterCall, direct, SetAsyncResponse.Parser, null, token);
+        }
+
+        private static async Task VerifyRespAtomicRemoveAsync(RespSocketProbe source, CancellationToken token)
+        {
+            const string first = "b{resp-move}";
+            const string second = "c{resp-move}";
+            _ = await Assert.That(await source.SendAsync(token, "SET", first, "b")).IsEqualTo("+OK");
+            _ = await Assert.That(await source.SendAsync(token, "SET", second, "c")).IsEqualTo("+OK");
+            _ = await Assert.That(await source.SendAsync(token, "DEL", first, "{another-slot}")).StartsWith("-CROSSSLOT", StringComparison.Ordinal);
+            _ = await Assert.That(await source.SendAsync(token, "GET", first)).IsEqualTo("b");
+            _ = await Assert.That(await source.SendAsync(token, "DEL", first, second, first)).IsEqualTo(":2");
+            _ = await Assert.That(await source.SendAsync(token, "DEL", second, first)).IsEqualTo(":0");
+        }
+
+        private static async Task VerifySplitClientsAsync(
+            ((RespSocketProbe Source, RespSocketProbe Target) Resp,
+                ((Uri Endpoint, ClusterDirectHint Hint) Source, (Uri Endpoint, ClusterDirectHint Hint) Target) Direct) clients,
+            Uri endpoint,
+            int slot,
+            CancellationToken token)
+        {
+            await VerifyAskingAsync(clients.Resp, endpoint, slot, token);
+            var sourceResp = clients.Resp.Source.SendAsync(token, "DEL", Key, UntouchedKey);
+            var targetResp = clients.Resp.Target.SendPipelineAsync([["ASKING"], ["DEL", Key, UntouchedKey]], token);
+            _ = await Assert.That(await sourceResp).StartsWith("-TRYAGAIN", StringComparison.Ordinal);
+            var replies = await targetResp;
+            _ = await Assert.That(replies[0]).IsEqualTo("+OK");
+            _ = await Assert.That(replies[1]).StartsWith("-TRYAGAIN", StringComparison.Ordinal);
+
+            using var source = CreateBinaryChannel(clients.Direct.Source.Endpoint);
+            using var target = CreateBinaryChannel(clients.Direct.Target.Endpoint);
+            var stale = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                RemoveDirectAsync(source, in clients.Direct.Source.Hint, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                RemoveDirectAsync(target, in clients.Direct.Target.Hint, token), TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That((stale.StatusCode, stale.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
+            _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
+
+            var movedValue = await ReadDirectAsync(target, in clients.Direct.Target.Hint, Key, token);
+            var keptValue = await ReadDirectAsync(source, in clients.Direct.Source.Hint, UntouchedKey, token);
+            _ = await Assert.That(Encoding.UTF8.GetString(movedValue.Value!.BinaryValue.Span)).IsEqualTo("shifted");
+            _ = await Assert.That(Encoding.UTF8.GetString(keptValue.Value!.BinaryValue.Span)).IsEqualTo("untouched-value");
+        }
+
+        private static async Task<AtomicRemoveRequest> CommitAtomicBeforeMoveAsync((Uri Endpoint, ClusterDirectHint Hint) node, CancellationToken token)
+        {
+            const string first = "d{resp-move}";
+            const string second = "e{resp-move}";
+            using var channel = CreateBinaryChannel(node.Endpoint);
+            _ = await WriteDirectAsync(channel, in node.Hint, first, "d", token);
+            _ = await WriteDirectAsync(channel, in node.Hint, second, "e", token);
+            var request = new AtomicRemoveRequest { CacheName = "resp", OperationId = RpcOperationIdentity.New(), Keys = { first, second } };
+            _ = await Assert.That((await SendAtomicAsync(channel, in node.Hint, request, token)).Removed).IsEqualTo(2U);
+            return request;
+        }
+
+        private static async Task VerifyAtomicReplayAfterMoveAsync(
+            (Uri Endpoint, ClusterDirectHint Hint) node,
+            AtomicRemoveRequest request,
+            CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(node.Endpoint);
+            _ = await Assert.That((await SendAtomicAsync(channel, in node.Hint, request, token)).Removed).IsEqualTo(2U);
+            _ = await Assert.That((await ReadDirectAsync(channel, in node.Hint, request.Keys[0], token)).Found).IsFalse();
+            _ = await Assert.That((await ReadDirectAsync(channel, in node.Hint, request.Keys[1], token)).Found).IsFalse();
+        }
+
+        private static Task<AtomicRemoveResponse> RemoveDirectAsync(PublicBinaryChannel channel, in ClusterDirectHint hint, CancellationToken token)
+        {
+            var request = new AtomicRemoveRequest { CacheName = "resp", OperationId = RpcOperationIdentity.New(), Keys = { Key, UntouchedKey } };
+            return SendAtomicAsync(channel, in hint, request, token);
+        }
+
+        private static Task<AtomicRemoveResponse> SendAtomicAsync(
+            PublicBinaryChannel channel, in ClusterDirectHint hint, AtomicRemoveRequest request, CancellationToken token)
+        {
+            var direct = new ClusterDirectCall { Operation = BinaryOperation.AtomicRemove, Hint = hint, PayloadMessage = request };
+            return channel.ExchangeAsync(BinaryOperation.ClusterCall, direct, AtomicRemoveResponse.Parser, null, token);
         }
 
         private static async Task VerifyAskingAsync(

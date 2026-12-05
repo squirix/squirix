@@ -28,6 +28,7 @@ internal enum BinaryOperation
     ClusterTopology = 14,
     ClusterCall = 15,
     ClusterScan = 16,
+    AtomicRemove = 17,
 }
 
 internal abstract class CacheMutationRequest : WireMessage
@@ -1152,6 +1153,56 @@ internal sealed class ClusterScanResponse : WireMessage
         var countKeys = reader.ItemCount();
         for (var i = 0; i < countKeys; i++)
             message.Keys.Add(reader.Text());
+        return message;
+    }
+}
+
+internal sealed class AtomicRemoveRequest : CacheMutationRequest
+{
+    internal static WireParser<AtomicRemoveRequest> Parser { get; } = new(Read);
+    internal string CacheName { get; set; } = string.Empty;
+    internal List<string> Keys { get; } = [];
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        var operationId = writer.MutationOperationId ?? OperationId;
+        writer.Byte((byte)((operationId.Length != 0 ? 1 : 0)));
+        writer.Text(CacheName);
+        writer.ItemCount(Keys.Count);
+        foreach (var item in Keys)
+            writer.Text(item);
+        if (operationId.Length != 0)
+            writer.OperationId(operationId);
+    }
+
+    internal static AtomicRemoveRequest Read(ref WireReader reader)
+    {
+        var message = new AtomicRemoveRequest();
+        var flags = reader.Flags(1);
+        message.CacheName = reader.Text(cacheName: true);
+        var countKeys = reader.ItemCount();
+        for (var i = 0; i < countKeys; i++)
+            message.Keys.Add(reader.Text());
+        if ((flags & 1) != 0)
+            message.OperationId = reader.OperationId();
+        return message;
+    }
+}
+
+internal sealed class AtomicRemoveResponse : WireMessage
+{
+    internal static WireParser<AtomicRemoveResponse> Parser { get; } = new(Read);
+    internal uint Removed { get; set; }
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.UInt32(Removed);
+    }
+
+    internal static AtomicRemoveResponse Read(ref WireReader reader)
+    {
+        var message = new AtomicRemoveResponse();
+        message.Removed = reader.UInt32();
         return message;
     }
 }

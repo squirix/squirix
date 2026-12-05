@@ -142,6 +142,8 @@ internal static class CatalogHosting
         _ = services.Own<IClusterDirectAuthority>(static sp => new CatalogNativeSlotAuthority(sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>()));
         _ = services.Own<IRespSlotAuthority>(static sp => new CatalogRespSlotAuthority(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>()));
+        _ = services.Own<IAtomicSlotRemove>(static sp => new AtomicSlotRemove(
+            sp.Require<ReplicaGroupCommitters>(), sp.Require<INodeLocator>(), sp.Require<IClusterDirectAuthority>()));
         _ = services.Own<IClusterKeyScan>(static sp => new CatalogKeyScan(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupCommitters>(),

@@ -39,7 +39,8 @@ internal sealed class ClusterDirectCall : WireMessage
 
         var operation = Unsafe.BitCast<uint, BinaryOperation>(reader.UInt32());
         var hint = new ClusterDirectHint(reader.Text(), reader.Unsigned(), reader.Unsigned(), reader.Boolean());
-        var valid = operation is >= BinaryOperation.SetEntry and <= BinaryOperation.RefreshDistributed &&
+        var supported = operation is (>= BinaryOperation.SetEntry and <= BinaryOperation.RefreshDistributed) or BinaryOperation.AtomicRemove;
+        var valid = supported &&
             hint.Epoch != 0 && hint.Term >= 2 && Guid.TryParseExact(hint.GroupId, "N", out _);
         return valid
             ? new ClusterDirectCall { Operation = operation, Hint = hint, Body = reader.TailBytes(out _) }

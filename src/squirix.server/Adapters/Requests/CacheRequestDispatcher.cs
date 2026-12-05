@@ -24,6 +24,7 @@ internal sealed class CacheRequestDispatcher
     private readonly BinaryCallObserver? _observer;
     private readonly IClusterTopologyDiscovery? _topology;
     private readonly IClusterKeyScan? _scan;
+    private readonly IAtomicSlotRemove? _atomicRemove;
 
     internal CacheRequestDispatcher(
         RoutedCacheOperations<StoredValue> operations,
@@ -31,7 +32,8 @@ internal sealed class CacheRequestDispatcher
         ServerCallCorrelation correlation,
         BinaryCallObserver? observer = null,
         IClusterTopologyDiscovery? topology = null,
-        IClusterKeyScan? scan = null)
+        IClusterKeyScan? scan = null,
+        IAtomicSlotRemove? atomicRemove = null)
     {
         _operations = operations;
         _admission = admission;
@@ -39,9 +41,19 @@ internal sealed class CacheRequestDispatcher
         _observer = observer;
         _topology = topology;
         _scan = scan;
+        _atomicRemove = atomicRemove;
     }
 
     internal bool HasSoleOwner => _operations.Reads.HasSoleOwner;
+
+    internal ValueTask<BinaryResponse> AtomicRemoveAsync(AtomicRemoveRequest request, in Request context) =>
+        _atomicRemove == null
+            ? ValueTask.FromResult(new BinaryResponse(FrameStatus.Unimplemented))
+            : DispatchAsync(
+                CacheOperationNames.Remove,
+                (Remove: _atomicRemove, Request: request),
+                static (_, input, token, call) => input.Remove.RemoveAsync(input.Request, call, token),
+                context);
 
     internal ValueTask<BinaryResponse> ExecuteAsync(BinaryOperation operation, ReadOnlyMemory<byte> body, in Request context) => operation switch
     {
@@ -59,6 +71,7 @@ internal sealed class CacheRequestDispatcher
         BinaryOperation.GetDistributed => InvokeAsync(CacheOperationNames.Get, GetDistributedAsyncRequest.Parser, static (ops, request, token, call) => ops.Reads.GetDistributedAsync(request, token, call.Deadline, call), body, in context),
         BinaryOperation.ClusterTopology => DiscoverAsync(body, context.Call.RequestAborted),
         BinaryOperation.ClusterScan => ScanAsync(body, in context),
+        BinaryOperation.AtomicRemove => AtomicRemoveAsync(AtomicRemoveRequest.Parser.ParseFrom(body.Span, context.Names), in context),
         BinaryOperation.RefreshDistributed => InvokeAsync(CacheOperationNames.Touch, RefreshDistributedAsyncRequest.Parser, static (ops, request, token, call) => ops.Reads.RefreshDistributedAsync(request, token, call.Deadline, call), body, in context),
         _ => ValueTask.FromResult(new BinaryResponse(FrameStatus.Unimplemented, new BinaryCallError { Detail = "Unknown binary cache operation." })),
     };

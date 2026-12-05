@@ -382,6 +382,12 @@ internal sealed class ReplicaGroupApplier
     {
         // A target snapshot waits for physical effects that passed the earlier owner check.
         using var replay = await ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
+        if (effect == ReplicaEffectKind.DeleteMany)
+        {
+            await ReplayAtomicRemovalAsync(record, token).ConfigureAwait(false);
+            return;
+        }
+
         var victim = record.EvictedKey;
         if (victim != null && RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, Encoding.UTF8.GetBytes(victim)))
             victim = null;
@@ -405,6 +411,24 @@ internal sealed class ReplicaGroupApplier
         }
 
         await ReplicaCacheApplier.ExecuteAsync(_local, record with { EvictedKey = victim }, effect, entry, encodedLength, true, token).ConfigureAwait(false);
+    }
+
+    private async Task ReplayAtomicRemovalAsync(ReplicaLogRecord record, CancellationToken token)
+    {
+        var keys = ReplicaAtomicRemove.ReadKeys(in record);
+        var retained = new bool[keys.Length];
+        for (var i = 0; i < keys.Length; i++)
+        {
+            retained[i] = !RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, Encoding.UTF8.GetBytes(keys[i]));
+            if (retained[i] && SourceAuthority != null && Owners is { } owner)
+                RequireReplayOwner(owner, record.CacheName, keys[i]);
+        }
+
+        for (var i = 0; i < keys.Length; i++)
+        {
+            if (retained[i])
+                _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, record.OperationId, record.CacheName, keys[i], token).ConfigureAwait(false);
+        }
     }
 
     private void RequireReplayOwner(INodeLocator owners, string cacheName, string key)

@@ -93,7 +93,7 @@ internal static class BinaryClientProtocol
 
     internal static bool RequiresConfirmedOutcome(BinaryOperation operation, bool supportsReplay, bool clusterDirect) =>
         (!supportsReplay || clusterDirect) && operation is not (BinaryOperation.GetEntry or BinaryOperation.GetValue or BinaryOperation.GetExpiration or
-            BinaryOperation.GetDistributed or BinaryOperation.ClusterTopology);
+            BinaryOperation.GetDistributed or BinaryOperation.ClusterTopology or BinaryOperation.ClusterScan);
 
     internal static bool IsOutcomeUnconfirmed(SquirixTransportException? failure) =>
         failure == null ||

@@ -24,7 +24,8 @@ internal static class FrameworkServiceRegistration
             sp.Require<ServerCallCorrelation>(),
             sp.Find<BinaryCallObserver>(),
             sp.Find<IClusterTopologyDiscovery>(),
-            sp.Find<IClusterKeyScan>()));
+            sp.Find<IClusterKeyScan>(),
+            sp.Find<IAtomicSlotRemove>()));
 
         _ = services.Own(static sp => new ReadinessMonitor(
             sp.All<ReadinessCheck>(),

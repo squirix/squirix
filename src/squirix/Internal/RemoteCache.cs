@@ -8,6 +8,7 @@ using Squirix.Core;
 using Squirix.Internal.Cluster.Observability;
 using Squirix.Internal.Cluster.Transport;
 using Squirix.Transport;
+using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Internal;
@@ -190,6 +191,9 @@ internal sealed class RemoteCache<T> : ICache<T>
     public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
         RemoteBatch.RunAsync(keys, static key => key, _rpc.BatchTopologyAsync, this, static (cache, key, token) => cache.GetValueAsync(key, token), cancellationToken);
 
+    public Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+        _rpc.RemoveManyAtomicAsync(keys, cancellationToken);
+
     public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default) =>
         _rpc.ScanAsync(pageSize, cursor, cancellationToken);
 
@@ -317,6 +321,37 @@ internal sealed class RemoteCache<T> : ICache<T>
         {
             var now = Clock.GetUtcNow();
             return remaining >= DateTimeOffset.MaxValue - now ? DateTime.MaxValue : (now + remaining).UtcDateTime;
+        }
+
+        internal async Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken token)
+        {
+            if (_cluster == null)
+                throw new NotSupportedException("Enable native cluster routing to perform atomic multi-key removals.");
+
+            ArgumentNullException.ThrowIfNull(keys);
+            if (keys.Count is 0 or > AtomicSlotContract.MaximumKeys)
+                throw new ArgumentOutOfRangeException(nameof(keys));
+
+            var request = new AtomicRemoveRequest { CacheName = _cacheName };
+            var slot = -1;
+            for (var i = 0; i < keys.Count; i++)
+            {
+                var key = keys[i];
+                KeyInputValidator.Validate(key, nameof(keys));
+                var next = RedisHashSlot.GetSlot(key);
+                if (slot != -1 && slot != next)
+                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, AtomicSlotContract.CrossSlotDetail));
+
+                slot = next;
+                request.Keys.Add(key);
+            }
+
+            var result = await _cluster.ExecuteAsync(
+                request.Keys[0],
+                static (client, change, options) => client.CallAsync(BinaryOperation.AtomicRemove, change, AtomicRemoveResponse.Parser, in options),
+                request,
+                token).ConfigureAwait(false);
+            return int.CreateChecked(result.Removed);
         }
 
         internal Task<CacheScanPage> ScanAsync(int pageSize, string? cursor, CancellationToken cancellationToken) =>

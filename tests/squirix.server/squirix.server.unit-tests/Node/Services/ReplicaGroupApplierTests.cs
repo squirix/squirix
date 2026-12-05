@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
@@ -328,6 +329,86 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
             _ = await Assert.That((currentValue, absentValue)).IsEqualTo(expected);
             _ = await Assert.That(current?.ReplicaOrigin == fresh).IsTrue();
         }
+    }
+
+    /// <summary>One historical atomic record deletes its retained member and leaves the later target value untouched.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task AtomicReplaySkipsOnlyTheRetiredMember(CancellationToken token)
+    {
+        const string ns = "cache";
+        const string moved = "a{atomic-replay}";
+        const string retained = "z{atomic-replay}";
+        using var dir = new TempDirectory("squirix-atomic-replay");
+        var group = Guid.NewGuid();
+        var source = group.ToString("N");
+        var target = Guid.NewGuid();
+        var cluster = Guid.NewGuid();
+        var scope = new HandoffInterval(RedisHashSlot.GetSlot(moved), group, target, 1, 3, 4, null, HandoffBoundary.FromKey(ns, "m{atomic-replay}"u8));
+        await using var journal = await StallableJournal.CreateAsync(dir, false, token);
+        var storage = new FusedWriteHarness(dir, journal);
+        var prior = storage.Cache;
+        await prior.SetEntryAsync(NewOperationId(), ns, moved, Entry("past-source"), null, (true, null), token);
+        await prior.SetEntryAsync(NewOperationId(), ns, retained, Entry("retained-source"), null, (true, null), token);
+        var mutation = await PrepareAtomicReplayAsync(prior, (source, cluster), (ns, moved, retained), token);
+        _ = await Assert.That((mutation.LogIndex, ReplicaAtomicRemove.DecodeRemoved(mutation.OutcomePayload), Encoding.UTF8.GetString(mutation.RoutingKey.Span)))
+            .IsEqualTo((1UL, 2, moved));
+
+        await using var log = new FollowerLog(dir, source, GroupComposition.Create(source), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(token);
+        var freeze = new ReplicaSourceHandoffRecord(1, cluster, new(2, 1), ReplicaSourceHandoffAction.Freeze, scope);
+        var retire = new ReplicaSourceHandoffRecord(1, cluster, new(3, 1), ReplicaSourceHandoffAction.Retire, scope, 5, freeze.Position, new(9, 2), new(10, 2));
+        FollowerLogEntry[] entries = [new(1, 1, mutation.CanonicalPayload), new(2, 1, ReplicaSourceHandoffCodec.Encode(freeze)), new(3, 1, ReplicaSourceHandoffCodec.Encode(retire))];
+        _ = await Assert.That((await log.AppendAsync(new FollowerLogAppendRequest("n1", 1, 0, 0, 0, entries), token)).Success).IsTrue();
+        _ = await Assert.That((await log.AdvanceCommitAsync(3, token)).Success).IsTrue();
+
+        var current = INodeLocator.Mock(MockBehavior.Strict);
+        _ = current.GetOwner(ns, moved).Returns(target.ToString("N"));
+        _ = current.GetOwner(ns, retained).Returns(source);
+        await prior.SetEntryAsync(NewOperationId(), ns, moved, Entry("latest-target"), null, (true, null), token);
+        var applier = new ReplicaGroupApplier(prior, NullLogger.Instance, source, "n1")
+        {
+            Owners = current.Object,
+            ReplicaGroup = group,
+            SourceAuthority = new ReplicaSourceAuthority(),
+        };
+        await applier.CatchUpAsync(log, 0, 3, token);
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(3UL);
+        var probes = (Moved: new CacheKey(ns, moved), Retained: new CacheKey(ns, retained));
+        await AssertAtomicReplayValuesAsync(storage.Physical, probes, token);
+        await journal.ShutdownAsync();
+        await AssertAtomicReplayValuesAsync(await storage.RecoverAsync(token), probes, token);
+    }
+
+    private static async Task<PreparedReplicaMutation> PrepareAtomicReplayAsync(
+        ILogicalNamespacedCache<StoredValue> prior,
+        (string Source, Guid Cluster) group,
+        (string Cache, string Moved, string Retained) keys,
+        CancellationToken token)
+    {
+        var (source, cluster) = group;
+        var (ns, moved, retained) = keys;
+        var old = INodeLocator.Mock(MockBehavior.Strict);
+        _ = old.GetOwner(ns, moved).Returns(source);
+        _ = old.GetOwner(ns, retained).Returns(source);
+        var factory = new ReplicaMutationFactory(prior, source, 1, TimeProvider.System, NullLogger.Instance)
+        {
+            SourceAuthority = new ReplicaSourceAuthority(),
+            EntryPolicy = new ReplicaEntryPolicy(cluster),
+        };
+        var canonical = ReplicaAtomicRemove.ValidateKeys([retained, moved, moved]);
+        var encoded = ReplicaAtomicRemove.EncodeKeys(canonical);
+        var operation = NewOperationId();
+        var fingerprint = ReplicaOperationFingerprints.RemoveMany(operation, ns, canonical, encoded);
+        return await factory.AtomicRemovals.PrepareAsync(new ReplicaAtomicRemove.Request(operation, ns, canonical, encoded, fingerprint, old.Object), 1, token);
+    }
+
+    private static async Task AssertAtomicReplayValuesAsync(
+        PhysicalCache<StoredValue> memory, (CacheKey Moved, CacheKey Retained) probes, CancellationToken token)
+    {
+        var remaining = memory.GetEntry(probes.Moved, token);
+        _ = await Assert.That(Encoding.UTF8.GetString(remaining!.Value.Memory.Span)).IsEqualTo("latest-target");
+        _ = await Assert.That(memory.GetEntry(probes.Retained, token)).IsNull();
     }
 
     private static async Task AssertRetiredAsync(

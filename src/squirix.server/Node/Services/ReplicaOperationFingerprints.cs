@@ -43,6 +43,9 @@ internal static class ReplicaOperationFingerprints
 
     internal static byte[] Remove(string operationId, string cacheName, string key) => Compute(operationId, cacheName, key, ReplicaMutationKinds.Remove, []);
 
+    internal static byte[] RemoveMany(string operationId, string cacheName, string[] keys, ReadOnlySpan<byte> encoded) =>
+        Compute(operationId, cacheName, keys[0], ReplicaAtomicRemove.Kind, encoded);
+
     internal static byte[] RemoveExpiration(string operationId, string cacheName, string key) =>
         Compute(operationId, cacheName, key, ReplicaMutationKinds.RemoveExpiration, []);
 

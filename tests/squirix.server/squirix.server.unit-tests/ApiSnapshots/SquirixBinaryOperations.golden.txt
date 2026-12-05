@@ -15,3 +15,4 @@
 14 ClusterTopology
 15 ClusterCall
 16 ClusterScan
+17 AtomicRemove

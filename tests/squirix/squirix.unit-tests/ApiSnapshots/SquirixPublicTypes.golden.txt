@@ -83,6 +83,7 @@ M:Squirix.ICache`1::TouchAsync(System.String,System.TimeSpan,System.Threading.Ca
 M:Squirix.ICache`1::TryAddAsync(System.String,!!0,Squirix.CacheEntryOptions,System.Threading.CancellationToken)
 M:Squirix.ICache`1::UpdateAsync(System.String,!!0,System.Threading.CancellationToken)
 M:Squirix.ICache`1::GetManyAsync(System.Collections.Generic.IReadOnlyList<System.String>,System.Threading.CancellationToken)
+M:Squirix.ICache`1::RemoveManyAtomicAsync(System.Collections.Generic.IReadOnlyList<System.String>,System.Threading.CancellationToken)
 M:Squirix.ICache`1::ClearAsync(System.Threading.CancellationToken)
 M:Squirix.ICache`1::ScanAsync(System.Int32,System.String,System.Threading.CancellationToken)
 M:Squirix.ICache`1::SetManyAsync(System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<System.String,!!0>>,Squirix.CacheEntryOptions,System.Threading.CancellationToken)

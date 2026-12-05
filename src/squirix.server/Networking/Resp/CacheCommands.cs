@@ -31,6 +31,7 @@ internal sealed partial class CacheCommands
     private static readonly Response PermissionDenied = Response.Encoded([.. "-NOPERM cache operation denied\r\n"u8]);
     private static readonly Response WrongType = Response.Encoded([.. "-WRONGTYPE operation against a key holding the wrong kind of value\r\n"u8]);
     private static readonly Response CommitOutcomeUnknown = Response.Encoded([.. "-ERR commit outcome unknown\r\n"u8]);
+    private static readonly Response CrossSlot = Response.Encoded([.. "-CROSSSLOT Keys in request do not hash to the same slot\r\n"u8]);
     private static readonly Response RetrySlot = Response.Encoded([.. "-TRYAGAIN Slot transfer or election in progress\r\n"u8]);
     private static readonly Response Unavailable = Response.Encoded([.. "-ERR cache operation unavailable\r\n"u8]);
     private static readonly Response TooLarge = Response.Encoded([.. "-ERR cached value exceeds the RESP value limit\r\n"u8]);
@@ -60,6 +61,7 @@ internal sealed partial class CacheCommands
         _ when request.IsCommand(0, "GET"u8) => BinaryOperation.GetValue,
         _ when request.IsCommand(0, "SET"u8) || request.IsCommand(0, "SETNX"u8) => WriteArguments.IdentifySet(request),
         _ when request.IsCommand(0, "SETEX"u8) || request.IsCommand(0, "PSETEX"u8) => BinaryOperation.SetEntry,
+        > 2 when request.IsCommand(0, "DEL"u8) => BinaryOperation.AtomicRemove,
         _ when request.IsCommand(0, "DEL"u8) || request.IsCommand(0, "UNLINK"u8) => BinaryOperation.Remove,
         _ when request.IsCommand(0, "EXISTS"u8) || request.IsCommand(0, "TTL"u8) || request.IsCommand(0, "PTTL"u8) => BinaryOperation.GetExpiration,
         _ when IsExpirationChange(request) => request.Count == 3 && ExpirationArguments.IsImmediate(request[2].Span) ? BinaryOperation.Remove : BinaryOperation.Touch,
@@ -113,6 +115,7 @@ internal sealed partial class CacheCommands
         FrameStatus.PermissionDenied => PermissionDenied,
         FrameStatus.InvalidArgument => InvalidArgument,
         FrameStatus.OutOfRange => TooLarge,
+        FrameStatus.FailedPrecondition when string.Equals(detail, AtomicSlotContract.CrossSlotDetail, StringComparison.Ordinal) => CrossSlot,
         FrameStatus.ResourceExhausted => Response.Busy,
         FrameStatus.Unavailable when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(detail) => CommitOutcomeUnknown,
         FrameStatus.Unavailable when string.Equals(detail, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal) => RetrySlot,
@@ -206,6 +209,9 @@ internal sealed partial class CacheCommands
 
     private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call, bool asking)
     {
+        if (operation == BinaryOperation.AtomicRemove)
+            return await RemoveAtomicAsync(request, call, asking).ConfigureAwait(false);
+
         if (!HasValidArity(operation, request))
             return Response.Arity;
         if (operation == BinaryOperation.GetValue && _dispatch.HasSoleOwner)

@@ -154,6 +154,16 @@ public interface ICache<T>
     Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This cache does not support batches.");
 
+    /// <summary>Atomically removes keys in one Redis slot from a dynamic cluster.</summary>
+    /// <param name="keys">One through 32 keys. Duplicate keys are counted once.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The number of existing keys removed by the operation.</returns>
+    /// <remarks>A cross-slot request or a same-slot request spanning owners is rejected before any writes occur.</remarks>
+    /// <exception cref="CommitOutcomeUnknownException">The deletion might have committed without a confirmed reply.</exception>
+    /// <exception cref="NotSupportedException">This cache implementation does not support atomic multi-key removals.</exception>
+    Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This cache does not support atomic multi-key removals.");
+
     /// <summary>Scans a page of keys in a dynamic cluster.</summary>
     /// <param name="pageSize">Maximum number of keys in the returned page, from 1 through 256.</param>
     /// <param name="cursor">The previous page's opaque continuation, or <see langword="null" /> to begin.</param>

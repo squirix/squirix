@@ -67,6 +67,8 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
     internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
+    internal AtomicRemovalWriter AtomicRemovals => new(this);
+
     /// <inheritdoc />
     public PreparedReplicaMutation Rebuild(FollowerLogEntry entry)
     {
@@ -522,5 +524,41 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var payload = new ReplicaMutationPayload(canonical, outcome, Crc32C.Compute(canonical));
         var routingKey = EntryPolicy.IsDynamic && key != null ? Encoding.UTF8.GetBytes(key) : default;
         return PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload, routingKey);
+    }
+
+    internal sealed class AtomicRemovalWriter
+    {
+        private readonly ReplicaMutationFactory _factory;
+
+        internal AtomicRemovalWriter(ReplicaMutationFactory factory)
+        {
+            _factory = factory;
+        }
+
+        internal async ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaAtomicRemove.Request request, ulong index, CancellationToken token)
+        {
+            if (_factory.SourceAuthority is not { } source)
+                throw new ServerCallException(FrameStatus.Unimplemented, "Atomic removals require a dynamic replica group.");
+
+            ReplicaAtomicRemove.RequireOwner(request.Owners, source, _factory._groupId, request.CacheName, request.Keys);
+            var now = _factory._clock.GetUtcNow().UtcDateTime;
+            var removed = await ReplicaAtomicRemove.CountLiveAsync(_factory._local, request.CacheName, request.Keys, now, token).ConfigureAwait(false);
+            var record = new ReplicaLogRecord(
+                index,
+                _factory._term,
+                request.OperationId,
+                request.CacheName,
+                request.Fingerprint,
+                GroupRecordKinds.UserMutation,
+                request.CacheName,
+                Encoding.UTF8.GetBytes(request.Keys[0]),
+                ReplicaAtomicRemove.Kind,
+                request.Encoded,
+                ReplicaAtomicRemove.EncodeRemoved(removed),
+                0,
+                now.Ticks,
+                0);
+            return _factory.Build(request.CacheName, record, index, request.Keys[0]);
+        }
     }
 }

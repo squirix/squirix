@@ -224,6 +224,13 @@ public sealed class SquirixClient : ISquirixClient
         }
 
         /// <inheritdoc />
+        public Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.RemoveManyAtomicAsync(keys, cancellationToken);
+        }
+
+        /// <inheritdoc />
         public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default)
         {
             _throwIfDisposed();

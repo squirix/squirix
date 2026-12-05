@@ -99,6 +99,10 @@ internal static class ReplicaCacheApplier
                 // The result reflects the local liveness of the key, not the committed outcome.
                 _ = await RemoveAsync(Encoding.UTF8.GetString(record.KeyPayload.Span)).ConfigureAwait(false);
                 break;
+            case ReplicaEffectKind.DeleteMany:
+                foreach (var member in ReplicaAtomicRemove.ReadKeys(in record))
+                    _ = await RemoveAsync(member).ConfigureAwait(false);
+                break;
             case ReplicaEffectKind.Unchanged or ReplicaEffectKind.NoCacheEffect:
                 break;
             default:
@@ -155,6 +159,12 @@ internal static class ReplicaCacheApplier
     /// <exception cref="InvalidDataException">The record is inconsistent or out of range.</exception>
     internal static ReplicaEffectKind ResolveShape(in ReplicaLogRecord record)
     {
+        if (string.Equals(record.MutationKind, ReplicaAtomicRemove.Kind, StringComparison.Ordinal))
+        {
+            _ = ReplicaAtomicRemove.ReadKeys(in record);
+            return ReplicaEffectKind.DeleteMany;
+        }
+
         if (!ReplicaOutcomeCodec.TryDecode(record.OutcomePayload, out var applied, out var previous))
             throw Inconsistent(in record, "the outcome payload is undecodable", false);
         if (record.EvictedKey != null && (!applied || record.MutationKind is not (ReplicaMutationKinds.Set or ReplicaMutationKinds.TryAdd)))
