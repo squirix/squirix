@@ -19,7 +19,7 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
     ["dynamic-process"] = (e2e, "/*/*/(DynamicProcessTests)|(DynamicMetadataReplacementTests)/*", true),
     ["dynamic-hosting"] = (
         "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
-        "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffElectionHostingTests)|(CatalogMetadataReplacementHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(CatalogSourceHandoffHostingTests)/*",
+        "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffElectionHostingTests)|(CatalogMetadataReplacementHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(CatalogSourceHandoffHostingTests)|(DynamicPartitionHostingTests)/*",
         true),
     ["e2e-single-node"] = (e2e, "/*/Squirix.E2ETests.Cache.SingleNode*/*/*[Suite!=Stress]", true),
     ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/*/*[Suite!=Stress]", true),

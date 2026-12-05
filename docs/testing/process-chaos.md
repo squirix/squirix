@@ -146,6 +146,10 @@ The Windows and Linux dynamic jobs also replace an RF3 metadata voter and confir
 seedless restart. The `rf3-metadata-replacement.json` artifact records the committed operation ID, replaced voter, replacement and the observed
 leader at each admission.
 
+The Windows hosted checks partition the TCP peer links of live RF3 and RF5 voters. They verify that the isolated former leader and voters without quorum
+refuse direct Native and RESP reads and writes. The majority acknowledges a conflicting write in a higher term, and both protocols return the majority's
+value after the links reconnect.
+
 The separate `dynamic-cluster-balance` matrix runs the RF3 and RF5 expansions to completion. It checks all 16,384 slots and reads values
 acknowledged before the join. The four RF3 groups each receive 4,096 slots. The six RF5 groups receive 2,730 or 2,731 slots each.
 Each `dynamic-cluster-balance-rf*-attempt-*` artifact includes the tested revision, TRX with progress observations and the final `rf*-whole-balance.json`.
