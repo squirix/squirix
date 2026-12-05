@@ -53,11 +53,20 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock(), null));
-            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock(), null));
-            await VerifyHandoffAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
-            await RespCutover.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
-            await ByteBudget.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), token);
+            ReverseRecovery recovered;
+            var native = (nodes[0].Uri, nodes[1].Uri);
+            await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock(), null)))
+            await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock(), null)))
+            {
+                recovered = await VerifyHandoffAsync((first, second), native, cluster, token);
+                await RespCutover.VerifyAsync((first, second), native, cluster, token);
+                await ByteBudget.VerifyAsync((first, second), native, token);
+            }
+
+            File.Delete(path);
+            await using var restoredFirst = await StartVoterAsync(ownedIdentity, (nodes[0], peers), null, firstDirectory, token);
+            await using var restoredSecond = await StartVoterAsync(ownedIdentity, (nodes[1], peers), null, secondDirectory, token);
+            await Reverse.VerifyAfterRestartAsync((restoredFirst, restoredSecond), native, recovered, token);
         }
         finally
         {
@@ -69,7 +78,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private static async Task VerifyHandoffAsync(
+    private static async Task<ReverseRecovery> VerifyHandoffAsync(
         (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, Guid cluster, CancellationToken token)
     {
         const string frozenKey = "a{handoff}";
@@ -104,13 +113,13 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         await VerifyRefusedAsync(client, frozenKey, token, compare);
         await VerifyWriteAsync(client, availableKey, token);
 
-        await AbortIntervalAsync(metadata, source, targetLeader, freeze, owner, token);
+        var aborted = await AbortIntervalAsync(metadata, source, targetLeader, freeze, owner, token);
         using var destination = CreateBinaryChannel(targetIsFirst ? native.First : native.Second);
         var sourceFollower = (firstIsLeader ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
         _ = await Assert.That(sourceFollower.TryGetLog(source.GroupId, out var exportReplica)).IsTrue();
         var destinationClient = new CacheWireClient(destination);
         await HandoffExpiry.ExposeMissAsync(serving.Item1, source, client, frozenKey, token);
-        var activated = await VerifyActivationAsync(
+        var (activated, proof) = await VerifyActivationAsync(
             metadata,
             (source, targetLeader, exportReplica!),
             freeze,
@@ -119,7 +128,10 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             token);
         var targetFollower = (targetIsFirst ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
         _ = await Assert.That(targetFollower.TryGetLog(targetLeader.GroupId, out var reverseExport)).IsTrue();
-        await Reverse.VerifyAsync(metadata, (targetLeader, source, reverseExport!), freeze, activated, (destinationClient, client), token);
+        return new ReverseRecovery(
+            await Reverse.VerifyAsync(metadata, (targetLeader, source, reverseExport!), freeze, activated, (destinationClient, client), token),
+            aborted,
+            proof);
     }
 
     private static async Task<HandoffLogPosition?> FreezeRemotelyAsync(
@@ -141,7 +153,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(await source.CommitSourceHandoffAsync(prematureAbort, token)).IsNull();
     }
 
-    private static async Task AbortIntervalAsync(
+    private static async Task<ReplicaSourceHandoffRecord> AbortIntervalAsync(
         ReplicaGroupCommitter metadata,
         ReplicaGroupCommitter source,
         ReplicaGroupCommitter target,
@@ -164,9 +176,10 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var reopened = await metadata.CommitCatalogAsync(Command(cluster, observation), token);
         _ = await Assert.That(reopened.Transfers[0].Batch).IsNull();
         _ = await Assert.That(reopened.Slots!.Find(intent.Slot)).IsEqualTo(owner);
+        return release;
     }
 
-    private static async Task<CatalogSlotRange> VerifyActivationAsync(
+    private static async Task<(CatalogSlotRange Owner, ActivatedPrefix Prefix)> VerifyActivationAsync(
         ReplicaGroupCommitter metadata,
         (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target, IFollowerLog ExportReplica) groups,
         ReplicaSourceHandoffRecord prior,
@@ -193,7 +206,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var leaders = (groups.Source, groups.Target);
         var first = await StartIntervalAsync(metadata, leaders, move, prior.Intent.Upper, prior.ClusterId, token);
         var initial = await CopyFrozenImageAsync(groups, first, token);
-        var prefix = await ActivateAsync(metadata, leaders, first, initial, token);
+        var (prefix, proof) = await ActivatePrefixAsync(metadata, leaders, first, initial, token);
         _ = await Assert.That(prefix.Slots!.Find(first.Intent.Slot).GroupId).IsEqualTo(first.Intent.Source);
         await WaitCatalogAsync(groups.Target, prefix.Revision, token);
         _ = await Assert.That((await clients.Target.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("delayed-source");
@@ -217,7 +230,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         await SourceReplies.DeliverAsync(proxy, delayedWrite);
         _ = await Assert.That((await clients.Target.GetValueAsync(read, cancellationToken: token)).Value!.StringValue).IsEqualTo("catalog-ready");
         await SourceReplies.VerifyCreateReplayAsync(clients.Target, uncertain, token);
-        return active;
+        return (active, proof);
     }
 
     private static async Task<ReplicaSourceHandoffRecord> StartIntervalAsync(
@@ -432,6 +445,29 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
 
+    private static async Task<(CatalogCheckpoint Checkpoint, ActivatedPrefix Evidence)> ActivatePrefixAsync(
+        ReplicaGroupCommitter metadata,
+        (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target) leaders,
+        ReplicaSourceHandoffRecord freeze,
+        (ReplicaTargetStageState Source, ReplicaTargetStageState Target) staged,
+        CancellationToken token)
+    {
+        var checkpoint = await ActivateAsync(metadata, leaders, freeze, staged, token);
+        var applied = await ReadActivatedPrefixAsync(leaders.Target, freeze.Intent, token);
+        return (checkpoint, new ActivatedPrefix(freeze, staged.Source, applied));
+    }
+
+    private static async Task<ReplicaTargetStageState> ReadActivatedPrefixAsync(ReplicaGroupCommitter target, HandoffInterval intent, CancellationToken token)
+    {
+        _ = await Assert.That(target.Registry.TryGetLog(target.GroupId, out var found)).IsTrue();
+        var log = found!;
+        var through = (await log.GetStatusAsync(token)).CommitIndex;
+        var activated = (await log.ReadTargetStageAsync(intent.Slot, through, token))!;
+        _ = await Assert.That(activated.Intent).IsEqualTo(intent);
+        _ = await Assert.That(activated.ActivationDecisionIndex).IsGreaterThan(intent.AttemptIndex);
+        return activated;
+    }
+
     private static class HandoffExpiry
     {
         private const string Key = "d{handoff}";
@@ -537,9 +573,15 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         }
     }
 
+    private sealed record ActivatedPrefix(ReplicaSourceHandoffRecord Freeze, ReplicaTargetStageState SourceImage, ReplicaTargetStageState Activated);
+
+    private sealed record ReverseRecovery(CatalogSlotRange Owner, ReplicaSourceHandoffRecord Aborted, ActivatedPrefix Prefix);
+
     private static class Reverse
     {
-        internal static async Task VerifyAsync(
+        private const string AfterReverse = "after-reverse-activation";
+
+        internal static async Task<CatalogSlotRange> VerifyAsync(
             ReplicaGroupCommitter metadata,
             (ReplicaGroupCommitter Source, ReplicaGroupCommitter Target, IFollowerLog ExportReplica) groups,
             ReplicaSourceHandoffRecord old,
@@ -568,7 +610,72 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(await groups.Target.CommitSourceHandoffAsync(old, token)).IsNull();
             var restored = await clients.Target.GetValueAsync(new GetValueAsyncRequest { CacheName = replacement.CacheName, Key = key }, cancellationToken: token);
             _ = await Assert.That(restored.Value!.StringValue).IsEqualTo(value);
-            await VerifyWriteAsync(clients.Target, key, token);
+            var latest = CreateWrite(key);
+            latest.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = AfterReverse } };
+            _ = await clients.Target.SetEntryAsync(latest, cancellationToken: token);
+            return owner;
+        }
+
+        internal static async Task VerifyAfterRestartAsync(
+            (ServerApplication First, ServerApplication Second) hosts, (Uri First, Uri Second) native, ReverseRecovery expected, CancellationToken token)
+        {
+            var state = hosts.First.Services.Require<CatalogHostState>();
+            var slot = expected.Prefix.Freeze.Intent.Slot;
+            await (State: state, Slot: slot, expected.Owner.Epoch).WaitUntilAsync(
+                static check => check.State.Current?.Slots?.Find(check.Slot).Epoch >= check.Epoch,
+                TimeSpan.FromSeconds(40),
+                TimeProvider.System,
+                token);
+            var view = state.Current!;
+            var recovered = view.Slots!.Find(slot);
+            _ = await Assert.That((recovered.GroupId, recovered.Epoch)).IsEqualTo((expected.Owner.GroupId, expected.Owner.Epoch));
+
+            var registries = (hosts.First.Services.Require<ReplicaGroupCommitters>(), hosts.Second.Services.Require<ReplicaGroupCommitters>());
+            var (current, first) = await AuthorizedAsync(registries, recovered.GroupId.ToString("N"), token);
+            var (former, _) = await AuthorizedAsync(registries, expected.Prefix.Freeze.Intent.Target.ToString("N"), token);
+            await WaitCatalogAsync(current, view.Revision, token);
+            await WaitCatalogAsync(former, view.Revision, token);
+
+            using var channel = CreateBinaryChannel(first ? native.First : native.Second);
+            var client = new CacheWireClient(channel);
+            const string key = "a{handoff}";
+            var read = new GetValueAsyncRequest { CacheName = "default", Key = key };
+            _ = await Assert.That((await client.GetValueAsync(read, cancellationToken: token)).Value?.StringValue).IsEqualTo(AfterReverse);
+            await ReplayDiscardedRecordsAsync((current, former), expected, token);
+            _ = await Assert.That((await client.GetValueAsync(read, cancellationToken: token)).Value?.StringValue).IsEqualTo(AfterReverse);
+            await HandoffExpiry.VerifyMissingAsync(client, token);
+        }
+
+        private static async Task ReplayDiscardedRecordsAsync(
+            (ReplicaGroupCommitter Restored, ReplicaGroupCommitter Former) owners, ReverseRecovery expected, CancellationToken token)
+        {
+            var prefix = expected.Prefix;
+            var freeze = prefix.Freeze;
+            var ready = prefix.Activated;
+            var decision = ready.ActivationDecisionIndex;
+            var oldActivation = new ReplicaTargetStageRecord(
+                1,
+                freeze.ClusterId,
+                default,
+                ReplicaTargetStageAction.Activate,
+                freeze.Intent,
+                ready.SourceFreeze,
+                ready.ChunkCount,
+                Digest: ready.Digest,
+                ActivationDecisionIndex: decision,
+                SealedAt: ready.Ready);
+            var oldRetirement = freeze with
+            {
+                Action = ReplicaSourceHandoffAction.Retire,
+                DecisionIndex = decision,
+                Freeze = freeze.Position,
+                Ready = ready.Ready,
+                Activation = ready.LastPosition,
+            };
+            _ = await Assert.That(await owners.Restored.CommitSourceHandoffAsync(expected.Aborted, token)).IsNull();
+            _ = await Assert.That(await owners.Former.CommitTargetStageAsync(oldActivation, token)).IsNull();
+            _ = await Assert.That(await owners.Restored.CommitSourceHandoffAsync(oldRetirement, token)).IsNull();
+            _ = await Assert.That(await ReplicaSourceImageCopy.ReleaseAsync(owners.Restored, prefix.SourceImage, freeze.ClusterId, decision, token)).IsNull();
         }
     }
 
