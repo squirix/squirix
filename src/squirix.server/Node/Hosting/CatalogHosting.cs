@@ -8,6 +8,8 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
+using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
@@ -140,6 +142,12 @@ internal static class CatalogHosting
         _ = services.Own<IClusterDirectAuthority>(static sp => new CatalogNativeSlotAuthority(sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>()));
         _ = services.Own<IRespSlotAuthority>(static sp => new CatalogRespSlotAuthority(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>()));
+        _ = services.Own<IClusterKeyScan>(static sp => new CatalogKeyScan(
+            sp.Require<CatalogHostState>(),
+            sp.Require<ReplicaGroupCommitters>(),
+            sp.Require<ILocalCacheSnapshotReader<StoredValue>>(),
+            sp.Require<INodeLocator>(),
+            sp.Require<OwnerLocalCache>().Value));
         _ = services.Own<IClusterTopologyDiscovery>(static sp => new CatalogTopologyDiscovery(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
         _ = services.RunService(static sp => new CatalogBootstrapService(

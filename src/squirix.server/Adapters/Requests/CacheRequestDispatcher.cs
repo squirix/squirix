@@ -23,19 +23,22 @@ internal sealed class CacheRequestDispatcher
     private readonly ServerCallCorrelation _correlation;
     private readonly BinaryCallObserver? _observer;
     private readonly IClusterTopologyDiscovery? _topology;
+    private readonly IClusterKeyScan? _scan;
 
     internal CacheRequestDispatcher(
         RoutedCacheOperations<StoredValue> operations,
         CacheRequestAdmission admission,
         ServerCallCorrelation correlation,
         BinaryCallObserver? observer = null,
-        IClusterTopologyDiscovery? topology = null)
+        IClusterTopologyDiscovery? topology = null,
+        IClusterKeyScan? scan = null)
     {
         _operations = operations;
         _admission = admission;
         _correlation = correlation;
         _observer = observer;
         _topology = topology;
+        _scan = scan;
     }
 
     internal bool HasSoleOwner => _operations.Reads.HasSoleOwner;
@@ -55,6 +58,7 @@ internal sealed class CacheRequestDispatcher
         BinaryOperation.SetDistributed => InvokeDistributedSetAsync(body, in context),
         BinaryOperation.GetDistributed => InvokeAsync(CacheOperationNames.Get, GetDistributedAsyncRequest.Parser, static (ops, request, token, call) => ops.Reads.GetDistributedAsync(request, token, call.Deadline, call), body, in context),
         BinaryOperation.ClusterTopology => DiscoverAsync(body, context.Call.RequestAborted),
+        BinaryOperation.ClusterScan => ScanAsync(body, in context),
         BinaryOperation.RefreshDistributed => InvokeAsync(CacheOperationNames.Touch, RefreshDistributedAsyncRequest.Parser, static (ops, request, token, call) => ops.Reads.RefreshDistributedAsync(request, token, call.Deadline, call), body, in context),
         _ => ValueTask.FromResult(new BinaryResponse(FrameStatus.Unimplemented, new BinaryCallError { Detail = "Unknown binary cache operation." })),
     };
@@ -130,6 +134,15 @@ internal sealed class CacheRequestDispatcher
         var snapshot = await _topology.ReadAsync(token).ConfigureAwait(false);
         return snapshot == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, snapshot);
     }
+
+    private ValueTask<BinaryResponse> ScanAsync(ReadOnlyMemory<byte> body, in Request context) =>
+        _scan == null
+            ? ValueTask.FromResult(new BinaryResponse(FrameStatus.Unimplemented))
+            : DispatchAsync(
+                CacheOperationNames.Get,
+                (Scan: _scan, Request: ClusterScanRequest.Parser.ParseFrom(body.Span, context.Names)),
+                static (_, input, token, _) => input.Scan.ReadAsync(input.Request, token),
+                context);
 
     private ValueTask<BinaryResponse> InvokeDistributedSetAsync(ReadOnlyMemory<byte> body, in Request context) =>
         DispatchAsync(

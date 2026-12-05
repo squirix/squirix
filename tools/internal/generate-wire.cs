@@ -47,6 +47,8 @@ string[] cache =
     "ClusterTopologyGroup String:GroupId String:LeaderNodeId UInt64:LeaderTerm *ClusterTopologyVoter:Voters",
     "ClusterTopologyVoter String:NodeId",
     "ClusterTopologyRange UInt32:FirstSlot UInt32:EndSlot String:GroupId UInt64:Epoch",
+    "ClusterScanRequest String:CacheName String:ClusterId String:GroupId UInt64:Revision String:AfterKey UInt32:Limit",
+    "ClusterScanResponse UInt64:Revision Bool:More String:AfterKey *String:Keys",
 ];
 string[] replication =
 [
@@ -163,7 +165,7 @@ static Task GenerateAsync(string[] schema, string messageNamespace, string path,
         output.AddRange(["internal enum NullValue : byte { NullValue }", string.Empty, "internal enum BinaryOperation", "{"]);
         string[] operations = [
             "Unspecified", "SetEntry", "GetEntry", "GetValue", "Remove", "TryAddEntry", "Touch", "RemoveExpiration", "Update",
-            "GetExpiration", "GetOrAdd", "SetDistributed", "GetDistributed", "RefreshDistributed", "ClusterTopology", "ClusterCall",
+            "GetExpiration", "GetOrAdd", "SetDistributed", "GetDistributed", "RefreshDistributed", "ClusterTopology", "ClusterCall", "ClusterScan",
         ];
         for (var i = 0; i < operations.Length; i++)
             output.Add(string.Create(CultureInfo.InvariantCulture, $"    {operations[i]} = {i},"));

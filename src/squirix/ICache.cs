@@ -153,6 +153,20 @@ public interface ICache<T>
     Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This cache does not support batches.");
 
+    /// <summary>Scans a page of keys in a dynamic cluster.</summary>
+    /// <param name="pageSize">Maximum number of keys in the returned page, from 1 through 256.</param>
+    /// <param name="cursor">The previous page's opaque continuation, or <see langword="null" /> to begin.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Keys and an optional continuation.</returns>
+    /// <remarks>
+    /// The scan uses a single committed routing revision and pauses while a slot transfer is active.
+    /// A stale continuation fails with <see cref="Transport.CacheTransportStatusCode.FailedPrecondition" />.
+    /// Concurrent mutations can affect which keys are observed. A nonterminal page may be empty.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">This cache implementation does not support dynamic cluster scans.</exception>
+    Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This cache does not support cluster scans.");
+
     /// <summary>Sets independent keys and returns a separate outcome for each entry in input order.</summary>
     /// <param name="entries">The keys and values to write.</param>
     /// <param name="options">The expiration settings for each entry.</param>

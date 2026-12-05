@@ -65,6 +65,20 @@ internal sealed class NativeClusterTopology
 
     internal string GroupFor(int slot) => Find(slot).GroupId;
 
+    internal Uri? LeaderFor(string group) => _groups.GetValueOrDefault(group)?.Leader;
+
+    internal string[] ServingGroups()
+    {
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var range in _ranges)
+            _ = groups.Add(range.GroupId);
+
+        var ordered = new string[groups.Count];
+        groups.CopyTo(ordered);
+        Array.Sort(ordered, StringComparer.Ordinal);
+        return ordered;
+    }
+
     internal NativeClusterRoute? RouteFor(int slot)
     {
         var range = Find(slot);

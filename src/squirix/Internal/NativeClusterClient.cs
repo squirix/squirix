@@ -15,7 +15,7 @@ using Squirix.Transport.Wire.Cache;
 namespace Squirix.Internal;
 
 /// <summary>Discovers and routes native point calls directly to the serving data leader.</summary>
-internal sealed class NativeClusterClient : IAsyncDisposable
+internal sealed partial class NativeClusterClient : IAsyncDisposable
 {
     private readonly IClientPool _seeds;
     private readonly EndpointFailover _fallback;

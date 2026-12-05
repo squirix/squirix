@@ -27,6 +27,7 @@ internal enum BinaryOperation
     RefreshDistributed = 13,
     ClusterTopology = 14,
     ClusterCall = 15,
+    ClusterScan = 16,
 }
 
 internal abstract class CacheMutationRequest : WireMessage
@@ -1086,6 +1087,71 @@ internal sealed class ClusterTopologyRange : WireMessage
         message.EndSlot = reader.UInt32();
         message.GroupId = reader.Text();
         message.Epoch = reader.Unsigned();
+        return message;
+    }
+}
+
+internal sealed class ClusterScanRequest : WireMessage
+{
+    internal static WireParser<ClusterScanRequest> Parser { get; } = new(Read);
+    internal string CacheName { get; set; } = string.Empty;
+    internal string ClusterId { get; set; } = string.Empty;
+    internal string GroupId { get; set; } = string.Empty;
+    internal ulong Revision { get; set; }
+    internal string AfterKey { get; set; } = string.Empty;
+    internal uint Limit { get; set; }
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.Text(CacheName);
+        writer.Text(ClusterId);
+        writer.Text(GroupId);
+        writer.Unsigned(Revision);
+        writer.Text(AfterKey);
+        writer.UInt32(Limit);
+    }
+
+    internal static ClusterScanRequest Read(ref WireReader reader)
+    {
+        var message = new ClusterScanRequest();
+        message.CacheName = reader.Text(cacheName: true);
+        message.ClusterId = reader.Text();
+        message.GroupId = reader.Text();
+        message.Revision = reader.Unsigned();
+        message.AfterKey = reader.Text();
+        message.Limit = reader.UInt32();
+        return message;
+    }
+}
+
+internal sealed class ClusterScanResponse : WireMessage
+{
+    internal static WireParser<ClusterScanResponse> Parser { get; } = new(Read);
+    internal ulong Revision { get; set; }
+    internal bool More { get; set; }
+    internal string AfterKey { get; set; } = string.Empty;
+    internal List<string> Keys { get; } = [];
+
+    internal override void Encode(ref WireWriter writer)
+    {
+        writer.Byte((byte)((More ? 1 : 0)));
+        writer.Unsigned(Revision);
+        writer.Text(AfterKey);
+        writer.ItemCount(Keys.Count);
+        foreach (var item in Keys)
+            writer.Text(item);
+    }
+
+    internal static ClusterScanResponse Read(ref WireReader reader)
+    {
+        var message = new ClusterScanResponse();
+        var flags = reader.Flags(1);
+        message.Revision = reader.Unsigned();
+        message.More = (flags & 1) != 0;
+        message.AfterKey = reader.Text();
+        var countKeys = reader.ItemCount();
+        for (var i = 0; i < countKeys; i++)
+            message.Keys.Add(reader.Text());
         return message;
     }
 }

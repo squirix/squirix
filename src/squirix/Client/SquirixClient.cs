@@ -223,6 +223,13 @@ public sealed class SquirixClient : ISquirixClient
         }
 
         /// <inheritdoc />
+        public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.ScanAsync(pageSize, cursor, cancellationToken);
+        }
+
+        /// <inheritdoc />
         public Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
             IReadOnlyList<KeyValuePair<string, T?>> entries,
             CacheEntryOptions? options = null,

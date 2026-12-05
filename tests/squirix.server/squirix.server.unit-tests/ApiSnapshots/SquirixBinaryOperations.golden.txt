@@ -14,3 +14,4 @@
 13 RefreshDistributed
 14 ClusterTopology
 15 ClusterCall
+16 ClusterScan
