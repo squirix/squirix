@@ -17,6 +17,7 @@ internal sealed class ReplicaNetworkFaults
 {
     private Link? _link;
     private HeldReplies? _held;
+    private HeldAppend? _pendingAppend;
 
     internal Action<TestServiceCollection> Bind(string from, Action<TestServiceCollection>? configure = null) => services =>
     {
@@ -44,6 +45,13 @@ internal sealed class ReplicaNetworkFaults
         return held;
     }
 
+    internal HeldAppend HoldAppend(string leader, string group, string operation)
+    {
+        var pending = new HeldAppend(leader, group, operation);
+        Volatile.Write(ref _pendingAppend, pending);
+        return pending;
+    }
+
     internal void ObservePreVote(string from, string to, in ReplicaRpcHeader header)
     {
         var current = Volatile.Read(ref _link);
@@ -61,8 +69,63 @@ internal sealed class ReplicaNetworkFaults
     {
         if ((string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) &&
              Volatile.Read(ref _link)?.Contains(from, to) == false) ||
-            Volatile.Read(ref _held)?.Cuts(from, to, header.GroupId) == true)
+            Volatile.Read(ref _held)?.Cuts(from, to, header.GroupId) == true ||
+            Volatile.Read(ref _pendingAppend)?.Cuts(from, to, header.GroupId) == true)
             throw new IOException("The scheduled replica link is partitioned.");
+    }
+
+    internal sealed class HeldAppend : IDisposable
+    {
+        private readonly string _leader;
+        private readonly string _group;
+        private readonly string _operation;
+        private readonly TaskCompletionSource<FollowerLogEntry> _intercepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _isolated;
+
+        internal HeldAppend(string leader, string group, string operation)
+        {
+            _leader = leader;
+            _group = group;
+            _operation = operation;
+        }
+
+        public void Dispose()
+        {
+            Volatile.Write(ref _isolated, 0);
+            Release();
+        }
+
+        internal void Isolate() => Volatile.Write(ref _isolated, 1);
+
+        internal void Heal() => Volatile.Write(ref _isolated, 0);
+
+        internal void Release() => _ = _release.TrySetResult();
+
+        internal Task<FollowerLogEntry> WaitForEntryAsync(CancellationToken token) =>
+            _intercepted.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+
+        internal bool Cuts(string from, string to, string group) =>
+            Volatile.Read(ref _isolated) != 0 && Same(_group, group) && (Same(_leader, from) || Same(_leader, to));
+
+        internal Task WaitBeforeSendingAsync(string from, string group, in FollowerBatch batch)
+        {
+            if (!Same(_leader, from) || !Same(_group, group))
+                return Task.CompletedTask;
+
+            foreach (var entry in batch.Entries)
+            {
+                if (Same(ReplicaLogCodec.DecodeBorrowed(entry.Payload)?.OperationId, _operation))
+                {
+                    _ = _intercepted.TrySetResult(entry);
+                    return _release.Task;
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+
+        private static bool Same(string? left, string right) => string.Equals(left, right, StringComparison.Ordinal);
     }
 
     internal sealed class HeldReplies : IDisposable
@@ -175,6 +238,12 @@ internal sealed class ReplicaNetworkFaults
         public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
         {
             _limits.RequireLink(_from, nodeId, in header);
+            if (Volatile.Read(ref _limits._pendingAppend) is { } pending)
+            {
+                await pending.WaitBeforeSendingAsync(_from, header.GroupId, in batch);
+                _limits.RequireLink(_from, nodeId, in header);
+            }
+
             var reply = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken);
             if (reply.Success && _limits.HoldReply(_from, in header) is { } held)
                 await held.DeliverAsync(header.GroupId);

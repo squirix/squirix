@@ -166,6 +166,8 @@ The old host still refuses writes when the replies arrive, and the destination r
 Two additional hosted cases stage the exact target image before a metadata election and race its decision against an abort.
 Each run gives one command priority and delivers the delayed command after the winner commits. The single decision survives a seedless restart.
 The commit promotes the target, while the abort releases the source and leaves a resized attempt immune to the original proof.
+A separate hosted case holds a client operation at an uncommitted source index. The next leader fills that same index with its current-term no-op,
+and the handoff freezes and moves the slot. The displaced client receives no success, the target initially reports its key absent and a new create succeeds.
 
 The separate `dynamic-cluster-balance` matrix runs the RF3 and RF5 expansions to completion. It checks all 16,384 slots and reads values
 acknowledged before the join. The four RF3 groups each receive 4,096 slots. The six RF5 groups receive 2,730 or 2,731 slots each.
