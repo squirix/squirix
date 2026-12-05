@@ -18,6 +18,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Server.Utils;
 using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
 using Squirix.Transport.Wire.Cache;
@@ -44,7 +45,18 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     [Arguments(false, true, false)]
     [Arguments(false, false, true)]
     [Timeout(170_000)]
-    public async Task HandoffContinuesAfterLeaderLoss(bool loseSource, bool loseBoth, bool large, CancellationToken token)
+    public Task HandoffContinuesAfterLeaderLoss(bool loseSource, bool loseBoth, bool large, CancellationToken token) =>
+        RunHandoffAsync((loseSource, loseBoth, large, false), token);
+
+    /// <summary>Resumes a multi-chunk handoff after losing the target leader and access to its volume.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(200_000)]
+    public Task LargeStagingSurvivesTargetDiskLoss(CancellationToken token) =>
+        RunHandoffAsync((false, false, false, true), token);
+
+    private static async Task RunHandoffAsync(
+        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token)
     {
         ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
         ClusterIdentity? identity = null;
@@ -58,11 +70,11 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, "a"), token);
             await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, "b"), token);
-            var shared = loseBoth ? await FindSharedPrimaryAsync(nodes[0].Uri, token) : null;
+            var shared = scenario.LoseBoth ? await FindSharedPrimaryAsync(nodes[0].Uri, token) : null;
             await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token);
             var rebuild = await ExerciseAsync(
                 [(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)],
-                (loseSource, shared, large),
+                (scenario.LoseSource, shared, scenario.LargeAfter, scenario.LoseVolume ? address => LargeStage.ParkVolume(directory, nodes, address) : null),
                 token);
             if (rebuild is { } target)
             {
@@ -88,7 +100,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     }
 
     private static async Task<RecoveryTarget?> ExerciseAsync(
-        (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, SharedPrimary? Shared, bool Large) loss, CancellationToken token)
+        (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, SharedPrimary? Shared, bool LargeAfter, Action<Uri>? ParkVolume) loss, CancellationToken token)
     {
         var tag = loss.Shared?.Tag ?? DefaultTag;
         var key = "survives" + tag;
@@ -105,16 +117,23 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         var before = await CreateRace.FindAsync(hosts, groups, null, token);
         await CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), tag, token);
 
-        var transfer = await StartAsync(metadata, (slot, original, target), loss.LoseSource ? before.Source : null, token);
-        if (!loss.LoseSource)
+        var beforeDecision = loss.LoseSource || loss.ParkVolume != null;
+        var staged = loss.ParkVolume != null ? await LargeStage.WriteAsync(before.Source, tag, token) : null;
+        var transfer = await StartAsync(metadata, (slot, original, target), beforeDecision ? before.Source : null, token);
+        var pendingPrefix = staged != null ? await LargeStage.CommitFirstChunkAsync(metadata, transfer, token) : null;
+        if (!beforeDecision)
             transfer = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
 
         var outage = (Revision: transfer.Revision, original.Epoch, Tag: tag);
         var stopped = await ObserveElectionAsync(hosts, groups, (loss.LoseSource, loss.Shared), outage, token);
+        loss.ParkVolume?.Invoke(stopped.Address);
         var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
         await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
 
-        if (loss.LoseSource)
+        if (pendingPrefix != null)
+            await LargeStage.VerifyPrefixAsync(survivingMetadata, transfer, pendingPrefix, token);
+
+        if (beforeDecision)
             _ = await AdvanceAsync(survivingMetadata, CatalogTransferAction.Decide, token);
 
         var finished = await AdvanceAsync(survivingMetadata, CatalogTransferAction.ObserveActivation, token);
@@ -123,13 +142,9 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(active.Epoch).IsGreaterThan(original.Epoch);
         var activePair = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
         await CreateRace.VerifyActivatedAsync(activePair, (original.Epoch, active.Epoch, finished.Revision), (key, tag), token);
-        if (loss.LoseSource || loss.Shared != null)
-            return null;
-
-        using var client = loss.Large ? CreateBinaryChannel(activePair.Target.Address) : null;
-        var large = client != null ? await LargeReplicaImage.StoreAsync(new CacheWireClient(client), tag, token) : null;
-        var snapshot = await CompactCommittedPrefixAsync(activePair.Target, token);
-        return new RecoveryTarget(stopped.Address, groups.Target, key, snapshot, large);
+        return loss.LoseSource || loss.Shared != null
+            ? null
+            : await LargeStage.PrepareRecoveryAsync(activePair.Target, (stopped.Address, key, tag), loss.LargeAfter, staged, token);
     }
 
     private static async Task<Authority> ObserveElectionAsync(
@@ -318,6 +333,98 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     private sealed record SharedPrimary(string Tag, Guid TargetGroup);
 
     private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through, LargeReplicaImage? Large);
+
+    private static class LargeStage
+    {
+        internal static async Task<LargeReplicaImage> WriteAsync(Authority authority, string tag, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(authority.Address);
+            return await LargeReplicaImage.StoreAsync(new CacheWireClient(channel), tag, token);
+        }
+
+        internal static async Task<HandoffPeerReceipt> CommitFirstChunkAsync(
+            Authority metadata, CatalogCheckpoint view, CancellationToken token)
+        {
+            var (peers, intent) = Stage(metadata, view);
+            var inspect = new HandoffPeerRequest { Cluster = view.ClusterId, Intent = intent, Step = HandoffPeerStep.InspectSource };
+            var exported = ThrowHelper.Required(await peers.SendAsync(view.Groups!, inspect, token), "No source image exists for the frozen interval.");
+            _ = await Assert.That(exported.Chunks).IsGreaterThan(1);
+            _ = await Assert.That(exported.Freeze).IsNotNull();
+            _ = await Assert.That(exported.Ready).IsNotNull();
+            var read = new HandoffPeerRequest
+            {
+                Cluster = view.ClusterId,
+                Intent = intent,
+                Step = HandoffPeerStep.ReadChunk,
+                Freeze = exported.Freeze,
+                Ready = exported.Ready,
+            };
+            var first = ThrowHelper.Required(await peers.SendAsync(view.Groups!, read, token), "The source did not return its first staged chunk.");
+            var stage = new HandoffPeerRequest
+            {
+                Cluster = view.ClusterId,
+                Intent = intent,
+                Step = HandoffPeerStep.StageChunk,
+                Freeze = exported.Freeze,
+                Bytes = first.Bytes,
+            };
+            var staged = ThrowHelper.Required(await peers.SendAsync(view.Groups!, stage, token), "The target did not durably stage the first chunk.");
+            _ = await Assert.That(staged.Chunks).IsEqualTo(1);
+            _ = await Assert.That(staged.Ready).IsNull();
+            return staged;
+        }
+
+        internal static void ParkVolume(string directory, ClusterNode[] nodes, Uri stopped)
+        {
+            var index = Array.FindIndex(nodes, node => node.Uri == stopped);
+            var folder = index switch
+            {
+                0 => "a",
+                1 => "b",
+                2 => "c",
+                _ => throw new InvalidOperationException("The stopped target is absent from the test cluster."),
+            };
+
+            Directory.Move(Path.Join(directory, folder), Path.Join(directory, "unavailable-target"));
+        }
+
+        internal static async Task VerifyPrefixAsync(
+            Authority metadata, CatalogCheckpoint view, HandoffPeerReceipt expected, CancellationToken token)
+        {
+            var (peers, intent) = Stage(metadata, view);
+            var inspect = new HandoffPeerRequest { Cluster = view.ClusterId, Intent = intent, Step = HandoffPeerStep.InspectTarget };
+            HandoffPeerReceipt? prefix = null;
+            await (Peers: peers, View: view, Request: inspect).WaitUntilValueAsync(
+                async (state, stopping) =>
+                {
+                    prefix = await state.Peers.SendAsync(state.View.Groups!, state.Request, stopping);
+                    return prefix != null;
+                },
+                token);
+            _ = await Assert.That((prefix!.Chunks, prefix.Digest, prefix.Freeze, prefix.Ready))
+                .IsEqualTo((expected.Chunks, expected.Digest, expected.Freeze, expected.Ready));
+        }
+
+        internal static async Task<RecoveryTarget> PrepareRecoveryAsync(
+            Authority serving, (Uri Former, string Key, string Tag) fixture, bool loadAfter, LargeReplicaImage? staged, CancellationToken token)
+        {
+            var group = serving.Committer.GroupId;
+            var large = loadAfter ? await WriteAsync(serving, fixture.Tag, token) : staged;
+            if (staged != null)
+                await staged.VerifyAsync(serving.App, group, token);
+
+            var through = await CompactCommittedPrefixAsync(serving, token);
+            return new RecoveryTarget(fixture.Former, group, fixture.Key, through, large);
+        }
+
+        private static (CatalogHandoffPeerClient Peers, HandoffInterval Intent) Stage(Authority metadata, CatalogCheckpoint view)
+        {
+            var claim = view.Transfers[0];
+            var batch = claim.Batch!;
+            return (ConnectParticipants(metadata.App.Services), new HandoffInterval(
+                claim.Slot, claim.Source, claim.Target, claim.Epoch, claim.ClaimIndex, batch.AttemptIndex, claim.Cursor, batch.Upper));
+        }
+    }
 
     private static class CreateRace
     {
