@@ -246,9 +246,9 @@ internal sealed class ServerProcess : IAsyncDisposable
                     return;
             }
             catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConnectionError ||
-                (ex.HttpRequestError == HttpRequestError.SecureConnectionError && ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset }))
+                (ex.HttpRequestError == HttpRequestError.SecureConnectionError && ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted }))
             {
-                // Startup can refuse a connection or reset it during the TLS handshake.
+                // Startup can refuse or interrupt a connection during the TLS handshake.
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(50), TimeProvider.System, timeout.Token).ConfigureAwait(false);

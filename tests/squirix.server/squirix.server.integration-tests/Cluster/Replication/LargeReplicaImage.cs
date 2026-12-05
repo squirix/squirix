@@ -18,7 +18,9 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <param name="Tag">Shared routing tag of the seeded entries.</param>
 /// <param name="Expiry">Absolute expiration of every seeded entry.</param>
 /// <param name="OperationId">Conditional-create outcome verified on the receiver.</param>
-internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string OperationId)
+/// <param name="OutcomeStart">The monotonic timestamp just before the conditional request.</param>
+/// <param name="OutcomeAck">The monotonic timestamp just after its acknowledgement.</param>
+internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string OperationId, long OutcomeStart, long OutcomeAck)
 {
     private const string Cache = "large-snapshot";
     private const string Markers = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.-";
@@ -28,19 +30,26 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
     {
         var expiry = DateTimeOffset.FromUnixTimeMilliseconds(TimeProvider.System.GetUtcNow().AddMinutes(20).ToUnixTimeMilliseconds()).UtcDateTime;
         var remembered = RpcOperationIdentity.New();
+        long outcomeStarted = 0;
+        long outcomeAcknowledged = 0;
         for (var index = 0; index < Markers.Length; index++)
         {
             var request = new TryAddEntryAsyncRequest
             {
                 CacheName = Cache,
                 Key = Key(tag, index),
-                OperationId = index == 0 ? remembered : RpcOperationIdentity.New(),
+                OperationId = index == Markers.Length - 1 ? remembered : RpcOperationIdentity.New(),
                 Entry = new CacheEntryWire { Value = new CacheValue { StringValue = new string(Markers[index], Payload) }, ExpiresUtc = expiry },
             };
+            if (index == Markers.Length - 1)
+                outcomeStarted = TimeProvider.System.GetTimestamp();
+
             _ = await Assert.That((await client.AddEntryIfAbsentAsync(request, cancellationToken: token)).Added).IsTrue();
+            if (index == Markers.Length - 1)
+                outcomeAcknowledged = TimeProvider.System.GetTimestamp();
         }
 
-        return new LargeReplicaImage(tag, expiry, remembered);
+        return new LargeReplicaImage(tag, expiry, remembered, outcomeStarted, outcomeAcknowledged);
     }
 
     internal async Task VerifyAsync(ServerApplication blank, string group, CancellationToken token)
@@ -57,7 +66,13 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
             break;
         }
 
-        _ = await Assert.That(retained).IsTrue();
+        var latestAge = TimeProvider.System.GetElapsedTime(OutcomeStart);
+        var earliestAge = TimeProvider.System.GetElapsedTime(OutcomeAck);
+        var skew = PolicyOptions.RfIdempotencyClockSkewAllowance;
+        if (latestAge < log.Idempotency.Retention - skew)
+            _ = await Assert.That(retained).IsTrue().Because("the operation remains within its replay window");
+        else if (earliestAge > log.Idempotency.Retention + skew)
+            _ = await Assert.That(retained).IsFalse().Because("handoff and recovery preserve the age of the original outcome");
         long bytesRestored = 0;
         var cache = blank.Services.Require<OwnerLocalCache>().Value;
         for (var index = 0; index < Markers.Length; index++)
