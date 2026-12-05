@@ -200,7 +200,9 @@ The explicit Linux `DynamicPartitionProcessTests` case requires a disposable con
 capability. It first isolates the joined primary's peer sockets while the old process and its client endpoints stay reachable. An original voter
 wins a higher term and acknowledges a new value. A second loopback fault separates all peers. Direct Native and RESP reads and writes fail at each
 voter. Healing preserves both confirmed values and the original epoch. Both protocols still report the attempted fresh key absent.
-The two local `rf*-admitted-peer-partition.json` summaries record both terms, the number of voters probed and the recovered authority.
+The Linux nightly uses the same probes with unprivileged TCP relays on the private peer addresses. It resets existing connections and rejects new
+ones at each fault boundary. The relay passes the original mTLS streams through and leaves Native and RESP client listeners reachable.
+The `rf*-admitted-peer-partition.json` summaries record the fault mechanism, both terms, the number of voters probed and the recovered authority.
 
 ## Nightly graceful-stop measurements
 

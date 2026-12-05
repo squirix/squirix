@@ -60,9 +60,15 @@ dotnet exec /app/client/Squirix.E2ETests.dll \
     --minimum-expected-tests 1 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-conflicting-genesis.trx
 
+dotnet exec /app/client/Squirix.E2ETests.dll \
+    --treenode-filter '/*/*/DynamicPartitionProcessTests/AdmittedLeaderBehindPeerProxy*' \
+    --minimum-expected-tests 2 --zero-tests-policy strict \
+    --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-proxy-partition.trx
+
 for rf in 3 5; do
     test -s "$output/rf$rf-clock-expiry.json"
     test -s "$output/rf$rf-active-disk-loss.json"
+    test -s "$output/rf$rf-admitted-peer-partition.json"
     prefix="$output/$rf-replicas-handoff"
     test -s "$prefix.fault.json"
     test -s "$output/$rf-replicas-resp-handoff.json"

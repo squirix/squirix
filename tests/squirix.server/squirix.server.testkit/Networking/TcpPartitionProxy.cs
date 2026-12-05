@@ -41,6 +41,7 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
     private readonly DirectionGate _upstreamToClient;
     private int _disposed;
     private int _partitioned;
+    private Func<int, bool>? _partitionedClients;
 
     private TcpPartitionProxy(IPEndPoint upstream)
     {
@@ -113,7 +114,12 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
     /// <summary>Bridges new connections again and releases both directions.</summary>
     public void Heal()
     {
-        Volatile.Write(ref _partitioned, 0);
+        lock (_gate)
+        {
+            _partitionedClients = null;
+            Volatile.Write(ref _partitioned, 0);
+        }
+
         _clientToUpstream.Release();
         _upstreamToClient.Release();
     }
@@ -204,6 +210,23 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
         _stopping.Dispose();
     }
 
+    internal Task PartitionClientsAsync(Func<int, bool> matches)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+        var closing = new List<ProxiedConnection>();
+        lock (_gate)
+        {
+            _partitionedClients = matches;
+            foreach (var connection in _connections)
+            {
+                if (matches(connection.ClientPort))
+                    closing.Add(connection);
+            }
+        }
+
+        return Task.WhenAll(AbortConnections([.. closing]));
+    }
+
     private static Task[] AbortConnections(ProxiedConnection[] connections)
     {
         var tasks = new Task[connections.Length];
@@ -265,9 +288,11 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
     {
         Socket? pending = null;
         Socket upstream;
+        int clientPort;
         try
         {
             client.NoDelay = true;
+            clientPort = KitThrowHelper.Required(client.RemoteEndPoint as IPEndPoint, "The relay client has no TCP endpoint.").Port;
             pending = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             await pending.ConnectAsync(Upstream, token).ConfigureAwait(false);
             upstream = pending;
@@ -290,13 +315,13 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
         bool partitioned;
         lock (_gate)
         {
-            partitioned = IsPartitioned;
+            partitioned = IsPartitioned || _partitionedClients?.Invoke(clientPort) == true;
             if (!partitioned && Volatile.Read(ref _disposed) == 0)
             {
                 // The pumps start under the gate so a concurrent partition snapshot always sees a started
                 // connection whose completion it can await. The pumps' first socket read returns pending on
                 // a live socket; a pump that ends synchronously re-enters this gate to remove itself.
-                var connection = new ProxiedConnection(client, upstream);
+                var connection = new ProxiedConnection(client, upstream, clientPort);
                 _ = _connections.Add(connection);
                 _counters.CountAccepted();
                 connection.Start(this);
@@ -582,11 +607,14 @@ public sealed class TcpPartitionProxy : IAsyncDisposable
         private readonly Socket _upstream;
         private int _closed;
 
-        internal ProxiedConnection(Socket client, Socket upstream)
+        internal ProxiedConnection(Socket client, Socket upstream, int clientPort)
         {
             _client = client;
+            ClientPort = clientPort;
             _upstream = upstream;
         }
+
+        internal int ClientPort { get; }
 
         /// <summary>Gets a task that completes once the connection is aborted; pumps parked on a held gate race it against the gate.</summary>
         internal Task Aborted => _aborted.Task;

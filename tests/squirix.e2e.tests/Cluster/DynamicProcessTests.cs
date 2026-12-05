@@ -65,6 +65,9 @@ public sealed class DynamicProcessTests
 
         /// <summary>Partitions the actual admitted leader's peer sockets.</summary>
         AdmittedPeerPartition = 13,
+
+        /// <summary>Partitions the admitted primary with an unprivileged socket relay.</summary>
+        AdmittedProxyPartition = 14,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -123,13 +126,18 @@ public sealed class DynamicProcessTests
     internal static async Task RunAsync(int replicaCount, Scenario scenario, CancellationToken token)
     {
         using var directory = new TempDirectory("native-dynamic-process");
+        await using var relays = scenario == Scenario.AdmittedProxyPartition ? new DynamicPeerRelays() : null;
         var nodes = new DynamicProcessNode[replicaCount];
         try
         {
             for (var index = 0; index < nodes.Length; index++)
-                nodes[index] = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"));
+            {
+                var node = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"));
+                nodes[index] = node;
+                relays?.Attach(node, token);
+            }
 
-            await RunClusterAsync(directory, nodes, scenario, token);
+            await RunClusterAsync(directory, nodes, (scenario, relays), token);
         }
         finally
         {
@@ -151,7 +159,7 @@ public sealed class DynamicProcessTests
         return false;
     }
 
-    private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, Scenario scenario, CancellationToken token)
+    private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, (Scenario Case, DynamicPeerRelays? Relays) fault, CancellationToken token)
     {
         var clusterId = Guid.NewGuid();
         var path = Path.Join(directory, "genesis.json");
@@ -172,7 +180,7 @@ public sealed class DynamicProcessTests
         foreach (var node in nodes)
             await File.WriteAllBytesAsync(Path.Join(directory, node.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(node.NodeId), token);
 
-        var operation = scenario == Scenario.MetadataReplacement ? Guid.NewGuid() : Guid.Empty;
+        var operation = fault.Case == Scenario.MetadataReplacement ? Guid.NewGuid() : Guid.Empty;
         var replacement = operation != Guid.Empty ? DynamicMetadataReplacementTests.ReplacementOptions(operation) : null;
         var starting = new Task<ServerProcess>[nodes.Length];
         for (var i = 0; i < starting.Length; i++)
@@ -182,7 +190,7 @@ public sealed class DynamicProcessTests
         {
             var processes = await Task.WhenAll(starting);
             await VerifyMetadataGroupsAsync(processes, token);
-            await (scenario switch
+            await (fault.Case switch
             {
                 Scenario.JoinAndTargetLoss => VerifyJoinAsync(directory, clusterId, nodes, processes, token),
                 Scenario.SeedAndLeaderLoss => VerifyRecoveryAsync(processes, token),
@@ -195,9 +203,9 @@ public sealed class DynamicProcessTests
                 Scenario.ExpiryClockFault => DynamicClockProcessTests.VerifyAsync(directory, clusterId, nodes, token),
                 Scenario.ActiveDiskLoss => DynamicDiskProcessTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.ConflictingGenesis => DynamicGenesisProcessTests.VerifyAsync((directory, clusterId), nodes, processes, token),
-                Scenario.AdmittedPeerPartition => DynamicPartitionProcessTests.VerifyAsync((directory, clusterId), nodes, processes, token),
+                Scenario.AdmittedPeerPartition or Scenario.AdmittedProxyPartition => DynamicPartitionProcessTests.VerifyAsync((directory, clusterId), nodes, processes, fault.Relays, token),
                 Scenario.WholeBalance => DynamicWholeBalanceTests.VerifyAsync(directory, clusterId, (nodes[0], nodes[^1]), nodes.Length, token),
-                _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
+                _ => throw new ArgumentOutOfRangeException(nameof(fault), fault.Case, "Unknown dynamic cluster scenario."),
             });
         }
         finally

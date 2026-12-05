@@ -22,12 +22,14 @@ internal sealed class DynamicProcessNode : IDisposable
     internal DynamicProcessNode(string nodeId, string? clockAdjustmentPath = null, bool isolatedUser = false)
     {
         NodeId = nodeId;
+        PeerUri = _peer.Uri;
         _clockAdjustmentPath = clockAdjustmentPath;
         _isolatedUser = isolatedUser;
     }
 
     internal Uri Uri => _native.Uri;
     internal int PeerPort => _peer.Uri.Port;
+    internal Uri PeerUri { get; set; }
     internal Uri RespUri => new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri;
     internal string NodeId { get; }
 
@@ -43,15 +45,15 @@ internal sealed class DynamicProcessNode : IDisposable
         [nameof(NodeId)] = NodeId,
         ["Incarnation"] = _incarnation,
         ["NativeAddress"] = _native.Uri.AbsoluteUri,
-        ["PeerAddress"] = _peer.Uri.AbsoluteUri,
+        ["PeerAddress"] = PeerUri.AbsoluteUri,
         ["RespAddress"] = RespUri.AbsoluteUri,
     };
 
     internal Task<ServerProcess> JoinAsync(string directory, Guid clusterId, DynamicProcessNode seed, int replicaCount, CancellationToken token) =>
         StartAsync(directory, clusterId, null, replicaCount, token, new JsonObject
         {
-            ["Seeds"] = new JsonArray(new JsonObject { [nameof(NodeId)] = seed.NodeId, [nameof(Uri)] = seed._peer.Uri.AbsoluteUri }),
-            ["PeerAddress"] = _peer.Uri.AbsoluteUri,
+            ["Seeds"] = new JsonArray(new JsonObject { [nameof(NodeId)] = seed.NodeId, [nameof(Uri)] = seed.PeerUri.AbsoluteUri }),
+            ["PeerAddress"] = PeerUri.AbsoluteUri,
             ["NativeAddress"] = _native.Uri.AbsoluteUri,
             ["RespAddress"] = RespUri.AbsoluteUri,
         });

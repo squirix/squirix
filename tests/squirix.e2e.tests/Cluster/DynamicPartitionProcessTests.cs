@@ -36,12 +36,27 @@ public sealed class DynamicPartitionProcessTests
             ? DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.AdmittedPeerPartition, token)
             : throw new InvalidOperationException("This proof requires a Linux chaos container with the peer firewall.");
 
+    /// <summary>Verifies both data quorum boundaries through the existing private TCP listeners without OS firewall access.</summary>
+    /// <param name="replicas">The number of voters per data group.</param>
+    /// <param name="token">The test cancellation token.</param>
+    /// <exception cref="InvalidOperationException">The Linux connection ownership probe is unavailable.</exception>
+    [Test]
+    [Explicit]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(160_000)]
+    public Task AdmittedLeaderBehindPeerProxy(int replicas, CancellationToken token) =>
+        OperatingSystem.IsLinux()
+            ? DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.AdmittedProxyPartition, token)
+            : throw new InvalidOperationException("This proof requires Linux TCP socket ownership observations.");
+
     internal static async Task VerifyAsync(
-        (string Directory, Guid Cluster) deployment, DynamicProcessNode[] nodes, ServerProcess[] running, CancellationToken token)
+        (string Directory, Guid Cluster) deployment, DynamicProcessNode[] nodes, ServerProcess[] running, DynamicPeerRelays? relays, CancellationToken token)
     {
         var seed = nodes[0].Uri;
         var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Key, 1, token);
-        using var candidate = new DynamicProcessNode("partition-candidate", isolatedUser: true);
+        using var candidate = new DynamicProcessNode("partition-candidate", isolatedUser: relays == null);
+        relays?.Attach(candidate, token);
         await File.WriteAllBytesAsync(Path.Join(deployment.Directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var joined = await candidate.JoinAsync(deployment.Directory, deployment.Cluster, nodes[^1], nodes.Length, token);
         var (group, moved, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Key, epoch + 1, token);
@@ -58,8 +73,8 @@ public sealed class DynamicPartitionProcessTests
 
         (Uri Endpoint, ulong Term) successor;
         int replacing;
-        var peerPorts = Ports(nodes, candidate);
-        await using (await LinuxPeerPartition.IsolateAsync(peerPorts, true, token))
+        var network = (Ports(nodes, candidate), relays);
+        await using (await BeginFaultAsync(network, candidate, joined.Id, token))
         {
             successor = await DynamicTopologyProbe.FindLeaderAsync(seed, Key, moved, former.Endpoint, token);
             _ = await Assert.That(successor.Term).IsGreaterThan(former.Term);
@@ -72,9 +87,9 @@ public sealed class DynamicPartitionProcessTests
         }
 
         await DynamicJoinedFollower.WaitForCurrentCopyAsync((running[replacing], group, candidate.NodeId), token);
-        await VerifyNoQuorumAsync([.. nodes, candidate], voters, (running[replacing], joined), (group, moved, successor.Term), peerPorts, token);
+        await VerifyNoQuorumAsync([.. nodes, candidate], voters, (running[replacing], joined), (group, moved, successor.Term), network, token);
         var recovered = await VerifyRecoveryAsync([.. nodes, candidate], (joined.Uri, group, moved), cache, token);
-        await SaveAsync(deployment.Directory, (nodes.Length, group, moved), (former, successor, recovered), token);
+        await SaveAsync(deployment.Directory, (nodes.Length, group, moved), (former, successor, recovered), relays != null, token);
     }
 
     private static async Task VerifyNoQuorumAsync(
@@ -82,10 +97,10 @@ public sealed class DynamicPartitionProcessTests
         string[] voters,
         (ServerProcess PriorLeader, ServerProcess Admitted) live,
         (string Group, ulong Epoch, ulong Term) hint,
-        string peerPorts,
+        (string Ports, DynamicPeerRelays? Relays) network,
         CancellationToken token)
     {
-        await using var cut = await LinuxPeerPartition.IsolateAsync(peerPorts, false, token);
+        await using var cut = await BeginFaultAsync(network, null, 0, token);
         await DynamicRouteMetrics.WaitForAuthorityLossAsync(live, hint.Group, token);
         var probed = 0;
         foreach (var node in nodes)
@@ -118,6 +133,12 @@ public sealed class DynamicPartitionProcessTests
         _ = await Assert.That(await redis.SendAsync(token, "GET", Absent)).IsEqualTo("$-1");
         return leader;
     }
+
+    private static async Task<IAsyncDisposable> BeginFaultAsync(
+        (string Ports, DynamicPeerRelays? Relays) network, DynamicProcessNode? victim, int pid, CancellationToken token) =>
+        network.Relays == null
+            ? await LinuxPeerPartition.IsolateAsync(network.Ports, victim != null, token)
+            : await network.Relays.IsolateAsync(victim, pid, token);
 
     private static string Ports(DynamicProcessNode[] nodes, DynamicProcessNode victim)
     {
@@ -162,6 +183,7 @@ public sealed class DynamicPartitionProcessTests
         string directory,
         (int Width, string Group, ulong Epoch) placement,
         ((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Successor, (Uri Endpoint, ulong Term) Recovered) fault,
+        bool relay,
         CancellationToken token)
     {
         var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
@@ -169,6 +191,7 @@ public sealed class DynamicPartitionProcessTests
         var summary = new JsonObject
         {
             ["replicas"] = placement.Width,
+            ["transport"] = relay ? "tcp-proxy" : "loopback-firewall",
             ["group"] = placement.Group,
             ["epoch"] = placement.Epoch,
             ["victim"] = fault.Victim.Endpoint.AbsoluteUri,

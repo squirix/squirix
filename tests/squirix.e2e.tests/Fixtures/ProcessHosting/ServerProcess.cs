@@ -38,6 +38,8 @@ internal sealed class ServerProcess : IAsyncDisposable
         _errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
     }
 
+    internal int Id => _process.Id;
+
     /// <summary>Gets the node's external HTTPS endpoint.</summary>
     internal Uri Uri { get; }
 
