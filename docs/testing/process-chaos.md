@@ -193,6 +193,8 @@ the higher-term successor retains the expiration and serves a same-slot control 
 The `rf*-active-disk-loss.json` schedules stop the joined leader, remove its active group directory from the configured storage path and record
 the newer leader. That leader reads the old confirmed value and acknowledges an overwrite with the old WAL out of reach. The original node
 restarts from its remaining state without a seed and restores the local group from the live quorum.
+The conflicting-genesis process case verifies refusal of a changed peer address on an existing volume. It checks that the durable genesis bytes
+stay identical and a seedless restart restores the voter set, slot epoch and previously acknowledged value.
 
 ## Nightly graceful-stop measurements
 

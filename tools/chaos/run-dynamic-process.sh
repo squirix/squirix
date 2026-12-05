@@ -55,6 +55,11 @@ dotnet exec /app/client/Squirix.E2ETests.dll \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-large-transfer.trx
 test -s "$output/rf3-large-transfer.json"
 
+dotnet exec /app/client/Squirix.E2ETests.dll \
+    --treenode-filter '/*/*/DynamicGenesisProcessTests/ChangedManifestCannotRebootstrap' \
+    --minimum-expected-tests 1 --zero-tests-policy strict \
+    --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-conflicting-genesis.trx
+
 for rf in 3 5; do
     test -s "$output/rf$rf-clock-expiry.json"
     test -s "$output/rf$rf-active-disk-loss.json"
