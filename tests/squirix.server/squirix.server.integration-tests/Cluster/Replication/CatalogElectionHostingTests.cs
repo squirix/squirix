@@ -177,7 +177,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         string directory,
         CancellationToken cancellationToken,
         (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-        (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock) configuration = default)
+        (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default)
     {
         var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = 3 };
         var (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
@@ -211,6 +211,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             cancellationToken);
         if (configuration.Clock != null)
             services = services.RemoveAll<TimeProvider>().AddSingleton<TimeProvider>(configuration.Clock);
+
+        configuration.Services?.Invoke(services);
 
         ListenPortPool.IntegrationTests.ReleasePort(topology.Uri.Port);
         if (configuration.Resp is { } resp)

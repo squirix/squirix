@@ -53,8 +53,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock()));
-            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock()));
+            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock(), null));
+            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock(), null));
             await VerifyHandoffAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
             await RespCutover.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
             await ByteBudget.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), token);
@@ -685,8 +685,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var (metadata, _) = await AuthorizedAsync(registries, CatalogLogCommand.GroupId, token);
             var (source, sourceFirst) = await AuthorizedAsync(registries, owner.GroupId.ToString("N"), token);
             var targetFirst = !sourceFirst;
-            var opposite = sourceFirst ? registries.Item2 : registries.Item1;
-            var target = await SelectTargetAsync(catalog.Groups!, owner.GroupId, opposite, token);
+            var participants = sourceFirst ? (hosts.First, hosts.Second) : (hosts.Second, hosts.First);
+            var target = await SelectTargetAsync(catalog.Groups!, owner.GroupId, participants, token);
             var destination = Guid.ParseExact(target.GroupId, "N");
             var sourceUri = Endpoint(hosts, sourceFirst);
             var targetUri = Endpoint(hosts, targetFirst);
@@ -810,14 +810,45 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         }
 
         private static async Task<ReplicaGroupCommitter> SelectTargetAsync(
-            CatalogGroupDirectory groups, Guid owner, ReplicaGroupCommitters opposite, CancellationToken token)
+            CatalogGroupDirectory groups, Guid owner, (ServerApplication Source, ServerApplication Target) hosts, CancellationToken token)
         {
-            await (groups, owner, opposite).WaitUntilAsync(
-                static state => FindOppositeLeader(state.groups, state.owner, state.opposite) != null,
-                TimeSpan.FromSeconds(15),
-                TimeProvider.System,
+            var opposite = hosts.Target.Services.Require<ReplicaGroupCommitters>();
+            var incumbent = hosts.Source.Services.Require<ReplicaGroupCommitters>();
+            await (groups, owner, opposite, incumbent).WaitUntilAsync(
+                static state => FindOppositeLeader(state.groups, state.owner, state.opposite) != null ||
+                                FindOppositeLeader(state.groups, state.owner, state.incumbent) != null,
                 token);
-            return ThrowHelper.Required(FindOppositeLeader(groups, owner, opposite), "The destination lost authority during test setup.");
+            var selected = FindOppositeLeader(groups, owner, opposite);
+            if (selected != null)
+                return selected;
+
+            var current = ThrowHelper.Required(FindOppositeLeader(groups, owner, incumbent), "No destination group has authority.");
+            await ElectDestinationAsync(hosts, current, token);
+            await (opposite, current.GroupId).WaitUntilAsync(static state => state.opposite.FindAuthorized(state.GroupId) != null, token);
+            return ThrowHelper.Required(opposite.FindAuthorized(current.GroupId), "The destination lost authority during test setup.");
+        }
+
+        private static async Task ElectDestinationAsync(
+            (ServerApplication Source, ServerApplication Target) hosts, ReplicaGroupCommitter leader, CancellationToken token)
+        {
+            await CatalogRespDiscoveryHostingTests.WaitForSharedPrefixAsync(hosts.Source.Services, hosts.Target.Services, leader.GroupId, token);
+            var registry = hosts.Target.Services.Require<ReplicaGroupRegistry>();
+            _ = await Assert.That(registry.TryGetLog(leader.GroupId, out var copy)).IsTrue();
+            var tenure = ThrowHelper.Required(leader.Tenure, "The destination has no incumbent leadership.");
+            var follower = registry.StateFor(leader.GroupId);
+            await (Copy: copy!, Follower: follower, tenure.Term, LeaderId: leader.Probe.SelfId).WaitUntilValueAsync(
+                static async (state, stopping) =>
+                {
+                    var status = await state.Copy.GetStatusAsync(stopping);
+                    var route = state.Follower.ReadRoute();
+                    return status is { MemberState: GroupMemberState.Complete, Readiness: FollowerLogReadiness.Ready } &&
+                           route.Term == state.Term && string.Equals(route.Known.NodeId, state.LeaderId, StringComparison.Ordinal);
+                },
+                token);
+            var (_, header) = leader.Probe.BuildMembership(tenure.Term);
+            leader.Election?.Voting.YieldLeadership(tenure.Term);
+            var gateway = hosts.Source.Services.Require<IReplicaVoteGateway>();
+            await gateway.SendTransferAsync(hosts.Target.Services.Require<CatalogHostState>().LocalNodeId, header, token);
         }
 
         private static ReplicaGroupCommitter? FindOppositeLeader(CatalogGroupDirectory groups, Guid owner, ReplicaGroupCommitters opposite)
