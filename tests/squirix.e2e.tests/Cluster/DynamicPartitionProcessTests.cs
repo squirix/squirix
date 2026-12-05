@@ -21,6 +21,10 @@ public sealed class DynamicPartitionProcessTests
     private const string Cache = "admitted-peer-partition";
     private const string Key = "process4193";
     private const string Absent = "absent{process4193}";
+    private const string MajorityNative = "confirmed-majority";
+    private const string MajorityResp = "confirmed-majority-resp";
+    private const string RotationNative = "confirmed-rotated-majority";
+    private const string RotationResp = "confirmed-rotated-majority-resp";
 
     /// <summary>A higher-term original voter holds the only authority while the admitted primary's peer sockets are partitioned.</summary>
     /// <param name="replicas">The number of voters per data group.</param>
@@ -78,18 +82,54 @@ public sealed class DynamicPartitionProcessTests
         {
             successor = await DynamicTopologyProbe.FindLeaderAsync(seed, Key, moved, former.Endpoint, token);
             _ = await Assert.That(successor.Term).IsGreaterThan(former.Term);
-            await cache.SetAsync(Key, "confirmed-majority", cancellationToken: token);
+            await cache.SetAsync(Key, MajorityNative, cancellationToken: token);
             replacing = Array.FindIndex(running, process => process.Uri == successor.Endpoint);
             _ = await Assert.That(replacing).IsGreaterThanOrEqualTo(0);
-            await VerifyRespWritableAsync(nodes[replacing].RespUri, "confirmed-majority-resp", token);
+            await VerifyRespWritableAsync(nodes[replacing].RespUri, MajorityResp, token);
             await VerifyMinorityAsync((joined.Uri, candidate.RespUri), (group, moved, former.Term), token);
-            _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo("confirmed-majority");
+            _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo(MajorityNative);
         }
 
-        await DynamicJoinedFollower.WaitForCurrentCopyAsync((running[replacing], group, candidate.NodeId), token);
-        await VerifyNoQuorumAsync([.. nodes, candidate], voters, (running[replacing], joined), (group, moved, successor.Term), network, token);
-        var recovered = await VerifyRecoveryAsync([.. nodes, candidate], (joined.Uri, group, moved), cache, token);
-        await SaveAsync(deployment.Directory, (nodes.Length, group, moved), (former, successor, recovered), relays != null, token);
+        var originalSuccessor = running[replacing];
+        await DynamicJoinedFollower.WaitForCurrentCopyAsync((originalSuccessor, group, candidate.NodeId), token);
+        DynamicProcessNode[] members = [.. nodes, candidate];
+        var rotation = relays == null
+            ? null
+            : await RotateAuthorityAsync((members, [.. running, joined]), (joined.Uri, group, moved), cache, relays, token);
+        var (leader, term) = rotation?.Replacement ?? successor;
+        var observer = leader == joined.Uri ? originalSuccessor : DynamicProcessTests.FindProcess(running, leader);
+        await VerifyNoQuorumAsync(members, voters, (observer, joined), (group, moved, term), network, token);
+        var values = rotation == null ? (MajorityNative, MajorityResp) : (RotationNative, RotationResp);
+        var recovered = await VerifyRecoveryAsync(members, (joined.Uri, group, moved), cache, values, token);
+        await SaveAsync(deployment.Directory, (nodes.Length, group, moved), (former, successor, recovered), rotation, token);
+    }
+
+    private static async Task<Rotation> RotateAuthorityAsync(
+        (DynamicProcessNode[] Nodes, ServerProcess[] Processes) members,
+        (Uri Inspection, string Group, ulong Epoch) placement,
+        ICache<string> cache,
+        DynamicPeerRelays relays,
+        CancellationToken token)
+    {
+        var previous = await DynamicTopologyProbe.FindLeaderAsync(placement.Inspection, Key, placement.Epoch, null, token);
+        var victim = Array.FindIndex(members.Nodes, node => node.Uri == previous.Endpoint);
+        _ = await Assert.That(victim).IsGreaterThanOrEqualTo(0);
+        _ = await Assert.That(victim).IsLessThan(members.Nodes.Length - 1);
+
+        var node = members.Nodes[victim];
+        await using var cut = await relays.IsolateAsync(node, members.Processes[victim].Id, token);
+        var replacement = await DynamicTopologyProbe.FindLeaderAsync(placement.Inspection, Key, placement.Epoch, previous.Endpoint, token);
+        _ = await Assert.That(replacement.Term).IsGreaterThan(previous.Term);
+        var retained = await Eventually.SucceedsAsync(
+            cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(20), [], token);
+        _ = await Assert.That((retained.Found, retained.Value)).IsEqualTo((true, MajorityNative));
+        await cache.SetAsync(Key, RotationNative, cancellationToken: token);
+        var current = Array.Find(members.Nodes, member => member.Uri == replacement.Endpoint);
+        _ = await Assert.That(current).IsNotNull();
+        await VerifyRespWritableAsync(current!.RespUri, RotationResp, token);
+        await VerifyMinorityAsync((node.Uri, node.RespUri), (placement.Group, placement.Epoch, previous.Term), token);
+        _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo(RotationNative);
+        return new Rotation(previous, replacement);
     }
 
     private static async Task VerifyNoQuorumAsync(
@@ -116,11 +156,15 @@ public sealed class DynamicPartitionProcessTests
     }
 
     private static async Task<(Uri Endpoint, ulong Term)> VerifyRecoveryAsync(
-        DynamicProcessNode[] nodes, (Uri Inspection, string Group, ulong Epoch) expected, ICache<string> cache, CancellationToken token)
+        DynamicProcessNode[] nodes,
+        (Uri Inspection, string Group, ulong Epoch) expected,
+        ICache<string> cache,
+        (string Native, string Resp) values,
+        CancellationToken token)
     {
         var read = await Eventually.SucceedsAsync(
             cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(30), [], token);
-        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, "confirmed-majority"));
+        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, values.Native));
         _ = await Assert.That((await cache.GetValueAsync(Absent, token)).Found).IsFalse();
 
         var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(expected.Inspection, Key, expected.Epoch, token);
@@ -129,7 +173,7 @@ public sealed class DynamicPartitionProcessTests
         var serving = Array.Find(nodes, node => node.Uri == leader.Endpoint);
         _ = await Assert.That(serving).IsNotNull();
         await using var redis = await RespSocketProbe.ConnectAsync(serving!.RespUri, token, DynamicProcessTls.CreateClientOptions());
-        _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo("confirmed-majority-resp");
+        _ = await Assert.That(await redis.SendAsync(token, "GET", Key)).IsEqualTo(values.Resp);
         _ = await Assert.That(await redis.SendAsync(token, "GET", Absent)).IsEqualTo("$-1");
         return leader;
     }
@@ -183,7 +227,7 @@ public sealed class DynamicPartitionProcessTests
         string directory,
         (int Width, string Group, ulong Epoch) placement,
         ((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Successor, (Uri Endpoint, ulong Term) Recovered) fault,
-        bool relay,
+        Rotation? rotation,
         CancellationToken token)
     {
         var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
@@ -191,7 +235,7 @@ public sealed class DynamicPartitionProcessTests
         var summary = new JsonObject
         {
             ["replicas"] = placement.Width,
-            ["transport"] = relay ? "tcp-proxy" : "loopback-firewall",
+            ["transport"] = rotation == null ? "loopback-firewall" : "tcp-proxy",
             ["group"] = placement.Group,
             ["epoch"] = placement.Epoch,
             ["victim"] = fault.Victim.Endpoint.AbsoluteUri,
@@ -202,7 +246,20 @@ public sealed class DynamicPartitionProcessTests
             ["recoveredLeader"] = fault.Recovered.Endpoint.AbsoluteUri,
             ["recoveredTerm"] = fault.Recovered.Term,
         };
+        if (rotation != null)
+        {
+            summary["rotation"] = new JsonObject
+            {
+                ["victim"] = rotation.Victim.Endpoint.AbsoluteUri,
+                ["victimTerm"] = rotation.Victim.Term,
+                ["replacement"] = rotation.Replacement.Endpoint.AbsoluteUri,
+                ["replacementTerm"] = rotation.Replacement.Term,
+            };
+        }
+
         var name = string.Create(CultureInfo.InvariantCulture, $"rf{placement.Width}-admitted-peer-partition.json");
         await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
     }
+
+    private sealed record Rotation((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Replacement);
 }

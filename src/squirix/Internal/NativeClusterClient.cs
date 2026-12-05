@@ -139,7 +139,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
 
                 // A definite pre-append refusal can clear before discovery changes the route.
                 await Task.Delay(delay, budget.Clock, token).ConfigureAwait(false);
-                var updated = await RefreshAsync(view, budget, token).ConfigureAwait(false);
+                var updated = await RefreshAsync(view, budget, token, slot).ConfigureAwait(false);
                 if (updated.RouteFor(slot) is not { } retry)
                     throw;
 
@@ -158,7 +158,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     {
         var view = Volatile.Read(ref _view);
         return view == null || view.RouteFor(slot) == null || ReferenceEquals(view, Volatile.Read(ref _invalidated))
-            ? RefreshAsync(view, budget, token)
+            ? RefreshAsync(view, budget, token, slot)
             : ValueTask.FromResult(view);
     }
 
@@ -178,7 +178,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         return destination;
     }
 
-    private async ValueTask<NativeClusterTopology> RefreshAsync(NativeClusterTopology? observed, DeadlineBudget budget, CancellationToken token)
+    private async ValueTask<NativeClusterTopology> RefreshAsync(NativeClusterTopology? observed, DeadlineBudget budget, CancellationToken token, int? failedSlot = null)
     {
         var remaining = budget.Remaining;
         if (remaining <= TimeSpan.Zero)
@@ -192,7 +192,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             if (current != null && !ReferenceEquals(observed, current))
                 return current;
 
-            var next = await FetchAsync(current, budget, deadline.Token).ConfigureAwait(false);
+            var next = await FetchAsync(current, budget, failedSlot, deadline.Token).ConfigureAwait(false);
             return current == null || next.CanReplace(current)
                 ? await PublishAsync(next, current).ConfigureAwait(false)
                 : Volatile.Read(ref _view)!;
@@ -203,31 +203,46 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         }
     }
 
-    private async ValueTask<NativeClusterTopology> FetchAsync(NativeClusterTopology? current, DeadlineBudget budget, CancellationToken token)
+    private async ValueTask<NativeClusterTopology> FetchAsync(NativeClusterTopology? current, DeadlineBudget budget, int? failedSlot, CancellationToken token)
     {
-        if (current != null)
-        {
-            foreach (var address in current.Endpoints)
-            {
-                try
-                {
-                    var reply = await DiscoverAtEndpointAsync(address, in budget, token).ConfigureAwait(false);
-                    var topology = NativeClusterTopology.Parse(reply);
-                    if (topology.CanReplace(current))
-                        return topology;
-                }
-                catch (SquirixTransportException error) when (error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
-                {
-                    // Another admitted endpoint may already have a usable committed map.
-                }
-            }
-        }
+        if (current != null && await DiscoverKnownAsync(current, budget, failedSlot, token).ConfigureAwait(false) is { } known)
+            return known;
 
         var boot = await _fallback.ExecuteAsync(
             static (node, execution, _, stopping) => DiscoverAsync(execution.Client._seeds.ForNode(node), in execution.Budget, stopping),
             (Client: this, Budget: budget),
             token).ConfigureAwait(false);
         return NativeClusterTopology.Parse(boot);
+    }
+
+    private async ValueTask<NativeClusterTopology?> DiscoverKnownAsync(
+        NativeClusterTopology current, DeadlineBudget budget, int? failedSlot, CancellationToken token)
+    {
+        var refused = failedSlot is { } slot ? current.RouteFor(slot) : null;
+        NativeClusterTopology? retained = null;
+        foreach (var address in current.Endpoints)
+        {
+            try
+            {
+                var reply = await DiscoverAtEndpointAsync(address, in budget, token).ConfigureAwait(false);
+                var topology = NativeClusterTopology.Parse(reply);
+                if (!topology.CanReplace(current))
+                    continue;
+
+                if (failedSlot is not { } rejected || (topology.RouteFor(rejected) is { } found && found != refused))
+                    return topology;
+
+                // A reachable peer can still advertise the refused leader after becoming isolated.
+                if (retained == null || topology.CanReplace(retained))
+                    retained = topology;
+            }
+            catch (SquirixTransportException error) when (error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
+            {
+                // Another admitted endpoint may already have a usable committed map.
+            }
+        }
+
+        return retained;
     }
 
     private ValueTask<TResult> SendToEndpointAsync<TState, TResult>(
