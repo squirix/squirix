@@ -18,6 +18,7 @@ internal sealed class ReplicaNetworkFaults
     private Link? _link;
     private HeldReplies? _held;
     private HeldAppend? _pendingAppend;
+    private CandidateGate? _candidate;
 
     internal Action<TestServiceCollection> Bind(string from, Action<TestServiceCollection>? configure = null) => services =>
     {
@@ -30,6 +31,11 @@ internal sealed class ReplicaNetworkFaults
     internal void Isolate() => Volatile.Write(ref _link, new Link(string.Empty, string.Empty));
 
     internal void Heal() => Volatile.Write(ref _link, null);
+
+    internal void AdmitOnlyCandidate(string group, string node) =>
+        Volatile.Write(ref _candidate, new CandidateGate(group, node));
+
+    internal void RestoreCandidates() => Volatile.Write(ref _candidate, null);
 
     internal Link Connect(string left, string right)
     {
@@ -72,6 +78,14 @@ internal sealed class ReplicaNetworkFaults
             Volatile.Read(ref _held)?.Cuts(from, to, header.GroupId) == true ||
             Volatile.Read(ref _pendingAppend)?.Cuts(from, to, header.GroupId) == true)
             throw new IOException("The scheduled replica link is partitioned.");
+    }
+
+    private void RequireCampaign(string from, string group)
+    {
+        if (Volatile.Read(ref _candidate) is { } gate &&
+            string.Equals(gate.Group, group, StringComparison.Ordinal) &&
+            !string.Equals(gate.Node, from, StringComparison.Ordinal))
+            throw new IOException("That fixture candidate's ballots are paused during authority setup.");
     }
 
     internal sealed class HeldAppend : IDisposable
@@ -222,6 +236,8 @@ internal sealed class ReplicaNetworkFaults
             (string.Equals(Left, to, StringComparison.Ordinal) && string.Equals(Right, from, StringComparison.Ordinal));
     }
 
+    private sealed record CandidateGate(string Group, string Node);
+
     private sealed class Gateway : IReplicaRpcGateway, IReplicaVoteGateway
     {
         private readonly ReplicaRpcGateway _inner;
@@ -265,6 +281,7 @@ internal sealed class ReplicaNetworkFaults
                 _limits.ObservePreVote(_from, nodeId, in header);
 
             _limits.RequireLink(_from, nodeId, in header);
+            _limits.RequireCampaign(_from, header.GroupId);
             var reply = await _inner.AskVoteAsync(preVote, nodeId, header, last, replyBudget, cancellationToken);
             _limits.RequireLink(_from, nodeId, in header);
             return reply;
@@ -280,6 +297,7 @@ internal sealed class ReplicaNetworkFaults
         {
             _limits.ObservePreVote(_from, nodeId, in header);
             _limits.RequireLink(_from, nodeId, in header);
+            _limits.RequireCampaign(_from, header.GroupId);
             var reply = await _inner.PreVoteAsync(nodeId, header, lastLogIndex, lastLogTerm, cancellationToken);
             _limits.RequireLink(_from, nodeId, in header);
             return reply;
@@ -288,6 +306,7 @@ internal sealed class ReplicaNetworkFaults
         public async Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
         {
             _limits.RequireLink(_from, nodeId, in header);
+            _limits.RequireCampaign(_from, header.GroupId);
             var reply = await _inner.RequestVoteAsync(nodeId, header, lastLogIndex, lastLogTerm, cancellationToken);
             _limits.RequireLink(_from, nodeId, in header);
             return reply;
