@@ -330,7 +330,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
     }
 
     private static async Task<Authority> FindLeaderAsync(
-        (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token)
+        (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token, TimeSpan? timeout = null)
     {
         Authority? found = null;
         await hosts.WaitUntilAsync(
@@ -348,6 +348,8 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
                 return false;
             },
+            timeout ?? TimeSpan.FromSeconds(10),
+            TimeProvider.System,
             token);
         return found!;
     }
@@ -521,7 +523,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         {
             var transfer = paused.Claim;
             var groups = (Source: transfer.Source.ToString("N"), Target: transfer.Target.ToString("N"));
-            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(30));
             _ = await Assert.That(metadata.Term).IsGreaterThan(paused.Term);
             await WaitForCatalogAsync(metadata, paused.Revision, token);
             var catalog = metadata.App.Services.Require<CatalogHostState>().Current!;

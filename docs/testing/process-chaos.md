@@ -133,7 +133,9 @@ The nightly `dynamic-cluster-correctness` job also exercises hosted catalog snap
 the same tested revision as the checker controls. The `dynamic-cluster-correctness-attempt-*` artifact contains `revision.json`, the test logs and TRX reports.
 The `dynamic-histories/` directory in the artifact contains the histories before and after the full restart for each replication width. The matching
 `*.fault.json` records the source and target group IDs, ownership epochs, voter set, victim and promoted terms, and fault timestamps. The nightly runs
-the same checker again on each saved history without starting any servers. Use the saved-history command above with the RF3 or RF5 artifact to repeat its verdict locally.
+the same checker again on each saved history without starting any servers. The history scenario stops the currently advertised target leader.
+The fault record states whether the victim was the joining node. The disk and clock cases require the joining node to lead its new group.
+Use the saved-history command above with the RF3 or RF5 artifact to repeat its verdict locally.
 
 The nightly also repeats the RF5 metadata-quorum-loss scenario with a recorded seed. Supply the same workflow dispatch seed to choose the same victim pair.
 Compare `quorumLossSeed` in `revision.json` and the actual victim list in `dynamic-quorum-loss-rotation.trx`.

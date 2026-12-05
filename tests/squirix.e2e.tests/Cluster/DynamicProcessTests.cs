@@ -159,6 +159,17 @@ public sealed class DynamicProcessTests
         return false;
     }
 
+    internal static ServerProcess FindProcess(ServerProcess[] processes, Uri leader)
+    {
+        foreach (var process in processes)
+        {
+            if (process.Uri == leader)
+                return process;
+        }
+
+        throw new InvalidOperationException("The catalog advertised a leader outside this cluster.");
+    }
+
     private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, (Scenario Case, DynamicPeerRelays? Relays) fault, CancellationToken token)
     {
         var clusterId = Guid.NewGuid();
@@ -418,16 +429,5 @@ public sealed class DynamicProcessTests
         }
 
         throw new InvalidOperationException("A minority write returned an acknowledgement.");
-    }
-
-    private static ServerProcess FindProcess(ServerProcess[] processes, Uri leader)
-    {
-        foreach (var process in processes)
-        {
-            if (process.Uri == leader)
-                return process;
-        }
-
-        throw new InvalidOperationException("The catalog advertised a leader outside this cluster.");
     }
 }

@@ -16,7 +16,7 @@ export TESTINGPLATFORM_TELEMETRY_OPTOUT=1
 printf '{"tested":"%s","runtime":"linux","workload":"dynamic-correctness-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
 dotnet exec /app/client/Squirix.E2ETests.dll \
     --treenode-filter '/*/*/DynamicProcessTests/(RegisterHandoffKeepsLegalHistory*)|(RespClientRecoversAfterSlotMove*)|(CandidateRestoresMovedSlot*)' \
-    --minimum-expected-tests 6 --zero-tests-policy strict \
+    --maximum-parallel-tests 1 --minimum-expected-tests 6 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-handoff.trx
 
 dotnet exec /app/client/Squirix.E2ETests.dll \

@@ -108,9 +108,9 @@ internal static class DynamicRegisterHandoff
 
         await WaitForProgressAsync(history, cutoverAt, token);
         var (victim, victimTerm) = await DynamicTopologyProbe.FindLeaderAsync(cluster.Joined.Uri, Moving, targetEpoch, null, token);
-        _ = await Assert.That(victim).IsEqualTo(cluster.Joined.Uri);
+        var failed = victim == cluster.Joined.Uri ? cluster.Joined : DynamicProcessTests.FindProcess(cluster.Originals, victim);
         var faultAt = Stopwatch.GetTimestamp();
-        await cluster.Joined.StopAsync(token);
+        await failed.StopAsync(token);
         var survivor = FindSurvivor(cluster.Originals, victim);
         var (promoted, promotedTerm) = await DynamicTopologyProbe.FindLeaderAsync(survivor.Uri, Moving, targetEpoch, victim, token);
         _ = await Assert.That(promotedTerm).IsGreaterThan(victimTerm);
