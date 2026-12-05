@@ -2,6 +2,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -92,8 +93,10 @@ internal sealed class CacheRequestDispatcher
             call.ReportUnknownMutationOutcome = context.ReportUnknownMutationOutcome;
             response = await AdmitWithDeadlineAsync(operationName, request, method, context).ConfigureAwait(false);
         }
-        catch (ServerCallException error) when (call.ClusterDirectHint != null && error.StatusCode == FrameStatus.Unavailable &&
-                                                string.Equals(error.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))
+        catch (ServerCallException error) when (call.ClusterDirectHint != null &&
+                                                (StaleRouteSignals.TryReadStale(error, out _) ||
+                                                 (error.StatusCode == FrameStatus.Unavailable &&
+                                                  string.Equals(error.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))))
         {
             // This refusal precedes a local append, so the direct client can refresh and retry with the original operation ID.
             response = new BinaryResponse(FrameStatus.Unavailable, new BinaryCallError { Detail = ClusterNativeRedirect.RouteUnavailable });
