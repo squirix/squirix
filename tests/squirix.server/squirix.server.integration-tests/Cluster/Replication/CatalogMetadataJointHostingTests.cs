@@ -101,12 +101,18 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         using (var channel = CreateBinaryChannel(members.Nodes[0].Uri))
             await VerifyWriteAsync(new CacheWireClient(channel), "persisted-during-joint", token);
 
+        scenario.Fault.Isolate();
+        await hosts.WaitUntilAsync(
+            static current => Array.TrueForAll(current, static host => host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) == null),
+            TimeSpan.FromSeconds(12),
+            TimeProvider.System,
+            token);
         var ceiling = await ReadJointCommitAsync(hosts, scenario.Joint, token);
-        _ = scenario.Fault.Connect("n1", "n3");
         var stopping = new Task[hosts.Length];
         for (var index = 0; index < hosts.Length; index++)
             stopping[index] = hosts[index].DisposeAsync().AsTask();
         await Task.WhenAll(stopping);
+        _ = scenario.Fault.Connect("n1", "n3");
         var (nodes, peers) = members;
         await using var a = await StartVoterAsync(identity, (nodes[0], peers), null, Path.Join(layout.Root, "a"), token, configuration: (null, null, null, scenario.Fault.Bind("n1", VotingProgress.SuppressAutomaticSync)));
         await using var b = await StartVoterAsync(identity, (nodes[1], peers), null, Path.Join(layout.Root, "b"), token, configuration: (null, null, null, scenario.Fault.Bind("n2", VotingProgress.SuppressAutomaticSync)));
