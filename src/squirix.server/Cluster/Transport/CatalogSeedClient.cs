@@ -19,6 +19,8 @@ namespace Squirix.Server.Cluster.Transport;
 internal sealed class CatalogSeedClient
 {
     private static readonly TimeSpan SeedTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan AdmissionRetryBudget = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan AdmissionRetryInterval = TimeSpan.FromMilliseconds(200);
     private readonly MtlsCertificate _material;
     private readonly PeerChainCache _chains;
     private readonly TimeProvider _clock;
@@ -28,6 +30,33 @@ internal sealed class CatalogSeedClient
         _material = material;
         _chains = material.PeerChains ?? ThrowHelper.Throw<PeerChainCache>(new InvalidOperationException("Catalog admission requires a cluster trust root."));
         _clock = clock;
+    }
+
+    internal async Task<CatalogJoinReply> JoinForAdmissionAsync(
+        IReadOnlyList<(string NodeId, Uri Address)> seeds, CatalogJoinRequest request, CancellationToken cancellationToken)
+    {
+        var reply = await JoinAnyAsync(seeds, request, cancellationToken).ConfigureAwait(false);
+        if (reply.Status != CatalogJoinStatus.Unavailable || seeds.Count == 0)
+            return reply;
+
+        // The persisted operation and incarnation are reused even if an earlier commit lost its reply.
+        using var deadline = new CancellationTokenSource(AdmissionRetryBudget, _clock);
+        using var retry = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
+        try
+        {
+            do
+            {
+                await Task.Delay(AdmissionRetryInterval, _clock, retry.Token).ConfigureAwait(false);
+                reply = await JoinAnyAsync(seeds, request, retry.Token).ConfigureAwait(false);
+            }
+            while (reply.Status == CatalogJoinStatus.Unavailable);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return reply;
+        }
+
+        return reply;
     }
 
     internal async Task<CatalogJoinReply> JoinAnyAsync(

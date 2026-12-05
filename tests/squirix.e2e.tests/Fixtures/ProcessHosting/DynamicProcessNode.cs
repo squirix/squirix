@@ -53,9 +53,12 @@ internal sealed class DynamicProcessNode : IDisposable
     };
 
     internal Task<ServerProcess> JoinAsync(string directory, Guid clusterId, DynamicProcessNode seed, int replicaCount, CancellationToken token) =>
+        JoinAsync(directory, clusterId, (seed.NodeId, seed.PeerUri), replicaCount, token);
+
+    internal Task<ServerProcess> JoinAsync(string directory, Guid clusterId, (string NodeId, Uri Address) seed, int replicaCount, CancellationToken token) =>
         StartAsync(directory, clusterId, null, replicaCount, token, new JsonObject
         {
-            ["Seeds"] = new JsonArray(new JsonObject { [nameof(NodeId)] = seed.NodeId, [nameof(Uri)] = seed.PeerUri.AbsoluteUri }),
+            ["Seeds"] = new JsonArray(new JsonObject { [nameof(NodeId)] = seed.NodeId, [nameof(Uri)] = seed.Address.AbsoluteUri }),
             ["PeerAddress"] = PeerUri.AbsoluteUri,
             ["NativeAddress"] = _native.Uri.AbsoluteUri,
             ["RespAddress"] = RespUri.AbsoluteUri,

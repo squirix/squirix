@@ -1,11 +1,13 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -40,7 +42,7 @@ public sealed class DynamicMetadataReplacementTests
         var (directory, cluster, operation) = settings;
         using var candidate = new DynamicProcessNode(Candidate);
         await WriteCertificateAsync(directory, candidate, token);
-        await using var joined = await candidate.JoinAsync(directory, cluster, original[0], Replicas, token);
+        await using var joined = await JoinAfterSeedReconnectAsync((directory, cluster), candidate, original[0], token);
         await (Candidate: joined, Replaced: processes[2]).WaitUntilValueAsync(
             static async (live, stopping) =>
                 await DynamicProcessTests.HasLocalGroupAsync(live.Candidate, CatalogGroup, stopping) &&
@@ -57,6 +59,36 @@ public sealed class DynamicMetadataReplacementTests
         await using var candidateRestored = await candidate.StartAsync(directory, cluster, null, Replicas, token);
         var after = await VerifyAdmissionAsync((directory, cluster), voters, [originalRestored, candidateRestored], "metadata-restored-admission", token);
         await WriteEvidenceAsync((cluster, operation), (before, after), token);
+    }
+
+    private static async Task<ServerProcess> JoinAfterSeedReconnectAsync(
+        (string Directory, Guid Cluster) settings, DynamicProcessNode candidate, DynamicProcessNode seed, CancellationToken token)
+    {
+        await using var relay = TcpPartitionProxy.StartListening(new IPEndPoint(IPAddress.Loopback, seed.PeerPort), token);
+        await relay.PartitionAsync();
+        var advertised = new UriBuilder(seed.PeerUri) { Port = relay.ListenEndPoint.Port }.Uri;
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var joining = candidate.JoinAsync(settings.Directory, settings.Cluster, (seed.NodeId, advertised), Replicas, attempt.Token);
+        try
+        {
+            await relay.WaitUntilAsync(static proxy => proxy.RefusedConnections > 0, attempt.Token);
+            var request = Path.Join(settings.Directory, candidate.NodeId, "cluster-join-request");
+            var original = await File.ReadAllBytesAsync(request, attempt.Token);
+            relay.Heal();
+            var admitted = await joining;
+            var retained = await File.ReadAllBytesAsync(request, attempt.Token);
+            _ = await Assert.That(original.AsSpan().SequenceEqual(retained)).IsTrue();
+            _ = await Assert.That(relay.AcceptedConnections).IsGreaterThanOrEqualTo(1L);
+            return admitted;
+        }
+        catch
+        {
+            await attempt.CancelAsync();
+            if (joining.IsCompletedSuccessfully)
+                await (await joining).DisposeAsync();
+
+            throw;
+        }
     }
 
     private static async Task<string> VerifyAdmissionAsync(

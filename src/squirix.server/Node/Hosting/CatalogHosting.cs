@@ -105,7 +105,7 @@ internal static class CatalogHosting
         if (saved != null)
             return saved;
 
-        var reply = await client.JoinAnyAsync(seeds, request, token).ConfigureAwait(false);
+        var reply = await client.JoinForAdmissionAsync(seeds, request, token).ConfigureAwait(false);
         if (reply.Status == CatalogJoinStatus.Unavailable)
             throw new IOException("No configured seed could reach the metadata leader for admission.");
         if (reply.Status == CatalogJoinStatus.Rejected)
