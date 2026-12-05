@@ -34,7 +34,9 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
     private IDatabase? _data;
     private TempDirectory? _directory;
     private bool _tagged;
-    private long _operations;
+    private long _scheduled;
+    private long _writes;
+    private long _reads;
 
     /// <summary>Gets or sets the number of concurrent clients represented by independent operation loops.</summary>
     [Params(1, 48)]
@@ -63,12 +65,7 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
             var address = _cluster["nodeA"].GetRespUri() ?? ThrowNoRespListener();
             _client = await ConnectionMultiplexer.ConnectAsync(RedisOptions(address)).ConfigureAwait(false);
             _data = _client.GetDatabase();
-            for (var i = 0; i < Keys; i++)
-            {
-                if (!await _data.StringSetAsync(Key(i), "confirmed").ConfigureAwait(false))
-                    throw new InvalidDataException("The warm-up write did not reach a quorum.");
-            }
-
+            await WarmKeysAsync(_data).ConfigureAwait(false);
             _routes.Start();
         }
         catch
@@ -101,11 +98,13 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
     public async Task CleanupAsync()
     {
         Array.Sort(_latencies);
-        if (_operations > 0)
+        var reads = Interlocked.Read(ref _reads);
+        var writes = Interlocked.Read(ref _writes);
+        if (reads > 0 && writes > 0)
         {
             Console.WriteLine(string.Create(
                 CultureInfo.InvariantCulture,
-                $"// Replicated RESP throughput (Clients={Clients}): p50={Percentile(50):F2} ms p95={Percentile(95):F2} ms p99={Percentile(99):F2} ms operations={Interlocked.Read(ref _operations)} {RoutingCounters}"));
+                $"// Replicated RESP throughput (Clients={Clients}): p50={Percentile(50):F2} ms p95={Percentile(95):F2} ms p99={Percentile(99):F2} ms operations={reads + writes} reads={reads} writes={writes} {RoutingCounters}"));
         }
 
         await ReleaseAsync().ConfigureAwait(false);
@@ -166,6 +165,30 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         return options;
     }
 
+    private async Task WarmKeysAsync(IDatabase data)
+    {
+        using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(35), TimeProvider.System);
+        for (var i = 0; i < Keys; i++)
+        {
+            var key = Key(i);
+            while (true)
+            {
+                try
+                {
+                    _ = await data.StringGetAsync(key).WaitAsync(ready.Token).ConfigureAwait(false);
+                    break;
+                }
+                catch (RedisServerException error) when (error.Message.StartsWith("TRYAGAIN ", StringComparison.Ordinal))
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, ready.Token).ConfigureAwait(false);
+                }
+            }
+
+            if (!await data.StringSetAsync(key, "confirmed").WaitAsync(ready.Token).ConfigureAwait(false))
+                throw new InvalidDataException("The warm-up write did not reach a quorum.");
+        }
+    }
+
     private string Key(int index) =>
         _tagged
             ? string.Create(CultureInfo.InvariantCulture, $"{{tenant-{index % Tenants}}}resp-bench-{index}")
@@ -179,16 +202,21 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         {
             var start = Stopwatch.GetTimestamp();
             var data = _data!;
-            var sequence = Interlocked.Increment(ref _operations);
+            var sequence = Interlocked.Increment(ref _scheduled);
             var key = Key(int.CreateTruncating((sequence / 2) % Keys));
             if ((sequence & 1) == 0)
             {
                 if (!await data.StringSetAsync(key, "confirmed").ConfigureAwait(false))
                     throw new InvalidDataException("The measured write did not reach a quorum.");
+
+                _ = Interlocked.Increment(ref _writes);
             }
-            else if (!string.Equals((await data.StringGetAsync(key).ConfigureAwait(false)).ToString(), "confirmed", StringComparison.Ordinal))
+            else
             {
-                throw new InvalidDataException("A measured read did not see its warmed value.");
+                if (!string.Equals((await data.StringGetAsync(key).ConfigureAwait(false)).ToString(), "confirmed", StringComparison.Ordinal))
+                    throw new InvalidDataException("A measured read did not see its warmed value.");
+
+                _ = Interlocked.Increment(ref _reads);
             }
 
             _latencies[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
