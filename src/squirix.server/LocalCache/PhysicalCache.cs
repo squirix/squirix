@@ -507,7 +507,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
             return entry is { Version: > 0, Expiration: null }
                 ? entry
-                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin };
+                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin, InheritedVersion = entry.InheritedVersion };
         }
 
         private static DateTime? ResolveDeadline(NodeCacheEntry<T> entry, TimeProvider clock)

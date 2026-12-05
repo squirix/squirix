@@ -129,7 +129,7 @@ internal sealed class SlotPage<T> : SlotPageBase
         SetDeadline(offset, null);
         SetGeneration(offset, 0);
         SetTags(offset, null);
-        SetOrigin(offset, default);
+        SetOrigin(offset, default, null);
         SetPolicy(offset, null);
     }
 
@@ -146,7 +146,7 @@ internal sealed class SlotPage<T> : SlotPageBase
             SetVersion(offset, entry.Version);
             SetDeadline(offset, entry.ExpiresUtc);
             SetTags(offset, entry.Tags);
-            SetOrigin(offset, entry.ReplicaOrigin);
+            SetOrigin(offset, entry.ReplicaOrigin, entry.InheritedVersion);
         }
         finally
         {

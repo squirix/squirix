@@ -318,10 +318,11 @@ internal sealed class GetEntryAsyncResponse : WireMessage
     internal bool Found { get; set; }
     internal CacheEntryWire? Entry { get; set; }
     internal TimeSpan? Remaining { get; set; }
+    internal ReadOnlyMemory<byte>? EntryVersion { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
-        var flags = (byte)((Found ? 1 : 0) | (Entry != null ? 2 : 0) | (Remaining != null ? 4 : 0));
+        var flags = (byte)((Found ? 1 : 0) | (Entry != null ? 2 : 0) | (Remaining != null ? 4 : 0) | (EntryVersion != null ? 8 : 0));
         if (flags == 0)
             return;
         writer.Byte(flags);
@@ -329,6 +330,8 @@ internal sealed class GetEntryAsyncResponse : WireMessage
             Entry.GetValueOrDefault().Encode(ref writer);
         if (Remaining != null)
             writer.Duration(Remaining.Value);
+        if (EntryVersion != null)
+            writer.Bytes(EntryVersion.GetValueOrDefault());
     }
 
     internal static GetEntryAsyncResponse Read(ref WireReader reader)
@@ -336,12 +339,14 @@ internal sealed class GetEntryAsyncResponse : WireMessage
         var message = new GetEntryAsyncResponse();
         if (reader.Remaining == 0)
             return message;
-        var flags = reader.Flags(7);
+        var flags = reader.Flags(15);
         message.Found = (flags & 1) != 0;
         if ((flags & 2) != 0)
             message.Entry = CacheEntryWire.Read(ref reader);
         if ((flags & 4) != 0)
             message.Remaining = reader.Duration();
+        if ((flags & 8) != 0)
+            message.EntryVersion = reader.Bytes(out _);
         return message;
     }
 }
@@ -559,29 +564,34 @@ internal sealed class UpdateAsyncRequest : CacheMutationRequest
     internal string CacheName { get; set; } = string.Empty;
     internal string Key { get; set; } = string.Empty;
     internal CacheEntryWire? Entry { get; set; }
+    internal ReadOnlyMemory<byte>? ExpectedVersion { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
         var operationId = writer.MutationOperationId ?? OperationId;
-        writer.Byte((byte)((Entry != null ? 1 : 0) | (operationId.Length != 0 ? 2 : 0)));
+        writer.Byte((byte)((Entry != null ? 1 : 0) | (operationId.Length != 0 ? 2 : 0) | (ExpectedVersion != null ? 4 : 0)));
         writer.Text(CacheName);
         writer.Text(Key);
         if (Entry != null)
             Entry.GetValueOrDefault().Encode(ref writer);
         if (operationId.Length != 0)
             writer.OperationId(operationId);
+        if (ExpectedVersion != null)
+            writer.Bytes(ExpectedVersion.GetValueOrDefault());
     }
 
     internal static UpdateAsyncRequest Read(ref WireReader reader)
     {
         var message = new UpdateAsyncRequest();
-        var flags = reader.Flags(3);
+        var flags = reader.Flags(7);
         message.CacheName = reader.Text(cacheName: true);
         message.Key = reader.Text();
         if ((flags & 1) != 0)
             message.Entry = CacheEntryWire.Read(ref reader);
         if ((flags & 2) != 0)
             message.OperationId = reader.OperationId();
+        if ((flags & 4) != 0)
+            message.ExpectedVersion = reader.Bytes(out _);
         return message;
     }
 }

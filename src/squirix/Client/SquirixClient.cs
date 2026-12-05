@@ -206,5 +206,12 @@ public sealed class SquirixClient : ISquirixClient
             _throwIfDisposed();
             return _inner.UpdateAsync(key, value, cancellationToken);
         }
+
+        /// <inheritdoc />
+        public Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.TryUpdateAsync(key, value, versionToken, cancellationToken);
+        }
     }
 }

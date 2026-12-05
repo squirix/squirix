@@ -109,6 +109,15 @@ elects a replacement. A Redis client can discover primaries with `CLUSTER SLOTS`
 A data group requires its own voting majority to elect a leader and serve quorum operations. Admissions, placement changes and ownership publication
 require a metadata majority. A slot in an unfinished transfer can temporarily return `TRYAGAIN` on the RESP listener.
 
+## Update only an observed entry version
+
+Read the entry with `GetEntryAsync` and pass its `VersionToken` to `TryUpdateAsync` for the same cache and key. The owning quorum compares the version
+and applies the update as one operation. A successful update keeps the existing expiration and issues a new version. A removed, expired or changed
+entry causes the conditional update to return `false`. A handoff, election or restart preserves the version unless the entry changed.
+
+Treat version tokens as opaque. During the transfer fence a conditional update can receive a retryable routing refusal. If the client reports
+`CommitOutcomeUnknownException`, read the entry again before deciding how to proceed.
+
 ## Replace a metadata voter
 
 After the catalog admits `d`, configure the same `MetadataReplacement` request inside `Squirix.Cluster` on the eligible metadata coordinators.

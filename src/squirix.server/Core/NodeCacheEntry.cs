@@ -92,6 +92,12 @@ public sealed class NodeCacheEntry<T>
 
     internal ReplicaEntryOrigin ReplicaOrigin { get; init; }
 
+    internal ReplicaEntryVersion? InheritedVersion { get; init; }
+
+    internal ReplicaEntryVersion? ExpectedVersion { get; init; }
+
+    internal ReplicaEntryOrigin CurrentVersion => InheritedVersion?.Origin ?? ReplicaOrigin;
+
     internal DistributedCacheWrite? PendingWrite => _tagsOrWrite as DistributedCacheWrite;
 
     /// <summary>Normalizes a value to a form the durable codecs store directly.</summary>
@@ -108,6 +114,9 @@ public sealed class NodeCacheEntry<T>
 
     internal NodeCacheEntry<T> WithReplicaOrigin(in ReplicaEntryOrigin origin) =>
         new(Value, Version, ExpiresUtc, Expiration, Tags) { ReplicaOrigin = origin };
+
+    internal NodeCacheEntry<T> MoveToReplica(in ReplicaEntryOrigin origin) =>
+        new(Value, Version, ExpiresUtc, Expiration, Tags) { ReplicaOrigin = origin, InheritedVersion = InheritedVersion ?? new ReplicaEntryVersion(ReplicaOrigin) };
 
     internal object? Normalize() => NormalizeValue(Value);
 

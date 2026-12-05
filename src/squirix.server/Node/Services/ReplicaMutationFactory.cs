@@ -411,9 +411,17 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
+        if (entry.ExpectedVersion != null && !EntryPolicy.IsDynamic)
+            throw new ServerCallException(FrameStatus.Unimplemented, "Versioned updates require a dynamic replica group.");
+
         var decision = ReplicaMutationDecisions.DecideReplaceEntry(current, entry, now);
-        if (decision.Entry != null)
-            ReplacementAdmission?.Check(new CacheKey(cacheName, key), current!, entry, HasMemberPressure);
+        if (decision.Entry != null && ReplacementAdmission is { } admission)
+        {
+            var replacement = entry.ExpectedVersion != null
+                ? new NodeCacheEntry<StoredValue>(entry.Value, current!.Version, current.ExpiresUtc, tags: current.Tags)
+                : entry;
+            admission.Check(new CacheKey(cacheName, key), current!, replacement, HasMemberPressure);
+        }
 
         return BuildUpdate(operationId, cacheName, key, index, now, ReplicaOperationFingerprints.ReplaceEntry(operationId, cacheName, key, entry), in decision);
     }

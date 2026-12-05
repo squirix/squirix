@@ -479,7 +479,7 @@ internal sealed class SlotStore<T>
             if (bytes is { } charge)
                 page.SetCharge(offset, charge);
             page.PrepareMetadata(entry.ExpiresUtc, entry.Tags, policy);
-            page.PrepareOrigin(entry.ReplicaOrigin.IsKnown);
+            page.PrepareOrigin(entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
             page.StorePayload(offset, new SlotPayload<T>(key, entry.Value), space.Used + 1 == page.Length);
             space = space.Free == 0
                 ? space with { Created = space.Created + 1, Used = space.Used + 1 }
@@ -493,7 +493,7 @@ internal sealed class SlotStore<T>
             page.SetVersion(offset, entry.Version);
             page.SetDeadline(offset, entry.ExpiresUtc);
             page.SetTags(offset, entry.Tags);
-            page.SetOrigin(offset, entry.ReplicaOrigin);
+            page.SetOrigin(offset, entry.ReplicaOrigin, entry.InheritedVersion);
             page.SetPolicy(offset, policy);
 
             // Publish the identity last so readers cannot see a partially initialized occupant.

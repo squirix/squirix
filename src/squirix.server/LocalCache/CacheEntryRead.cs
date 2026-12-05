@@ -16,7 +16,9 @@ internal readonly record struct CacheEntryRead<T>(T? Value, long Version, DateTi
 {
     internal ReplicaEntryOrigin ReplicaOrigin { get; init; }
 
+    internal ReplicaEntryVersion? InheritedVersion { get; init; }
+
     /// <summary>Builds the entry a read returns.</summary>
     /// <returns>A new entry with these fields.</returns>
-    internal NodeCacheEntry<T> ToEntry() => new(Value, Version, ExpiresUtc, tags: Tags) { ReplicaOrigin = ReplicaOrigin };
+    internal NodeCacheEntry<T> ToEntry() => new(Value, Version, ExpiresUtc, tags: Tags) { ReplicaOrigin = ReplicaOrigin, InheritedVersion = InheritedVersion };
 }

@@ -64,11 +64,11 @@ internal static class JournalEntryPayload
         if (entry.Expiration != null)
             throw CreateRelativeExpirationException();
 
-        var length = CacheEntryCodec.ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, value.EncodedLength, entry.ReplicaOrigin.IsKnown);
+        var length = CacheEntryCodec.ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, value.EncodedLength, entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
         var pooledBuffer = PayloadBuffer.Rent(length);
         try
         {
-            var offset = CacheEntryCodec.WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, pooledBuffer, entry.ReplicaOrigin);
+            var offset = CacheEntryCodec.WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, pooledBuffer, entry.ReplicaOrigin, entry.InheritedVersion);
             value.WriteTo(pooledBuffer.AsSpan(offset, value.EncodedLength));
             return new PooledJournalPayload(pooledBuffer, length);
         }
@@ -90,7 +90,7 @@ internal static class JournalEntryPayload
     /// <param name="valueLength">The encoded length of the value of <paramref name="entry" />.</param>
     /// <returns>The same length <see cref="PreparedJournalEntryBase.MeasureEncodedLength{T}" /> returns for <paramref name="entry" />.</returns>
     internal static int MeasureSerializedBytes<T>(NodeCacheEntry<T> entry, int valueLength) =>
-        CacheEntryCodec.ComputeEncodedLength(JournalEntryExpirationMaterializer.ForJournalSizing(entry.ExpiresUtc, entry.Expiration), null, entry.Tags, valueLength, entry.ReplicaOrigin.IsKnown);
+        CacheEntryCodec.ComputeEncodedLength(JournalEntryExpirationMaterializer.ForJournalSizing(entry.ExpiresUtc, entry.Expiration), null, entry.Tags, valueLength, entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
 
     internal static PreparedJournalEntryBase PrepareEncode<T>(NodeCacheEntry<T> entry) => PreparedJournalEntryBase.From(entry);
 
@@ -138,7 +138,7 @@ internal static class JournalEntryPayload
         DateTime? expiresUtc = expiresUtcTicks == 0 ? null : new DateTime(expiresUtcTicks, DateTimeKind.Utc);
         entry = decoded.ExpiresUtc == expiresUtc && decoded.Expiration == null
             ? decoded
-            : new NodeCacheEntry<T>(decoded.Value, decoded.Version, expiresUtc, null, decoded.Tags) { ReplicaOrigin = decoded.ReplicaOrigin };
+            : new NodeCacheEntry<T>(decoded.Value, decoded.Version, expiresUtc, null, decoded.Tags) { ReplicaOrigin = decoded.ReplicaOrigin, InheritedVersion = decoded.InheritedVersion };
         if (bytesRead != source.Length)
             return true;
 

@@ -47,7 +47,10 @@ internal sealed class RemoteCache<T> : ICache<T>
         // The server reports the duration remaining so the client can use its own clock for the deadline.
         DateTime? deadline = response.Remaining is { } remaining ? _rpc.RebaseDeadline(remaining) : null;
         var entry = WireMapping.MapWireEntryToCacheEntry<T>(response.Entry, _serializer, deadline);
-        return new CacheEntryResult<T>(true, entry);
+        return new CacheEntryResult<T>(true, entry)
+        {
+            VersionToken = response.EntryVersion is { } version ? EntryVersionWire.ToToken(version) : null,
+        };
     }
 
     public async Task<CacheExpirationResult> GetExpirationAsync(string key, CancellationToken cancellationToken = default)
@@ -176,24 +179,11 @@ internal sealed class RemoteCache<T> : ICache<T>
         return response.Added;
     }
 
-    public async Task<bool> UpdateAsync(string key, T? value, CancellationToken cancellationToken = default)
-    {
-        KeyInputValidator.Validate(key, nameof(key));
-        var request = new UpdateAsyncRequest
-        {
-            CacheName = _cacheName,
-            Key = key,
-            Entry = WireMapping.CreateWireEntry(value, _serializer),
-        };
+    public Task<bool> UpdateAsync(string key, T? value, CancellationToken cancellationToken = default) =>
+        UpdateCoreAsync(key, value, null, cancellationToken);
 
-        var response = await _rpc.ExecuteAsync(
-            key,
-            static (client, state, options) => client.UpdateAsync(state, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
-
-        return response.Updated;
-    }
+    public Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default) =>
+        UpdateCoreAsync(key, value, EntryVersionWire.ParseToken(versionToken), cancellationToken);
 
     private static async Task<CacheValueResult<T>> SendGetOrAddAsync(GetOrAddFlightState state, T? created, CancellationToken cancellationToken)
     {
@@ -213,6 +203,26 @@ internal sealed class RemoteCache<T> : ICache<T>
             (false, true) => new CacheValueResult<T>(true, WireMapping.Read<T>(r.Value, cache._serializer)),
             _ => new CacheValueResult<T>(false, default),
         };
+    }
+
+    private async Task<bool> UpdateCoreAsync(string key, T? value, ReadOnlyMemory<byte>? expectedVersion, CancellationToken cancellationToken)
+    {
+        KeyInputValidator.Validate(key, nameof(key));
+        var request = new UpdateAsyncRequest
+        {
+            CacheName = _cacheName,
+            Key = key,
+            Entry = WireMapping.CreateWireEntry(value, _serializer),
+            ExpectedVersion = expectedVersion,
+        };
+
+        var response = await _rpc.ExecuteAsync(
+            key,
+            static (client, state, options) => client.UpdateAsync(state, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
+
+        return response.Updated;
     }
 
     [Immutable]

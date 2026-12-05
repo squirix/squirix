@@ -47,7 +47,8 @@ internal abstract class PreparedJournalEntryBase
         null,
         entry.Tags,
         entry is NodeCacheEntry<StoredValue> stored ? CacheEntryCodec.ComputeValueLength(stored.Value) : CacheEntryCodec.ComputeValueLength(entry.Normalize()),
-        entry.ReplicaOrigin.IsKnown);
+        entry.ReplicaOrigin.IsKnown,
+        entry.InheritedVersion != null);
 
     internal abstract int Measure();
 
@@ -61,9 +62,9 @@ internal abstract class PreparedJournalEntryBase
 
         var value = entry.Normalize();
         var valueLength = CacheEntryCodec.ComputeValueLength(value);
-        var length = CacheEntryCodec.ComputeEncodedLength(expires, null, entry.Tags, valueLength, entry.ReplicaOrigin.IsKnown);
+        var length = CacheEntryCodec.ComputeEncodedLength(expires, null, entry.Tags, valueLength, entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
         var bytes = GC.AllocateUninitializedArray<byte>(length);
-        var offset = CacheEntryCodec.WriteHeader(expires, null, entry.Version, entry.Tags, bytes, entry.ReplicaOrigin);
+        var offset = CacheEntryCodec.WriteHeader(expires, null, entry.Version, entry.Tags, bytes, entry.ReplicaOrigin, entry.InheritedVersion);
         _ = CacheEntryCodec.WriteValue(value, bytes.AsSpan(offset));
         return new EncodedPayload(bytes, encodedLength ?? length);
     }

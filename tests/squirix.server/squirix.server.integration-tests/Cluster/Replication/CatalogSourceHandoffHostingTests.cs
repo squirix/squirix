@@ -90,7 +90,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var refused = firstIsLeader ? (hosts.Second, native.Second) : (hosts.First, native.First);
         using var channel = CreateBinaryChannel(serving.Item2);
         var client = new CacheWireClient(channel);
-        await NativeDirect.VerifyAsync((serving, refused), (frozenKey, slot, owner), token);
+        var compare = await NativeDirect.VerifyAsync((serving, refused), (frozenKey, slot, owner), token);
         var removed = await RetainRemovedKeyAsync(client, source, token);
         var freeze = new ReplicaSourceHandoffRecord(1, cluster, default, ReplicaSourceHandoffAction.Freeze, intent);
         await WaitCatalogAsync(source, intent.AttemptIndex, token);
@@ -101,7 +101,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         var (targetLeader, targetIsFirst) = await AuthorizedAsync(leaders, targetGroup, token);
         await WaitCatalogAsync(targetLeader, intent.AttemptIndex, token);
         await SealOnTargetAsync(targetLeader, targetIsFirst ? hosts.Second : hosts.First, intent, barrier!.Value, removed, cluster, token);
-        await VerifyRefusedAsync(client, frozenKey, token);
+        await VerifyRefusedAsync(client, frozenKey, token, compare);
         await VerifyWriteAsync(client, availableKey, token);
 
         await AbortIntervalAsync(metadata, source, targetLeader, freeze, owner, token);
@@ -378,10 +378,17 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(await image.ReadAsync(token)).IsNull();
     }
 
-    private static async Task VerifyRefusedAsync(CacheWireClient client, string key, CancellationToken token)
+    private static async Task VerifyRefusedAsync(CacheWireClient client, string key, CancellationToken token, UpdateAsyncRequest? compare = null)
     {
         var read = client.GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = key }, cancellationToken: token);
         var readError = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(read, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        if (compare != null)
+        {
+            var conditional = client.UpdateAsync(compare, cancellationToken: token);
+            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(conditional, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That(error.StatusCode).IsEqualTo(readError.StatusCode);
+        }
+
         var write = client.SetEntryAsync(CreateWrite(key), cancellationToken: token);
         var writeError = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(write, TimeSpan.FromSeconds(10), TimeProvider.System, token);
         _ = await Assert.That((readError.StatusCode, readError.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
@@ -567,7 +574,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
     private static class NativeDirect
     {
-        internal static async Task VerifyAsync(
+        internal static async Task<UpdateAsyncRequest> VerifyAsync(
             ((ServerApplication Host, Uri Endpoint) Serving, (ServerApplication Host, Uri Endpoint) Follower) hosts,
             (string Key, int Slot, CatalogSlotRange Range) route,
             CancellationToken token)
@@ -602,6 +609,22 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await leader.ExchangeAsync(BinaryOperation.ClusterCall, request, SetAsyncResponse.Parser, null, token);
             var read = await client.GetValueAsync(readRequest, cancellationToken: token);
             _ = await Assert.That(read.Value!.StringValue).IsEqualTo("catalog-ready");
+            return await ReadCompareRequestAsync(client, route.Key, token);
+        }
+
+        private static async Task<UpdateAsyncRequest> ReadCompareRequestAsync(CacheWireClient client, string key, CancellationToken token)
+        {
+            const string cache = "default";
+            var read = await client.GetEntryAsync(new GetEntryAsyncRequest { CacheName = cache, Key = key }, cancellationToken: token);
+            _ = await Assert.That(read.EntryVersion).IsNotNull();
+            return new UpdateAsyncRequest
+            {
+                CacheName = cache,
+                Key = key,
+                OperationId = RpcOperationIdentity.New(),
+                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "unexpected-version-write" } },
+                ExpectedVersion = read.EntryVersion,
+            };
         }
 
         private static async Task RejectUnobservedTermAsync(PublicBinaryChannel follower, ClusterDirectCall known, CancellationToken token)

@@ -159,7 +159,12 @@ internal sealed class RoutedCacheOperations<T>
             if (entry == null)
                 return new GetEntryAsyncResponse { Found = false };
 
-            var response = new GetEntryAsyncResponse { Found = true, Entry = entry.MapToWire(false) };
+            var response = new GetEntryAsyncResponse
+            {
+                Found = true,
+                Entry = entry.MapToWire(false),
+                EntryVersion = ServerCacheVersion.Encode(entry.CurrentVersion),
+            };
             if (entry.ExpiresUtc is { } expiresUtc)
                 response.Remaining = RemainingUntil(expiresUtc);
 
@@ -484,13 +489,20 @@ internal sealed class RoutedCacheOperations<T>
                 var cacheName = SquirixServiceAdapterValidation.RequireCacheName(request.CacheName);
                 SquirixServiceAdapterValidation.RequireValidCacheKey(request.Key, context ?? _keyValidation);
 
-                var updated = await _cacheOperations.ForCache(cacheName).UpdateAsync(
-                    operationId,
-                    request.Key,
-                    request.Entry.MapFromWire<T>().Value,
-                    cancellationToken,
-                    context).ConfigureAwait(false);
-                return UpdateAsyncResponse.FromResult(updated);
+                var cache = _cacheOperations.ForCache(cacheName);
+                if (request.ExpectedVersion is not { } expected)
+                {
+                    var updated = await cache.UpdateAsync(operationId, request.Key, request.Entry.MapFromWire<T>().Value, cancellationToken, context).ConfigureAwait(false);
+                    return UpdateAsyncResponse.FromResult(updated);
+                }
+
+                if (!_replicated)
+                    throw new ServerCallException(FrameStatus.Unimplemented, "Versioned updates require a dynamic replica group.");
+
+                var version = ServerCacheVersion.Decode(expected.Span) ??
+                              ThrowHelper.Throw<ReplicaEntryVersion>(new ServerCallException(FrameStatus.InvalidArgument, "Invalid cache entry version."));
+                var changed = await cache.TryReplaceEntryAsync(operationId, request.Key, request.Entry.GetValueOrDefault().MapFromWire<T>(version), cancellationToken, context).ConfigureAwait(false);
+                return UpdateAsyncResponse.FromResult(changed);
             }
 
             private static GetOrAddAsyncResponse AddedResponse() => new() { Added = true, Found = true };

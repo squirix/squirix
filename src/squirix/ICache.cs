@@ -131,4 +131,15 @@ public interface ICache<T>
     /// </remarks>
     /// <exception cref="CommitOutcomeUnknownException">The operation may have taken effect, but its result could not be confirmed.</exception>
     Task<bool> UpdateAsync(string key, T? value, CancellationToken cancellationToken = default);
+
+    /// <summary>Updates a live value in a dynamic cluster only if its entry version still matches.</summary>
+    /// <param name="key">Cache key whose version was read.</param>
+    /// <param name="value">New value to store. The existing expiration is preserved.</param>
+    /// <param name="versionToken">The opaque version returned by <see cref="GetEntryAsync" /> for this key.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns><see langword="true" /> when the matching live entry was updated; otherwise <see langword="false" />.</returns>
+    /// <exception cref="CommitOutcomeUnknownException">The operation may have taken effect, but its result could not be confirmed.</exception>
+    /// <exception cref="NotSupportedException">The cache implementation does not support versioned updates.</exception>
+    Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This cache does not support versioned updates.");
 }

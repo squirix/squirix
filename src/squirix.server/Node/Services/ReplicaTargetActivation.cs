@@ -65,7 +65,7 @@ internal sealed class ReplicaTargetActivation
         if (!JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(entry.Payload.Span, entry.ExpiresUtcTicks, out var restored, out _) || restored == null)
             throw new InvalidDataException("A staged handoff entry is not a readable cache value.");
 
-        await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, entry.CacheName, key, restored.WithReplicaOrigin(in origin), null, token).ConfigureAwait(false);
+        await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, entry.CacheName, key, restored.MoveToReplica(in origin), null, token).ConfigureAwait(false);
     }
 
     private async Task RemoveAbsentAsync(HandoffInterval interval, HashSet<(string Cache, string Key)> keys, CancellationToken token)

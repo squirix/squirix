@@ -58,7 +58,11 @@ internal readonly record struct CacheSlot<T>
 
     private int Offset => SlotPageBase.OffsetOf(Slot);
 
-    internal CacheEntryRead<T> ReadLocked() => new(Value, Version, ExpiresUtc, Tags) { ReplicaOrigin = _cells.Origin(Offset) };
+    internal CacheEntryRead<T> ReadLocked() => new(Value, Version, ExpiresUtc, Tags)
+    {
+        ReplicaOrigin = _cells.Origin(Offset),
+        InheritedVersion = _cells.InheritedVersion(Offset),
+    };
 
     internal bool MatchesPublished(in CacheLookupKey key, ref bool unsure)
     {
@@ -93,7 +97,7 @@ internal readonly record struct CacheSlot<T>
     {
         _cells.PrepareVersion(entry.Version);
         _cells.PrepareMetadata(entry.ExpiresUtc, entry.Tags);
-        _cells.PrepareOrigin(entry.ReplicaOrigin.IsKnown);
+        _cells.PrepareOrigin(entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
         _cells.Write(Offset, key, entry);
     }
 
@@ -133,12 +137,13 @@ internal readonly record struct CacheSlot<T>
         var expires = ExpiresUtc;
         var tags = Tags;
         var origin = _cells.Origin(Offset);
+        var versionAtSource = _cells.InheritedVersion(Offset);
         Interlocked.MemoryBarrier();
 
         if (_cells.Sequence != sequence)
             return false;
 
-        read = new CacheEntryRead<T>(value, version, expires, tags) { ReplicaOrigin = origin };
+        read = new CacheEntryRead<T>(value, version, expires, tags) { ReplicaOrigin = origin, InheritedVersion = versionAtSource };
 
         return true;
     }
