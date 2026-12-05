@@ -62,6 +62,15 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     [Timeout(130_000)]
     public Task FrozenRangeSurvivesMetadataOutage(CancellationToken token) => MetadataOutage.VerifyAsync(token);
 
+    /// <summary>Restarts the whole cluster with a frozen handoff before or after its catalog decision.</summary>
+    /// <param name="decided">Whether the decision is durable before stopping the hosts.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    [Timeout(130_000)]
+    public Task HandoffResumesAfterSeedlessRestart(bool decided, CancellationToken token) => FullRestart.VerifyAsync(decided, token);
+
     private static async Task RunHandoffAsync(
         (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token)
     {
@@ -337,9 +346,133 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
 
+    private static bool HasAppliedCatalog((ServerApplication App, Uri Address)[] hosts, ulong revision)
+    {
+        foreach (var (app, _) in hosts)
+        {
+            var current = app.Services.Require<CatalogHostState>().Current;
+            if (current == null || current.Revision < revision)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static async Task VerifyValueAsync(Uri address, string key, string expected, CancellationToken token)
+    {
+        using var channel = CreateBinaryChannel(address);
+        var request = new GetValueAsyncRequest { CacheName = "default", Key = key };
+        await (Client: new CacheWireClient(channel), Request: request, Expected: expected).WaitUntilValueAsync(
+            static async (state, stopping) =>
+            {
+                try
+                {
+                    var read = await state.Client.GetValueAsync(state.Request, cancellationToken: stopping);
+                    _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((true, state.Expected));
+                    return true;
+                }
+                catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable &&
+                    string.Equals(error.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            },
+            token);
+    }
+
     private sealed record SharedPrimary(string Tag, Guid TargetGroup);
 
     private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through, LargeReplicaImage? Large);
+
+    private static class FullRestart
+    {
+        private const string Tag = "{seedless-handoff}";
+        private const string Key = "preserved" + Tag;
+
+        internal static async Task VerifyAsync(bool decided, CancellationToken token)
+        {
+            ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
+            ClusterIdentity? identity = null;
+            var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+            using var owned = identity!;
+            using var directory = new TempDirectory("catalog-pending-handoff-restart");
+            var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+            var path = Path.Join(directory, "genesis.json");
+            var (diskA, diskB, diskC) = (Path.Join(directory, "a"), Path.Join(directory, "b"), Path.Join(directory, "c"));
+            try
+            {
+                await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+                Paused paused;
+                await using (var a = await StartVoterAsync(owned, (nodes[0], peers), path, diskA, token))
+                await using (var b = await StartVoterAsync(owned, (nodes[1], peers), path, diskB, token))
+                await using (var c = await StartVoterAsync(owned, (nodes[2], peers), path, diskC, token))
+                    paused = await PauseAsync([(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)], decided, token);
+
+                File.Delete(path);
+                await using var first = await StartVoterAsync(owned, (nodes[0], peers), null, diskA, token);
+                await using var second = await StartVoterAsync(owned, (nodes[1], peers), null, diskB, token);
+                await using var third = await StartVoterAsync(owned, (nodes[2], peers), null, diskC, token);
+                await FinishAsync([(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)], paused, token);
+            }
+            finally
+            {
+                foreach (var node in nodes)
+                    ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+                foreach (var voter in manifest.Voters)
+                    ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+            }
+        }
+
+        private static async Task<Paused> PauseAsync((ServerApplication App, Uri Address)[] hosts, bool decided, CancellationToken token)
+        {
+            var slot = RedisHashSlot.GetSlot(Key);
+            var state = hosts[0].App.Services.Require<CatalogHostState>();
+            await state.WaitUntilAsync(static current => current.Current?.Slots != null, token);
+            var start = state.Current!;
+            var owner = start.Slots!.Find(slot);
+            var target = Other(start.Groups!, owner.GroupId);
+            var source = await FindLeaderAsync(hosts, owner.GroupId.ToString("N"), null, token);
+            using (var channel = CreateBinaryChannel(source.Address))
+                await VerifyWriteAsync(new CacheWireClient(channel), Key, token);
+
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            var paused = await StartAsync(metadata, (slot, owner, target), source, token);
+            if (decided)
+                paused = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
+
+            await (Hosts: hosts, paused.Revision).WaitUntilAsync(
+                static current => HasAppliedCatalog(current.Hosts, current.Revision),
+                token);
+            _ = await Assert.That(paused.Transfers[0].Batch!.Decision != null).IsEqualTo(decided);
+            return new Paused(owner, paused.Transfers[0], paused.Revision, metadata.Term);
+        }
+
+        private static async Task FinishAsync((ServerApplication App, Uri Address)[] hosts, Paused paused, CancellationToken token)
+        {
+            var transfer = paused.Claim;
+            var groups = (Source: transfer.Source.ToString("N"), Target: transfer.Target.ToString("N"));
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            _ = await Assert.That(metadata.Term).IsGreaterThan(paused.Term);
+            await WaitForCatalogAsync(metadata, paused.Revision, token);
+            var catalog = metadata.App.Services.Require<CatalogHostState>().Current!;
+            _ = await Assert.That(catalog.Slots!.Find(transfer.Slot)).IsEqualTo(paused.Owner);
+            _ = await Assert.That(catalog.Transfers[0]).IsEqualTo(transfer);
+            var pair = await CreateRace.FindAsync(hosts, groups, null, token);
+            await CreateRace.WaitForViewsAsync(pair, paused.Revision, token);
+            await CreateRace.VerifyAsync(pair, ("seedless-before-activation", paused.Owner.Epoch, paused.Owner.Epoch), (null, null), Tag, token);
+            if (transfer.Batch!.Decision == null)
+                _ = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
+
+            var settled = await AdvanceAsync(metadata, CatalogTransferAction.ObserveActivation, token);
+            var final = settled.Slots!.Find(transfer.Slot);
+            _ = await Assert.That((final.GroupId, final.Epoch)).IsEqualTo((transfer.Target, paused.Owner.Epoch + 1));
+            var active = await FindLeaderAsync(hosts, groups.Target, null, token);
+            await WaitForCatalogAsync(active, settled.Revision, token);
+            await VerifyValueAsync(active.Address, Key, "catalog-ready", token);
+        }
+
+        private sealed record Paused(CatalogSlotRange Owner, CatalogTransferClaim Claim, ulong Revision, ulong Term);
+    }
 
     private static class MetadataOutage
     {
@@ -440,18 +573,6 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             return receiver;
         }
 
-        private static bool HasAppliedCatalog((ServerApplication App, Uri Address)[] hosts, ulong revision)
-        {
-            foreach (var (app, _) in hosts)
-            {
-                var current = app.Services.Require<CatalogHostState>().Current;
-                if (current == null || current.Revision < revision)
-                    return false;
-            }
-
-            return true;
-        }
-
         private static bool NoCatalogAuthority((ServerApplication App, Uri Address)[] hosts)
         {
             foreach (var (app, _) in hosts)
@@ -478,28 +599,6 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             write.Entry = write.Entry.GetValueOrDefault() with { Value = new CacheValue { StringValue = "without-metadata" } };
             _ = await client.SetEntryAsync(write, cancellationToken: token);
             await VerifyValueAsync(address, key, "without-metadata", token);
-        }
-
-        private static async Task VerifyValueAsync(Uri address, string key, string expected, CancellationToken token)
-        {
-            using var channel = CreateBinaryChannel(address);
-            var request = new GetValueAsyncRequest { CacheName = "default", Key = key };
-            await (Client: new CacheWireClient(channel), Request: request, Expected: expected).WaitUntilValueAsync(
-                static async (state, stopping) =>
-                {
-                    try
-                    {
-                        var read = await state.Client.GetValueAsync(state.Request, cancellationToken: stopping);
-                        _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((true, state.Expected));
-                        return true;
-                    }
-                    catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable &&
-                        string.Equals(error.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))
-                    {
-                        return false;
-                    }
-                },
-                token);
         }
     }
 

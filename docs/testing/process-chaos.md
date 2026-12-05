@@ -159,6 +159,8 @@ exact expiries and a retained conditional-write outcome after the group snapshot
 An independently admitted learner also installs 66 MiB from a compacted group, then verifies the same entries after its promotion and seedless restart.
 A staged 66 MiB handoff also resumes after the first target chunk commits and the target leader stops. The test withdraws the former leader's volume,
 verifies the surviving staged prefix before activation, and returns the former voter with empty storage.
+Two whole-cluster restart cases retain the frozen interval and its catalog claim across seedless recovery. One restarts before the decision and one after
+it. Both resume the same transfer, advance the epoch once and preserve the acknowledged value.
 
 The separate `dynamic-cluster-balance` matrix runs the RF3 and RF5 expansions to completion. It checks all 16,384 slots and reads values
 acknowledged before the join. The four RF3 groups each receive 4,096 slots. The six RF5 groups receive 2,730 or 2,731 slots each.
