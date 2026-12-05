@@ -184,6 +184,9 @@ after the target leader exits and one offline replay result per Native history. 
 their listed static layouts.
 The election evidence records the joining node elected in its new group and the acknowledged value retained after the joining node is killed.
 It also records the joining node elected in an existing group after the incumbent is killed and the surviving original peers restart with older logs.
+For each width, `rf*-clock-expiry.json` records a four-minute wall-clock step limited to the joined leader after slot activation.
+The original deadline is still in the future on the unadjusted clock when the client observes the miss. After that leader receives SIGKILL,
+the higher-term successor retains the expiration and serves a same-slot control value and a newly acknowledged create.
 
 ## Nightly graceful-stop measurements
 

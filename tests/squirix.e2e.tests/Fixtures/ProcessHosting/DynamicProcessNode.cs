@@ -10,14 +10,18 @@ namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 /// <summary>Reserves the three independent listeners and starts one dynamic cluster member as a child process.</summary>
 internal sealed class DynamicProcessNode : IDisposable
 {
+    internal const string ClockLibraryPath = "/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1";
+
     private readonly ProcessPortReservation _native = ProcessPortReservation.Reserve();
     private readonly ProcessPortReservation _peer = ProcessPortReservation.Reserve();
     private readonly ProcessPortReservation _resp = ProcessPortReservation.Reserve();
     private readonly Guid _incarnation = Guid.NewGuid();
+    private readonly string? _clockAdjustmentPath;
 
-    internal DynamicProcessNode(string nodeId)
+    internal DynamicProcessNode(string nodeId, string? clockAdjustmentPath = null)
     {
         NodeId = nodeId;
+        _clockAdjustmentPath = clockAdjustmentPath;
     }
 
     internal Uri Uri => _native.Uri;
@@ -65,6 +69,15 @@ internal sealed class DynamicProcessNode : IDisposable
                 {
                     start.Environment["SQUIRIX_TLS_CERTIFICATE_PATH"] = localCertificate;
                     start.Environment["SQUIRIX_TLS_CERTIFICATE_PASSWORD"] = "dynamic-process-test";
+                }
+
+                if (_clockAdjustmentPath != null)
+                {
+                    start.Environment["LD_PRELOAD"] = ClockLibraryPath;
+                    start.Environment["FAKETIME_TIMESTAMP_FILE"] = _clockAdjustmentPath;
+                    start.Environment["FAKETIME_NO_CACHE"] = "1";
+                    start.Environment["FAKETIME_DONT_FAKE_MONOTONIC"] = "1";
+                    start.Environment["FAKETIME_FORCE_MONOTONIC_FIX"] = "0";
                 }
 
                 start.ArgumentList.Add("--metrics");

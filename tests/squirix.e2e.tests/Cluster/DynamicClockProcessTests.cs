@@ -1,0 +1,137 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Client;
+using Squirix.E2ETests.Fixtures;
+using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.E2ETests.Cluster;
+
+/// <summary>Exercises a wall-clock step on the process that owns an activated slot.</summary>
+public sealed class DynamicClockProcessTests
+{
+    private const string Key = "process4193";
+    private const string ControlKey = "control{process4193}";
+    private const int StepSeconds = 240;
+
+    /// <summary>Followers keep an acknowledged expiration after the fast admitted leader exits.</summary>
+    /// <param name="replicas">The number of data voters per group.</param>
+    /// <param name="token">The test cancellation token.</param>
+    /// <exception cref="InvalidOperationException">The Linux wall-clock fault library is unavailable.</exception>
+    [Test]
+    [Explicit]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(160_000)]
+    public Task ExpirySurvivesFastLeaderExit(int replicas, CancellationToken token) =>
+        OperatingSystem.IsLinux() && File.Exists(DynamicProcessNode.ClockLibraryPath)
+            ? DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.ExpiryClockFault, token)
+            : throw new InvalidOperationException("This process schedule requires the Linux chaos image with libfaketime.");
+
+    internal static async Task VerifyAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, CancellationToken token)
+    {
+        var inspection = nodes[0].Uri;
+        var (source, initialEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, 1, token);
+        var clock = Path.Join(directory, "clock-candidate.offset");
+        await File.WriteAllTextAsync(clock, "+000\n", token);
+        using var candidate = new DynamicProcessNode("clock-candidate", clock);
+        await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
+        await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
+
+        var (target, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, initialEpoch + 1, token);
+        _ = await Assert.That(target).IsNotEqualTo(source);
+        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        var leader = await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token);
+        _ = await Assert.That(leader.Endpoint).IsEqualTo(joined.Uri);
+
+        var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
+        options.Endpoints.Add(inspection);
+        await using var client = await SquirixClient.ConnectAsync(options, LoopbackHttp.CreateTlsOptions(), token);
+        var cache = await client.GetCacheAsync<string>("dynamic-clock", token);
+        var deadline = await ConfirmValuesAsync(cache, token);
+        var confirmation = await StepClockAsync(cache, clock, deadline, token);
+        _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token)).IsEqualTo(leader);
+
+        await joined.StopAsync(token);
+        var replacement = await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, leader.Endpoint, token);
+        _ = await Assert.That(replacement.Term).IsGreaterThan(leader.Term);
+        await VerifyRecoveryAsync(cache, deadline, token);
+        var recovered = DateTime.UtcNow;
+        var (recoveredGroup, recoveredEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, epoch, token);
+        _ = await Assert.That((recoveredGroup, recoveredEpoch)).IsEqualTo((target, epoch));
+        await SaveAsync(directory, (nodes.Length, target, epoch), (leader, replacement), (deadline, confirmation, recovered), token);
+    }
+
+    private static async Task<DateTime> ConfirmValuesAsync(ICache<string> cache, CancellationToken token)
+    {
+        await cache.SetAsync(ControlKey, "retained-control", cancellationToken: token);
+        await cache.SetAsync(Key, "before-expiry", new CacheEntryOptions { Expiration = TimeSpan.FromMinutes(3) }, token);
+        var before = await cache.GetEntryAsync(Key, token);
+        _ = await Assert.That(before.Found).IsTrue();
+        _ = await Assert.That(before.Entry!.Value).IsEqualTo("before-expiry");
+        var deadline = before.Entry.ExpiresUtc!.Value;
+        _ = await Assert.That(deadline).IsGreaterThan(DateTime.UtcNow);
+        _ = await Assert.That(deadline).IsLessThan(DateTime.UtcNow.AddSeconds(StepSeconds));
+        return deadline;
+    }
+
+    private static async Task<DateTime> StepClockAsync(ICache<string> cache, string clock, DateTime deadline, CancellationToken token)
+    {
+        using var update = File.OpenHandle(clock, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+        var offset = string.Create(CultureInfo.InvariantCulture, $"+{StepSeconds:000}\n");
+        await RandomAccess.WriteAsync(update, Encoding.ASCII.GetBytes(offset), 0, token);
+        var miss = await cache.GetValueAsync(Key, token);
+        _ = await Assert.That(miss.Found).IsFalse();
+        var confirmation = DateTime.UtcNow;
+        _ = await Assert.That(confirmation).IsLessThan(deadline);
+        return confirmation;
+    }
+
+    private static async Task VerifyRecoveryAsync(ICache<string> cache, DateTime deadline, CancellationToken token)
+    {
+        var after = await Eventually.SucceedsAsync(
+            cache, static (warmed, stopping) => warmed.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(25), [], token);
+        _ = await Assert.That(after.Found).IsFalse();
+        _ = await Assert.That((await cache.GetValueAsync(ControlKey, token)).Value).IsEqualTo("retained-control");
+        _ = await Assert.That(DateTime.UtcNow).IsLessThan(deadline);
+        var added = await cache.TryAddAsync(Key, "fresh-after-expiry", cancellationToken: token);
+        _ = await Assert.That(added).IsTrue();
+        _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo("fresh-after-expiry");
+    }
+
+    private static async Task SaveAsync(
+        string directory,
+        (int Width, string Group, ulong Epoch) placement,
+        ((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Replacement) fault,
+        (DateTime Deadline, DateTime Expired, DateTime Recovered) observations,
+        CancellationToken token)
+    {
+        var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
+        _ = Directory.CreateDirectory(results);
+        var summary = new JsonObject
+        {
+            ["replicas"] = placement.Width,
+            ["group"] = placement.Group,
+            ["epoch"] = placement.Epoch,
+            ["victim"] = fault.Victim.Endpoint.AbsoluteUri,
+            ["victimTerm"] = fault.Victim.Term,
+            ["replacement"] = fault.Replacement.Endpoint.AbsoluteUri,
+            ["replacementTerm"] = fault.Replacement.Term,
+            ["stepSeconds"] = StepSeconds,
+            ["originalDeadlineUtc"] = observations.Deadline,
+            ["firstMissUnskewedUtc"] = observations.Expired,
+            ["recoveredUnskewedUtc"] = observations.Recovered,
+        };
+        var name = string.Create(CultureInfo.InvariantCulture, $"rf{placement.Width}-clock-expiry.json");
+        await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
+    }
+}

@@ -53,6 +53,9 @@ public sealed class DynamicProcessTests
 
         /// <summary>Replaces a metadata voter and restarts the new majority without seeds.</summary>
         MetadataReplacement = 9,
+
+        /// <summary>Steps the admitted data leader's wall clock before killing that process.</summary>
+        ExpiryClockFault = 10,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -180,6 +183,7 @@ public sealed class DynamicProcessTests
                 Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, nodes, processes, token),
                 Scenario.RespHandoff => DynamicRespHandoff.RunAsync(directory, clusterId, nodes, processes, token),
                 Scenario.LargeTransfer => DynamicLargeTransferTests.VerifyAsync(directory, clusterId, nodes, processes, token),
+                Scenario.ExpiryClockFault => DynamicClockProcessTests.VerifyAsync(directory, clusterId, nodes, token),
                 Scenario.WholeBalance => DynamicWholeBalanceTests.VerifyAsync(directory, clusterId, (nodes[0], nodes[^1]), nodes.Length, token),
                 _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "Unknown dynamic cluster scenario."),
             });

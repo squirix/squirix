@@ -27,7 +27,7 @@ export SQUIRIX_DYNAMIC_TEST_RESULTS="$output"
 export SQUIRIX_RESP_JOIN_PACE_MS=0
 export TESTINGPLATFORM_TELEMETRY_OPTOUT=1
 
-printf '{"tested":"%s","runtime":"linux","workload":"native-resp-and-joined-elections-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
+printf '{"tested":"%s","runtime":"linux","workload":"native-resp-joined-elections-and-clock-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
 dotnet exec /app/client/Squirix.E2ETests.dll \
     --treenode-filter '/*/*/DynamicProcessTests/(RegisterHandoffKeepsLegalHistory*)|(RespClientRecoversAfterSlotMove*)|(CandidateRestoresMovedSlot*)' \
     --minimum-expected-tests 6 --zero-tests-policy strict \
@@ -39,7 +39,13 @@ dotnet exec /app/client/Squirix.E2ETests.dll \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-metadata-replacement.trx
 test -s "$output/rf3-metadata-replacement.json"
 
+dotnet exec /app/client/Squirix.E2ETests.dll \
+    --treenode-filter '/*/*/DynamicClockProcessTests/ExpirySurvivesFastLeaderExit*' \
+    --minimum-expected-tests 2 --zero-tests-policy strict \
+    --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-clock-expiry.trx
+
 for rf in 3 5; do
+    test -s "$output/rf$rf-clock-expiry.json"
     prefix="$output/$rf-replicas-handoff"
     test -s "$prefix.fault.json"
     test -s "$output/$rf-replicas-resp-handoff.json"
