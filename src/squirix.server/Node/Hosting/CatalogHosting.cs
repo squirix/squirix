@@ -10,6 +10,7 @@ using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
+using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
@@ -130,7 +131,9 @@ internal static class CatalogHosting
         NodeServices services, string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined, CatalogLearnerPlan? proposedMetadataLearner)
     {
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined, proposedMetadataLearner));
-        _ = services.Own<IHandoffPeerHandler>(static sp => new CatalogHandoffParticipant(sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>()));
+        _ = services.Own(static sp => new CatalogHandoffEvents(sp.Require<IServerLoggerFactory>().CreateLogger(CatalogHandoffEvents.Category)));
+        _ = services.Own<IHandoffPeerHandler>(static sp => new CatalogHandoffParticipant(
+            sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<CatalogHandoffEvents>()));
         _ = services.Own(static sp => new CatalogJoinService(
             sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<VerifiedPeerCertificates>(), sp.Require<TimeProvider>()));
         _ = services.Own(static sp => new CatalogLearnerProofObserver(
@@ -165,7 +168,8 @@ internal static class CatalogHosting
             sp.Require<ReplicaGroupCommitters>(),
             new CatalogHandoffPeerClient(
                 localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
-            sp.Require<TimeProvider>()));
+            sp.Require<TimeProvider>(),
+            sp.Require<CatalogHandoffEvents>()));
 
         _ = services.RunService(static sp => new CatalogLearnerSyncService(
             sp.Require<CatalogHostState>(),

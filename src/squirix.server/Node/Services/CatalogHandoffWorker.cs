@@ -23,13 +23,16 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
     private readonly ReplicaGroupCommitters _committers;
     private readonly CatalogHandoffPeerClient _peers;
     private readonly TimeProvider _clock;
+    private readonly CatalogHandoffEvents _events;
 
-    internal CatalogHandoffWorker(CatalogHostState catalog, ReplicaGroupCommitters committers, CatalogHandoffPeerClient peers, TimeProvider clock)
+    internal CatalogHandoffWorker(
+        CatalogHostState catalog, ReplicaGroupCommitters committers, CatalogHandoffPeerClient peers, TimeProvider clock, CatalogHandoffEvents events)
     {
         _catalog = catalog;
         _committers = committers;
         _peers = peers;
         _clock = clock;
+        _events = events;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -112,7 +115,17 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
 
         var current = catalog.Transfers[0];
         if (current.Batch is { } batch)
-            return await new CatalogHandoffBatch(catalog.ClusterId, metadata, catalog.Groups!, current, batch, _peers).AdvanceAsync(token).ConfigureAwait(false);
+        {
+            var advanced = await new CatalogHandoffBatch(catalog.ClusterId, metadata, catalog.Groups!, current, batch, _peers).AdvanceAsync(token)
+                .ConfigureAwait(false);
+            if (advanced && (batch.Decision != null || batch.IsAborted))
+            {
+                var finished = new HandoffInterval(current.Slot, current.Source, current.Target, current.Epoch, current.ClaimIndex, batch.AttemptIndex, current.Cursor, batch.Upper);
+                _events.Observe(finished, batch.IsAborted ? "aborted" : "activated");
+            }
+
+            return advanced;
+        }
 
         var interval = new HandoffInterval(current.Slot, current.Source, current.Target, current.Epoch, current.ClaimIndex, 0, current.Cursor, null);
         var bounds = await _peers.SendAsync(catalog.Groups!, new HandoffPeerRequest { Cluster = catalog.ClusterId, Intent = interval, Step = HandoffPeerStep.Plan }, token)

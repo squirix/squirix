@@ -19,10 +19,12 @@ internal sealed class ReplicaSourceImageCopy
     private const long MaximumImageBytes = 128 * 1024 * 1024;
 
     private readonly ILocalCacheSnapshotReader<StoredValue> _local;
+    private readonly CatalogHandoffEvents _events;
 
-    internal ReplicaSourceImageCopy(ILocalCacheSnapshotReader<StoredValue> local)
+    internal ReplicaSourceImageCopy(ILocalCacheSnapshotReader<StoredValue> local, CatalogHandoffEvents events)
     {
         _local = local;
+        _events = events;
     }
 
     internal static async Task<ReplicaTargetStageState?> CopyAsync(
@@ -126,7 +128,11 @@ internal sealed class ReplicaSourceImageCopy
             }
         }
 
-        return await writer.SealAsync(token).ConfigureAwait(false);
+        var image = await writer.SealAsync(token).ConfigureAwait(false);
+        if (image?.Ready != null)
+            _events.Observe(freeze.Intent, "image", writer.Keys, writer.Bytes);
+
+        return image;
     }
 
     private static void AddCandidate(SortedList<HandoffBoundary, long> next, HandoffBoundary key, long bytes)
@@ -181,6 +187,8 @@ internal sealed class ReplicaSourceImageCopy
             var item = new ReplicaHandoffImageItem(state);
             if (!await writer.AppendAsync(ReplicaHandoffImageCodec.Encode(in item), token).ConfigureAwait(false))
                 return false;
+
+            writer.Keys++;
         }
 
         return true;
@@ -201,6 +209,10 @@ internal sealed class ReplicaSourceImageCopy
             _source = source;
             _chunk = new ReplicaTargetStageRecord(1, freeze.ClusterId, default, ReplicaTargetStageAction.Chunk, freeze.Intent, freeze.Position);
         }
+
+        internal int Keys { get; set; }
+
+        internal long Bytes => _bytes;
 
         internal async Task<bool> AppendAsync(ReadOnlyMemory<byte> bytes, CancellationToken token)
         {

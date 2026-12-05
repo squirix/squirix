@@ -146,6 +146,10 @@ jobs:
                     if (!(Test-Path "$prefix.fault.json")) {
                       throw "Missing dynamic handoff fault evidence for RF$replicas."
                     }
+                    $batches = Get-Content -Raw "$prefix.batches.json" | ConvertFrom-Json
+                    if ($batches.completedSamples -le 0 -or $batches.p99StallMs -le 0 -or $null -eq $batches.slowestBatch) {
+                      throw "Missing timed handoff batches for RF$replicas."
+                    }
                     $histories = [ordered]@{ "before-restart" = "$prefix.before-restart.history.json"; "after-restart" = "$prefix.history.json" }
                     foreach ($replay in $histories.GetEnumerator()) {
                       if (!(Test-Path $replay.Value)) {

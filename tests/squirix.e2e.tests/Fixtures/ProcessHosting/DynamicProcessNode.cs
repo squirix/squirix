@@ -19,14 +19,16 @@ internal sealed class DynamicProcessNode : IDisposable
     private readonly Guid _incarnation = Guid.NewGuid();
     private readonly string? _clockAdjustmentPath;
     private readonly bool _isolatedUser;
+    private readonly bool _observeHandoff;
 
-    internal DynamicProcessNode(string nodeId, string? clockAdjustmentPath = null, bool isolatedUser = false)
+    internal DynamicProcessNode(string nodeId, string? clockAdjustmentPath = null, bool isolatedUser = false, bool observeHandoff = false)
     {
         NodeId = nodeId;
         PeerUri = _peer.Uri;
         DynamicProcessTls.RegisterNativePort(_native.Uri.Port);
         _clockAdjustmentPath = clockAdjustmentPath;
         _isolatedUser = isolatedUser;
+        _observeHandoff = observeHandoff;
     }
 
     internal Uri Uri => _native.Uri;
@@ -104,6 +106,12 @@ internal sealed class DynamicProcessNode : IDisposable
                 }
 
                 start.ArgumentList.Add("--metrics");
+                if (_observeHandoff)
+                {
+                    start.Environment["Logging__Console__FormatterName"] = "simple";
+                    start.Environment["Logging__Console__LogLevel__Squirix.Server.Cluster.Handoff"] = "Debug";
+                }
+
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 var settings = Settings(directory, clusterId, manifest, replicaCount, startup.Join, startup.MetadataReplacement);

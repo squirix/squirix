@@ -62,6 +62,7 @@ for rf in 3 5; do
     test -s "$output/rf$rf-admitted-peer-partition.json"
     prefix="$output/$rf-replicas-handoff"
     test -s "$prefix.fault.json"
+    test -s "$prefix.batches.json"
     test -s "$output/$rf-replicas-resp-handoff.json"
     test -s "$output/$rf-replicas-joined-follower.json"
     for phase in before-restart after-restart; do

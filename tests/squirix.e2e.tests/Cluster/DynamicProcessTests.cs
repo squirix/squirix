@@ -135,7 +135,8 @@ public sealed class DynamicProcessTests
         {
             for (var index = 0; index < nodes.Length; index++)
             {
-                var node = new DynamicProcessNode(string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"));
+                var node = new DynamicProcessNode(
+                    string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario == Scenario.RegisterHandoff);
                 nodes[index] = node;
                 relays?.Attach(node, token);
             }

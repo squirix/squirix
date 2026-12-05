@@ -20,6 +20,7 @@ namespace Squirix.E2ETests.Cluster;
 internal static class DynamicRegisterHandoff
 {
     private const string Moving = "{process4193}register";
+    private const int MovingSlot = 0;
     private const string Stationary = "{dynamic-join-stationary}register";
 
     internal static async Task RunAsync(
@@ -41,7 +42,7 @@ internal static class DynamicRegisterHandoff
         {
             await WaitForProgressAsync(workload.History, 0, token);
             var knownHealthy = Stopwatch.GetTimestamp();
-            using var candidate = new DynamicProcessNode("history-candidate");
+            using var candidate = new DynamicProcessNode("history-candidate", observeHandoff: true);
             await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
             var (initialGroup, initialEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Moving, 1, token);
             var (stationaryGroup, stationaryEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Stationary, 1, token);
@@ -64,6 +65,7 @@ internal static class DynamicRegisterHandoff
                 (Moving: (targetGroup, targetEpoch), Stationary: (stationaryGroup, stationaryEpoch)),
                 (Writer: writeCache, Reader: readCache, workload.History),
                 (versioned, atomic),
+                prefix,
                 token);
         }
         catch
@@ -153,6 +155,7 @@ internal static class DynamicRegisterHandoff
         ((string Group, ulong Epoch) Moving, (string Group, ulong Epoch) Stationary) placements,
         (ICache<long> Writer, ICache<long> Reader, RegisterHistory History) registers,
         (VersionedHandoff Versioned, AtomicRemoveHandoff Atomic) checks,
+        string prefix,
         CancellationToken token)
     {
         var stops = new Task[cluster.Processes.Length];
@@ -160,6 +163,7 @@ internal static class DynamicRegisterHandoff
             stops[i] = cluster.Processes[i].StopAsync(token);
 
         await Task.WhenAll(stops);
+        await DynamicHandoffProgress.SaveAsync(prefix, cluster.Processes, MovingSlot, token);
         var starting = new Task<ServerProcess>[cluster.Nodes.Length];
         for (var i = 0; i < starting.Length; i++)
             starting[i] = cluster.Nodes[i].StartAsync(cluster.Directory, cluster.ClusterId, null, starting.Length - 1, token);

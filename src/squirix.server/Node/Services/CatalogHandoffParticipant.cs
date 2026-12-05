@@ -15,11 +15,13 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
 {
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
+    private readonly CatalogHandoffEvents _events;
 
-    internal CatalogHandoffParticipant(CatalogHostState catalog, ReplicaGroupCommitters committers)
+    internal CatalogHandoffParticipant(CatalogHostState catalog, ReplicaGroupCommitters committers, CatalogHandoffEvents events)
     {
         _catalog = catalog;
         _committers = committers;
+        _events = events;
     }
 
     public async Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken)
@@ -33,9 +35,15 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
 
         var owner = request.ForSource ? request.Intent.Source : request.Intent.Target;
         var local = _committers.FindAuthorized(owner.ToString("N"));
-        return local == null || !local.Registry.TryGetLog(local.GroupId, out var log)
-            ? null
-            : await DispatchAsync(local, log, request, cancellationToken).ConfigureAwait(false);
+        if (local == null || !local.Registry.TryGetLog(local.GroupId, out var log))
+            return null;
+
+        var executing = request.ForSource ? SourceAsync(local, log, request, cancellationToken) : TargetAsync(local, log, request, cancellationToken);
+        var receipt = await executing.ConfigureAwait(false);
+        if (request.Step == HandoffPeerStep.Freeze && receipt?.Position != null)
+            _events.Observe(request.Intent, "frozen");
+
+        return receipt;
     }
 
     private static bool NamesCurrentClaim(CatalogCheckpoint catalog, HandoffPeerRequest request)
@@ -45,9 +53,6 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
             ? claim is { Batch: null } && claim.Owns(request.Intent)
             : claim?.Names(request.Intent) == true;
     }
-
-    private static Task<HandoffPeerReceipt?> DispatchAsync(ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CancellationToken token) =>
-        request.ForSource ? SourceAsync(local, log, request, token) : TargetAsync(local, log, request, token);
 
     private static async Task<HandoffPeerReceipt?> SourceAsync(
         ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CancellationToken token)

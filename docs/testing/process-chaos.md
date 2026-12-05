@@ -137,6 +137,11 @@ the same checker again on each saved history without starting any servers. The h
 The fault record states whether the victim was the joining node. The disk and clock cases require the joining node to lead its new group.
 Use the saved-history command above with the RF3 or RF5 artifact to repeat its verdict locally.
 
+The matching `*.batches.json` groups the source freeze, sealed image and catalog activation or abort by slot, claim and attempt.
+The sealed image records the number of stored keys and encoded bytes, including retained outcomes. The stall measures the interval
+from the observed applied freeze to the committed catalog activation on processes sharing one monotonic clock. The report lists
+the p99 and the slowest completed batch. Attempts with missing boundaries remain in the report with an empty stall value.
+
 The nightly also repeats the RF5 metadata-quorum-loss scenario with a recorded seed. Supply the same workflow dispatch seed to choose the same victim pair.
 Compare `quorumLossSeed` in `revision.json` and the actual victim list in `dynamic-quorum-loss-rotation.trx`.
 
@@ -179,7 +184,8 @@ The dynamic correctness job also collects RF3 and RF5 TLS RESP3 samples in `*-re
 writes a moving and a stationary key with zero workload delay while the extra node joins. After handoff it observes automatic recovery following
 the abrupt loss of the moving key's elected leader. The performance workflow repeats these cases and uploads them with the native
 histories in `slot-handoff-performance-attempt-*`. Each result includes
-steady GET/SET latency and throughput, the join samples, physical point requests, redirects, forwards and the time to the first successful read
+steady GET/SET latency and throughput, the join samples, physical point requests, redirects, ASK replies, cache commands consuming ASKING, forwards and
+the time to the first successful read
 after the leader exits. The `native-handoff.trx` and matching `*.timing.json` reports use independent client history timestamps to measure
 successful reads and writes before join, during join, after cutover and after recovery. They report per-key p50, p95 and p99 alongside acknowledged
 write throughput. The Native and RESP recovery reports measure the first externally observed higher-term route and the first successful client read
