@@ -90,13 +90,15 @@ internal sealed class ServerProcess : IAsyncDisposable
     /// <param name="configure">Optional child-process configuration applied before startup.</param>
     /// <param name="clientPort">Optional preassigned client port transferred to the running process.</param>
     /// <param name="tls">TLS trust settings for the management endpoint, when the fixture assigns its own certificate.</param>
+    /// <param name="waitForReady">Whether to wait for readiness rather than process liveness.</param>
     /// <returns>The running process, owned by the caller.</returns>
     internal static async Task<ServerProcess> StartAsync(
         bool authenticated,
         CancellationToken cancellationToken,
         Func<ProcessStartInfo, CancellationToken, Task>? configure = null,
         ProcessPortReservation? clientPort = null,
-        SslClientAuthenticationOptions? tls = null)
+        SslClientAuthenticationOptions? tls = null,
+        bool waitForReady = true)
     {
         var hostPath = FindHostPath();
         var port = clientPort ?? ProcessPortReservation.Reserve();
@@ -130,7 +132,7 @@ internal sealed class ServerProcess : IAsyncDisposable
             management.ReleaseForStart();
             process = Process.Start(start) ?? ThrowStartFailed();
             server = new ServerProcess(process, directory, port, management, bearerToken, tls);
-            await server.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+            await server.WaitForHealthAsync(waitForReady, cancellationToken).ConfigureAwait(false);
             return server;
         }
         catch
@@ -229,7 +231,7 @@ internal sealed class ServerProcess : IAsyncDisposable
         return File.Exists(path) ? path : throw new FileNotFoundException("Build the server host before running process tests.", path);
     }
 
-    private async Task WaitUntilReadyAsync(CancellationToken cancellationToken)
+    private async Task WaitForHealthAsync(bool waitForReady, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
@@ -241,7 +243,7 @@ internal sealed class ServerProcess : IAsyncDisposable
 
             try
             {
-                using var response = await HttpClient.GetAsync(new Uri(ManagementUri, "/health/ready"), timeout.Token).ConfigureAwait(false);
+                using var response = await HttpClient.GetAsync(new Uri(ManagementUri, waitForReady ? "/health/ready" : "/health/live"), timeout.Token).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                     return;
             }

@@ -68,6 +68,9 @@ public sealed class DynamicProcessTests
 
         /// <summary>Partitions the admitted primary with an unprivileged socket relay.</summary>
         AdmittedProxyPartition = 14,
+
+        /// <summary>Restarts the original voters at two durable genesis checkpoints.</summary>
+        GenesisPublication = 15,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -174,22 +177,13 @@ public sealed class DynamicProcessTests
     {
         var clusterId = Guid.NewGuid();
         var path = Path.Join(directory, "genesis.json");
-        var voters = new JsonArray();
-        var replicas = new JsonArray();
-        for (var i = 0; i < nodes.Length; i++)
+        await WriteGenesisAsync((directory, path, clusterId), nodes, token);
+
+        if (fault.Case == Scenario.GenesisPublication)
         {
-            JsonNode member = nodes[i].Describe();
-            (i < 3 ? voters : replicas).Add(member);
+            await DynamicGenesisProcessTests.VerifyPublicationAsync((directory, clusterId, path), nodes, token);
+            return;
         }
-
-        var genesis = new JsonObject { ["Version"] = 1, ["ClusterId"] = clusterId, ["Voters"] = voters };
-        if (replicas.Count > 0)
-            genesis["DataMembers"] = replicas;
-
-        await File.WriteAllTextAsync(path, genesis.ToJsonString(), token);
-        await File.WriteAllTextAsync(Path.Join(directory, "ca.pem"), SharedClusterCertificates.ClusterAuthority.ExportCertificatePem(), token);
-        foreach (var node in nodes)
-            await File.WriteAllBytesAsync(Path.Join(directory, node.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(node.NodeId), token);
 
         var operation = fault.Case == Scenario.MetadataReplacement ? Guid.NewGuid() : Guid.Empty;
         var replacement = operation != Guid.Empty ? DynamicMetadataReplacementTests.ReplacementOptions(operation) : null;
@@ -227,6 +221,27 @@ public sealed class DynamicProcessTests
                     await (await pending).DisposeAsync();
             }
         }
+    }
+
+    private static async Task WriteGenesisAsync(
+        (string Directory, string Path, Guid Cluster) deployment, DynamicProcessNode[] nodes, CancellationToken token)
+    {
+        var voters = new JsonArray();
+        var replicas = new JsonArray();
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            JsonNode member = nodes[i].Describe();
+            (i < 3 ? voters : replicas).Add(member);
+        }
+
+        var genesis = new JsonObject { ["Version"] = 1, ["ClusterId"] = deployment.Cluster, ["Voters"] = voters };
+        if (replicas.Count > 0)
+            genesis["DataMembers"] = replicas;
+
+        await File.WriteAllTextAsync(deployment.Path, genesis.ToJsonString(), token);
+        await File.WriteAllTextAsync(Path.Join(deployment.Directory, "ca.pem"), SharedClusterCertificates.ClusterAuthority.ExportCertificatePem(), token);
+        foreach (var node in nodes)
+            await File.WriteAllBytesAsync(Path.Join(deployment.Directory, node.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(node.NodeId), token);
     }
 
     private static async Task VerifyMetadataGroupsAsync(ServerProcess[] processes, CancellationToken token)

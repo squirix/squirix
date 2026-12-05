@@ -170,6 +170,14 @@ jobs:
                     --minimum-expected-tests 1 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-batch-freeze.trx
 
+            - name: Verify recovery at genesis publication boundaries
+              shell: pwsh
+              run: |
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicGenesisProcessTests/*' `
+                    --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-genesis.trx
+
             - name: Run a recorded metadata quorum loss schedule
               shell: pwsh
               env:

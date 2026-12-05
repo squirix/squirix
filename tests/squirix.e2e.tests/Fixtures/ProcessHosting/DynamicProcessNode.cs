@@ -62,7 +62,20 @@ internal sealed class DynamicProcessNode : IDisposable
         });
 
     internal Task<ServerProcess> StartAsync(
-        string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token, JsonObject? join = null, JsonObject? metadataReplacement = null)
+        string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token, JsonObject? join = null, JsonObject? metadataReplacement = null) =>
+        LaunchAsync(directory, clusterId, manifest, replicaCount, (true, join, metadataReplacement), token);
+
+    internal Task<ServerProcess> StartBeforeReadyAsync(
+        string directory, Guid clusterId, string? manifest, int replicaCount, CancellationToken token) =>
+        LaunchAsync(directory, clusterId, manifest, replicaCount, (false, null, null), token);
+
+    private Task<ServerProcess> LaunchAsync(
+        string directory,
+        Guid clusterId,
+        string? manifest,
+        int replicaCount,
+        (bool WaitForReady, JsonObject? Join, JsonObject? MetadataReplacement) startup,
+        CancellationToken token)
     {
         var path = Path.Join(directory, NodeId + ".pfx");
         return ServerProcess.StartAsync(
@@ -90,7 +103,7 @@ internal sealed class DynamicProcessNode : IDisposable
                 start.ArgumentList.Add("--metrics");
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = _resp.Uri.Port.ToString(CultureInfo.InvariantCulture);
-                var settings = Settings(directory, clusterId, manifest, replicaCount, join, metadataReplacement);
+                var settings = Settings(directory, clusterId, manifest, replicaCount, startup.Join, startup.MetadataReplacement);
                 await File.WriteAllTextAsync(Path.Join(start.WorkingDirectory, "appsettings.json"), settings.ToJsonString(), stopping);
                 if (_isolatedUser)
                     await LinuxPeerPartition.UseTestUserAsync(start, directory, NodeId, stopping);
@@ -99,7 +112,8 @@ internal sealed class DynamicProcessNode : IDisposable
                 _resp.ReleaseForStart();
             },
             _native,
-            DynamicProcessTls.CreateClientOptions());
+            DynamicProcessTls.CreateClientOptions(),
+            startup.WaitForReady);
     }
 
     private JsonObject Settings(string directory, Guid clusterId, string? manifest, int replicaCount, JsonObject? join, JsonObject? metadataReplacement)

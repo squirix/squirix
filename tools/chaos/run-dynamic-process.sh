@@ -47,6 +47,11 @@ dotnet exec /app/client/Squirix.E2ETests.dll \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-conflicting-genesis.trx
 
 dotnet exec /app/client/Squirix.E2ETests.dll \
+    --treenode-filter '/*/*/DynamicGenesisProcessTests/RestartsAtGenesisPublicationBoundaries' \
+    --minimum-expected-tests 1 --zero-tests-policy strict \
+    --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-genesis-publication.trx
+
+dotnet exec /app/client/Squirix.E2ETests.dll \
     --treenode-filter '/*/*/DynamicPartitionProcessTests/AdmittedLeaderBehindPeerProxy*' \
     --minimum-expected-tests 2 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-proxy-partition.trx
