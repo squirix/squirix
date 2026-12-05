@@ -11,7 +11,7 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Encodes target staging commands as distinct binary WAL entries.</summary>
 internal static class ReplicaTargetStageCodec
 {
-    private const int MaximumEntryBytes = 64 * 1024;
+    private const int MaximumEntryBytes = ImageChunkBytes + (32 * 1024);
 
     private static ReadOnlySpan<byte> Marker => "SQHT"u8;
 

@@ -36,7 +36,7 @@ internal sealed record ReplicaTargetStageRecord(
 {
     internal const int CurrentVersion = 1;
 
-    internal const int MaximumChunkBytes = 32 * 1024;
+    internal const int MaximumChunkBytes = HandoffFields.ImageChunkBytes;
 
     internal bool FinishesImage => Action is ReplicaTargetStageAction.Activate or ReplicaTargetStageAction.ReleaseSource;
 

@@ -10,7 +10,7 @@ namespace Squirix.Server.Cluster.Transport;
 /// <summary>A bounded request for one step of the current interval named by the metadata catalog.</summary>
 internal sealed class HandoffPeerRequest : WireMessage
 {
-    internal const int Limit = 32 * 1024;
+    internal const int Limit = ImageChunkBytes;
 
     internal static WireParser<HandoffPeerRequest> Parser { get; } = new(Read);
 

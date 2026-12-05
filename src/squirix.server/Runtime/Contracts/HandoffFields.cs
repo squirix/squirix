@@ -6,6 +6,8 @@ namespace Squirix.Server.Runtime.Contracts;
 /// <summary>The shared encoding of provenance and interval bounds used by participant logs and messages.</summary>
 internal static class HandoffFields
 {
+    internal const int ImageChunkBytes = 256 * 1024;
+
     internal static void WriteGuid(ref WireWriter writer, Guid value)
     {
         Span<byte> bytes = stackalloc byte[16];
