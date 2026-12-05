@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
@@ -185,6 +186,25 @@ internal sealed class RemoteCache<T> : ICache<T>
     public Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default) =>
         UpdateCoreAsync(key, value, EntryVersionWire.ParseToken(versionToken), cancellationToken);
 
+    public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+        RemoteBatch.RunAsync(keys, static key => key, _rpc.BatchTopologyAsync, this, static (cache, key, token) => cache.GetValueAsync(key, token), cancellationToken);
+
+    public Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
+        IReadOnlyList<KeyValuePair<string, T?>> entries,
+        CacheEntryOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        RemoteBatch.RunAsync(
+            entries,
+            static item => item.Key,
+            _rpc.BatchTopologyAsync,
+            (Cache: this, Options: options),
+            static async (state, item, token) =>
+            {
+                await state.Cache.SetAsync(item.Key, item.Value, state.Options, token).ConfigureAwait(false);
+                return true;
+            },
+            cancellationToken);
+
     private static async Task<CacheValueResult<T>> SendGetOrAddAsync(GetOrAddFlightState state, T? created, CancellationToken cancellationToken)
     {
         var cache = state.Cache;
@@ -291,6 +311,9 @@ internal sealed class RemoteCache<T> : ICache<T>
             var now = Clock.GetUtcNow();
             return remaining >= DateTimeOffset.MaxValue - now ? DateTime.MaxValue : (now + remaining).UtcDateTime;
         }
+
+        internal async ValueTask<NativeClusterTopology?> BatchTopologyAsync(CancellationToken cancellationToken) =>
+            _cluster == null ? null : await _cluster.GetBatchTopologyAsync(cancellationToken).ConfigureAwait(false);
 
         internal ValueTask<TResult> ExecuteAsync<TState, TResult>(
             string key,

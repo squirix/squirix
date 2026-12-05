@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Internal;
 using Squirix.Internal.Cluster.Transport;
 using Squirix.TestKit;
 using Squirix.Transport;
@@ -99,6 +102,94 @@ public sealed class NativeClusterTopologyTests
         response.Ranges[0].EndSlot = RedisHashSlot.Count - 1;
         var error = ExceptionAssert.For<SquirixTransportException>().Throws(response, static value => _ = NativeClusterTopology.Parse(value));
         _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.DataLoss);
+    }
+
+    /// <summary>A blocked position fences its own group while a different group reports its own error.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task BatchKeepsOwnerOrderAndIndependentErrors(CancellationToken token)
+    {
+        const string left = "{foo}entry";
+        const string right = "{bar}entry";
+        var map = Describe(Source, 3, 4);
+        map.Ranges[0].EndSlot = Convert.ToUInt32(RedisHashSlot.GetSlot(left));
+        map.Ranges.Add(new ClusterTopologyRange { FirstSlot = map.Ranges[0].EndSlot, EndSlot = RedisHashSlot.Count, GroupId = Target, Epoch = 3 });
+        var topology = NativeClusterTopology.Parse(map);
+        _ = await Assert.That(topology.GroupFor(RedisHashSlot.GetSlot(left))).IsNotEqualTo(topology.GroupFor(RedisHashSlot.GetSlot(right)));
+        var items = new (string Key, int Value)[] { (left, 1), (right, 2), (left, 3) };
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var independent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var repeated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Exception failure = new InvalidOperationException("Refused by independent owner.");
+        var batch = RemoteBatch.RunAsync(
+            items,
+            static item => item.Key,
+            _ => ValueTask.FromResult<NativeClusterTopology?>(topology),
+            (Started: started, Release: release, Independent: independent, Repeated: repeated, Failure: failure),
+            static async (state, item, stopping) =>
+            {
+                switch (item.Value)
+                {
+                    case 1:
+                        _ = state.Started.TrySetResult();
+                        await state.Release.Task.WaitAsync(stopping);
+                        break;
+                    case 2:
+                        _ = state.Independent.TrySetResult();
+                        throw state.Failure;
+                    case 3:
+                        _ = state.Repeated.TrySetResult();
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(item));
+                }
+
+                return item.Value;
+            },
+            token);
+        try
+        {
+            await Task.WhenAll(started.Task, independent.Task).WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(repeated.Task.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            _ = release.TrySetResult();
+        }
+
+        var replies = await batch;
+        _ = await Assert.That(replies.Count).IsEqualTo(3);
+        _ = await Assert.That((replies[0].Succeeded, replies[0].Result)).IsEqualTo((true, 1));
+        _ = await Assert.That(replies[1].Succeeded).IsFalse();
+        _ = await Assert.That(replies[1].Error).IsSameReferenceAs(failure);
+        _ = await Assert.That((replies[2].Succeeded, replies[2].Result)).IsEqualTo((true, 3));
+    }
+
+    /// <summary>An invalid final key fails before resolving the topology or running any mutation.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task BatchValidatesAllKeysBeforeSending(CancellationToken token)
+    {
+        var activity = new List<string>();
+        var batch = RemoteBatch.RunAsync(
+            ["valid", string.Empty],
+            static key => key,
+            _ =>
+            {
+                activity.Add("topology");
+                return ValueTask.FromResult<NativeClusterTopology?>(null);
+            },
+            activity,
+            static (calls, key, _) =>
+            {
+                calls.Add(key);
+                return Task.FromResult(true);
+            },
+            token);
+
+        _ = await AsyncAssert.ThrowsAsync<ArgumentException, IReadOnlyList<CacheBatchItemResult<bool>>>(new(batch), TimeSpan.Zero, TimeProvider.System, token);
+        _ = await Assert.That(activity).IsEmpty();
     }
 
     private static ClusterTopologyResponse Describe(string owner, ulong epoch, ulong term)

@@ -59,6 +59,21 @@ internal sealed class VersionedHandoff
         await VerifyOneAsync(_second, token);
     }
 
+    internal async Task VerifyBatchAfterMoveAsync(string stationary, CancellationToken token)
+    {
+        var written = await _second.Cache.SetManyAsync(
+            [new(stationary, 20), new(_key, _second.Value), new(stationary, 21)],
+            cancellationToken: token);
+        _ = await Assert.That(written.Count).IsEqualTo(3);
+        _ = await Assert.That((written[0].Succeeded, written[1].Succeeded, written[2].Succeeded)).IsEqualTo((true, true, true));
+
+        var read = await _second.Cache.GetManyAsync([_key, stationary, _key], token);
+        _ = await Assert.That(read.Count).IsEqualTo(3);
+        _ = await Assert.That((read[0].Succeeded, read[0].Result.Value)).IsEqualTo((true, _second.Value));
+        _ = await Assert.That((read[1].Succeeded, read[1].Result.Value)).IsEqualTo((true, 21L));
+        _ = await Assert.That((read[2].Succeeded, read[2].Result.Value)).IsEqualTo((true, _second.Value));
+    }
+
     private static async Task<(ICache<long> Cache, long Value, string Version)> SeedAsync(ICache<long> cache, string key, long value, CancellationToken token)
     {
         await cache.SetAsync(key, value, new CacheEntryOptions { Expiration = TimeSpan.FromMinutes(20) }, token);

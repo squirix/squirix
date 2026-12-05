@@ -63,6 +63,8 @@ internal sealed class NativeClusterTopology
 
     internal bool ContainsEndpoint(Uri address) => _endpoints.Contains(address);
 
+    internal string GroupFor(int slot) => Find(slot).GroupId;
+
     internal NativeClusterRoute? RouteFor(int slot)
     {
         var range = Find(slot);

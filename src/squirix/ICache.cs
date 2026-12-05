@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -142,4 +143,26 @@ public interface ICache<T>
     /// <exception cref="NotSupportedException">The cache implementation does not support versioned updates.</exception>
     Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This cache does not support versioned updates.");
+
+    /// <summary>Reads independent keys and returns their results in input order.</summary>
+    /// <param name="keys">Keys to read. Duplicate positions are retained.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A result or error for each key, in input order.</returns>
+    /// <remarks>Each read uses the point-operation consistency policy. The batch does not represent a single snapshot.</remarks>
+    /// <exception cref="NotSupportedException">This cache implementation does not support batches.</exception>
+    Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This cache does not support batches.");
+
+    /// <summary>Sets independent keys and returns a separate outcome for each entry in input order.</summary>
+    /// <param name="entries">The keys and values to write.</param>
+    /// <param name="options">The expiration settings for each entry.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>A result or error for every scheduled entry. An error does not roll back other writes.</returns>
+    /// <remarks>All keys are validated before writing. Check each item for an ambiguous commit outcome before retrying it.</remarks>
+    /// <exception cref="NotSupportedException">This cache implementation does not support batches.</exception>
+    Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
+        IReadOnlyList<KeyValuePair<string, T?>> entries,
+        CacheEntryOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This cache does not support batches.");
 }

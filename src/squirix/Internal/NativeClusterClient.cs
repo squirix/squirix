@@ -57,6 +57,28 @@ internal sealed class NativeClusterClient : IAsyncDisposable
         }
     }
 
+    internal async ValueTask<NativeClusterTopology?> GetBatchTopologyAsync(CancellationToken token)
+    {
+        var view = Volatile.Read(ref _view);
+        if (view != null)
+            return view;
+
+        var budget = DeadlineBudget.Start((_fallback.Clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime, _fallback.Clock);
+        try
+        {
+            return await RefreshAsync(null, budget, token).ConfigureAwait(false);
+        }
+        catch (SquirixTransportException)
+        {
+            // Discovery only groups work. Each point call still reports its own outcome.
+            return Volatile.Read(ref _view);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return Volatile.Read(ref _view);
+        }
+    }
+
     private static ValueTask<ClusterTopologyResponse> DiscoverAsync(NodeClient node, in DeadlineBudget budget, CancellationToken token) =>
         SendAsync(
             node,

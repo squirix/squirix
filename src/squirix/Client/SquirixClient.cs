@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
@@ -212,6 +213,23 @@ public sealed class SquirixClient : ISquirixClient
         {
             _throwIfDisposed();
             return _inner.TryUpdateAsync(key, value, versionToken, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.GetManyAsync(keys, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
+            IReadOnlyList<KeyValuePair<string, T?>> entries,
+            CacheEntryOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.SetManyAsync(entries, options, cancellationToken);
         }
     }
 }

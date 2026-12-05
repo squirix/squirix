@@ -160,6 +160,7 @@ internal static class DynamicRegisterHandoff
             await VerifyRestartedKeyAsync((Moving, placements.Moving), restored[^1].Uri, registers, token);
             await VerifyRestartedKeyAsync((Stationary, placements.Stationary), restored[^1].Uri, registers, token);
             await versioned.VerifyAfterRestartAsync(token);
+            await versioned.VerifyBatchAfterMoveAsync(Stationary, token);
         }
         finally
         {
