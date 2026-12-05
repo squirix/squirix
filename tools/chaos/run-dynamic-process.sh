@@ -27,7 +27,7 @@ export SQUIRIX_DYNAMIC_TEST_RESULTS="$output"
 export SQUIRIX_RESP_JOIN_PACE_MS=0
 export TESTINGPLATFORM_TELEMETRY_OPTOUT=1
 
-printf '{"tested":"%s","runtime":"linux","workload":"native-resp-joined-elections-clock-and-disk-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
+printf '{"tested":"%s","runtime":"linux","workload":"dynamic-correctness-rf3-rf5"}\n' "$test_revision" > "$output/revision.json"
 dotnet exec /app/client/Squirix.E2ETests.dll \
     --treenode-filter '/*/*/DynamicProcessTests/(RegisterHandoffKeepsLegalHistory*)|(RespClientRecoversAfterSlotMove*)|(CandidateRestoresMovedSlot*)' \
     --minimum-expected-tests 6 --zero-tests-policy strict \
@@ -48,6 +48,12 @@ dotnet exec /app/client/Squirix.E2ETests.dll \
     --treenode-filter '/*/*/DynamicDiskProcessTests/ActivatedGroupRecoversAfterDiskLoss*' \
     --minimum-expected-tests 2 --zero-tests-policy strict \
     --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-active-disk-loss.trx
+
+dotnet exec /app/client/Squirix.E2ETests.dll \
+    --treenode-filter '/*/*/DynamicLargeTransferTests/MovesMoreThanClosedSnapshotSize' \
+    --minimum-expected-tests 1 --zero-tests-policy strict \
+    --results-directory "$output" --report-trx --report-trx-filename dynamic-linux-large-transfer.trx
+test -s "$output/rf3-large-transfer.json"
 
 for rf in 3 5; do
     test -s "$output/rf$rf-clock-expiry.json"

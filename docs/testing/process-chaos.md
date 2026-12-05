@@ -139,8 +139,8 @@ The nightly also repeats the RF5 metadata-quorum-loss scenario with a recorded s
 Compare `quorumLossSeed` in `revision.json` and the actual victim list in `dynamic-quorum-loss-rotation.trx`.
 
 The RF3 large-transfer case moves 66 MiB of acknowledged payloads in one slot. It verifies all values and their remaining TTL
-before and after physically stopping the destination leader. The artifact contains `dynamic-large-transfer.trx` and
-`dynamic-histories/rf3-large-transfer.json` with the observed ownership epoch, victim, replacement and recovery time.
+before and after physically stopping the destination leader. The Windows job publishes `dynamic-large-transfer.trx`, and the Linux job publishes
+`dynamic-linux-large-transfer.trx`. Both record the ownership epoch, victim, replacement and recovery time in `rf3-large-transfer.json`.
 
 The Windows and Linux dynamic jobs also replace an RF3 metadata voter and confirm new admissions before and after the surviving quorum's
 seedless restart. The `rf3-metadata-replacement.json` artifact records the committed operation ID, replaced voter, replacement and the observed
