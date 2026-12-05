@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -14,6 +15,7 @@ using Squirix.Server.Composition;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -49,17 +51,19 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         using var firstDirectory = new TempDirectory("handoff-source-first");
         using var secondDirectory = new TempDirectory("handoff-source-second");
         using var manifestDirectory = new TempDirectory("handoff-source-bootstrap");
+        using var redirects = new RespAskingCounters();
         var path = Path.Join(manifestDirectory, "genesis.json");
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             ReverseRecovery recovered;
             var native = (nodes[0].Uri, nodes[1].Uri);
-            await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock(), null)))
-            await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock(), null)))
+            await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock(), redirects.Attach)))
+            await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock(), redirects.Attach)))
             {
                 recovered = await VerifyHandoffAsync((first, second), native, cluster, token);
                 await RespCutover.VerifyAsync((first, second), native, cluster, token);
+                _ = await Assert.That(redirects.Read()).IsEqualTo((4L, 12L));
                 await ByteBudget.VerifyAsync((first, second), native, token);
             }
 
@@ -1231,6 +1235,47 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(await clients.Target.SendAsync(token, "PING")).IsEqualTo("+PONG");
             _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo(ask);
         }
+    }
+
+    private sealed class RespAskingCounters : IDisposable
+    {
+        private const string ReplyInstrument = "squirix_resp_cluster_ask_replies_total";
+        private const string AskingInstrument = "squirix_resp_cluster_asking_requests_total";
+
+        private readonly Meter _meter = new("handoff-ask-control");
+        private readonly MeterListener _listener = new();
+        private long _replies;
+        private long _requests;
+
+        internal RespAskingCounters()
+        {
+            _listener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (ReferenceEquals(instrument.Meter, _meter) &&
+                    (string.Equals(instrument.Name, ReplyInstrument, StringComparison.Ordinal) ||
+                     string.Equals(instrument.Name, AskingInstrument, StringComparison.Ordinal)))
+                    listener.EnableMeasurementEvents(instrument);
+            };
+            _listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
+            {
+                if (string.Equals(instrument.Name, ReplyInstrument, StringComparison.Ordinal))
+                    _ = Interlocked.Add(ref _replies, measurement);
+                else
+                    _ = Interlocked.Add(ref _requests, measurement);
+            });
+            _listener.Start();
+        }
+
+        public void Dispose()
+        {
+            _listener.Dispose();
+            _meter.Dispose();
+        }
+
+        internal void Attach(TestServiceCollection services) =>
+            _ = services.RemoveAll<OwnerRouteMetrics>().AddSingleton(new OwnerRouteMetrics(_meter));
+
+        internal (long Replies, long Asking) Read() => (Interlocked.Read(ref _replies), Interlocked.Read(ref _requests));
     }
 
     private sealed class AdjustableClock : TimeProvider

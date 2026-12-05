@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using TUnit.Assertions;
@@ -49,11 +50,13 @@ internal static class DynamicRouteMetrics
         }
     }
 
-    internal static async Task<(long Requests, long Redirects, long Forwards)> ReadRespTrafficAsync(
+    internal static async Task<RespTraffic> ReadRespTrafficAsync(
         ServerProcess[] processes, ServerProcess? offline, CancellationToken token)
     {
         var requests = 0L;
         var redirects = 0L;
+        var askReplies = 0L;
+        var askingRequests = 0L;
         var forwards = 0L;
         foreach (var process in processes)
         {
@@ -63,10 +66,12 @@ internal static class DynamicRouteMetrics
             var body = await process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), token);
             requests += Find(body, "squirix_resp_cluster_requests_total");
             redirects += Find(body, "squirix_resp_cluster_redirects_total");
+            askReplies += Find(body, "squirix_resp_cluster_ask_replies_total");
+            askingRequests += Find(body, "squirix_resp_cluster_asking_requests_total");
             forwards += Find(body, "squirix_owner_forwards_total");
         }
 
-        return (requests, redirects, forwards);
+        return new RespTraffic(requests, redirects, forwards, askReplies, askingRequests);
     }
 
     private static async Task<int?> ReadAuthorityAsync(ServerProcess process, string group, CancellationToken token)
@@ -133,5 +138,16 @@ internal static class DynamicRouteMetrics
         }
 
         throw new InvalidOperationException($"The process did not expose {instrument}.");
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct RespTraffic(long Requests, long Redirects, long Forwards, long AskReplies, long AskingRequests)
+    {
+        internal RespTraffic Since(in RespTraffic before) => new(
+            Requests - before.Requests,
+            Redirects - before.Redirects,
+            Forwards - before.Forwards,
+            AskReplies - before.AskReplies,
+            AskingRequests - before.AskingRequests);
     }
 }

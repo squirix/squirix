@@ -20,6 +20,7 @@ using Squirix.Server.Networking.Binary;
 using Squirix.Server.Networking.Management;
 using Squirix.Server.Networking.Peer;
 using Squirix.Server.Networking.Resp;
+using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -307,7 +308,8 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var logger = _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory);
         var index = listeners.Count;
         var clock = _services.Require<TimeProvider>();
-        var cache = new CacheCommands(_services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay, _services.Find<IRespSlotAuthority>());
+        var cache = new CacheCommands(
+            _services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay, _services.Find<IRespSlotAuthority>(), _services.Find<OwnerRouteMetrics>());
         var discovery = _services.Find<IClusterTopologyDiscovery>();
         Func<Stream, IPEndPoint, CancellationToken, CancellationToken, Task> serve =
             (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock, discovery, _topology.NodeId)

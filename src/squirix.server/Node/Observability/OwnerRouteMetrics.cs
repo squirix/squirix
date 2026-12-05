@@ -13,6 +13,10 @@ internal sealed class OwnerRouteMetrics
         OwnerForwards = meter?.CreateCounter<long>("squirix_owner_forwards_total", "{forward}", "Logical point operations sent to another node");
         RespRequests = meter?.CreateCounter<long>("squirix_resp_cluster_requests_total", "{request}", "RESP point requests inspected by the cluster route");
         RespRedirects = meter?.CreateCounter<long>("squirix_resp_cluster_redirects_total", "{redirect}", "RESP MOVED or ASK responses");
+        RespAskReplies = meter?.CreateCounter<long>("squirix_resp_cluster_ask_replies_total", "{reply}", "ASK replies sent during split ownership");
+        RespAskingRequests = meter?.CreateCounter<long>("squirix_resp_cluster_asking_requests_total", "{request}", "Authorized cache commands consuming ASKING");
+        RespAskReplies?.Add(0);
+        RespAskingRequests?.Add(0);
         DirectRequests?.Add(0);
         RespRequests?.Add(0);
         RespRedirects?.Add(0);
@@ -23,4 +27,6 @@ internal sealed class OwnerRouteMetrics
     internal Counter<long>? OwnerForwards { get; }
     internal Counter<long>? RespRequests { get; }
     internal Counter<long>? RespRedirects { get; }
+    internal Counter<long>? RespAskReplies { get; }
+    internal Counter<long>? RespAskingRequests { get; }
 }

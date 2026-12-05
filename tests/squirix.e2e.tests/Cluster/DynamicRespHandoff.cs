@@ -188,13 +188,15 @@ internal static class DynamicRespHandoff
     }
 
     private static async Task AddJoinTrafficAsync(
-        JsonObject samples, ServerProcess[] members, (long Requests, long Redirects, long Forwards) before, CancellationToken token)
+        JsonObject samples, ServerProcess[] members, DynamicRouteMetrics.RespTraffic before, CancellationToken token)
     {
-        var (requests, redirects, forwards) = await DynamicRouteMetrics.ReadRespTrafficAsync(members, null, token);
-        samples["requests"] = requests - before.Requests;
-        samples["redirects"] = redirects - before.Redirects;
-        samples["forwards"] = forwards - before.Forwards;
-        _ = await Assert.That(forwards - before.Forwards).IsEqualTo(0L);
+        var traffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, null, token)).Since(in before);
+        samples["requests"] = traffic.Requests;
+        samples["redirects"] = traffic.Redirects;
+        samples["forwards"] = traffic.Forwards;
+        samples["askReplies"] = traffic.AskReplies;
+        samples["askingRequests"] = traffic.AskingRequests;
+        _ = await Assert.That(traffic.Forwards).IsEqualTo(0L);
     }
 
     private static async Task<JsonObject> MeasureAsync(IDatabase cache, ServerProcess[] members, ServerProcess? offline, CancellationToken token)
@@ -204,7 +206,7 @@ internal static class DynamicRespHandoff
         var (stationary, _) = await ReadWhenAvailableAsync(cache, Stationary, token);
         _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
         _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
-        var (beforeRequests, beforeRedirects, beforeForwards) = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
+        var before = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
         var reads = new double[Pairs];
         var writes = new double[Pairs];
         var readRefusals = 0L;
@@ -226,9 +228,9 @@ internal static class DynamicRespHandoff
         }
 
         var elapsed = Stopwatch.GetElapsedTime(start);
-        var (afterRequests, afterRedirects, afterForwards) = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
-        var traffic = (Requests: afterRequests - beforeRequests, Redirects: afterRedirects - beforeRedirects, Forwards: afterForwards - beforeForwards);
-        _ = await Assert.That(traffic).IsEqualTo(((2L * Pairs) + readRefusals + writeRefusals, 0L, 0L));
+        var traffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in before);
+        var expected = new DynamicRouteMetrics.RespTraffic((2L * Pairs) + readRefusals + writeRefusals, 0, 0, 0, 0);
+        _ = await Assert.That(traffic).IsEqualTo(expected);
         Array.Sort(reads);
         Array.Sort(writes);
         return new JsonObject
@@ -247,6 +249,8 @@ internal static class DynamicRespHandoff
             ["requests"] = traffic.Requests,
             ["redirects"] = traffic.Redirects,
             ["forwards"] = traffic.Forwards,
+            ["askReplies"] = traffic.AskReplies,
+            ["askingRequests"] = traffic.AskingRequests,
         };
     }
 

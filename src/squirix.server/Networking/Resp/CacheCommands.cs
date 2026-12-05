@@ -41,19 +41,22 @@ internal sealed partial class CacheCommands
     private readonly NativeConnectionAuthenticationValidator? _validator;
     private readonly bool _mutationReplay;
     private readonly IRespSlotAuthority? _authority;
+    private readonly OwnerRouteMetrics? _routes;
 
     internal CacheCommands(
         CacheRequestDispatcher dispatch,
         NativeConnectionAuthenticationValidator? validator,
         TimeProvider clock,
         bool mutationReplay,
-        IRespSlotAuthority? authority = null)
+        IRespSlotAuthority? authority = null,
+        OwnerRouteMetrics? routes = null)
     {
         _dispatch = dispatch;
         _validator = validator;
         _clock = clock;
         _mutationReplay = mutationReplay;
         _authority = authority;
+        _routes = routes;
     }
 
     internal static BinaryOperation Identify(RequestReader request) => request.Count switch
@@ -92,7 +95,13 @@ internal sealed partial class CacheCommands
             };
             var status = await AuthorizeAsync(operation, identity, call).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            return status == FrameStatus.Ok ? await DispatchAsync(operation, request, call, asking).ConfigureAwait(false) : FromStatus(status);
+            if (status != FrameStatus.Ok)
+                return FromStatus(status);
+
+            if (asking)
+                _routes?.RespAskingRequests?.Add(1);
+
+            return await DispatchAsync(operation, request, call, asking).ConfigureAwait(false);
         }
         catch (ServerCallException error)
         {
@@ -130,16 +139,6 @@ internal sealed partial class CacheCommands
         string.Equals(detail, ServerOpContract.ReadQuorumUnconfirmedDetail, StringComparison.Ordinal) ||
         string.Equals(detail, ServerOpContract.ReadIndexUnappliedDetail, StringComparison.Ordinal) ||
         string.Equals(detail, ServerOpContract.ExpirationPendingDetail, StringComparison.Ordinal);
-
-    private static Response Redirect(in RespSlotRoute route)
-    {
-        if (route.Address is not { } target)
-            return RetrySlot;
-
-        var kind = route.Kind == RespSlotRouteKind.Ask ? "ASK" : "MOVED";
-        var message = string.Create(CultureInfo.InvariantCulture, $"-{kind} {route.Slot} {target.Host}:{target.Port}\r\n");
-        return Response.Encoded(Encoding.UTF8.GetBytes(message));
-    }
 
     private static Response ValueReply(RequestReader request, WireMessage? payload) => payload switch
     {
@@ -180,6 +179,19 @@ internal sealed partial class CacheCommands
         {
             return null;
         }
+    }
+
+    private Response Redirect(in RespSlotRoute route)
+    {
+        if (route.Address is not { } target)
+            return RetrySlot;
+
+        if (route.Kind == RespSlotRouteKind.Ask)
+            _routes?.RespAskReplies?.Add(1);
+
+        var kind = route.Kind == RespSlotRouteKind.Ask ? "ASK" : "MOVED";
+        var message = string.Create(CultureInfo.InvariantCulture, $"-{kind} {route.Slot} {target.Host}:{target.Port}\r\n");
+        return Response.Encoded(Encoding.UTF8.GetBytes(message));
     }
 
     private Response FromBinaryResult(RequestReader request, BinaryResponse result) =>
