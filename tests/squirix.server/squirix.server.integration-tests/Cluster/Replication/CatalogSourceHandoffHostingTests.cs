@@ -871,7 +871,12 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             var (_, header) = leader.Probe.BuildMembership(tenure.Term);
             leader.Election?.Voting.YieldLeadership(tenure.Term);
             var gateway = hosts.Source.Services.Require<IReplicaVoteGateway>();
-            await gateway.SendTransferAsync(hosts.Target.Services.Require<CatalogHostState>().LocalNodeId, header, token);
+            var followerStatus = await copy!.GetStatusAsync(token);
+            var voting = ThrowHelper.Required(followerStatus.VotingConfiguration, "The dynamic destination must have its committed voting configuration.");
+            await gateway.SendTransferAsync(
+                hosts.Target.Services.Require<CatalogHostState>().LocalNodeId,
+                header with { EffectiveVoting = voting },
+                token);
         }
 
         private static ReplicaGroupCommitter? FindOppositeLeader(CatalogGroupDirectory groups, Guid owner, ReplicaGroupCommitters opposite)
