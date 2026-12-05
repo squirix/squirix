@@ -10,6 +10,7 @@ using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
@@ -54,11 +55,17 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
             await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, replacement));
             await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, replacement));
             await first.Services.Require<CatalogHostState>().WaitUntilAsync(static catalog => catalog.Current?.Slots != null, token);
+            var retired = third.Services.Require<ReplicaGroupRegistry>();
+            _ = await Assert.That(retired.TryGetLog(CatalogLogCommand.GroupId, out var retiredLog)).IsTrue();
             await using var candidate = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (joining, manifest.ClusterId));
             var finalized = await WaitForReplacementAsync(candidate, replacement.OperationId, token);
+            await WaitForRetiredLogAsync(retired, retiredLog!, token);
             await second.DisposeAsync();
-            await third.DisposeAsync();
             var advanced = await VerifyQuorumAsync((first, candidate), manifest, finalized, token);
+            await VerifyMirroredDataAsync(third, nodes[2].Uri, advanced, token);
+            await third.DisposeAsync();
+            await using var retiredRestart = await StartVoterAsync(owned, (nodes[2], peers), null, Path.Join(root, "c"), token);
+            _ = await Assert.That(retiredRestart.Services.Require<ReplicaGroupRegistry>().TryGetLog(CatalogLogCommand.GroupId, out _)).IsFalse();
 
             await first.DisposeAsync();
             await candidate.DisposeAsync();
@@ -76,6 +83,23 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
 
             ListenPortPool.IntegrationTests.ReleasePort(candidateNode.RespAddress.Port);
         }
+    }
+
+    private static Task WaitForRetiredLogAsync(ReplicaGroupRegistry registry, IFollowerLog log, CancellationToken token) =>
+        (Registry: registry, Log: log).WaitUntilAsync(
+            static state => state.Log.IsDisposed && !state.Registry.TryGetLog(CatalogLogCommand.GroupId, out _),
+            TimeSpan.FromSeconds(12),
+            TimeProvider.System,
+            token);
+
+    private static async Task VerifyMirroredDataAsync(ServerApplication retired, Uri native, ulong revision, CancellationToken token)
+    {
+        var mirror = retired.Services.Require<CatalogHostState>();
+        await (Mirror: mirror, Revision: revision).WaitUntilAsync(static state => state.Mirror.Current?.Revision >= state.Revision, token);
+        _ = await Assert.That(mirror.Current!.Membership!.Contains("n3")).IsTrue();
+
+        using var channel = CreateBinaryChannel(native);
+        await VerifyWriteAsync(new CacheWireClient(channel), "retired-metadata-data-probe", token);
     }
 
     private static async Task<ulong> WaitForReplacementAsync(ServerApplication candidate, Guid operation, CancellationToken token)

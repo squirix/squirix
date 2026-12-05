@@ -89,7 +89,7 @@ internal static class ServerHostingComposition
         if (registry == null)
             return;
 
-        await registry.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await registry.OpenAsync(cancellationToken, catalog?.SkipsInitialMetadataLog == true).ConfigureAwait(false);
         if (catalog != null)
             await catalog.AttachAsync(registry, services.Require<ReplicaGroupAppliers>(), cancellationToken).ConfigureAwait(false);
     }

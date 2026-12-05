@@ -24,9 +24,10 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
     private readonly ReplicaGroupCommitters _committers;
     private readonly TimeProvider _clock;
     private readonly ServerClientPool _peers;
-    private readonly CatalogSeedClient? _seedClient;
+    private readonly CatalogSeedClient _seedClient;
     private readonly CatalogLearnerProofObserver _learners;
     private readonly Func<string, CancellationToken, Task<bool>> _retireLeadership;
+    private bool _metadataRetired;
 
     internal CatalogBootstrapService(
         CatalogHostState catalog,
@@ -34,7 +35,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         ReplicaGroupCommitters committers,
         ServerClientPool peers,
         TimeProvider clock,
-        CatalogSeedClient? seedClient,
+        CatalogSeedClient seedClient,
         CatalogLearnerProofObserver learners)
     {
         _catalog = catalog;
@@ -73,15 +74,11 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
 
     private async Task RunReconciliationAsync(CancellationToken stoppingToken)
     {
-        var joined = _catalog.Joined;
-        var genesis = _catalog.Genesis;
-        if (genesis == null && (joined == null || _seedClient == null))
-            throw new InvalidOperationException("The catalog bootstrap worker requires an open metadata log or joined replica.");
+        if (_catalog.Genesis is not { } genesis)
+            throw new InvalidOperationException("The catalog bootstrap worker requires an authenticated cluster identity.");
 
-        var request = genesis == null
-            ? null
-            : new CatalogLogCommand(CatalogLogCommand.CurrentVersion, genesis.Manifest.ClusterId, 0, 0, CatalogOperation.Genesis, genesis.Digest, null, null);
-        var plans = genesis == null ? [] : CatalogInitialPlacement.CreatePlans(genesis.Manifest);
+        var request = new CatalogLogCommand(CatalogLogCommand.CurrentVersion, genesis.Manifest.ClusterId, 0, 0, CatalogOperation.Genesis, genesis.Digest, null, null);
+        var plans = CatalogInitialPlacement.CreatePlans(genesis.Manifest);
         var registeredMembership = 0UL;
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -93,17 +90,20 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
             }
 
             await OpenLocalGroupsAsync(_catalog.LocalNodeId, current?.Groups, stoppingToken).ConfigureAwait(false);
-            if (joined != null && _catalog.State?.Current?.MetadataVoting?.CanVote(_catalog.LocalNodeId) != true)
-            {
-                await joined.SynchronizeAsync(_seedClient!, stoppingToken).ConfigureAwait(false);
-                await _catalog.AttachLearnerAsync(_registry, _appliers, stoppingToken).ConfigureAwait(false);
-            }
-
-            if (request != null && _committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer)
+            await UpdateLocalMetadataAsync(stoppingToken).ConfigureAwait(false);
+            if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { } committer)
                 await ReconcilePlacementAsync(committer, request, _catalog.State?.Current, plans, stoppingToken).ConfigureAwait(false);
 
-            await WaitForReconciliationAsync(joined?.Current, stoppingToken).ConfigureAwait(false);
+            await WaitForReconciliationAsync(_catalog.Joined?.Current, stoppingToken).ConfigureAwait(false);
         }
+    }
+
+    private async Task UpdateLocalMetadataAsync(CancellationToken token)
+    {
+        await _catalog.SynchronizeAsync(_seedClient, token).ConfigureAwait(false);
+        await _catalog.AttachLearnerAsync(_registry, _appliers, token).ConfigureAwait(false);
+        if (!_metadataRetired && _catalog.RequiresMetadataRetirement)
+            _metadataRetired = await _registry.RetireCatalogGroupAsync(CatalogLogCommand.GroupId, _retireLeadership, token).ConfigureAwait(false);
     }
 
     private Task WaitForReconciliationAsync(CatalogCheckpoint? mirrored, CancellationToken token) =>

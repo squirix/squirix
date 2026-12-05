@@ -248,9 +248,10 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
     /// <summary>Creates and opens every group log for durable replication.</summary>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="omitMetadata">Whether an applied metadata replacement removed this original voter.</param>
     /// <returns>A task that completes when every log is ready.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the registry is already opened.</exception>
-    internal async Task OpenAsync(CancellationToken cancellationToken)
+    internal async Task OpenAsync(CancellationToken cancellationToken, bool omitMetadata = false)
     {
         using var guard = await _groupChanges.LockAsync(cancellationToken).ConfigureAwait(false);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -260,8 +261,11 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         var groups = new Dictionary<string, GroupState>(_groupIds.Length, StringComparer.Ordinal);
         try
         {
-            for (var i = 0; i < _groupIds.Length; i++)
-                groups.Add(_groupIds[i], await OpenGroupAsync(_groupIds[i], cancellationToken).ConfigureAwait(false));
+            foreach (var groupId in _groupIds)
+            {
+                if (!omitMetadata || !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
+                    groups.Add(groupId, await OpenGroupAsync(groupId, cancellationToken).ConfigureAwait(false));
+            }
         }
         catch
         {

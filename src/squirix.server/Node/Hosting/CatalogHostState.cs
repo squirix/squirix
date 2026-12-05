@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -18,6 +19,8 @@ internal sealed class CatalogHostState
     private readonly CatalogCheckpointStore _learnerCheckpointStore;
     private readonly CatalogJoinStore _joinStore;
     private readonly CatalogJoinReceipt? _joined;
+    private readonly bool _initialMetadataVoter;
+    private CatalogJoinedReplica? _mirror;
     private CatalogReplicaState? _state;
 
     internal CatalogHostState(
@@ -31,7 +34,8 @@ internal sealed class CatalogHostState
         ProposedMetadataLearner = proposedMetadataLearner;
         _joined = joined;
         LocalNodeId = localNodeId;
-        Joined = joined switch
+        _initialMetadataVoter = joined == null && manifest.IsVoter(localNodeId);
+        _mirror = joined switch
         {
             not null => new CatalogJoinedReplica(_checkpointStore, joined),
             _ when manifest.IsVoter(localNodeId) => null,
@@ -43,7 +47,7 @@ internal sealed class CatalogHostState
 
     internal CatalogReplicaState? State => Volatile.Read(ref _state);
 
-    internal CatalogJoinedReplica? Joined { get; }
+    internal CatalogJoinedReplica? Joined => Volatile.Read(ref _mirror);
 
     internal string LocalNodeId { get; }
     internal GenesisManifest Manifest { get; }
@@ -59,6 +63,21 @@ internal sealed class CatalogHostState
         }
     }
 
+    internal bool RequiresMetadataRetirement => State != null && HasRetiredVotingView;
+
+    internal bool SkipsInitialMetadataLog => _initialMetadataVoter && HasRetiredVotingView;
+
+    private bool HasRetiredVotingView
+    {
+        get
+        {
+            var view = Current;
+            return view?.MetadataVoting is { Voters.Length: GenesisManifest.MetadataVoters } voting &&
+                !voting.CanVote(LocalNodeId) &&
+                !string.Equals(CatalogMetadataLearners.Pending(view.MetadataLearners)?.Plan.CandidateNodeId, LocalNodeId, StringComparison.Ordinal);
+        }
+    }
+
     internal bool IsMetadataVoter(string nodeId) => Current?.MetadataVoting?.CanVote(nodeId) ?? Manifest.IsVoter(nodeId);
 
     internal bool? AuthorizesPeer(string nodeId) =>
@@ -71,17 +90,47 @@ internal sealed class CatalogHostState
         else
             await ConfirmJoinIdentityAsync(cancellationToken).ConfigureAwait(false);
 
-        if (Joined != null)
-            await Joined.RestoreAsync(cancellationToken).ConfigureAwait(false);
+        if (Joined is { } joined)
+        {
+            await joined.RestoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var retained = CreateRetirementMirror();
+            await retained.RestoreAsync(cancellationToken).ConfigureAwait(false);
+            if (retained.Current != null)
+                Volatile.Write(ref _mirror, retained);
+        }
+    }
+
+    internal async Task SynchronizeAsync(CatalogSeedClient seed, CancellationToken token)
+    {
+        var view = Current;
+        var removal = view == null ? null : CatalogMetadataLearners.Pending(view.MetadataLearners)?.Plan.ReplacedNodeId;
+        var awaitingRetirement = RequiresMetadataRetirement || string.Equals(removal, LocalNodeId, StringComparison.Ordinal) ||
+            string.Equals(ProposedMetadataLearner?.ReplacedNodeId, LocalNodeId, StringComparison.Ordinal);
+        var replica = Joined;
+        if (replica == null && awaitingRetirement && _initialMetadataVoter)
+        {
+            replica = CreateRetirementMirror();
+            await replica.RestoreAsync(token).ConfigureAwait(false);
+            Volatile.Write(ref _mirror, replica);
+        }
+
+        if (replica != null && (awaitingRetirement || State?.Current?.MetadataVoting?.CanVote(LocalNodeId) != true))
+            await replica.SynchronizeAsync(seed, token).ConfigureAwait(false);
     }
 
     internal Task<CatalogGroupProof?> ObserveGroupAsync(Guid groupId, IFollowerLog log, ulong electedTerm, CancellationToken cancellationToken) =>
-        (State != null && Joined != null ? _learnerCheckpointStore : _checkpointStore)
+        (State != null && !_initialMetadataVoter ? _learnerCheckpointStore : _checkpointStore)
             .ObserveReadyGroupAsync(groupId, log, electedTerm, cancellationToken);
 
     internal async Task AttachAsync(ReplicaGroupRegistry registry, ReplicaGroupAppliers appliers, CancellationToken cancellationToken)
     {
-        if (Joined != null)
+        if (SkipsInitialMetadataLog)
+            return;
+
+        if (!_initialMetadataVoter)
         {
             await AttachLearnerAsync(registry, appliers, cancellationToken).ConfigureAwait(false);
             return;
@@ -114,6 +163,9 @@ internal sealed class CatalogHostState
         appliers.AttachCatalog(state);
         Volatile.Write(ref _state, state);
     }
+
+    private CatalogJoinedReplica CreateRetirementMirror() =>
+        new(_learnerCheckpointStore, Manifest, Manifest.RequireMember(LocalNodeId));
 
     private async Task ConfirmJoinIdentityAsync(CancellationToken cancellationToken)
     {
