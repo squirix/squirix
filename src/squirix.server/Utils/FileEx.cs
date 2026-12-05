@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 namespace Squirix.Server.Utils;
@@ -93,6 +94,29 @@ internal static class FileEx
         {
             handle.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>Opens a checkpoint staging file while tolerating transient Windows sharing conflicts.</summary>
+    /// <param name="path">The staging path covered by the data-directory lock.</param>
+    /// <param name="clock">The clock for the bounded sharing retry.</param>
+    /// <param name="cancellationToken">The token to observe before opening and while waiting.</param>
+    /// <returns>The writable staging handle, owned by the caller.</returns>
+    internal static async ValueTask<SafeFileHandle> OpenCheckpointTempAsync(string path, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var attempt = 1;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return OpenPrivate(path, FileMode.Create, FileAccess.Write, FileShare.None);
+            }
+            catch (IOException error) when (attempt < PublishAttempts && IsTransientWindowsSharingFailure(error))
+            {
+                attempt++;
+                await Task.Delay(PublishRetryDelay, clock, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 

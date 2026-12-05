@@ -172,7 +172,7 @@ internal sealed class CatalogCheckpointStore
         try
         {
             Encode(checkpoint, bytes.AsSpan(0, length), state);
-            using (var handle = FileEx.OpenPrivate(_tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var handle = await FileEx.OpenCheckpointTempAsync(_tempPath, TimeProvider.System, cancellationToken).ConfigureAwait(false))
             {
                 await RandomAccess.WriteAsync(handle, bytes.AsMemory(0, length), 0, cancellationToken).ConfigureAwait(false);
                 RandomAccess.FlushToDisk(handle);
