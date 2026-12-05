@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -36,13 +37,15 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     /// <summary>Finishes a pending handoff after election and verifies recovery from a compacted target.</summary>
     /// <param name="loseSource">Whether the old source stops before the decision or the old target stops after it.</param>
     /// <param name="loseBoth">Whether one stopped host holds both participant leaderships after the decision.</param>
+    /// <param name="large">Whether to rebuild more active data than the closed snapshot limit.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [Arguments(true, false)]
-    [Arguments(false, false)]
-    [Arguments(false, true)]
-    [Timeout(110_000)]
-    public async Task HandoffContinuesAfterLeaderLoss(bool loseSource, bool loseBoth, CancellationToken token)
+    [Arguments(true, false, false)]
+    [Arguments(false, false, false)]
+    [Arguments(false, true, false)]
+    [Arguments(false, false, true)]
+    [Timeout(170_000)]
+    public async Task HandoffContinuesAfterLeaderLoss(bool loseSource, bool loseBoth, bool large, CancellationToken token)
     {
         ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
         ClusterIdentity? identity = null;
@@ -60,7 +63,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token);
             var rebuild = await ExerciseAsync(
                 [(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)],
-                (loseSource, shared),
+                (loseSource, shared, large),
                 token);
             if (rebuild is { } target)
             {
@@ -86,7 +89,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     }
 
     private static async Task<RecoveryTarget?> ExerciseAsync(
-        (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, SharedPrimary? Shared) loss, CancellationToken token)
+        (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, SharedPrimary? Shared, bool Large) loss, CancellationToken token)
     {
         var tag = loss.Shared?.Tag ?? DefaultTag;
         var key = "survives" + tag;
@@ -108,7 +111,7 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
             transfer = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
 
         var outage = (Revision: transfer.Revision, original.Epoch, Tag: tag);
-        var stopped = await ObserveElectionAsync(hosts, groups, loss, outage, token);
+        var stopped = await ObserveElectionAsync(hosts, groups, (loss.LoseSource, loss.Shared), outage, token);
         var survivingMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped.App, token);
         await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
 
@@ -121,9 +124,12 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(active.Epoch).IsGreaterThan(original.Epoch);
         var activePair = await CreateRace.FindAsync(hosts, groups, stopped.App, token);
         await CreateRace.VerifyActivatedAsync(activePair, (original.Epoch, active.Epoch, finished.Revision), (key, tag), token);
-        return loss.LoseSource || loss.Shared != null
-            ? null
-            : new RecoveryTarget(stopped.Address, groups.Target, key, await CompactCommittedPrefixAsync(activePair.Target, token));
+        if (loss.LoseSource || loss.Shared != null)
+            return null;
+
+        var large = loss.Large ? await LargeTargetState.StoreAsync(activePair.Target.Address, tag, token) : null;
+        var snapshot = await CompactCommittedPrefixAsync(activePair.Target, token);
+        return new RecoveryTarget(stopped.Address, groups.Target, key, snapshot, large);
     }
 
     private static async Task<Authority> ObserveElectionAsync(
@@ -188,8 +194,10 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
                        (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete &&
                        string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync("default", state.Target.Key, stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
             },
-            TimeSpan.FromSeconds(55),
+            TimeSpan.FromSeconds(90),
             token);
+        if (target.Large != null)
+            await target.Large.VerifyAsync(blank, target.Group, token);
     }
 
     private static async Task<CatalogCheckpoint> StartAsync(
@@ -309,7 +317,68 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 
     private sealed record SharedPrimary(string Tag, Guid TargetGroup);
 
-    private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through);
+    private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through, LargeTargetState? Large);
+
+    private sealed record LargeTargetState(string Tag, DateTime Expiry, string OperationId)
+    {
+        private const string Cache = "large-snapshot";
+        private const string Markers = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.-";
+        private const int Payload = 1024 * 1024;
+
+        internal static async Task<LargeTargetState> StoreAsync(Uri endpoint, string tag, CancellationToken token)
+        {
+            var expiry = DateTimeOffset.FromUnixTimeMilliseconds(TimeProvider.System.GetUtcNow().AddMinutes(20).ToUnixTimeMilliseconds()).UtcDateTime;
+            var remembered = RpcOperationIdentity.New();
+            using var channel = CreateBinaryChannel(endpoint);
+            var client = new CacheWireClient(channel);
+            for (var index = 0; index < Markers.Length; index++)
+            {
+                var request = new TryAddEntryAsyncRequest
+                {
+                    CacheName = Cache,
+                    Key = Key(tag, index),
+                    OperationId = index == 0 ? remembered : RpcOperationIdentity.New(),
+                    Entry = new CacheEntryWire { Value = new CacheValue { StringValue = new string(Markers[index], Payload) }, ExpiresUtc = expiry },
+                };
+                _ = await Assert.That((await client.AddEntryIfAbsentAsync(request, cancellationToken: token)).Added).IsTrue();
+            }
+
+            return new LargeTargetState(tag, expiry, remembered);
+        }
+
+        internal async Task VerifyAsync(ServerApplication blank, string group, CancellationToken token)
+        {
+            var registry = blank.Services.Require<ReplicaGroupRegistry>();
+            _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
+            var retained = false;
+            foreach (var outcome in log!.Idempotency.ExportResolved(out _))
+            {
+                if (!string.Equals(outcome.OperationId, OperationId, StringComparison.Ordinal))
+                    continue;
+
+                retained = outcome.IsResolved;
+                break;
+            }
+
+            _ = await Assert.That(retained).IsTrue();
+            long bytesRestored = 0;
+            var cache = blank.Services.Require<OwnerLocalCache>().Value;
+            for (var index = 0; index < Markers.Length; index++)
+            {
+                var key = Key(Tag, index);
+                var entry = await cache.GetEntryAsync(Cache, key, token);
+                _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(Expiry).Because(key);
+                var bytes = entry!.Value.Bytes;
+                bytesRestored += bytes.Length;
+                _ = await Assert.That(bytes.Length).IsEqualTo(Payload).Because(key);
+                _ = await Assert.That(bytes.AsSpan().IndexOfAnyExcept(byte.CreateChecked(Markers[index]))).IsEqualTo(-1).Because(key);
+            }
+
+            _ = await Assert.That(bytesRestored).IsGreaterThan(GroupSnapshotStore.DefaultMaxSnapshotBytes);
+        }
+
+        private static string Key(string tag, int index) => string.Create(CultureInfo.InvariantCulture, $"large-{index:D2}{tag}");
+    }
 
     private static class CreateRace
     {
