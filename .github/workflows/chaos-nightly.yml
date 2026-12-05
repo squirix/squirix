@@ -162,6 +162,14 @@ jobs:
                     }
                   }
 
+            - name: Verify Native batch results across a held slot freeze
+              shell: pwsh
+              run: |
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicBatchFreezeTests/HealthyBatchItemsContinueDuringFreeze' `
+                    --minimum-expected-tests 1 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-batch-freeze.trx
+
             - name: Run a recorded metadata quorum loss schedule
               shell: pwsh
               env:
