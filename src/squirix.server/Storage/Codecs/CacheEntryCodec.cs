@@ -11,24 +11,28 @@ namespace Squirix.Server.Storage.Codecs;
 /// <summary>Binary cache-entry encoding for journal and snapshot payloads.</summary>
 internal static partial class CacheEntryCodec
 {
+    private const byte HasAbsoluteDeadline = 1;
+    private const byte HasReplicaOrigin = 2;
+    private const int ReplicaOriginBytes = 16 + sizeof(ulong);
     private const byte False = 0;
     private const int MaxUtf16StringLength = ushort.MaxValue;
     private const byte True = 1;
 
     internal static int ComputeEncodedLength<T>(NodeCacheEntry<T> entry) =>
-        ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, ComputeValueLength(entry.Value));
+        ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, ComputeValueLength(entry.Value), entry.ReplicaOrigin.IsKnown);
 
     /// <summary>Computes the encoded length of an entry whose value is already measured.</summary>
     /// <param name="expiresUtc">The absolute deadline, or <see langword="null" />.</param>
     /// <param name="expiration">The relative expiration, or <see langword="null" />.</param>
     /// <param name="tags">The entry tags, or <see langword="null" />.</param>
     /// <param name="valueLength">The encoded length of the value.</param>
+    /// <param name="hasReplicaOrigin">Whether the entry carries a physical replica origin.</param>
     /// <returns>The encoded entry length.</returns>
-    internal static int ComputeEncodedLength(DateTime? expiresUtc, TimeSpan? expiration, FrozenDictionary<string, string>? tags, int valueLength)
+    internal static int ComputeEncodedLength(DateTime? expiresUtc, TimeSpan? expiration, FrozenDictionary<string, string>? tags, int valueLength, bool hasReplicaOrigin = false)
     {
         var length = 1 + 1 + 8;
         length += TagEncoding.ComputeLength(tags);
-        length += valueLength;
+        length += valueLength + (hasReplicaOrigin ? ReplicaOriginBytes : 0);
         if (expiresUtc != null)
             length += 8;
 
@@ -114,7 +118,7 @@ internal static partial class CacheEntryCodec
     /// <returns>The number of bytes written.</returns>
     internal static int WriteMeasured<T>(NodeCacheEntry<T> entry, Span<byte> destination)
     {
-        var offset = WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, destination);
+        var offset = WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, destination, entry.ReplicaOrigin);
         return offset + WriteValue(entry.Value, destination[offset..]);
     }
 
@@ -124,19 +128,17 @@ internal static partial class CacheEntryCodec
     /// <param name="version">The entry version.</param>
     /// <param name="tags">The entry tags, or null.</param>
     /// <param name="destination">The sized destination for the entry.</param>
+    /// <param name="origin">The physical replica origin, when known.</param>
     /// <returns>The first byte of the encoded value.</returns>
-    internal static int WriteHeader(DateTime? expiresUtcValue, TimeSpan? expirationValue, long version, FrozenDictionary<string, string>? tags, Span<byte> destination)
+    internal static int WriteHeader(DateTime? expiresUtcValue, TimeSpan? expirationValue, long version, FrozenDictionary<string, string>? tags, Span<byte> destination, in ReplicaEntryOrigin origin = default)
     {
-        var offset = 0;
+        var offset = 1;
+        destination[0] = origin.IsKnown ? HasReplicaOrigin : False;
         if (expiresUtcValue is { } expiresUtc)
         {
-            destination[offset++] = 1;
+            destination[0] |= HasAbsoluteDeadline;
             BinaryPrimitives.WriteInt64LittleEndian(destination[offset..], new DateTimeOffset(expiresUtc.ToUniversalTime()).ToUnixTimeMilliseconds());
             offset += 8;
-        }
-        else
-        {
-            destination[offset++] = 0;
         }
 
         if (expirationValue is { } expiration)
@@ -152,6 +154,13 @@ internal static partial class CacheEntryCodec
 
         BinaryPrimitives.WriteInt64LittleEndian(destination[offset..], version);
         offset += 8;
+        if (origin.IsKnown)
+        {
+            _ = origin.Group.TryWriteBytes(destination[offset..]);
+            BinaryPrimitives.WriteUInt64LittleEndian(destination[(offset + 16)..], origin.Index);
+            offset += ReplicaOriginBytes;
+        }
+
         offset += TagEncoding.WriteTag(tags, destination[offset..]);
         return offset;
     }
@@ -159,7 +168,7 @@ internal static partial class CacheEntryCodec
     private static bool IsExpired(DateTime? expiresUtc, DateTime? expiredAsOf) =>
         expiredAsOf is { } cutoff && expiresUtc is { } expires && expires.ToUniversalTime() <= cutoff;
 
-    private static NodeCacheEntry<T> CreateEntry<T>(in ReadEnvelope<T> e) => new(e.Value, e.Version, e.ExpiresUtc, e.Expiration, e.Tags);
+    private static NodeCacheEntry<T> CreateEntry<T>(in ReadEnvelope<T> e) => new(e.Value, e.Version, e.ExpiresUtc, e.Expiration, e.Tags) { ReplicaOrigin = e.Origin };
 
     private static bool TryReadEnvelope<T>(ReadOnlySpan<byte> source, bool materialize, out ReadEnvelope<T> envelope, DateTime? expiredAsOf = null)
     {
@@ -174,10 +183,13 @@ internal static partial class CacheEntryCodec
         if (!TryReadVersion(source, ref offset, out var version))
             return false;
 
+        if (!TryReadOrigin(source, ref offset, out var origin))
+            return false;
+
         if (!TryReadTagsAndValue<T>(source, ref offset, materialize && !IsExpired(expiresUtc, expiredAsOf), out var tags, out var value))
             return false;
 
-        envelope = new ReadEnvelope<T>(expiresUtc, expiration, version, tags, value, offset);
+        envelope = new ReadEnvelope<T>(expiresUtc, expiration, version, tags, value, offset) { Origin = origin };
         return true;
     }
 
@@ -186,8 +198,11 @@ internal static partial class CacheEntryCodec
         expiresUtc = null;
         expiration = null;
 
-        // Entry envelope: optional expires/expiration flags, fixed version, tags, then typed value payload.
-        if (source[offset++] != 0)
+        // The first byte holds the absolute deadline and replica origin flags.
+        var flags = source[offset++];
+        if ((flags & ~(HasAbsoluteDeadline | HasReplicaOrigin)) != 0)
+            return false;
+        if ((flags & HasAbsoluteDeadline) != 0)
         {
             if (source.Length < offset + 8)
                 return false;
@@ -199,6 +214,8 @@ internal static partial class CacheEntryCodec
             offset += 8;
         }
 
+        if (source.Length <= offset)
+            return false;
         if (source[offset++] == 0)
             return true;
         if (source.Length < offset + 8)
@@ -208,6 +225,19 @@ internal static partial class CacheEntryCodec
         offset += 8;
 
         return true;
+    }
+
+    private static bool TryReadOrigin(ReadOnlySpan<byte> source, ref int offset, out ReplicaEntryOrigin origin)
+    {
+        origin = default;
+        if ((source[0] & HasReplicaOrigin) == 0)
+            return true;
+        if (source.Length - offset < ReplicaOriginBytes)
+            return false;
+
+        origin = new ReplicaEntryOrigin(new Guid(source.Slice(offset, 16)), BinaryPrimitives.ReadUInt64LittleEndian(source[(offset + 16)..]));
+        offset += ReplicaOriginBytes;
+        return origin.IsKnown;
     }
 
     private static bool TryReadTagsAndValue<T>(ReadOnlySpan<byte> source, ref int offset, bool materialize, out FrozenDictionary<string, string>? tags, out T? value)
@@ -262,5 +292,6 @@ internal static partial class CacheEntryCodec
         internal T? Value { get; }
 
         internal long Version { get; }
+        internal ReplicaEntryOrigin Origin { get; init; }
     }
 }

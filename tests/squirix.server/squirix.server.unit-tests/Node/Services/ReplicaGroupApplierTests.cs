@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Core;
+using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -177,11 +179,14 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
 
     /// <summary>A committed source retirement prevents replay over a value already installed by the colocated target.</summary>
     /// <param name="laterFreeze">Whether another ownership generation also has a committed source freeze.</param>
+    /// <param name="seededEmpty">Whether the source applier starts before receiving any committed entries.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task CatchUpKeepsColocatedTargetValue(bool laterFreeze, CancellationToken token)
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task CatchUpKeepsColocatedTargetValue(bool laterFreeze, bool seededEmpty, CancellationToken token)
     {
         const string moved = "a{replay}";
         const string stays = "z{replay}";
@@ -193,15 +198,82 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         var scope = new HandoffInterval(RedisHashSlot.GetSlot(moved), source, Guid.NewGuid(), 1, 3, 4, null, HandoffBoundary.FromKey("cache", "m{replay}"u8));
         var cache = new StubCache();
         await cache.SetEntryAsync(NewOperationId(), "cache", moved, Entry("latest-on-target"), token);
-        var through = await AppendRetiredPrefixAsync(log, scope, (moved, stays), laterFreeze, token);
-
         var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, group, "n1") { SourceAuthority = new ReplicaSourceAuthority() };
+        if (seededEmpty)
+            await applier.CatchUpAsync(log, 0, 0, token);
+
+        var through = await AppendRetiredPrefixAsync(log, scope, (moved, stays), laterFreeze, token);
         await applier.CatchUpAsync(log, 0, through, token);
         var imported = await cache.GetEntryAsync("cache", moved, token);
         var retained = await cache.GetEntryAsync("cache", stays, token);
         _ = await Assert.That((Encoding.UTF8.GetString(imported!.Value.Memory.Span), Encoding.UTF8.GetString(retained!.Value.Memory.Span)))
             .IsEqualTo(("latest-on-target", "unmoved-source"));
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(through);
+    }
+
+    /// <summary>Retirement journal removal is limited to source copies from the retired prefix, including when a restored prefix skips the control record.</summary>
+    /// <param name="restored">Whether the retired prefix is already durable.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RetirementReclaimsOnlyRetiredGeneration(bool restored, CancellationToken token)
+    {
+        const string reclaimed = "a{retire}";
+        const string target = "b{retire}";
+        const string expired = "e{retire}";
+        const string returned = "c{retire}";
+        const string unknown = "d{retire}";
+        const string stays = "z{retire}";
+        const string ns = "cache";
+        using var dir = new TempDirectory("squirix-applier-reclaim");
+        var source = Guid.NewGuid();
+        var group = source.ToString("N");
+        await using var log = new FollowerLog(dir, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+        await log.OpenSeededAsync(token);
+        await using var journal = await StallableJournal.CreateAsync(dir, false, token);
+        var harness = new FusedWriteHarness(dir, journal);
+        var interval = new HandoffInterval(RedisHashSlot.GetSlot(reclaimed), source, Guid.NewGuid(), 1, 3, 4, null, HandoffBoundary.FromKey(ns, "m{retire}"u8));
+        var through = await AppendRetiredPrefixAsync(log, interval, (reclaimed, stays), false, token);
+        var old = new ReplicaEntryOrigin(source, 1);
+        (string Key, ReplicaEntryOrigin Origin)[] retained = [(target, new ReplicaEntryOrigin(interval.Target, 1)), (returned, new ReplicaEntryOrigin(source, 7)), (unknown, default), (stays, old)];
+        await SeedAsync(reclaimed, old);
+        var deadline = harness.Clock.GetUtcNow().AddSeconds(1).UtcDateTime;
+        await harness.Cache.SetEntryAsync(NewOperationId(), ns, expired, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("expired"), ExpiresUtc = deadline, Version = 1, ReplicaOrigin = old }, null, (true, null), token);
+        harness.Clock.Advance(TimeSpan.FromSeconds(2));
+        foreach (var entry in retained)
+            await SeedAsync(entry.Key, entry.Origin);
+
+        var applier = new ReplicaGroupApplier(harness.Cache, NullLogger.Instance, group, "n1")
+        {
+            ReplicaGroup = source,
+            SourceAuthority = new ReplicaSourceAuthority(),
+            SourceRetirement = new ReplicaSourceRetirement(harness.Cache, harness.Physical),
+        };
+        await applier.CatchUpAsync(log, restored ? through : 2, through, token);
+        await journal.ShutdownAsync();
+        _ = await Assert.That(harness.ReadFrames(token).FindAll(static frame => frame.Operation == Squirix.Server.Storage.Journaling.Abstractions.JournalOperationKind.Remove)).Count().IsEqualTo(2);
+        await AssertRetiredAsync(harness.Physical, reclaimed, retained, token);
+        await AssertRetiredAsync(await harness.RecoverAsync(token), reclaimed, retained, token);
+
+        ValueTask SeedAsync(string key, ReplicaEntryOrigin origin)
+        {
+            return harness.Cache.SetEntryAsync(NewOperationId(), ns, key, Entry("identical-value").WithReplicaOrigin(in origin), null, (true, null), token);
+        }
+    }
+
+    private static async Task AssertRetiredAsync(
+        PhysicalCache<StoredValue> physical, string reclaimed, (string Key, ReplicaEntryOrigin Origin)[] retained, CancellationToken token)
+    {
+        const string ns = "cache";
+        _ = await Assert.That(physical.GetEntry(new CacheKey(ns, reclaimed), token)).IsNull();
+        foreach (var (key, origin) in retained)
+        {
+            var entry = physical.GetEntry(new CacheKey(ns, key), token);
+            _ = await Assert.That(entry).IsNotNull();
+            _ = await Assert.That(entry!.ReplicaOrigin == origin).IsTrue();
+            _ = await Assert.That(Encoding.UTF8.GetString(entry.Value.Memory.Span)).IsEqualTo("identical-value");
+        }
     }
 
     private static async Task<ulong> AppendRetiredPrefixAsync(

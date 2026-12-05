@@ -14,7 +14,9 @@ namespace Squirix.Server.LocalCache;
 [Immutable]
 internal readonly record struct CacheEntryRead<T>(T? Value, long Version, DateTime? ExpiresUtc, FrozenDictionary<string, string>? Tags)
 {
+    internal ReplicaEntryOrigin ReplicaOrigin { get; init; }
+
     /// <summary>Builds the entry a read returns.</summary>
     /// <returns>A new entry with these fields.</returns>
-    internal NodeCacheEntry<T> ToEntry() => new(Value, Version, ExpiresUtc, tags: Tags);
+    internal NodeCacheEntry<T> ToEntry() => new(Value, Version, ExpiresUtc, tags: Tags) { ReplicaOrigin = ReplicaOrigin };
 }

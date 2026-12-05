@@ -135,7 +135,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         return Reader.TryRead(key, true, out var read) ? read.ToEntry() : null;
     }
 
-    async IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    async IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken, bool includeExpired)
     {
         const int yieldEvery = 256;
         CacheKey[] keys;
@@ -147,7 +147,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
+            if (!Reader.TryRead(key, false, out var read) || (!includeExpired && IsExpired(read.ExpiresUtc)))
                 continue;
 
             yield return key;
@@ -368,7 +368,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
             }
 
             var previous = node.ExpiresUtc;
-            node.Write(key, normalized.Value, normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            node.Write(key, normalized);
             _footprint?.Resize(in node, bytes.GetValueOrDefault());
             _deadlines.MovedLocked(in node, previous);
             node.RecordAccess();
@@ -507,7 +507,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
             return entry is { Version: > 0, Expiration: null }
                 ? entry
-                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags);
+                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags) { ReplicaOrigin = entry.ReplicaOrigin };
         }
 
         private static DateTime? ResolveDeadline(NodeCacheEntry<T> entry, TimeProvider clock)

@@ -90,6 +90,8 @@ public sealed class NodeCacheEntry<T>
         }
     }
 
+    internal ReplicaEntryOrigin ReplicaOrigin { get; init; }
+
     internal DistributedCacheWrite? PendingWrite => _tagsOrWrite as DistributedCacheWrite;
 
     /// <summary>Normalizes a value to a form the durable codecs store directly.</summary>
@@ -103,6 +105,9 @@ public sealed class NodeCacheEntry<T>
             _ => NormalizeStructured(value),
         };
     }
+
+    internal NodeCacheEntry<T> WithReplicaOrigin(in ReplicaEntryOrigin origin) =>
+        new(Value, Version, ExpiresUtc, Expiration, Tags) { ReplicaOrigin = origin };
 
     internal object? Normalize() => NormalizeValue(Value);
 

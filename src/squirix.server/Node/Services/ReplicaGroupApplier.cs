@@ -90,6 +90,10 @@ internal sealed class ReplicaGroupApplier
 
     internal ReplicaTargetActivation? TargetActivation { get; init; }
 
+    internal ReplicaSourceRetirement? SourceRetirement { get; init; }
+
+    internal Guid ReplicaGroup { get; init; }
+
     /// <summary>Gets the identifier of the replica group whose entries this applier applies.</summary>
     internal string GroupId { get; }
 
@@ -167,18 +171,15 @@ internal sealed class ReplicaGroupApplier
         if (!_seeded)
         {
             if (SourceAuthority is { } source)
-            {
-                source.Restore(await log.ReadSourceFencesAsync(durableAppliedIndex, cancellationToken).ConfigureAwait(false));
-                if (durableAppliedIndex < commitIndex)
-                    _recoveryRetirements = await log.ReadSourceRetirementsAsync(durableAppliedIndex, commitIndex, cancellationToken).ConfigureAwait(false);
-            }
+                await RestoreSourceFencesAsync(source, log, durableAppliedIndex, cancellationToken).ConfigureAwait(false);
 
             _advanced.Notify(durableAppliedIndex);
             _seeded = true;
         }
         else if (durableAppliedIndex > AppliedIndex)
         {
-            SourceAuthority?.Restore(await log.ReadSourceFencesAsync(durableAppliedIndex, cancellationToken).ConfigureAwait(false));
+            if (SourceAuthority is { } source)
+                await RestoreSourceFencesAsync(source, log, durableAppliedIndex, cancellationToken).ConfigureAwait(false);
 
             var from = AppliedIndex;
             _advanced.Notify(durableAppliedIndex);
@@ -190,6 +191,11 @@ internal sealed class ReplicaGroupApplier
             _recoveryRetirements = [];
             return;
         }
+
+        // Repair can commit a retirement after this applier has started from an empty WAL.
+        // Inspect each arriving committed prefix before replaying any effects into the shared cache.
+        if (SourceAuthority != null)
+            _recoveryRetirements = await log.ReadSourceRetirementsAsync(AppliedIndex, commitIndex, cancellationToken).ConfigureAwait(false);
 
         // The flow suppression covers only the start, and must be undone on this thread before the apply is awaited.
         Task reapply;
@@ -269,6 +275,15 @@ internal sealed class ReplicaGroupApplier
         ? ReplicaOutcomeRecovery.OutcomeOf(in record, trackRoutingKey)
         : ThrowHelper.Throw<GroupIdempotencyRecord>(new InvalidDataException($"Replica log entry {logIndex} carries the record of entry {record.LogIndex}."));
 
+    private async Task RestoreSourceFencesAsync(ReplicaSourceAuthority source, IFollowerLog log, ulong through, CancellationToken cancellationToken)
+    {
+        var fences = await log.ReadSourceFencesAsync(through, cancellationToken).ConfigureAwait(false);
+        if (SourceRetirement is { } retirement)
+            await retirement.ReclaimRecoveredAsync(ReplicaGroup, fences, cancellationToken).ConfigureAwait(false);
+
+        source.Restore(fences);
+    }
+
     /// <summary>Applies the next committed entry to memory, records its outcome when asked to, and advances the applied index to it.</summary>
     /// <param name="logIndex">The log index of the entry.</param>
     /// <param name="canonicalPayload">The canonical record bytes of the entry.</param>
@@ -304,7 +319,7 @@ internal sealed class ReplicaGroupApplier
                 return;
             }
 
-            if (TryApplyControl(logIndex, canonicalPayload.Span) ||
+            if (await TryApplyControlAsync(logIndex, canonicalPayload, cancellationToken).ConfigureAwait(false) ||
                 (ReplicaTargetStageCodec.HasMarker(canonicalPayload.Span) &&
                  await ApplyTargetStageAsync(logIndex, canonicalPayload, groupLog, cancellationToken).ConfigureAwait(false)))
             {
@@ -317,6 +332,12 @@ internal sealed class ReplicaGroupApplier
             if (record.EvictedKey is { } victim && Owners != null && !string.Equals(Owners.GetOwner(record.CacheName, victim), GroupId, StringComparison.Ordinal))
                 throw new InvalidDataException($"Replica log entry {logIndex} evicts a key from another group.");
             effect = ReplicaCacheApplier.Resolve(in record, out entry, out encodedLength);
+            if (entry != null && ReplicaGroup != Guid.Empty)
+            {
+                entry = entry.WithReplicaOrigin(new ReplicaEntryOrigin(ReplicaGroup, logIndex));
+                encodedLength = null;
+            }
+
             if (outcomes != null)
                 outcome = BuildOutcome(logIndex, in record, SourceAuthority != null);
         }
@@ -363,21 +384,28 @@ internal sealed class ReplicaGroupApplier
         await ReplicaCacheApplier.ExecuteAsync(_local, record with { EvictedKey = victim }, effect, entry, encodedLength, true, token).ConfigureAwait(false);
     }
 
-    private bool TryApplyControl(ulong index, ReadOnlySpan<byte> payload)
+    private async ValueTask<bool> TryApplyControlAsync(ulong index, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
     {
-        if (ReplicaVotingRecordCodec.HasMarker(payload))
+        if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
         {
-            return ReplicaVotingRecordCodec.TryDecode(payload, out var configuration) && configuration.Index == index
+            return ReplicaVotingRecordCodec.TryDecode(payload.Span, out var configuration) && configuration.Index == index
                 ? true
                 : throw new InvalidDataException($"Replica log entry {index} carries an invalid voting configuration.");
         }
 
-        if (ReplicaSourceHandoffCodec.HasMarker(payload))
+        if (ReplicaSourceHandoffCodec.HasMarker(payload.Span))
         {
-            if (SourceAuthority == null || !ReplicaSourceHandoffCodec.TryDecode(payload, index, 0, out var command))
+            if (SourceAuthority == null || !ReplicaSourceHandoffCodec.TryDecode(payload.Span, index, 0, out var command))
                 throw new InvalidDataException($"Replica log entry {index} carries an invalid source handoff command.");
 
-            SourceAuthority.Apply(command);
+            if (SourceAuthority.Plan(command) is { IsEmpty: false } changed)
+            {
+                if (command.Action == ReplicaSourceHandoffAction.Retire && SourceRetirement is { } retirement)
+                    await retirement.ReclaimAsync(command, cancellationToken).ConfigureAwait(false);
+
+                SourceAuthority.Restore(changed);
+            }
+
             return true;
         }
 

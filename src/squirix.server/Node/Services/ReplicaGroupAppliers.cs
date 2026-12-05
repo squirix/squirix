@@ -60,6 +60,10 @@ internal sealed class ReplicaGroupAppliers
             TargetActivation = registry.EntryPolicy.IsDynamic && snapshot != null
                 ? new ReplicaTargetActivation(local, snapshot, LocalApplied)
                 : null,
+            SourceRetirement = registry.EntryPolicy.IsDynamic && snapshot != null && local is IReplicaCacheMutations<StoredValue> replica
+                ? new ReplicaSourceRetirement(replica, snapshot)
+                : null,
+            ReplicaGroup = registry.EntryPolicy.IsDynamic && Guid.TryParseExact(groupId, "N", out var group) ? group : Guid.Empty,
         };
         var served = registry.GroupIds;
         for (var i = 0; i < served.Count; i++)

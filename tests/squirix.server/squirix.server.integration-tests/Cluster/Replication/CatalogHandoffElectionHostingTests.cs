@@ -231,16 +231,32 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
     {
         var registry = blank.Services.Require<ReplicaGroupRegistry>();
         var local = blank.Services.Require<OwnerLocalCache>().Value;
-        await (Registry: registry, Target: target, Local: local).WaitUntilValueAsync(
-            static async (state, stopping) =>
-            {
-                return state.Registry.TryGetLog(state.Target.Group, out var log) &&
-                       (await log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Target.Through &&
-                       (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete &&
-                       string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync("default", state.Target.Key, stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
-            },
-            TimeSpan.FromSeconds(90),
-            token);
+        try
+        {
+            await (Registry: registry, Target: target, Local: local).WaitUntilValueAsync(
+                static async (state, stopping) =>
+                {
+                    return state.Registry.TryGetLog(state.Target.Group, out var log) &&
+                           (await log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Target.Through &&
+                           (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete &&
+                           string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync("default", state.Target.Key, stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
+                },
+                TimeSpan.FromSeconds(90),
+                token);
+        }
+        catch (TimeoutException error)
+        {
+            if (!registry.TryGetLog(target.Group, out var log))
+                throw new InvalidOperationException($"Blank target did not open replica group {target.Group}.", error);
+
+            var status = await log.GetStatusAsync(token);
+            var retention = await log.GetRetentionAsync(token);
+            var key = await local.GetEntryAsync("default", target.Key, token);
+            throw new InvalidOperationException(
+                $"Blank target group {target.Group} did not restore the selected key. Expected snapshot index >= {target.Through}; observed {retention.SnapshotIndex}. Member {status.MemberState}, committed {status.CommitIndex}, applied {status.LastAppliedIndex}, key present {key != null}.",
+                error);
+        }
+
         if (target.Large != null)
             await target.Large.VerifyAsync(blank, target.Group, token);
     }

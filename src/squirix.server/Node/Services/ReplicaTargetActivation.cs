@@ -47,7 +47,7 @@ internal sealed class ReplicaTargetActivation
             if (item.Entry is { } entry)
             {
                 var key = Encoding.UTF8.GetString(entry.Key.Span);
-                await WriteAsync(entry, key, token).ConfigureAwait(false);
+                await WriteAsync(entry, key, new ReplicaEntryOrigin(command.Intent.Target, command.Position.Index), token).ConfigureAwait(false);
                 _ = keys.Add((entry.CacheName, key));
             }
             else if (item.Outcome is { } outcome && log.Idempotency.OutcomesRebuilt)
@@ -60,12 +60,12 @@ internal sealed class ReplicaTargetActivation
         await RemoveAbsentAsync(command.Intent, keys, token).ConfigureAwait(false);
     }
 
-    private async Task WriteAsync(ReplicaStateEntry entry, string key, CancellationToken token)
+    private async Task WriteAsync(ReplicaStateEntry entry, string key, ReplicaEntryOrigin origin, CancellationToken token)
     {
-        if (!JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(entry.Payload.Span, entry.ExpiresUtcTicks, out var restored, out var length) || restored == null)
+        if (!JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(entry.Payload.Span, entry.ExpiresUtcTicks, out var restored, out _) || restored == null)
             throw new InvalidDataException("A staged handoff entry is not a readable cache value.");
 
-        await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, entry.CacheName, key, restored, length, token).ConfigureAwait(false);
+        await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, entry.CacheName, key, restored.WithReplicaOrigin(in origin), null, token).ConfigureAwait(false);
     }
 
     private async Task RemoveAbsentAsync(HandoffInterval interval, HashSet<(string Cache, string Key)> keys, CancellationToken token)

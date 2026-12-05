@@ -129,25 +129,24 @@ internal sealed class SlotPage<T> : SlotPageBase
         SetDeadline(offset, null);
         SetGeneration(offset, 0);
         SetTags(offset, null);
+        SetOrigin(offset, default);
         SetPolicy(offset, null);
     }
 
     /// <summary>Replaces what a read returns in one write; call under the cache lock.</summary>
     /// <param name="offset">The slot whose optional fields participate in this read or write.</param>
     /// <param name="key">The storage key representation for this value.</param>
-    /// <param name="value">The cached value.</param>
-    /// <param name="version">The version.</param>
-    /// <param name="expiresUtc">The deadline, or <see langword="null" /> for none.</param>
-    /// <param name="tags">The tags.</param>
-    internal void Write(int offset, CacheKey key, T? value, long version, DateTime? expiresUtc, FrozenDictionary<string, string>? tags)
+    /// <param name="entry">The value and metadata to publish together.</param>
+    internal void Write(int offset, CacheKey key, NodeCacheEntry<T> entry)
     {
         var odd = BeginWrite();
         try
         {
-            StorePayload(offset, new SlotPayload<T>(key, value));
-            SetVersion(offset, version);
-            SetDeadline(offset, expiresUtc);
-            SetTags(offset, tags);
+            StorePayload(offset, new SlotPayload<T>(key, entry.Value));
+            SetVersion(offset, entry.Version);
+            SetDeadline(offset, entry.ExpiresUtc);
+            SetTags(offset, entry.Tags);
+            SetOrigin(offset, entry.ReplicaOrigin);
         }
         finally
         {

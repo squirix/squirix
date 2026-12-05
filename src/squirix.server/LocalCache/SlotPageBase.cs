@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using Squirix.Server.Core;
 
 namespace Squirix.Server.LocalCache;
 
@@ -20,6 +21,7 @@ internal abstract class SlotPageBase
     private volatile long[]? _identities;
     private volatile int _published;
     private long[]? _charges;
+    private ReplicaEntryOrigin[]? _origins;
     private long _commonCharge;
     private bool _hasCharge;
 
@@ -94,6 +96,20 @@ internal abstract class SlotPageBase
         }
 
         _charges[offset] = bytes;
+    }
+
+    internal ReplicaEntryOrigin Origin(int offset) => Volatile.Read(ref _origins) is { } values ? values[offset] : default;
+
+    internal void PrepareOrigin(bool hasOrigin)
+    {
+        if (hasOrigin && _origins == null)
+            Volatile.Write(ref _origins, new ReplicaEntryOrigin[Length]);
+    }
+
+    internal void SetOrigin(int offset, in ReplicaEntryOrigin origin)
+    {
+        if (_origins is { } values)
+            values[offset] = origin;
     }
 
     protected void PrepareReuse(int offset)

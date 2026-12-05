@@ -28,10 +28,15 @@ internal sealed class ReplicaSourceAuthority
 
     internal void Apply(ReplicaSourceHandoffRecord command)
     {
+        if (Plan(command) is { IsEmpty: false } changed)
+            Restore(changed);
+    }
+
+    internal ImmutableArray<ReplicaSourceHandoffSlot> Plan(ReplicaSourceHandoffRecord command)
+    {
         var view = Volatile.Read(ref _current);
         var changed = ReplicaSourceHandoffState.Apply(view.Fences, command);
-        if (!changed.Equals(view.Fences))
-            Restore(changed);
+        return changed.Equals(view.Fences) ? [] : changed;
     }
 
     internal ReplicaSourceHandoffSlot? Read(int slot) =>
