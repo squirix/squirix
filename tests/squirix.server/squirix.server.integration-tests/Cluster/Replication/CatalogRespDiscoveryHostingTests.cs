@@ -45,8 +45,8 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             var firstResp = manifest.Voters[0].RespAddress;
             var secondResp = manifest.Voters[1].RespAddress;
-            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (firstResp, null));
-            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (secondResp, null));
+            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (firstResp, null, null));
+            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (secondResp, null, null));
             var view = first.Services.Require<CatalogHostState>();
             await view.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
             await DynamicTopologyProbe.WaitForServingGroupsAsync(nodes[0].Uri, 3, token);
@@ -59,7 +59,7 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
 
             var owner = moving.Leader == nodes[0].Uri ? first : second;
             var thirdResp = manifest.Voters[2].RespAddress;
-            await using var third = await StartVoterAsync(ownedIdentity, (nodes[2], peers), path, thirdDirectory, token, configuration: (thirdResp, null));
+            await using var third = await StartVoterAsync(ownedIdentity, (nodes[2], peers), path, thirdDirectory, token, configuration: (thirdResp, null, null));
             await FailOneReplicaAsync(owner, third, moving, token);
             await VerifyIndependentRoutesAsync(database, nodes[2].Uri, (moving, stationary), token);
         }

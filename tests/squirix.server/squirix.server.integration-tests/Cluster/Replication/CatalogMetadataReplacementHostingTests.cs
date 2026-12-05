@@ -51,9 +51,9 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, configuration: (null, replacement));
-            await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, replacement));
-            await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, replacement));
+            await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, configuration: (null, replacement, null));
+            await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, replacement, null));
+            await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, replacement, null));
             await first.Services.Require<CatalogHostState>().WaitUntilAsync(static catalog => catalog.Current?.Slots != null, token);
             var retired = third.Services.Require<ReplicaGroupRegistry>();
             _ = await Assert.That(retired.TryGetLog(CatalogLogCommand.GroupId, out var retiredLog)).IsTrue();

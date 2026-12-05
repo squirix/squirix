@@ -53,8 +53,8 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null));
-            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null));
+            await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock()));
+            await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock()));
             await VerifyHandoffAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
             await RespCutover.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), cluster, token);
             await ByteBudget.VerifyAsync((first, second), (nodes[0].Uri, nodes[1].Uri), token);
@@ -105,11 +105,11 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
         await VerifyWriteAsync(client, availableKey, token);
 
         await AbortIntervalAsync(metadata, source, targetLeader, freeze, owner, token);
-        await VerifyWriteAsync(client, frozenKey, token);
         using var destination = CreateBinaryChannel(targetIsFirst ? native.First : native.Second);
         var sourceFollower = (firstIsLeader ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
         _ = await Assert.That(sourceFollower.TryGetLog(source.GroupId, out var exportReplica)).IsTrue();
         var destinationClient = new CacheWireClient(destination);
+        await HandoffExpiry.ExposeMissAsync(serving.Item1, source, client, frozenKey, token);
         var activated = await VerifyActivationAsync(
             metadata,
             (source, targetLeader, exportReplica!),
@@ -248,6 +248,7 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
         var retry = new RemoveAsyncRequest { CacheName = "default", Key = "b{handoff}", OperationId = removeId };
         _ = await Assert.That((await destination.RemoveAsync(retry, cancellationToken: token)).Removed).IsTrue();
+        await HandoffExpiry.VerifyMissingAsync(destination, token);
     }
 
     private static async Task<(ReplicaTargetStageState Source, ReplicaTargetStageState Target)> CopyFrozenImageAsync(
@@ -423,6 +424,55 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
 
     private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
         new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
+
+    private static class HandoffExpiry
+    {
+        private const string Key = "d{handoff}";
+        private const string Cache = "default";
+
+        internal static async Task ExposeMissAsync(
+            ServerApplication node, ReplicaGroupCommitter source, CacheWireClient client, string reopened, CancellationToken token)
+        {
+            await VerifyWriteAsync(client, reopened, token);
+            var clock = ThrowHelper.Required(node.Services.Require<TimeProvider>() as AdjustableClock, "The source clock is not adjustable.");
+            var expiry = DateTimeOffset.FromUnixTimeMilliseconds(clock.GetUtcNow().AddMinutes(3).ToUnixTimeMilliseconds()).UtcDateTime;
+            var write = CreateWrite(Key);
+            write.Entry = write.Entry.GetValueOrDefault() with { ExpiresUtc = expiry };
+            _ = await client.SetEntryAsync(write, cancellationToken: token);
+            var local = node.Services.Require<OwnerLocalCache>().Value;
+            var stored = await local.GetEntryAsync(Cache, Key, token);
+            _ = await Assert.That(stored?.ExpiresUtc).IsEqualTo(expiry);
+            var tombstone = ReplicaExpirationOperationId.Create(source.GroupId, Cache, Key, stored!.Version, expiry);
+            _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
+            var prior = (await log!.GetStatusAsync(token)).CommitIndex;
+
+            clock.SetOffset(TimeSpan.FromMinutes(6));
+            try
+            {
+                await VerifyMissingAsync(client, token);
+                var read = await log.ReadEntriesAsync(prior + 1, 1, token);
+                _ = await Assert.That(read.CommitIndex).IsGreaterThan(prior);
+                _ = await Assert.That(read.Entries.Count).IsEqualTo(1);
+                var record = ReplicaLogCodec.DecodeBorrowed(read.Entries[0].Payload);
+                _ = await Assert.That((record?.OperationId, record?.OperationScope, record?.CacheName))
+                    .IsEqualTo((tombstone, ReplicaExpirationOperationId.OperationScope, Cache));
+                _ = await Assert.That(record?.MutationKind).IsEqualTo(ReplicaMutationKinds.Expire);
+            }
+            finally
+            {
+                clock.SetOffset(TimeSpan.Zero);
+            }
+
+            _ = await Assert.That(clock.GetUtcNow().UtcDateTime).IsLessThan(expiry);
+            await VerifyMissingAsync(client, token);
+        }
+
+        internal static async Task VerifyMissingAsync(CacheWireClient client, CancellationToken token)
+        {
+            var read = new GetValueAsyncRequest { CacheName = Cache, Key = Key };
+            _ = await Assert.That((await client.GetValueAsync(read, cancellationToken: token)).Found).IsFalse();
+        }
+    }
 
     private static class SourceReplies
     {
@@ -879,5 +929,14 @@ public sealed class CatalogSourceHandoffHostingTests : NodeIntegrationTestBase
             _ = await Assert.That(await clients.Target.SendAsync(token, "PING")).IsEqualTo("+PONG");
             _ = await Assert.That(await clients.Target.SendAsync(token, "GET", Key)).IsEqualTo(ask);
         }
+    }
+
+    private sealed class AdjustableClock : TimeProvider
+    {
+        private long _offsetTicks;
+
+        public override DateTimeOffset GetUtcNow() => System.GetUtcNow().AddTicks(Volatile.Read(ref _offsetTicks));
+
+        internal void SetOffset(TimeSpan offset) => Volatile.Write(ref _offsetTicks, offset.Ticks);
     }
 }
