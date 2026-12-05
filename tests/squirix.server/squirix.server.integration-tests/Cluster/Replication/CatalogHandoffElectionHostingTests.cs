@@ -8,6 +8,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
+using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -54,6 +55,12 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     [Timeout(200_000)]
     public Task LargeStagingSurvivesTargetDiskLoss(CancellationToken token) =>
         RunHandoffAsync((false, false, false, true), token);
+
+    /// <summary>Data elects through a metadata outage while a previously frozen interval stays fenced.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(130_000)]
+    public Task FrozenRangeSurvivesMetadataOutage(CancellationToken token) => MetadataOutage.VerifyAsync(token);
 
     private static async Task RunHandoffAsync(
         (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token)
@@ -333,6 +340,168 @@ public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
     private sealed record SharedPrimary(string Tag, Guid TargetGroup);
 
     private sealed record RecoveryTarget(Uri FormerTarget, string Group, string Key, ulong Through, LargeReplicaImage? Large);
+
+    private static class MetadataOutage
+    {
+        internal static async Task VerifyAsync(CancellationToken token)
+        {
+            ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
+            ClusterIdentity? identity = null;
+            var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+            using var owned = identity!;
+            using var directory = new TempDirectory("catalog-outage-frozen-range");
+            var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+            var path = Path.Join(directory, "genesis.json");
+            var network = new MetadataNetwork();
+            try
+            {
+                await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+                await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, "a"), token, configuration: (null, null, null, network.Bind("n1")));
+                await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, "b"), token, configuration: (null, null, null, network.Bind("n2")));
+                await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, "c"), token, configuration: (null, null, null, network.Bind("n3")));
+                await VerifyElectionAsync([(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)], network, token);
+            }
+            finally
+            {
+                foreach (var node in nodes)
+                    ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+                foreach (var voter in manifest.Voters)
+                    ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+            }
+        }
+
+        private static async Task VerifyElectionAsync((ServerApplication App, Uri Address)[] hosts, MetadataNetwork network, CancellationToken token)
+        {
+            const string tag = "{metadata-outage-frozen}";
+            const string key = "acknowledged" + tag;
+            var slot = RedisHashSlot.GetSlot(key);
+            var catalog = hosts[0].App.Services.Require<CatalogHostState>();
+            await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, token);
+            var topology = catalog.Current!;
+            var owner = topology.Slots!.Find(slot);
+            var target = Other(topology.Groups!, owner.GroupId);
+            var separate = FindUnrelatedRange(topology, owner.GroupId, target);
+            var stationaryKey = KeyInRange(in separate, "unrelated");
+            var group = separate.GroupId.ToString("N");
+            var movers = (Source: owner.GroupId.ToString("N"), Target: target.ToString("N"));
+            var original = await FindLeaderAsync(hosts, group, null, token);
+            await VerifyWriteAtAsync(original.Address, stationaryKey, token);
+            var source = await FindLeaderAsync(hosts, movers.Source, null, token);
+            await VerifyWriteAtAsync(source.Address, key, token);
+
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            var frozen = await StartAsync(metadata, (slot, owner, target), null, token);
+            await (Hosts: hosts, frozen.Revision).WaitUntilAsync(
+                static state => HasAppliedCatalog(state.Hosts, state.Revision),
+                token);
+            network.Isolate();
+            await hosts.WaitUntilAsync(static current => NoCatalogAuthority(current), token);
+            await original.App.DisposeAsync();
+            var elected = await FindLeaderAsync(hosts, group, original.App, token);
+            _ = await Assert.That(elected.Term).IsGreaterThan(original.Term);
+            await VerifyStationaryAsync(elected.Address, stationaryKey, token);
+            var frozenPair = await CreateRace.FindAsync(hosts, movers, original.App, token);
+            await CreateRace.WaitForViewsAsync(frozenPair, frozen.Revision, token);
+            await CreateRace.VerifyAsync(frozenPair, ("metadata-outage", owner.Epoch, owner.Epoch), (null, null), tag, token);
+            var stalled = elected.App.Services.Require<CatalogHostState>().Current!;
+            _ = await Assert.That(stalled.Transfers[0].Batch!.Decision).IsNull();
+
+            network.Heal();
+            var receiver = await ResumeAsync(hosts, original.App, (slot, owner.Epoch, target, frozen.Revision), token);
+            await VerifyValueAsync(receiver.Address, key, "catalog-ready", token);
+            await VerifyValueAsync(elected.Address, stationaryKey, "without-metadata", token);
+        }
+
+        private static CatalogSlotRange FindUnrelatedRange(CatalogCheckpoint view, Guid source, Guid target)
+        {
+            foreach (var range in view.Slots!.Ranges)
+            {
+                if (range.GroupId != source && range.GroupId != target)
+                    return range;
+            }
+
+            throw new InvalidOperationException("The test needs a data group outside the handoff.");
+        }
+
+        private static async Task<Authority> ResumeAsync(
+            (ServerApplication App, Uri Address)[] hosts,
+            ServerApplication stopped,
+            (int Slot, ulong Epoch, Guid Target, ulong Revision) transfer,
+            CancellationToken token)
+        {
+            var restored = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped, token);
+            await WaitForCatalogAsync(restored, transfer.Revision, token);
+            _ = await AdvanceAsync(restored, CatalogTransferAction.Decide, token);
+            var completed = await AdvanceAsync(restored, CatalogTransferAction.ObserveActivation, token);
+            var owner = completed.Slots!.Find(transfer.Slot);
+            _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((transfer.Target, transfer.Epoch + 1));
+            var receiver = await FindLeaderAsync(hosts, transfer.Target.ToString("N"), stopped, token);
+            await WaitForCatalogAsync(receiver, completed.Revision, token);
+            return receiver;
+        }
+
+        private static bool HasAppliedCatalog((ServerApplication App, Uri Address)[] hosts, ulong revision)
+        {
+            foreach (var (app, _) in hosts)
+            {
+                var current = app.Services.Require<CatalogHostState>().Current;
+                if (current == null || current.Revision < revision)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool NoCatalogAuthority((ServerApplication App, Uri Address)[] hosts)
+        {
+            foreach (var (app, _) in hosts)
+            {
+                if (app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) != null)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static async Task VerifyWriteAtAsync(Uri address, string key, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(address);
+            await VerifyWriteAsync(new CacheWireClient(channel), key, token);
+        }
+
+        private static async Task VerifyStationaryAsync(Uri address, string key, CancellationToken token)
+        {
+            await VerifyValueAsync(address, key, "catalog-ready", token);
+            using var channel = CreateBinaryChannel(address);
+            var client = new CacheWireClient(channel);
+            var write = CreateWrite(key);
+            write.Entry = write.Entry.GetValueOrDefault() with { Value = new CacheValue { StringValue = "without-metadata" } };
+            _ = await client.SetEntryAsync(write, cancellationToken: token);
+            await VerifyValueAsync(address, key, "without-metadata", token);
+        }
+
+        private static async Task VerifyValueAsync(Uri address, string key, string expected, CancellationToken token)
+        {
+            using var channel = CreateBinaryChannel(address);
+            var request = new GetValueAsyncRequest { CacheName = "default", Key = key };
+            await (Client: new CacheWireClient(channel), Request: request, Expected: expected).WaitUntilValueAsync(
+                static async (state, stopping) =>
+                {
+                    try
+                    {
+                        var read = await state.Client.GetValueAsync(state.Request, cancellationToken: stopping);
+                        _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((true, state.Expected));
+                        return true;
+                    }
+                    catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable &&
+                        string.Equals(error.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+                },
+                token);
+        }
+    }
 
     private static class LargeStage
     {

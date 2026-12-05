@@ -36,9 +36,12 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
     [Timeout(120_000)]
     public async Task LivePartitionsFenceBothProtocols(int replicas, CancellationToken token)
     {
-        var ports = ListenPortPool.IntegrationTests.HoldPorts(replicas * 2);
+        var ports = new HeldPort[replicas * 2];
         try
         {
+            for (var index = 0; index < ports.Length; index++)
+                ports[index] = ListenPortPool.IntegrationTests.HoldPort();
+
             var nodes = new ClusterNode[replicas];
             var resp = new Uri[replicas];
             for (var i = 0; i < replicas; i++)
@@ -67,7 +70,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
         finally
         {
             foreach (var port in ports)
-                port.Return();
+                port?.Return();
         }
     }
 

@@ -227,6 +227,19 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     internal static CatalogNodeIdentity Voter(ServerPeer peer, int disk) =>
         new(peer.NodeId, Id(disk), peer.InterNodeUri!, peer.Uri, new UriBuilder("rediss", peer.Uri.Host, ListenPortPool.IntegrationTests.AllocatePort()).Uri);
 
+    internal static string KeyInRange(in CatalogSlotRange range, string purpose)
+    {
+        for (var index = 0; index < RedisHashSlot.Count * 8; index++)
+        {
+            var key = $"{purpose}{{learner-{index}}}";
+            var slot = RedisHashSlot.GetSlot(key);
+            if (slot >= range.Start && slot < range.End)
+                return key;
+        }
+
+        throw new InvalidOperationException("No generated test key was placed in the learner slot range.");
+    }
+
     private static async Task<(CatalogAdmission Admission, CatalogSlotRange Learner, int MovedSlot, Guid NewGroup, LargeReplicaImage? Image)> JoinCandidateAsync(
         ClusterIdentity identity, (ClusterNode Node, ServerPeer[] Peers) members, (ServerApplication First, ServerApplication Second) hosts, string directory, (Guid Cluster, bool Large) scenario, CancellationToken token)
     {
@@ -377,19 +390,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         var status = await learner.GetStatusAsync(token);
         _ = await Assert.That(status.CommitIndex >= verified.Proof!.CommitIndex).IsTrue();
         _ = await Assert.That(verified.ProofRevision > verified.Revision).IsTrue();
-    }
-
-    private static string KeyInRange(in CatalogSlotRange range, string purpose)
-    {
-        for (var index = 0; index < RedisHashSlot.Count * 8; index++)
-        {
-            var key = $"{purpose}{{learner-{index}}}";
-            var slot = RedisHashSlot.GetSlot(key);
-            if (slot >= range.Start && slot < range.End)
-                return key;
-        }
-
-        throw new InvalidOperationException("No generated test key was placed in the learner slot range.");
     }
 
     private static SquirixServerPeerOptions JoinSeed(ServerPeer peer) => new() { NodeId = peer.NodeId, Uri = peer.InterNodeUri! };

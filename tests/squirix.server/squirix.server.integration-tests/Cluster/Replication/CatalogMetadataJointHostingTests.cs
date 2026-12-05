@@ -1,10 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
@@ -49,7 +47,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         var candidate = Voter(peers[3], 4);
         var path = Path.Join(root, "genesis.json");
         var operation = new SquirixServerMetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
-        var faults = new Network();
+        var faults = new MetadataNetwork();
         var join = new SquirixServerJoinOptions
         {
             PeerAddress = candidate.PeerAddress,
@@ -61,11 +59,11 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, configuration: (null, operation, null, faults.Bind("n1")));
-            await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, operation, null, faults.Bind("n2")));
-            await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, operation, null, faults.Bind("n3")));
+            await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, configuration: (null, operation, null, faults.Bind("n1", VotingProgress.SuppressAutomaticSync)));
+            await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, operation, null, faults.Bind("n2", VotingProgress.SuppressAutomaticSync)));
+            await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, operation, null, faults.Bind("n3", VotingProgress.SuppressAutomaticSync)));
             await a.Services.Require<CatalogHostState>().WaitUntilAsync(static view => view.Current?.Slots != null, token);
-            await using var d = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (join, manifest.ClusterId), (null, operation, null, faults.Bind("n4")));
+            await using var d = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (join, manifest.ClusterId), (null, operation, null, faults.Bind("n4", VotingProgress.SuppressAutomaticSync)));
             ServerApplication[] hosts = [a, b, c, d];
             await VotingProgress.AdvanceAsync(hosts, true, token);
             var log = await WaitForJointAsync(a, token);
@@ -90,7 +88,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         (ClusterNode[] Nodes, ServerPeer[] Peers) members,
         ServerApplication[] hosts,
         (string Root, Guid ClusterId) layout,
-        (Network Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
+        (MetadataNetwork Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
         CancellationToken token)
     {
         foreach (var host in hosts)
@@ -110,10 +108,10 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
             stopping[index] = hosts[index].DisposeAsync().AsTask();
         await Task.WhenAll(stopping);
         var (nodes, peers) = members;
-        await using var a = await StartVoterAsync(identity, (nodes[0], peers), null, Path.Join(layout.Root, "a"), token, configuration: (null, null, null, scenario.Fault.Bind("n1")));
-        await using var b = await StartVoterAsync(identity, (nodes[1], peers), null, Path.Join(layout.Root, "b"), token, configuration: (null, null, null, scenario.Fault.Bind("n2")));
-        await using var c = await StartVoterAsync(identity, (nodes[2], peers), null, Path.Join(layout.Root, "c"), token, configuration: (null, null, null, scenario.Fault.Bind("n3")));
-        await using var d = await StartVoterAsync(identity, (nodes[3], peers), null, Path.Join(layout.Root, "d"), token, (null, layout.ClusterId), (null, null, null, scenario.Fault.Bind("n4")));
+        await using var a = await StartVoterAsync(identity, (nodes[0], peers), null, Path.Join(layout.Root, "a"), token, configuration: (null, null, null, scenario.Fault.Bind("n1", VotingProgress.SuppressAutomaticSync)));
+        await using var b = await StartVoterAsync(identity, (nodes[1], peers), null, Path.Join(layout.Root, "b"), token, configuration: (null, null, null, scenario.Fault.Bind("n2", VotingProgress.SuppressAutomaticSync)));
+        await using var c = await StartVoterAsync(identity, (nodes[2], peers), null, Path.Join(layout.Root, "c"), token, configuration: (null, null, null, scenario.Fault.Bind("n3", VotingProgress.SuppressAutomaticSync)));
+        await using var d = await StartVoterAsync(identity, (nodes[3], peers), null, Path.Join(layout.Root, "d"), token, (null, layout.ClusterId), (null, null, null, scenario.Fault.Bind("n4", VotingProgress.SuppressAutomaticSync)));
         ServerApplication[] restarted = [a, b, c, d];
         await VerifyRecoveredSnapshotAsync(restarted, compacted, token);
         await TestMajoritiesAsync(restarted, scenario, token, ceiling);
@@ -162,7 +160,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
 
     private static async Task TestMajoritiesAsync(
         ServerApplication[] hosts,
-        (Network Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
+        (MetadataNetwork Fault, Guid Operation, ReplicaVotingRecord Joint) scenario,
         CancellationToken token,
         ulong? beforeRestart = null)
     {
@@ -209,7 +207,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
     private static async Task VerifyIsolatedPairAsync(
         (ServerApplication First, ServerApplication Second) hosts,
         (IFollowerLog First, IFollowerLog Second) logs,
-        (Network.Link Link, ulong Index) expected,
+        (MetadataNetwork.Link Link, ulong Index) expected,
         CancellationToken token)
     {
         await expected.Link.Ballots.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
@@ -326,106 +324,6 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
             public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
             public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-        }
-    }
-
-    private sealed class Network
-    {
-        private Link? _link;
-
-        internal Action<TestServiceCollection> Bind(string from) => services =>
-        {
-            _ = services.AddSingleton(sp => new Gateway(sp.Require<ReplicaRpcGateway>(), from, this));
-            _ = services.RemoveAll<IReplicaRpcGateway>().AddSingleton<IReplicaRpcGateway>(static sp => sp.Require<Gateway>());
-            _ = services.RemoveAll<IReplicaVoteGateway>().AddSingleton<IReplicaVoteGateway>(static sp => sp.Require<Gateway>());
-            VotingProgress.SuppressAutomaticSync(services);
-        };
-
-        internal Link Connect(string left, string right)
-        {
-            var current = new Link(left, right);
-            Volatile.Write(ref _link, current);
-            return current;
-        }
-
-        internal void ObservePreVote(string from, string to, in ReplicaRpcHeader header)
-        {
-            var current = Volatile.Read(ref _link);
-            if (string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) && current?.Includes(from) == true)
-                current.Observe(from, to);
-        }
-
-        internal Link? Reach(string from, string to, in ReplicaRpcHeader header)
-        {
-            if (!string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal))
-                return null;
-
-            var current = Volatile.Read(ref _link);
-            return current?.Contains(from, to) == false
-                ? throw new IOException("The scheduled metadata link is partitioned.")
-                : current;
-        }
-
-        internal sealed record Link(string Left, string Right)
-        {
-            private readonly HashSet<(string From, string To)> _attempts = [];
-            private readonly Lock _gate = new();
-
-            internal TaskCompletionSource Ballots { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            internal bool Includes(string node) => string.Equals(Left, node, StringComparison.Ordinal) || string.Equals(Right, node, StringComparison.Ordinal);
-
-            internal void Observe(string from, string to)
-            {
-                lock (_gate)
-                {
-                    if (!_attempts.Add((from, to)))
-                        _ = Ballots.TrySetResult();
-                }
-            }
-
-            internal bool Contains(string from, string to) =>
-                (string.Equals(Left, from, StringComparison.Ordinal) && string.Equals(Right, to, StringComparison.Ordinal)) ||
-                (string.Equals(Left, to, StringComparison.Ordinal) && string.Equals(Right, from, StringComparison.Ordinal));
-        }
-    }
-
-    private sealed class Gateway : IReplicaRpcGateway, IReplicaVoteGateway
-    {
-        private readonly ReplicaRpcGateway _inner;
-        private readonly string _from;
-        private readonly Network _limits;
-
-        internal Gateway(ReplicaRpcGateway inner, string from, Network limits)
-        {
-            _inner = inner;
-            _from = from;
-            _limits = limits;
-        }
-
-        public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
-        {
-            _ = _limits.Reach(_from, nodeId, in header);
-            var reply = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken);
-            _ = _limits.Reach(_from, nodeId, in header);
-            return reply;
-        }
-
-        public async Task<FollowerLogVoteResult> PreVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
-        {
-            _limits.ObservePreVote(_from, nodeId, in header);
-            _ = _limits.Reach(_from, nodeId, in header);
-            var reply = await _inner.PreVoteAsync(nodeId, header, lastLogIndex, lastLogTerm, cancellationToken);
-            _ = _limits.Reach(_from, nodeId, in header);
-            return reply;
-        }
-
-        public async Task<FollowerLogVoteResult> RequestVoteAsync(string nodeId, ReplicaRpcHeader header, ulong lastLogIndex, ulong lastLogTerm, CancellationToken cancellationToken)
-        {
-            _ = _limits.Reach(_from, nodeId, in header);
-            var reply = await _inner.RequestVoteAsync(nodeId, header, lastLogIndex, lastLogTerm, cancellationToken);
-            _ = _limits.Reach(_from, nodeId, in header);
-            return reply;
         }
     }
 }

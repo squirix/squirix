@@ -148,6 +148,8 @@ leader at each admission.
 The hosted suite also checks the joint configuration before finalization. Separate old and new majorities cannot elect a leader or advance the WAL.
 Restoring the link between the two common voters lets the cluster finish the replacement. A second case repeats those checks after every host restarts seedless
 with the joint configuration preserved in the WALs and a compacted metadata snapshot.
+A separate hosted outage test disables metadata ballots and appends while a data leader stops. Another data leader commits a new value at a higher term,
+and the handoff interval stays fenced until metadata recovers.
 
 The Windows hosted checks partition the TCP peer links of live RF3 and RF5 voters. They verify that the isolated former leader and voters without quorum
 refuse direct Native and RESP reads and writes. The majority acknowledges a conflicting write in a higher term, and both protocols return the majority's
