@@ -31,7 +31,7 @@ using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElection
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Elects new serving authorities while a real three-log handoff is still pending.</summary>
-public sealed class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
+public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegrationTestBase
 {
     private const string DefaultTag = "{handoff-election}";
 

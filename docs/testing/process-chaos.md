@@ -163,6 +163,9 @@ Two whole-cluster restart cases retain the frozen interval and its catalog claim
 it. Both resume the same transfer, advance the epoch once and preserve the acknowledged value.
 Another hosted case delays two successful peer replies until the source and target groups have elected new leaders and completed the transfer.
 The old host still refuses writes when the replies arrive, and the destination retains its acknowledged data.
+Two additional hosted cases stage the exact target image before a metadata election and race its decision against an abort.
+Each run gives one command priority and delivers the delayed command after the winner commits. The single decision survives a seedless restart.
+The commit promotes the target, while the abort releases the source and leaves a resized attempt immune to the original proof.
 
 The separate `dynamic-cluster-balance` matrix runs the RF3 and RF5 expansions to completion. It checks all 16,384 slots and reads values
 acknowledged before the join. The four RF3 groups each receive 4,096 slots. The six RF5 groups receive 2,730 or 2,731 slots each.
