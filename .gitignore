@@ -98,3 +98,7 @@ NDependOut/
 
 # C# DevKit
 *.lscache
+
+# Python
+__pycache__/
+*.py[cod]
