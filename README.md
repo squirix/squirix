@@ -39,7 +39,7 @@ dotnet tool install --global squirix.server.tool
 squirix-server run
 ```
 
-Leave the server running at `tcp://localhost:5001`. In a second terminal, create a console app and install the client SDK:
+Leave the server running at `tcp://localhost:5001/`. In a second terminal, create a console app and install the client SDK:
 
 ```bash
 dotnet new console --framework net10.0 -o SquirixDemo
@@ -57,7 +57,7 @@ using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 var cancellationToken = timeout.Token;
 
 await using var client = await SquirixClient.ConnectAsync(
-    new Uri("tcp://localhost:5001"), cancellationToken);
+    new Uri("tcp://localhost:5001/"), cancellationToken);
 var cache = await client.GetCacheAsync<string>("demo", cancellationToken);
 
 await cache.SetAsync("greeting", "hello", null, cancellationToken);
@@ -93,8 +93,8 @@ The server stores entries in memory by default. To enable journal and snapshot p
 squirix-server run --persist --data-dir data
 ```
 
-To encrypt the binary and RESP connections, add `--tls` and connect the SDK to `https://localhost:5001`.
-For Docker, JWT authentication, and embedding a server node, see [Getting started](docs/getting-started.md).
+The quick start and persistence examples use plain TCP on loopback, so no certificate setup is required.
+For TLS, Docker, JWT authentication, and embedding a server node, see [Getting started](docs/getting-started.md).
 JWT-protected cache connections authenticate once per physical connection; update SDK and server together.
 See [cache connection authentication](docs/security/connection-authentication.md) for the breaking transport change and proxy requirements.
 
