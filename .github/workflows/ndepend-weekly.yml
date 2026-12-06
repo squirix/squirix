@@ -41,6 +41,17 @@ jobs:
                 with:
                     net10-runtime: 'true'
 
+            # The NDepend Linux analyzer is a net8.0 app, and the cached SDK folder holds only the pinned SDK
+            # runtime plus the .NET 10 runtime requested above, so install the runtime the analyzer launches on.
+            -   name: Install .NET 8 Runtime For NDepend
+                shell: bash
+                run: |
+                    set -euo pipefail
+                    script="${RUNNER_TEMP}/dotnet-install.sh"
+                    curl -sSfL --proto '=https' --proto-redir '=https' --retry 3 https://dot.net/v1/dotnet-install.sh -o "$script"
+                    dotnet_root="$(dirname "$(readlink -f "$(command -v dotnet)")")"
+                    bash "$script" --version 8.0.34 --runtime dotnet --install-dir "${dotnet_root}" --no-path
+
             # Reads the package cache of the build jobs; see verify-coding-conventions.
             -   name: Restore NuGet Package Cache
                 uses: actions/cache/restore@v6
