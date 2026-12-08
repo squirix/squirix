@@ -241,6 +241,7 @@ internal sealed class CallPolicy : ICallPolicy
 
         private static bool ShouldUseEffectiveTokenDirectly(TimeSpan? budgetRemaining, TimeSpan perAttempt) => budgetRemaining != null && perAttempt >= budgetRemaining.Value;
 
+        [AsyncMethodBuilder(typeof(PolicyMethodBuilder<>))]
         private async ValueTask<T> DoAsync<TState, T>(
             Func<TState, CancellationToken, long, ValueTask<T>> action,
             TState state,
