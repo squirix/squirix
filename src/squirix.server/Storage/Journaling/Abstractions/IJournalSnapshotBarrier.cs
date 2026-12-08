@@ -40,7 +40,9 @@ internal interface IJournalSnapshotBarrier
         TState state,
         [RequireStaticDelegate] Func<TState, JournalAppendContext, CancellationToken, ValueTask<TResult>> action,
         CancellationToken cancellationToken) => ExecuteUnderSnapshotBarrierAsync(
-            (state, action), static (args, ownership, ct) => args.action(args.state, ownership, ct), cancellationToken);
+        (state, action),
+        static (args, ownership, ct) => args.action(args.state, ownership, ct),
+        cancellationToken);
 
     ValueTask<TResult> ExecuteUnderSnapshotBarrierAsync<TResult>(
         [RequireStaticDelegate] Func<AsyncLockOwnership, CancellationToken, ValueTask<TResult>> action,

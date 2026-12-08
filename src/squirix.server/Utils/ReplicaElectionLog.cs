@@ -110,7 +110,7 @@ internal static class ReplicaElectionLog
 
     private static class Events
     {
-        internal static readonly LogEvent TransferProcessedEvent = new(4088, nameof(ReplicaElectionLog.TransferProcessed), "Processed leadership transfer for group {GroupId} from term {Term}");
+        internal static readonly LogEvent TransferProcessedEvent = new(4088, nameof(TransferProcessed), "Processed leadership transfer for group {GroupId} from term {Term}");
 
         internal static readonly LogEvent ReplicaElectionAppendTimedOutEvent = new(4074, nameof(ReplicaElectionAppendTimedOut), "Replica group {GroupId} leader of term {Term} could not append to its own log for {Waited}; it gives the group up and waits before it campaigns again");
 

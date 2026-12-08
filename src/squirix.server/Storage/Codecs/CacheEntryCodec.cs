@@ -220,7 +220,7 @@ internal static partial class CacheEntryCodec
             return false;
 
         offset += tagsBytes;
-        if (!CacheEntryValueEncoding.TryReadValue<T>(source[offset..], materialize, out value, out var valueBytes))
+        if (!CacheEntryValueEncoding.TryReadValue(source[offset..], materialize, out value, out var valueBytes))
             return false;
 
         offset += valueBytes;
