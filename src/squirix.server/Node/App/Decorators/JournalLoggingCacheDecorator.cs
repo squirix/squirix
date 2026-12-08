@@ -404,14 +404,12 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             CapacityDecision? capacity,
             CancellationToken cancellationToken)
         {
-            if (capacity != null)
-            {
-                capacity.Victim = cache._capacityCache!.SelectCapacityVictim(key);
-                if (capacity.Victim is { } victim)
-                    return cache._journal.AppendPutWithEvictionAsync(ownership, key, payload, victim.Key, cancellationToken);
-            }
-
-            return cache._journal.AppendPutAsync(ownership, key, payload, cancellationToken);
+            if (capacity == null)
+                return cache._journal.AppendPutAsync(ownership, key, payload, cancellationToken);
+            capacity.Victim = cache._capacityCache!.SelectCapacityVictim(key);
+            return capacity.Victim is { } victim
+                ? cache._journal.AppendPutWithEvictionAsync(ownership, key, payload, victim.Key, cancellationToken)
+                : cache._journal.AppendPutAsync(ownership, key, payload, cancellationToken);
         }
     }
 
