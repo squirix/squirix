@@ -227,6 +227,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         if (!IPAddress.TryParse(host, out var address))
             address = Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
         Add(address);
+        return;
 
         void Add(IPAddress listenAddress)
         {

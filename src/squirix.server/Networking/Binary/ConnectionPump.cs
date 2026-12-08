@@ -532,13 +532,11 @@ internal sealed class ConnectionPump
             }
 
             response = Take(ref current, index++);
-            if (index == current.Count)
-            {
-                current.Release();
-                current = default;
-                index = 0;
-            }
-
+            if (index != current.Count)
+                return true;
+            current.Release();
+            current = default;
+            index = 0;
             return true;
         }
 
@@ -837,20 +835,19 @@ internal sealed class ConnectionPump
                 bytes += Frames.ReplyBytes + size;
             }
 
-            if (count > 0)
+            if (count <= 0)
+                return largeSize;
+            var writer = connection._transport.Output;
+            var target = writer.GetSpan(bytes);
+            for (var i = 0; i < count; i++)
             {
-                var writer = connection._transport.Output;
-                var target = writer.GetSpan(bytes);
-                for (var i = 0; i < count; i++)
-                {
-                    ref var item = ref frames[i];
-                    EncodeResponse(target, in item.Frame, item.Size);
-                    target = target[(Frames.ReplyBytes + item.Size)..];
-                    _ = connection.Queues.Slots.Writer.TryWrite(item.Frame.Slot);
-                }
-
-                writer.Advance(bytes);
+                ref var item = ref frames[i];
+                EncodeResponse(target, in item.Frame, item.Size);
+                target = target[(Frames.ReplyBytes + item.Size)..];
+                _ = connection.Queues.Slots.Writer.TryWrite(item.Frame.Slot);
             }
+
+            writer.Advance(bytes);
 
             return largeSize;
         }

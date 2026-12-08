@@ -75,7 +75,11 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 
     /// <inheritdoc />
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(
+        string cacheName,
+        string key,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken)
     {
         await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var read = await _inner.GetValueWithDeadlineAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
@@ -87,19 +91,30 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     }
 
     /// <inheritdoc />
-    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        new(_committers.ForKey(cacheName, key).CommitRemoveAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
+    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => new(
+        _committers.ForKey(cacheName, key).CommitRemoveAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
 
     /// <inheritdoc />
-    public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        new(_committers.ForKey(cacheName, key).CommitRemoveExpirationAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
+    public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => new(
+        _committers.ForKey(cacheName, key).CommitRemoveExpirationAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
 
     /// <inheritdoc />
-    public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        new(_committers.ForKey(cacheName, key).CommitSetAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+    public ValueTask SetEntryAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        NodeCacheEntry<StoredValue> entry,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken) => new(_committers.ForKey(cacheName, key).CommitSetAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
 
     /// <inheritdoc />
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
+    public ValueTask<bool> TryReplaceEntryAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        NodeCacheEntry<StoredValue> entry,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken) =>
         new(_committers.ForKey(cacheName, key).CommitReplaceEntryAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
 
     /// <inheritdoc />
@@ -108,7 +123,13 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 
     /// <inheritdoc />
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public async ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        NodeCacheEntry<StoredValue> entry,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken)
     {
         var committer = _committers.ForKey(cacheName, key);
         var live = await ExistingForAddAsync(committer, operationId, cacheName, key, cancellationToken).ConfigureAwait(false);
@@ -117,7 +138,13 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 
     /// <inheritdoc />
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<NodeCacheAddOrGetResult<StoredValue>> AddOrGetAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public async ValueTask<NodeCacheAddOrGetResult<StoredValue>> AddOrGetAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        NodeCacheEntry<StoredValue> entry,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken)
     {
         var committer = _committers.ForKey(cacheName, key);
         var live = await ExistingForAddAsync(committer, operationId, cacheName, key, cancellationToken).ConfigureAwait(false);
@@ -132,18 +159,21 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 
     /// <inheritdoc />
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, StoredValue value, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public async ValueTask<bool> UpdateAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        StoredValue value,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken)
     {
         var committer = _committers.ForKey(cacheName, key);
-        if (await PeekEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false) == null &&
-            !committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
-        {
-            var confirmed = await PeekFencedEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-            if (confirmed.Live == null && !confirmed.ExpiryPending && !committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
-                return false;
-        }
-
-        return await committer.CommitUpdateAsync(operationId, cacheName, key, in value, cancellationToken, request?.LogScope).ConfigureAwait(false);
+        if (await PeekEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false) != null ||
+            committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
+            return await committer.CommitUpdateAsync(operationId, cacheName, key, in value, cancellationToken, request?.LogScope).ConfigureAwait(false);
+        var confirmed = await PeekFencedEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        return (confirmed.Live != null || confirmed.ExpiryPending || committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId)) &&
+               await committer.CommitUpdateAsync(operationId, cacheName, key, in value, cancellationToken, request?.LogScope).ConfigureAwait(false);
     }
 
     /// <summary>Reads an adapter entry, serializing sliding access through the group commit gate.</summary>
@@ -154,7 +184,13 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="request">Explicit request log correlation context.</param>
     /// <returns>The value observed by Get, if any.</returns>
-    internal async ValueTask<ReadOnlyMemory<byte>?> AccessDistributedAsync(string operationId, string cacheName, string key, bool refresh, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    internal async ValueTask<ReadOnlyMemory<byte>?> AccessDistributedAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        bool refresh,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
         var committer = _committers.ForKey(cacheName, key);
         if (refresh && committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
@@ -217,7 +253,12 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         return new NodeCacheEntryPeek<StoredValue>(entry, IsExpired(entry?.ExpiresUtc));
     }
 
-    private async ValueTask<NodeCacheEntry<StoredValue>?> ExistingForAddAsync(ReplicaGroupCommitter committer, string operationId, string cacheName, string key, CancellationToken cancellationToken)
+    private async ValueTask<NodeCacheEntry<StoredValue>?> ExistingForAddAsync(
+        ReplicaGroupCommitter committer,
+        string operationId,
+        string cacheName,
+        string key,
+        CancellationToken cancellationToken)
     {
         // A no-op can answer without appending only after the read fence. The fence can apply a
         // previously committed operation ID, in which case the committer must replay its outcome.
@@ -263,8 +304,9 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// <param name="key">Target key.</param>
     /// <param name="cancellationToken">Cancellation token for this read.</param>
     /// <returns>A task that completes when the read may run.</returns>
-    private ValueTask FenceReadAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-        _quorumReads ? new ValueTask(_committers.ForKey(cacheName, key).ConfirmReadAsync(cancellationToken)) : _committers.EnsureSeededAsync(cancellationToken);
+    private ValueTask FenceReadAsync(string cacheName, string key, CancellationToken cancellationToken) => _quorumReads
+        ? new ValueTask(_committers.ForKey(cacheName, key).ConfirmReadAsync(cancellationToken))
+        : _committers.EnsureSeededAsync(cancellationToken);
 
     /// <summary>Tells whether the leader clock has passed the deadline of a stored entry.</summary>
     /// <param name="expiresUtc">The deadline of the stored entry, or <see langword="null" /> for none or no entry.</param>

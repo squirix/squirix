@@ -43,13 +43,10 @@ internal static class ServerWireMapping
     internal static T? MapCacheValue<T>(CacheValue? wire)
     {
         var present = RequireValue(wire);
-        if (typeof(T) == typeof(StoredValue))
-        {
-            var stored = FromWire(present);
-            return Unsafe.As<StoredValue, T>(ref stored);
-        }
-
-        return ReadTyped<T>(present);
+        if (typeof(T) != typeof(StoredValue))
+            return ReadTyped<T>(present);
+        var stored = FromWire(present);
+        return Unsafe.As<StoredValue, T>(ref stored);
     }
 
     internal static NodeCacheEntry<T> MapFromWire<T>(this RpcEntry? entry) => entry.GetValueOrDefault().MapFromWire<T>();
@@ -96,7 +93,7 @@ internal static class ServerWireMapping
         _ => throw new ArgumentOutOfRangeException(nameof(value), value, "The value is not a narrow integer."),
     };
 
-    private static T? ReadBinary<T>(CacheValue wire) => typeof(T) == typeof(byte[])
+    private static T ReadBinary<T>(CacheValue wire) => typeof(T) == typeof(byte[])
         ? CastReference<T, byte[]>(wire.BinaryValue.ToArray())
         : throw new ServerCallException(FrameStatus.InvalidArgument, IncompatibleBinaryDetail);
 
