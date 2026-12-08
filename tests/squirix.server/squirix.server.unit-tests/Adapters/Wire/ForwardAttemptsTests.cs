@@ -201,11 +201,10 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
         await using var pool = peer.CreatePool(TopologyOptions.DefaultForwardConnectTimeout, ct => NeverConnectsAsync(ct, dialStarted));
         var forwarder = CreateForwarder(pool, CreatePolicy(ForwardingCallPolicyDefaults.TimeoutPerAttempt, clock));
 
-        ServerCallException failure;
         var budget = ServerDeadlineBudget.Start(clock.GetUtcNow().UtcDateTime + ElectionTimerOptions.LeaderRefusalMargin, clock);
         var forward = forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken, false, budget);
         await dialStarted.Task.WaitAsync(cancellationToken);
-        failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forward, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
         _ = await Assert.That(failure.StatusCode).IsNotEqualTo(FrameStatus.DeadlineExceeded);
