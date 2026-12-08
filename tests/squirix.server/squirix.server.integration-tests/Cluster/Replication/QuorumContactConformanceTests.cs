@@ -37,11 +37,8 @@ public sealed class QuorumContactConformanceTests
         var time = new FakeTimeProvider();
         var options = new ElectionTimerOptions { ElectionTimeout = TickDuration * QuorumContactState.ContactWindow, MaxJitter = TimeSpan.Zero, JitterSeed = 4UL };
         await SeededLogs.SeedGroupsAsync(dir, groups, cancellationToken);
-        await using var registry = new ReplicaGroupRegistry(dir, groups, members.Length, fingerprint, 1UL, NullLoggerFactory.Instance, new FollowerLogOptions
-        {
-            TimeProvider = TimeProvider.System,
-            ShutdownTimeProvider = TimeProvider.System,
-        })
+        var followerLogOptions = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
+        await using var registry = new ReplicaGroupRegistry(dir, groups, members.Length, fingerprint, 1UL, NullLoggerFactory.Instance, followerLogOptions)
         {
             Election = options,
             ElectionClock = time,
@@ -52,7 +49,8 @@ public sealed class QuorumContactConformanceTests
 
         var header = new ReplicaRpcHeader(Group, fingerprint, 1UL, Term, members[0], members[0]);
         var state = registry.StateFor(Group);
-        var driver = new ReplicaGroupElection(state, log, new ReplicaVoteGatewayWithDefaults(IReplicaVoteGateway.Mock(MockBehavior.Strict).Object), CreateLeadership(), members, in header);
+        var votes = new ReplicaVoteGatewayWithDefaults(IReplicaVoteGateway.Mock(MockBehavior.Strict).Object);
+        var driver = new ReplicaGroupElection(state, log, votes, CreateLeadership(), members, in header);
         _ = await driver.StepAsync(cancellationToken);
         _ = state.BecomeLeader(Term);
         _ = await Assert.That(state.GrantAuthority(Term)).IsTrue();
@@ -69,22 +67,36 @@ public sealed class QuorumContactConformanceTests
         var results = snapshot.Probed;
         _ = await Assert.That(results.Length).IsEqualTo(members.Length);
         ReplicaReadinessProbe.ApplyAll(eligibility, 0, results, in leader, fingerprint, 1UL, null);
-        _ = await Assert.That((results[1].Kind, results[2].Kind, results[3].Kind, results[4].Kind))
-                        .IsEqualTo((ReplicaProbeKind.LogMismatch, ReplicaProbeKind.LogMismatch, ReplicaProbeKind.Unreachable, ReplicaProbeKind.Unreachable));
-        model = model.Receive(new QuorumProbeReply(1, Term, Term, QuorumProbeVerdict.LogMismatch))
-                     .Receive(new QuorumProbeReply(2, Term, Term, QuorumProbeVerdict.LogMismatch));
+        await AssertProbeKindsAsync(results);
+        model = model.Receive(new QuorumProbeReply(1, Term, Term, QuorumProbeVerdict.LogMismatch)).Receive(new QuorumProbeReply(2, Term, Term, QuorumProbeVerdict.LogMismatch));
 
         time.Advance(TickDuration);
         model = model.Advance().CheckQuorum();
         var retained = await driver.StepAsync(cancellationToken);
-        _ = await Assert.That(retained.Event).IsEqualTo(ElectionEvent.None);
-        _ = await Assert.That((state.HasAuthority, eligibility.HasWriteMajority(), eligibility.CanCountInWriteQuorum(1), eligibility.CanCountInWriteQuorum(2)))
-                        .IsEqualTo((model.Role == NodeRole.Leader, model.HasWriteQuorum, model.CanCountInWriteQuorum(1), model.CanCountInWriteQuorum(2)));
+        await AssertRetainedLeadershipAsync(state, eligibility, model, retained.Event);
 
         time.Advance(TickDuration);
         model = model.Advance().CheckQuorum();
         var expired = await driver.StepAsync(cancellationToken);
-        _ = await Assert.That(expired.Event).IsEqualTo(ElectionEvent.SteppedDown);
+        await AssertSteppedDownAsync(state, model, expired.Event);
+    }
+
+    private static async Task AssertProbeKindsAsync(ReplicaProbeResult[] results)
+    {
+        var expected = (ReplicaProbeKind.LogMismatch, ReplicaProbeKind.LogMismatch, ReplicaProbeKind.Unreachable, ReplicaProbeKind.Unreachable);
+        _ = await Assert.That((results[1].Kind, results[2].Kind, results[3].Kind, results[4].Kind)).IsEqualTo(expected);
+    }
+
+    private static async Task AssertRetainedLeadershipAsync(ReplicaGroupState state, ReplicaEligibility eligibility, QuorumContactState model, ElectionEvent electionEvent)
+    {
+        _ = await Assert.That(electionEvent).IsEqualTo(ElectionEvent.None);
+        _ = await Assert.That((state.HasAuthority, eligibility.HasWriteMajority(), eligibility.CanCountInWriteQuorum(1), eligibility.CanCountInWriteQuorum(2))).IsEqualTo(
+            (model.Role == NodeRole.Leader, model.HasWriteQuorum, model.CanCountInWriteQuorum(1), model.CanCountInWriteQuorum(2)));
+    }
+
+    private static async Task AssertSteppedDownAsync(ReplicaGroupState state, QuorumContactState model, ElectionEvent electionEvent)
+    {
+        _ = await Assert.That(electionEvent).IsEqualTo(ElectionEvent.SteppedDown);
         _ = await Assert.That((state.Role == ReplicaGroupRole.Follower, state.HasAuthority)).IsEqualTo((model.Role == NodeRole.Follower, false));
     }
 
