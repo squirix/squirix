@@ -11,24 +11,27 @@ internal static class NodeReadiness
 {
     private const string ReplicaReadinessCheck = "replica_readiness";
 
-    internal static async ValueTask<bool> ReplicaGroupsReadyAsync(this ITestNodeHost host, CancellationToken cancellationToken) =>
-        (await host.ReplicaGroupsAsync(cancellationToken).ConfigureAwait(false)).Status == ReadinessStatus.Healthy;
-
-    /// <summary>Runs the readiness checks of a node and reports the replica group check.</summary>
     /// <param name="host">A started in-process test node.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>The status and the description of the replica group readiness check.</returns>
-    /// <exception cref="InvalidOperationException">The node registers no replica group readiness check.</exception>
-    internal static async Task<(ReadinessStatus Status, string Description)> ReplicaGroupsAsync(this ITestNodeHost host, CancellationToken cancellationToken)
+    extension(ITestNodeHost host)
     {
-        ArgumentNullException.ThrowIfNull(host);
-        var results = await host.GetRequiredService<ReadinessMonitor>().CheckAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var (name, result) in results)
-        {
-            if (string.Equals(name, ReplicaReadinessCheck, StringComparison.Ordinal))
-                return (result.Status, result.Description);
-        }
+        internal async ValueTask<bool> ReplicaGroupsReadyAsync(CancellationToken cancellationToken) =>
+            (await host.ReplicaGroupsAsync(cancellationToken).ConfigureAwait(false)).Status == ReadinessStatus.Healthy;
 
-        throw new InvalidOperationException("The node registers no replica group readiness check.");
+        /// <summary>Runs the readiness checks of a node and reports the replica group check.</summary>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>The status and the description of the replica group readiness check.</returns>
+        /// <exception cref="InvalidOperationException">The node registers no replica group readiness check.</exception>
+        internal async Task<(ReadinessStatus Status, string Description)> ReplicaGroupsAsync(CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(host);
+            var results = await host.GetRequiredService<ReadinessMonitor>().CheckAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var (name, result) in results)
+            {
+                if (string.Equals(name, ReplicaReadinessCheck, StringComparison.Ordinal))
+                    return (result.Status, result.Description);
+            }
+
+            throw new InvalidOperationException("The node registers no replica group readiness check.");
+        }
     }
 }
