@@ -7,14 +7,13 @@ namespace Squirix.Transport.Wire.Cache;
 internal sealed class BinaryTracedRequest : WireMessage
 {
     private ActivityContext? _parent;
-    private string? _parentText;
 
     internal static WireParser<BinaryTracedRequest> Parser { get; } = new(Read);
 
     internal string TraceParent
     {
-        get => _parentText ??= FormatParent();
-        init => _parentText = value;
+        get => field ??= FormatParent();
+        init;
     }
 
     internal string TraceState { get; init; } = string.Empty;
