@@ -67,7 +67,7 @@ internal sealed class RequestReader
             return ParseStatus.NeedMoreData;
 
         var status = ParseFrame();
-        if (status != ParseStatus.NeedMoreData || stream is not System.Net.Sockets.NetworkStream network || !network.DataAvailable)
+        if (status != ParseStatus.NeedMoreData || stream is not System.Net.Sockets.NetworkStream { DataAvailable: true } network)
             return status;
 
         if (!TryMakeReadSpace())
