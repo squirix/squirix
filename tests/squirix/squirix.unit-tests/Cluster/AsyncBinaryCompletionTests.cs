@@ -44,14 +44,12 @@ public sealed class AsyncBinaryCompletionTests
     /// <summary>Checks every asynchronous wire operation against its request and response type.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public Task RoundTripsAllAsyncOperations(CancellationToken cancellationToken) =>
-        WithPeerAsync(VerifyAllOperationsAsync, cancellationToken);
+    public Task RoundTripsAllAsyncOperations(CancellationToken cancellationToken) => WithPeerAsync(VerifyAllOperationsAsync, cancellationToken);
 
     /// <summary>Reads replies across both buffer boundaries without changing a previously returned payload.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public Task FragmentedRepliesSurviveBufferGrowth(CancellationToken cancellationToken) =>
-        WithPeerAsync(VerifyFragmentedRepliesAsync, cancellationToken);
+    public Task FragmentedRepliesSurviveBufferGrowth(CancellationToken cancellationToken) => WithPeerAsync(VerifyFragmentedRepliesAsync, cancellationToken);
 
     /// <summary>Observes mutation identity on the actual connection and checks that retries reuse it.</summary>
     /// <param name="replay">Whether the server advertises mutation replay.</param>
@@ -59,8 +57,10 @@ public sealed class AsyncBinaryCompletionTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public Task MutationIdentityFollowsHandshake(bool replay, CancellationToken cancellationToken) =>
-        WithPeerAsync((client, stream, token) => VerifyMutationIdentityAsync(client, stream, replay, token), cancellationToken, replay);
+    public Task MutationIdentityFollowsHandshake(bool replay, CancellationToken cancellationToken) => WithPeerAsync(
+        (client, stream, token) => VerifyMutationIdentityAsync(client, stream, replay, token),
+        cancellationToken,
+        replay);
 
     /// <summary>Keeps prepared frames valid when a later attempt negotiates a different replay capability.</summary>
     /// <param name="traced">Whether the prepared frame contains an activity envelope.</param>
@@ -122,14 +122,17 @@ public sealed class AsyncBinaryCompletionTests
     [Arguments(true, true, true)]
     [Arguments(true, false, true)]
     [Arguments(true, false, false)]
-    public Task CompletionPreservesWireLifetime(bool read, bool callerCancels, bool keepOtherCall, CancellationToken cancellationToken) =>
-        WithPeerAsync(
-            (client, stream, token) => read
-                ? VerifyLifetimeAsync(client, stream, ReadLifetime, callerCancels, keepOtherCall, token)
-                : VerifyLifetimeAsync(client, stream, MutationLifetime, callerCancels, keepOtherCall, token),
-            cancellationToken);
+    public Task CompletionPreservesWireLifetime(bool read, bool callerCancels, bool keepOtherCall, CancellationToken cancellationToken) => WithPeerAsync(
+        (client, stream, token) => read
+            ? VerifyLifetimeAsync(client, stream, ReadLifetime, callerCancels, keepOtherCall, token)
+            : VerifyLifetimeAsync(client, stream, MutationLifetime, callerCancels, keepOtherCall, token),
+        cancellationToken);
 
-    internal static async Task WithPeerAsync(Func<BinaryCacheClient, SslStream, CancellationToken, Task> scenario, CancellationToken cancellationToken, bool replay = false, bool legacy = false)
+    internal static async Task WithPeerAsync(
+        Func<BinaryCacheClient, SslStream, CancellationToken, Task> scenario,
+        CancellationToken cancellationToken,
+        bool replay = false,
+        bool legacy = false)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
@@ -411,13 +414,15 @@ public sealed class AsyncBinaryCompletionTests
         if (callerCancels || !operation.UnknownOnDeadline)
         {
             var failure = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, TResponse>(
-                new ValueTask<TResponse>(first), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+                new ValueTask<TResponse>(first),
+                TimeSpan.FromSeconds(5),
+                TimeProvider.System,
+                token);
             _ = await Assert.That(failure.CancellationToken).IsEqualTo(attempt.Token);
         }
         else
         {
-            var failure = await AsyncAssert.ThrowsAsync<SquirixTransportException, TResponse>(
-                new ValueTask<TResponse>(first), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            var failure = await AsyncAssert.ThrowsAsync<SquirixTransportException, TResponse>(new ValueTask<TResponse>(first), TimeSpan.FromSeconds(5), TimeProvider.System, token);
             _ = await Assert.That(failure.Status.Detail).IsEqualTo(CommitOutcomeUnknownException.StableDetail);
         }
 

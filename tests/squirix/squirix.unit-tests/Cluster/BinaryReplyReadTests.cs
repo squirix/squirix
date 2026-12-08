@@ -98,7 +98,13 @@ public sealed class BinaryReplyReadTests
         await using var stream = new MemoryStream(frame) { Position = prefixLength };
 
         var read = await BinaryClientProtocol.ReadPartialReplyAsync(
-            stream, GetDistributedAsyncResponse.Parser, 0, frame.Length - 1, scratch, scratch.AsMemory(0, prefixLength), cancellationToken);
+            stream,
+            GetDistributedAsyncResponse.Parser,
+            0,
+            frame.Length - 1,
+            scratch,
+            scratch.AsMemory(0, prefixLength),
+            cancellationToken);
 
         var response = await Assert.That(read.Response).IsTypeOf<GetDistributedAsyncResponse>();
         _ = await Assert.That(response!.Found).IsTrue();
@@ -188,6 +194,7 @@ public sealed class BinaryReplyReadTests
         }
 
         internal ReadOnlyMemory<byte> FirstPayloadDestination { get; private set; }
+
         internal int PayloadReads { get; private set; }
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)

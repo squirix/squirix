@@ -81,7 +81,7 @@ public sealed class WireMappingTests
         const decimal precise = 12345678901234567.123456789m;
         var serializer = new SystemTextJsonSerializer();
 
-        var wire = WireMapping.CreateWireEntry<decimal>(precise, serializer);
+        var wire = WireMapping.CreateWireEntry(precise, serializer);
 
         _ = await Assert.That(wire.Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.JsonUtf8);
         _ = await Assert.That(WireMapping.Read<decimal>(wire.Value, serializer)).IsEqualTo(precise);
@@ -116,10 +116,10 @@ public sealed class WireMappingTests
 
         _ = await Assert.That(WireMapping.CreateWireEntry<string?>(null, serializer).Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.NullValue);
         _ = await Assert.That(WireMapping.CreateWireEntry<string>("s", serializer).Value!.StringValue).IsEqualTo("s");
-        _ = await Assert.That(WireMapping.CreateWireEntry<int>(0, serializer).Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.Int64Value);
-        _ = await Assert.That(WireMapping.CreateWireEntry<long>(long.MinValue, serializer).Value!.Int64Value).IsEqualTo(long.MinValue);
-        _ = await Assert.That(WireMapping.CreateWireEntry<double>(0.0, serializer).Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.DoubleValue);
-        _ = await Assert.That(WireMapping.CreateWireEntry<bool>(false, serializer).Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.BoolValue);
+        _ = await Assert.That(WireMapping.CreateWireEntry(0, serializer).Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.Int64Value);
+        _ = await Assert.That(WireMapping.CreateWireEntry(long.MinValue, serializer).Value!.Int64Value).IsEqualTo(long.MinValue);
+        _ = await Assert.That(WireMapping.CreateWireEntry(0.0, serializer).Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.DoubleValue);
+        _ = await Assert.That(WireMapping.CreateWireEntry(false, serializer).Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.BoolValue);
     }
 
     /// <summary>A JSON element is written as its scalar kind, or for a number, an object or an array as its own text.</summary>
@@ -136,9 +136,9 @@ public sealed class WireMappingTests
     {
         var serializer = new SystemTextJsonSerializer();
 
-        var wire = WireMapping.CreateWireEntry<JsonElement>(JsonElement.Parse(text), serializer);
+        var wire = WireMapping.CreateWireEntry(JsonElement.Parse(text), serializer);
 
-        _ = await Assert.That(wire.Value!.KindCase).IsEqualTo(System.Enum.Parse<CacheValue.KindOneofCase>(kind));
+        _ = await Assert.That(wire.Value!.KindCase).IsEqualTo(Enum.Parse<CacheValue.KindOneofCase>(kind));
         _ = await Assert.That(!string.Equals(kind, nameof(CacheValue.KindOneofCase.JsonUtf8), StringComparison.Ordinal) || string.Equals(Encoding.UTF8.GetString(wire.Value.JsonUtf8.Span), text, StringComparison.Ordinal)).IsTrue();
     }
 
@@ -149,7 +149,7 @@ public sealed class WireMappingTests
         var serializer = new SystemTextJsonSerializer();
         var element = JsonElement.Parse("""{"x":1, /* note */ "y":[true,],}""", new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
-        var wire = WireMapping.CreateWireEntry<JsonElement>(element, serializer);
+        var wire = WireMapping.CreateWireEntry(element, serializer);
 
         _ = await Assert.That(Encoding.UTF8.GetString(wire.Value!.JsonUtf8.Span)).IsEqualTo("""{"x":1,"y":[true]}""");
     }
@@ -160,9 +160,9 @@ public sealed class WireMappingTests
     {
         var produced = Encoding.UTF8.GetBytes("""{"Count":1,"Name":"n"}""");
         var expectations = ISquirixSerializer.Mock(MockBehavior.Strict);
-        _ = expectations.SerializeToUtf8Bytes<CustomCacheValue>(Arg.Any<CustomCacheValue?>(), default(JsonTypeInfo<CustomCacheValue>?)).Returns(produced);
+        _ = expectations.SerializeToUtf8Bytes(Arg.Any<CustomCacheValue?>(), default(JsonTypeInfo<CustomCacheValue>?)).Returns(produced);
 
-        var wire = WireMapping.CreateWireEntry<CustomCacheValue>(new CustomCacheValue { Count = 1, Name = "n" }, expectations.Object);
+        var wire = WireMapping.CreateWireEntry(new CustomCacheValue { Count = 1, Name = "n" }, expectations.Object);
 
         _ = await Assert.That(wire.Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.JsonUtf8);
         _ = await Assert.That(wire.Value.JsonUtf8.Span.Overlaps(produced, out var offset)).IsTrue();

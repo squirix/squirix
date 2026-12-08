@@ -63,7 +63,7 @@ public sealed class SynchronousBinaryConnectionTests
         {
             calls[i] = SendSynchronousGetAsync(connection, "batch", token, token);
             var id = await ReadDistributedGetIdAsync(stream, token);
-            var reply = new GetDistributedAsyncResponse { Found = true, Value = new byte[] { byte.CreateChecked(i) } };
+            var reply = new GetDistributedAsyncResponse { Found = true, Value = new[] { byte.CreateChecked(i) } };
             Frames.WriteReplyMessage(batch.AsSpan((count - 1 - i) * frameBytes, frameBytes), id, reply.CalculateSize(), 0, reply);
         }
 

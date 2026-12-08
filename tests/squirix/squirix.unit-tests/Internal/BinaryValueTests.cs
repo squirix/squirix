@@ -98,7 +98,7 @@ public sealed class BinaryValueTests
     {
         byte[] serialized = [34, 99, 117, 115, 116, 111, 109, 34];
         var expectations = ISquirixSerializer.Mock(MockBehavior.Strict);
-        _ = expectations.SerializeToUtf8Bytes<byte[]>(Arg.Any<byte[]?>(), default(JsonTypeInfo<byte[]>?)).Returns(serialized);
+        _ = expectations.SerializeToUtf8Bytes(Arg.Any<byte[]?>(), default(JsonTypeInfo<byte[]>?)).Returns(serialized);
         var wire = WireMapping.CreateWireEntry<byte[]>([0, 255], expectations.Object);
         _ = await Assert.That(wire.Value!.KindCase).IsEqualTo(CacheValue.KindOneofCase.JsonUtf8);
         _ = await Assert.That(wire.Value.JsonUtf8.Span.SequenceEqual(serialized)).IsTrue();
