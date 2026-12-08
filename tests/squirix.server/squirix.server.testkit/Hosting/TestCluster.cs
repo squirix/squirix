@@ -174,7 +174,7 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
     /// <summary>Gets the phases of the last stop of a node through <see cref="StopNodeAsync" /> or <see cref="RestartNodeAsync" />.</summary>
     /// <param name="nodeId">Node identifier.</param>
     /// <returns>The phases, or <see langword="null" /> when the node was not stopped through the cluster.</returns>
-    internal NodeStopPhases? LastStopOf(string nodeId) => _lastStops.TryGetValue(nodeId, out var phases) ? phases : null;
+    internal NodeStopPhases? LastStopOf(string nodeId) => _lastStops.GetValueOrDefault(nodeId);
 
     /// <summary>Stops the node and starts it again from the same topology entry.</summary>
     /// <param name="nodeId">Node identifier to restart.</param>
@@ -186,7 +186,7 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
     /// <returns>The restarted test node host.</returns>
     internal async ValueTask<ITestNodeHost> RestartNodeAsync(string nodeId, TOptions? options = null, CancellationToken cancellationToken = default)
     {
-        var effectiveOptions = options ?? (_lastOptions.TryGetValue(nodeId, out var lastOptions) ? lastOptions : null);
+        var effectiveOptions = options ?? _lastOptions.GetValueOrDefault(nodeId);
         await StopNodeAsync(nodeId).ConfigureAwait(false);
         return await StartNodeAsync(nodeId, effectiveOptions, cancellationToken).ConfigureAwait(false);
     }

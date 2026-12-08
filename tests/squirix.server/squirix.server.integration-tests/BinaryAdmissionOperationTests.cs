@@ -109,11 +109,12 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
         var inside = new TaskCompletionSource<ServerDeadlineBudget?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var options = new IntegrationStartOptions
         {
-            ServicesConfigure = services => services.AddSingleton(new BinaryCallObserver(call =>
-            {
-                Activity.Current!.SetCustomProperty(nameof(AdmittedRequestCarriesDeadline), marker);
-                inside.SetResult(call.Deadline);
-            })),
+            ServicesConfigure = services => services.AddSingleton(
+                new BinaryCallObserver(call =>
+                {
+                    Activity.Current!.SetCustomProperty(nameof(AdmittedRequestCarriesDeadline), marker);
+                    inside.SetResult(call.Deadline);
+                })),
         };
         const string node = "dispatch-deadline";
         await using var cluster = await StartClusterAsync(node, options, cancellationToken);
