@@ -281,7 +281,7 @@ internal static class Program
                 Configurator.ApplyCacheEvictionOverrides(options, EvictionMode, MaxKeys);
                 var endpoint = Uri ?? options.Uri;
                 if (Tls && string.Equals(endpoint.Scheme, "tcp", StringComparison.Ordinal))
-                    endpoint = new UriBuilder(endpoint) { Scheme = System.Uri.UriSchemeHttps }.Uri;
+                    endpoint = new UriBuilder(endpoint) { Scheme = Uri.UriSchemeHttps }.Uri;
                 Configurator.ApplyCommandLineOverrides(options, endpoint, DataDirectory, Persist, EnableReplication);
             }
 

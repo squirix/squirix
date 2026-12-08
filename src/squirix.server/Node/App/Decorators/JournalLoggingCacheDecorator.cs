@@ -59,61 +59,79 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
         RemoveAsync(operationId, cacheName, key, false, cancellationToken, request?.LogScope);
 
-    public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => ExecuteDecidedUpsertAsync(
-        operationId,
-        cacheName,
-        key,
-        default(NoDecisionArgs),
-        static (current, _, _, _) => current.ExpiresUtc == null ? null : new NodeCacheEntry<T>(current.Value, current.Version, tags: current.Tags),
-        (null, request?.LogScope),
-        cancellationToken);
+    public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
+        ExecuteDecidedUpsertAsync(
+            operationId,
+            cacheName,
+            key,
+            default(NoDecisionArgs),
+            static (current, _, _, _) => current.ExpiresUtc == null ? null : new NodeCacheEntry<T>(current.Value, current.Version, tags: current.Tags),
+            (null, request?.LogScope),
+            cancellationToken);
 
     public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
         SetEntryAsync(operationId, cacheName, key, entry, null, (false, request?.LogScope), cancellationToken);
 
-    public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, int? encodedLength, (bool ReplicaApply, object? Scope) mutation, CancellationToken cancellationToken)
+    public ValueTask SetEntryAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        NodeCacheEntry<T> entry,
+        int? encodedLength,
+        (bool ReplicaApply, object? Scope) mutation,
+        CancellationToken cancellationToken)
     {
         var durable = ResolveExpiration(entry);
-        var prepared = encodedLength is { } length && entry.Expiration == null
-            ? JournalEntryPayload.PrepareEncode(durable, length)
-            : JournalEntryPayload.PrepareEncode(durable);
+        var prepared = encodedLength is { } length && entry.Expiration == null ? JournalEntryPayload.PrepareEncode(durable, length) : JournalEntryPayload.PrepareEncode(durable);
         return SetEntryWithPreparedPayloadAsync(operationId, cacheName, key, durable, prepared, mutation, cancellationToken);
     }
 
-    public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, ICacheRequestContext? request, CancellationToken cancellationToken) => ExecuteDecidedUpsertAsync(
-        operationId,
-        cacheName,
-        key,
-        expiration,
-        static (current, now, ttl, _) => new NodeCacheEntry<T>(
-            current.Value,
-            current.Version,
-            JournalEntryExpirationMaterializer.PinToJournalPrecision(now.SaturatedAdd(ttl)),
-            tags: current.Tags),
-        (null, request?.LogScope),
-        cancellationToken);
+    public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, ICacheRequestContext? request, CancellationToken cancellationToken) =>
+        ExecuteDecidedUpsertAsync(
+            operationId,
+            cacheName,
+            key,
+            expiration,
+            static (current, now, ttl, _) => new NodeCacheEntry<T>(
+                current.Value,
+                current.Version,
+                JournalEntryExpirationMaterializer.PinToJournalPrecision(now.SaturatedAdd(ttl)),
+                tags: current.Tags),
+            (null, request?.LogScope),
+            cancellationToken);
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        NodeCacheEntry<T> entry,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken)
     {
         var durable = ResolveExpiration(entry);
         var prepared = JournalEntryPayload.PrepareEncode(durable);
         return TryAddEntryWithPreparedPayloadAsync(operationId, cacheName, key, durable, prepared, request?.LogScope, cancellationToken);
     }
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        ExecuteDecidedUpsertAsync(
-            string.Empty,
-            cacheName,
-            key,
-            (Admission: ReplacementAdmission, Key: new CacheKey(cacheName, key), Entry: entry),
-            static (current, now, args, upsert) =>
-            {
-                var replacement = JournalEntryExpirationMaterializer.ForDurableWrite(args.Entry, now);
-                upsert.ReserveGrowth(args.Admission, args.Key, current, replacement);
-                return replacement;
-            },
-            (null, request?.LogScope),
-            cancellationToken);
+    public ValueTask<bool> TryReplaceEntryAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        NodeCacheEntry<T> entry,
+        ICacheRequestContext? request,
+        CancellationToken cancellationToken) => ExecuteDecidedUpsertAsync(
+        string.Empty,
+        cacheName,
+        key,
+        (Admission: ReplacementAdmission, Key: new CacheKey(cacheName, key), Entry: entry),
+        static (current, now, args, upsert) =>
+        {
+            var replacement = JournalEntryExpirationMaterializer.ForDurableWrite(args.Entry, now);
+            upsert.ReserveGrowth(args.Admission, args.Key, current, replacement);
+            return replacement;
+        },
+        (null, request?.LogScope),
+        cancellationToken);
 
     /// <inheritdoc />
     /// <remarks>The new value is validated first, so an oversized or unserializable value is rejected even when the key is absent.</remarks>
@@ -151,8 +169,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             replicaApply,
             scope);
 
-        static async ValueTask<DurableMutationCondition<bool>> EvaluateRemovePreconditionAsync(
-            RemoveMutationArgs state, CancellationToken cancellationToken)
+        static async ValueTask<DurableMutationCondition<bool>> EvaluateRemovePreconditionAsync(RemoveMutationArgs state, CancellationToken cancellationToken)
         {
             var current = await state.Self.ReadCurrentAsync(state.Key.Namespace, state.Key.Key, cancellationToken).ConfigureAwait(false);
 
@@ -193,7 +210,8 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             cacheKey,
             static (_, _) => ValueTask.FromResult(DurableMutationCondition<bool>.Apply()),
             new DurableMutationPipeline<(JournalLoggingCacheDecorator<T> Self, PutJournalArgs Journal, SetMemoryArgs Memory), bool>(
-                (this, new PutJournalArgs(cacheKey, payload.Memory), new SetMemoryArgs(operationId, cacheName, key, entry, payload.Memory.Length, _capacityCache == null ? null : new CapacityDecision())),
+                (this, new PutJournalArgs(cacheKey, payload.Memory),
+                    new SetMemoryArgs(operationId, cacheName, key, entry, payload.Memory.Length, _capacityCache == null ? null : new CapacityDecision())),
                 static (s, ownership, ct) => CapacityDecision.AppendPutAsync(s.Self, in ownership, s.Journal.CacheKey, s.Journal.Payload, s.Memory.Capacity, ct),
                 static (s, ct) => s.Self.ApplySetEntryAsync(s.Memory, ct)),
             cancellationToken,
@@ -201,9 +219,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             mutation.Scope).ConfigureAwait(false);
     }
 
-    private static async ValueTask<DurableMutationCondition<bool>> EvaluateDecidedUpsertAsync<TArgs>(
-        DecidedUpsertState<TArgs> state,
-        CancellationToken cancellationToken)
+    private static async ValueTask<DurableMutationCondition<bool>> EvaluateDecidedUpsertAsync<TArgs>(DecidedUpsertState<TArgs> state, CancellationToken cancellationToken)
     {
         var current = await state.Self.ReadCurrentAsync(state.CacheName, state.Key, cancellationToken).ConfigureAwait(false);
         if (current == null)
@@ -245,13 +261,23 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
                     await CapacityDecision.AppendPutAsync(s.Self, in ownership, s.Args.CacheKey, payload.Memory, s.Args.Capacity, ct).ConfigureAwait(false);
                 },
                 static (s, ct) => s.Args.Capacity is { } capacity
-                    ? ValueTask.FromResult(s.Self._capacityCache!.Upsert(s.Args.CacheKey, s.Args.Entry, s.Args.Prepared.EncodedLength, PhysicalCache<T>.WriteKind.JournaledTryAdd, ct, capacity.Victim))
+                    ? ValueTask.FromResult(
+                        s.Self._capacityCache!.Upsert(
+                            s.Args.CacheKey,
+                            s.Args.Entry,
+                            s.Args.Prepared.EncodedLength,
+                            PhysicalCache<T>.WriteKind.JournaledTryAdd,
+                            ct,
+                            capacity.Victim))
                     : s.Self._inner.TryAddEntryAsync(s.Args.OperationId, s.Args.CacheName, s.Args.Key, s.Args.Entry, s.Args.Prepared.EncodedLength, ct),
                 static (s, actual) =>
                 {
                     // The precondition predicted an add under the key lock: an apply that refused it leaves a put frame the memory never took.
                     if (!actual)
-                        s.Self._journal.FailJournalPipeline(new InvalidOperationException("an add predicted to take effect was refused by memory after its journal frame entered the ring."));
+                    {
+                        s.Self._journal.FailJournalPipeline(
+                            new InvalidOperationException("an add predicted to take effect was refused by memory after its journal frame entered the ring."));
+                    }
                 }),
             cancellationToken,
             false,
@@ -270,9 +296,20 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     private async ValueTask<bool> ApplySetEntryAsync(SetMemoryArgs args, CancellationToken cancellationToken)
     {
         if (args.Capacity is { } capacity)
-            _ = _capacityCache!.Upsert(new CacheKey(args.CacheName, args.Key), args.Entry, args.EncodedLength, PhysicalCache<T>.WriteKind.JournaledSet, cancellationToken, capacity.Victim);
+        {
+            _ = _capacityCache!.Upsert(
+                new CacheKey(args.CacheName, args.Key),
+                args.Entry,
+                args.EncodedLength,
+                PhysicalCache<T>.WriteKind.JournaledSet,
+                cancellationToken,
+                capacity.Victim);
+        }
         else
+        {
             await _inner.SetEntryAsync(args.OperationId, args.CacheName, args.Key, args.Entry, args.EncodedLength, cancellationToken).ConfigureAwait(false);
+        }
+
         return true;
     }
 
@@ -359,7 +396,13 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     {
         internal CacheKey? Victim { get; private set; }
 
-        internal static ValueTask AppendPutAsync(JournalLoggingCacheDecorator<T> cache, in JournalAppendContext ownership, CacheKey key, ReadOnlyMemory<byte> payload, CapacityDecision? capacity, CancellationToken cancellationToken)
+        internal static ValueTask AppendPutAsync(
+            JournalLoggingCacheDecorator<T> cache,
+            in JournalAppendContext ownership,
+            CacheKey key,
+            ReadOnlyMemory<byte> payload,
+            CapacityDecision? capacity,
+            CancellationToken cancellationToken)
         {
             if (capacity != null)
             {
