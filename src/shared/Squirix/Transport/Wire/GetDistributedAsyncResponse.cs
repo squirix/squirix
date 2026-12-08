@@ -14,7 +14,7 @@ internal sealed class GetDistributedAsyncResponse : WireMessage
 
     internal ReadOnlyMemory<byte> Value
     {
-        get => _owned is { } owned ? owned : _shared;
+        get => _owned ?? _shared;
         set => SetSharedValue(value);
     }
 

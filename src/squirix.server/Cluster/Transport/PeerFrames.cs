@@ -93,7 +93,7 @@ internal static class PeerFrames
 
     private static bool HasValidMetadata(in Request request, int metadata) =>
         (metadata >>> 29) == 0 &&
-        request.Fingerprint <= 128 && request.Parent <= Frames.MaxTraceParentLength && request.State <= Frames.MaxTraceStateLength &&
+        request is { Fingerprint: <= 128, Parent: <= Frames.MaxTraceParentLength } && request.State <= Frames.MaxTraceStateLength &&
         (!request.TraceParentIsBinary || request.Parent == WireTraceParent.ByteCount) &&
         (!request.FingerprintIsDigest || request.Fingerprint == RingFingerprint.DigestBytes);
 
