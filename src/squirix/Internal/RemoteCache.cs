@@ -78,7 +78,7 @@ internal sealed class RemoteCache<T> : ICache<T>
 
         // Options that can never be written are refused before the factory runs; the lifetime is still measured from to send.
         _ = _rpc.ResolveExpiration(options);
-        var flights = LazyInitializer.EnsureInitialized(ref _getOrAddFlights, static () => new());
+        var flights = LazyInitializer.EnsureInitialized(ref _getOrAddFlights, static () => new KeyedSingleFlight<T?, CacheValueResult<T>>());
         return flights.RunAsync(
             key,
             new GetOrAddFlightState(this, key, valueFactory, options),

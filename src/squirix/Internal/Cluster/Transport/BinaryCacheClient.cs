@@ -490,12 +490,10 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             }
             catch (Exception error) when (error is SquirixTransportException or ArgumentException or OverflowException)
             {
-                if (Interlocked.Exchange(ref _pending[item.Id], null) != null)
-                {
-                    _slots.Release(item.Id);
-                    item.Reject(error);
-                }
-
+                if (Interlocked.Exchange(ref _pending[item.Id], null) == null)
+                    return false;
+                _slots.Release(item.Id);
+                item.Reject(error);
                 return false;
             }
         }
@@ -687,12 +685,11 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 if (reply.Response is T response)
                 {
                     Result.SetResult(response);
-                    if (!_options.CancellationToken.CanBeCanceled)
-                    {
-                        _options = default;
-                        _result = null;
-                        _ = Interlocked.CompareExchange(ref _connection._reusable[Id], this, null);
-                    }
+                    if (_options.CancellationToken.CanBeCanceled)
+                        return;
+                    _options = default;
+                    _result = null;
+                    _ = Interlocked.CompareExchange(ref _connection._reusable[Id], this, null);
                 }
                 else if (_preventReplay && BinaryClientProtocol.IsOutcomeUnconfirmed(reply.Failure))
                 {
@@ -706,12 +703,11 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             public void Reject(Exception error)
             {
-                if (_lifetime.TryComplete())
-                {
-                    _connection._lifetime.Leave();
-                    ReleaseRegistration();
-                    Result.SetException(error);
-                }
+                if (!_lifetime.TryComplete())
+                    return;
+                _connection._lifetime.Leave();
+                ReleaseRegistration();
+                Result.SetException(error);
             }
 
             public void Expire(long observed)

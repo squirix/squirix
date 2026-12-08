@@ -82,14 +82,12 @@ internal static class BinaryClientProtocol
         // Freeze call-specific trace and mutation identity before handing the immutable request to the writer.
         var mutationOperationId = PrepareMutationIdentity(request, supportsMutationReplay);
         var control = Unsafe.BitCast<BinaryOperation, int>(operation) << 16;
-        if (Activity.Current is { IdFormat: ActivityIdFormat.W3C } activity)
-        {
-            var state = activity.TraceStateString;
-            var parent = activity.Context;
-            request = BinaryTracedRequest.Create(in parent, state is { Length: <= Frames.MaxTraceStateLength } ? state : string.Empty, request);
-            control |= Frames.TracedRequest;
-        }
-
+        if (Activity.Current is not { IdFormat: ActivityIdFormat.W3C } activity)
+            return new BinaryClientRequest(control, request, -1, mutationOperationId, 0, false);
+        var state = activity.TraceStateString;
+        var parent = activity.Context;
+        request = BinaryTracedRequest.Create(in parent, state is { Length: <= Frames.MaxTraceStateLength } ? state : string.Empty, request);
+        control |= Frames.TracedRequest;
         return new BinaryClientRequest(control, request, -1, mutationOperationId, 0, false);
     }
 
