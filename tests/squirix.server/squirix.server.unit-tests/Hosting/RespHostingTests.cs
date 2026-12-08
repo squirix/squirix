@@ -383,14 +383,13 @@ public sealed class RespHostingTests
             IClientConnection? connection,
             CancellationToken cancellationToken)
         {
-            if (Interlocked.Increment(ref _observed) == 2)
-            {
-                var step = TimeSpan.FromMinutes(4);
-                if (_runExpiryTimer)
-                    _clock.Advance(step);
-                else
-                    _clock.StepWallClock(step);
-            }
+            if (Interlocked.Increment(ref _observed) != 2)
+                return ValueTask.FromResult<ClaimsPrincipal?>(principal);
+            var step = TimeSpan.FromMinutes(4);
+            if (_runExpiryTimer)
+                _clock.Advance(step);
+            else
+                _clock.StepWallClock(step);
 
             return ValueTask.FromResult<ClaimsPrincipal?>(principal);
         }

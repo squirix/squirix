@@ -193,18 +193,17 @@ public sealed class RespBatchTests
             IClientConnection? connection,
             CancellationToken cancellationToken)
         {
-            if (Interlocked.Increment(ref _calls) == 2)
+            if (Interlocked.Increment(ref _calls) != 2)
+                return principal;
+            _ = Entered.TrySetResult();
+            try
             {
-                _ = Entered.TrySetResult();
-                try
-                {
-                    await Release.Task.WaitAsync(cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    _ = Cancelled.TrySetResult();
-                    throw;
-                }
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _ = Cancelled.TrySetResult();
+                throw;
             }
 
             return principal;

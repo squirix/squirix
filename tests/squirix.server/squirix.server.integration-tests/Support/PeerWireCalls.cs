@@ -17,32 +17,35 @@ namespace Squirix.Server.IntegrationTests.Support;
 
 internal static class PeerWireCalls
 {
-    internal static Task<GetValueAsyncResponse> GetValueAsync(this HttpClient client, GetValueAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "owner/GetValue", request, GetValueAsyncResponse.Parser, headers, cancellationToken);
+    extension(HttpClient client)
+    {
+        internal Task<GetValueAsyncResponse> GetValueAsync(GetValueAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "owner/GetValue", request, GetValueAsyncResponse.Parser, headers, cancellationToken);
 
-    internal static Task<GetEntryAsyncResponse> GetEntryAsync(this HttpClient client, GetEntryAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "owner/GetEntry", request, GetEntryAsyncResponse.Parser, headers, cancellationToken);
+        internal Task<GetEntryAsyncResponse> GetEntryAsync(GetEntryAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "owner/GetEntry", request, GetEntryAsyncResponse.Parser, headers, cancellationToken);
 
-    internal static Task<GetExpirationAsyncResponse> GetExpirationAsync(this HttpClient client, GetExpirationAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "owner/GetExpiration", request, GetExpirationAsyncResponse.Parser, headers, cancellationToken);
+        internal Task<GetExpirationAsyncResponse> GetExpirationAsync(GetExpirationAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "owner/GetExpiration", request, GetExpirationAsyncResponse.Parser, headers, cancellationToken);
 
-    internal static Task<SetAsyncResponse> SetEntryAsync(this HttpClient client, SetEntryAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "owner/SetEntry", request, SetAsyncResponse.Parser, headers, cancellationToken);
+        internal Task<SetAsyncResponse> SetEntryAsync(SetEntryAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "owner/SetEntry", request, SetAsyncResponse.Parser, headers, cancellationToken);
 
-    internal static Task<TryAddAsyncResponse> AddEntryIfAbsentAsync(this HttpClient client, TryAddEntryAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "owner/TryAddEntry", request, TryAddAsyncResponse.Parser, headers, cancellationToken);
+        internal Task<TryAddAsyncResponse> AddEntryIfAbsentAsync(TryAddEntryAsyncRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "owner/TryAddEntry", request, TryAddAsyncResponse.Parser, headers, cancellationToken);
 
-    internal static Task<GetReplicaStatusResponse> GetReplicaStatusAsync(this HttpClient client, GetReplicaStatusRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "replication/GetReplicaStatus", request, GetReplicaStatusResponse.Parser, headers, cancellationToken);
+        internal Task<GetReplicaStatusResponse> GetReplicaStatusAsync(GetReplicaStatusRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "replication/GetReplicaStatus", request, GetReplicaStatusResponse.Parser, headers, cancellationToken);
 
-    internal static Task<ReplicaVoteResponse> PreVoteAsync(this HttpClient client, ReplicaVoteRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "replication/PreVote", request, ReplicaVoteResponse.Parser, headers, cancellationToken);
+        internal Task<ReplicaVoteResponse> PreVoteAsync(ReplicaVoteRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "replication/PreVote", request, ReplicaVoteResponse.Parser, headers, cancellationToken);
 
-    internal static Task<ReplicaVoteResponse> RequestVoteAsync(this HttpClient client, ReplicaVoteRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "replication/RequestVote", request, ReplicaVoteResponse.Parser, headers, cancellationToken);
+        internal Task<ReplicaVoteResponse> RequestVoteAsync(ReplicaVoteRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "replication/RequestVote", request, ReplicaVoteResponse.Parser, headers, cancellationToken);
 
-    internal static Task<AppendReplicaEntriesResponse> AppendReplicaEntriesAsync(this HttpClient client, AppendReplicaEntriesRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
-        SendAsync(client, "replication/AppendReplicaEntries", request, AppendReplicaEntriesResponse.Parser, headers, cancellationToken);
+        internal Task<AppendReplicaEntriesResponse> AppendReplicaEntriesAsync(AppendReplicaEntriesRequest request, Dictionary<string, string>? headers = null, CancellationToken cancellationToken = default) =>
+            SendAsync(client, "replication/AppendReplicaEntries", request, AppendReplicaEntriesResponse.Parser, headers, cancellationToken);
+    }
 
     private static async Task<T> SendAsync<T>(HttpClient client, string path, WireMessage payload, WireParser<T> parser, Dictionary<string, string>? headers, CancellationToken cancellationToken)
         where T : WireMessage

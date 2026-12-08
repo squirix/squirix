@@ -243,6 +243,7 @@ public sealed class OwnerRouterTests
         leaders.Read(Self).WasCalled(Times.Exactly(2));
         ownership.SelfNodeId.WasCalled(Times.Once);
         ownership.GetOwner("c", "k").WasCalled(Times.Once);
+        return;
 
         static async Task ReadAsync(OwnershipGuardCacheDecorator<string> cache, CancellationToken token)
         {

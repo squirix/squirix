@@ -97,6 +97,7 @@ public sealed class PrometheusMetricsScraperTests
             }
 
         _ = await Assert.That(body.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length).IsEqualTo(labelCount * 2 * 4);
+        return;
 
         Task StartWriterAsync(string cache)
         {
