@@ -40,22 +40,10 @@ internal static class TestDoubles
     internal static Mock<ILogicalNamespacedCache<T>> CreateCacheWithEntryWriteOverloads<T>()
     {
         var cache = ILogicalNamespacedCache<T>.Mock(MockBehavior.Strict);
-        _ = cache.SetEntryAsync(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            Arg.Any<NodeCacheEntry<T>>(),
-            Arg.Any<int?>(),
-            Arg.Any<CancellationToken>()).ReturnsAsync(
-            (operationId, cacheName, key, entry, _, token) => cache.Object.SetEntryAsync(operationId, cacheName, key, entry, token));
-        _ = cache.TryAddEntryAsync(
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            Arg.Any<string>(),
-            Arg.Any<NodeCacheEntry<T>>(),
-            Arg.Any<int?>(),
-            Arg.Any<CancellationToken>()).ReturnsAsync(
-            (operationId, cacheName, key, entry, _, token) => cache.Object.TryAddEntryAsync(operationId, cacheName, key, entry, token));
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<T>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
+                 .ReturnsAsync((operationId, cacheName, key, entry, _, token) => cache.Object.SetEntryAsync(operationId, cacheName, key, entry, token));
+        _ = cache.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<T>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
+                 .ReturnsAsync((operationId, cacheName, key, entry, _, token) => cache.Object.TryAddEntryAsync(operationId, cacheName, key, entry, token));
         return cache;
     }
 
@@ -68,8 +56,7 @@ internal static class TestDoubles
         var state = new EventLoopHostState { QueuedAppends = queuedAppends };
         var expectations = IJournalEventLoopHost.Mock(MockBehavior.Strict);
         _ = expectations.PendingAppends.Returns(state.PendingAppends);
-        _ = expectations.CompleteDurabilityCheckpoint(Arg.Any<JournalWorkItem>())
-                        .Callback(static item => _ = item.Ack?.TrySetResult());
+        _ = expectations.CompleteDurabilityCheckpoint(Arg.Any<JournalWorkItem>()).Callback(static item => _ = item.Ack?.TrySetResult());
         _ = expectations.DecrementQueuedAppends().Callback(state.DecrementQueuedAppends);
         _ = expectations.FailPipeline(Arg.Any<Exception>()).Callback(state.RecordPipelineFailure);
         _ = expectations.PublishRoll(Arg.Any<int>()).Callback(_ => state.RecordRollPublished());

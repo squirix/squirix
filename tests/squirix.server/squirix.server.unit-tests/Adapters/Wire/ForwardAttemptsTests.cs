@@ -56,7 +56,11 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
             });
         var forwarder = CreateForwarder(invoker);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(invoker.Requests.Count).IsEqualTo(3);
         _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
@@ -72,7 +76,11 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
         var invoker = new CapturingCallInvoker(failure: static () => new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"));
         var forwarder = CreateForwarder(invoker);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(invoker.Requests.Count).IsEqualTo(3);
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
@@ -88,15 +96,23 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     {
         var handshakeInvoker = new CapturingCallInvoker(
             failure: static () => new ServerCallException(
-                    FrameStatus.Internal,
-                    "Cannot start peer call.",
-                    new HttpRequestException(HttpRequestError.SecureConnectionError, "The SSL connection could not be established.", new ObjectDisposedException("credential"))));
+                FrameStatus.Internal,
+                "Cannot start peer call.",
+                new HttpRequestException(HttpRequestError.SecureConnectionError, "The SSL connection could not be established.", new ObjectDisposedException("credential"))));
         var handshake = CreateForwarder(handshakeInvoker);
         var owner = CreateForwarder(new CapturingCallInvoker(failure: static () => new ServerCallException(FrameStatus.Internal, "owner failed")));
         var request = new GetValueAsyncRequest { CacheName = "c", Key = "k" };
 
-        var handshakeFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(handshake.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var ownerFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(owner.GetValueAsync(Owner, request, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var handshakeFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            handshake.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+        var ownerFailure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            owner.GetValueAsync(Owner, request, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(handshakeInvoker.Requests.Count).IsEqualTo(3);
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(handshakeFailure)).IsTrue();
@@ -113,13 +129,14 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     [Arguments("reply", ServerOpContract.CommitOutcomeUnknownDetail)]
     public async Task ReportsForwardedRespWriteOutcome(string failureKind, string expectedDetail, CancellationToken cancellationToken)
     {
-        var invoker = new CapturingCallInvoker(failure: () => failureKind switch
-        {
-            "connect" => new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"),
-            "refusal" => ServerOpContract.NoWriteMajority(),
-            "reply" => new ServerCallException(FrameStatus.DataLoss, "Malformed peer response."),
-            _ => throw new InvalidOperationException("Unknown test failure kind."),
-        });
+        var invoker = new CapturingCallInvoker(
+            failure: () => failureKind switch
+            {
+                "connect" => new HttpRequestException(HttpRequestError.ConnectionError, "connection refused"),
+                "refusal" => ServerOpContract.NoWriteMajority(),
+                "reply" => new ServerCallException(FrameStatus.DataLoss, "Malformed peer response."),
+                _ => throw new InvalidOperationException("Unknown test failure kind."),
+            });
         var forwarder = CreateForwarder(invoker);
         var context = new CacheRequestContext { Path = "/resp/set", ReportUnknownMutationOutcome = true };
         var write = forwarder.SetEntryAsync(Owner, new SetEntryAsyncRequest { CacheName = "resp", Key = "k" }, cancellationToken, context: context);
@@ -138,7 +155,11 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
     {
         var forwarder = CreateForwarder(new CapturingCallInvoker(failure: static () => new OperationCanceledException("attempt canceled")));
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.DeadlineExceeded);
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsFalse();
@@ -156,7 +177,11 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
         await using var pool = peer.CreatePool(TimeSpan.FromMilliseconds(50), static ct => NeverConnectsAsync(ct));
         var forwarder = CreateForwarder(pool, CreatePolicy(TimeSpan.FromSeconds(30), TimeProvider.System));
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            forwarder.GetValueAsync(Owner, new GetValueAsyncRequest { CacheName = "c", Key = "k" }, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue();
         _ = await Assert.That(HasTimeoutCause(failure.InnerException)).IsTrue();
@@ -206,7 +231,8 @@ public sealed class ForwardAttemptsTests : DisposableServerUnitTestBase
         for (var i = 0; i < forwards; i++)
         {
             var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(calls[i], TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-            _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue().Because($"forward {i} must fail as unreachable, not as {failure.StatusCode}: {failure.Message}");
+            _ = await Assert.That(OwnerUnreachableFailure.IsLocal(failure)).IsTrue()
+                            .Because($"forward {i} must fail as unreachable, not as {failure.StatusCode}: {failure.Message}");
         }
     }
 

@@ -170,8 +170,7 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     public async Task DiscoveryPreservesRootCluster(CancellationToken cancellationToken)
     {
         var path = PathKit.Combine(Dir, "appsettings.json");
-        await File.WriteAllTextAsync(
-            path, """{"Cluster":{"NodeId":"renamed","Uri":"https://localhost:6001","PersistenceEnabled":true}}""", cancellationToken);
+        await File.WriteAllTextAsync(path, """{"Cluster":{"NodeId":"renamed","Uri":"https://localhost:6001","PersistenceEnabled":true}}""", cancellationToken);
 
         var options = await Configurator.LoadOrCreateDefaultAsync(path, cancellationToken);
 
@@ -227,8 +226,9 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
 
     /// <summary>The public file path helper rejects traversal segments.</summary>
     [Test]
-    public void ResolveValidatedFilePathRejectsTraversal() =>
-        _ = NodeExceptionAssert.For<ArgumentException>().Throws("../appsettings.json", static value => Configurator.ResolveValidatedFilePath(value));
+    public void ResolveValidatedFilePathRejectsTraversal() => _ = NodeExceptionAssert.For<ArgumentException>().Throws(
+        "../appsettings.json",
+        static value => Configurator.ResolveValidatedFilePath(value));
 
     /// <summary>ApplyRuntimeDefaults canonicalizes an existing data directory.</summary>
     [Test]

@@ -25,11 +25,6 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
         state.BecomeFollower(h.Term, false);
         state.ApplyBlock.Assess();
 
-        async Task<bool> AcceptAsync(string target)
-        {
-            return (await follower.Adapter.TransferLeadershipAsync(new LeadershipTransferRequest { Header = h, Target = target }, follower.Context)).Granted;
-        }
-
         _ = await Assert.That(await AcceptAsync("other")).IsFalse();
         h.ConfigurationGeneration++;
         _ = await Assert.That(await AcceptAsync("node")).IsFalse();
@@ -43,6 +38,12 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
         h.Term--;
         _ = await Assert.That(await AcceptAsync("node")).IsTrue();
         _ = await Assert.That(await AcceptAsync("node")).IsFalse();
+        return;
+
+        async Task<bool> AcceptAsync(string target)
+        {
+            return (await follower.Adapter.TransferLeadershipAsync(new LeadershipTransferRequest { Header = h, Target = target }, follower.Context)).Granted;
+        }
     }
 
     /// <summary>Only the transfer opcode with the matching context waives recent contact.</summary>

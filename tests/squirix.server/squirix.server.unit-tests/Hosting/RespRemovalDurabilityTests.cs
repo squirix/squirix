@@ -71,8 +71,7 @@ public sealed class RespRemovalDurabilityTests : IsolatedStorageTestBase
         _ = await Assert.That(gated.Journal.AppendedOps).IsEqualTo(2);
     }
 
-    private static async Task RemoveWhileFlushIsStalledAsync(
-        StallableJournal gated, FakeTimeProvider clock, SslStream client, CancellationToken cancellationToken)
+    private static async Task RemoveWhileFlushIsStalledAsync(StallableJournal gated, FakeTimeProvider clock, SslStream client, CancellationToken cancellationToken)
     {
         gated.Writer.Flush.Arm();
         var removal = RespCacheTests.ExchangeAsync(client, RespTestHost.Command("DEL", "live"), ":1\r\n", cancellationToken);
@@ -91,13 +90,12 @@ public sealed class RespRemovalDurabilityTests : IsolatedStorageTestBase
     private static string RemoveCommand(string command, string key) =>
         string.Equals(command, "PEXPIRE", StringComparison.Ordinal) ? RespTestHost.Command(command, key, "0") : RespTestHost.Command(command, key);
 
-    private ValueTask<RespTestHost> StartWithJournalAsync(StallableJournal gated, TimeProvider clock, CancellationToken cancellationToken) =>
-        RespTestHost.StartAsync(
-            cancellationToken,
-            configure: options => options.UsePersistence(Path.Join(Dir, "host")),
-            register: services =>
-            {
-                _ = services.AddSingleton(clock);
-                _ = services.AddSingleton<IJournalCoordinator>(gated.Journal);
-            });
+    private ValueTask<RespTestHost> StartWithJournalAsync(StallableJournal gated, TimeProvider clock, CancellationToken cancellationToken) => RespTestHost.StartAsync(
+        cancellationToken,
+        configure: options => options.UsePersistence(Path.Join(Dir, "host")),
+        register: services =>
+        {
+            _ = services.AddSingleton(clock);
+            _ = services.AddSingleton<IJournalCoordinator>(gated.Journal);
+        });
 }

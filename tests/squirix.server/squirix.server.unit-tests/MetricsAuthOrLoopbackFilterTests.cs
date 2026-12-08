@@ -76,17 +76,18 @@ public sealed class MetricsAuthOrLoopbackFilterTests
                 var configured = ThrowHelper.Required(original?.ImplementationInstance as Func<JwtValidationOptions>, "JWT options were not registered.");
                 var current = configured();
                 _ = registrations.AddSingleton<Func<JwtValidationOptions>>(() => Volatile.Read(ref current));
-                _ = registrations.AddScoped<IConnectionTokenObserver>(_ =>
-                    new OptionsResetObserver(() =>
-                    {
-                        var source = configured();
-                        Volatile.Write(ref current, new JwtValidationOptions
+                _ = registrations.AddScoped<IConnectionTokenObserver>(_ => new OptionsResetObserver(() =>
+                {
+                    var source = configured();
+                    Volatile.Write(
+                        ref current,
+                        new JwtValidationOptions
                         {
                             Audience = source.Audience,
                             Issuer = source.Issuer,
                             SigningKey = source.SigningKey,
                         });
-                    }));
+                }));
             });
         var endpoint = CreateEndpoint(services);
         var token = TestJwtHelper.CreateBearerToken(credentials);
@@ -188,8 +189,10 @@ public sealed class MetricsAuthOrLoopbackFilterTests
 
     private sealed class UnauthenticatedObserver : IConnectionTokenObserver
     {
-        public ValueTask<ClaimsPrincipal?>
-            OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<ClaimsPrincipal?>(new ClaimsPrincipal(new ClaimsIdentity()));
+        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(
+            ClaimsPrincipal principal,
+            IServiceProvider services,
+            IClientConnection? connection,
+            CancellationToken cancellationToken) => ValueTask.FromResult<ClaimsPrincipal?>(new ClaimsPrincipal(new ClaimsIdentity()));
     }
 }

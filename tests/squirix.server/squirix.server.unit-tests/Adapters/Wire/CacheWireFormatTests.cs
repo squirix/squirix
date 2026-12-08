@@ -79,23 +79,21 @@ public sealed class CacheWireFormatTests
     }
 
     /// <summary>Distributed write metadata precedes the value so the frame boundary delimits its bytes.</summary>
-    /// <param name="includeOperationId">Whether the request carries a replay identity.</param>
+    /// <param name="opId">Whether the request carries a replay identity.</param>
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task DistributedWriteEndsWithUnprefixedValue(bool includeOperationId)
+    public async Task DistributedWriteEndsWithUnprefixedValue(bool opId)
     {
         byte[] value = [0, 128, 255];
-        byte[] expected = includeOperationId
-            ? [13, 1, 99, 1, 107, 1, 2, 120, 0, 0, 128, 255]
-            : [9, 1, 99, 1, 107, 1, 0, 0, 128, 255];
-        var write = new SetDistributedAsyncRequest { CacheName = "c", Key = "k", ExpiresAtUnixMs = -1, OperationId = includeOperationId ? "x" : string.Empty, TtlTicks = 0, Value = value };
+        byte[] expected = opId ? [13, 1, 99, 1, 107, 1, 2, 120, 0, 0, 128, 255] : [9, 1, 99, 1, 107, 1, 0, 0, 128, 255];
+        var write = new SetDistributedAsyncRequest { CacheName = "c", Key = "k", ExpiresAtUnixMs = -1, OperationId = opId ? "x" : string.Empty, TtlTicks = 0, Value = value };
         _ = await Assert.That(write.ToByteArray().AsSpan().SequenceEqual(expected)).IsTrue();
 
         var decoded = SetDistributedAsyncRequest.Parser.ParseBorrowed(expected);
         _ = await Assert.That(decoded.Value.Span.Overlaps(expected.AsSpan(expected.Length - value.Length), out var offset) && offset == 0).IsTrue();
         _ = await Assert.That(decoded.Value.Span.SequenceEqual(value)).IsTrue();
-        _ = await Assert.That(decoded.OperationId).IsEqualTo(includeOperationId ? "x" : string.Empty);
+        _ = await Assert.That(decoded.OperationId).IsEqualTo(opId ? "x" : string.Empty);
         _ = await Assert.That(decoded.HasTtlTicks).IsTrue();
         _ = await Assert.That(decoded.HasSlidingTicks).IsFalse();
     }
@@ -148,9 +146,7 @@ public sealed class CacheWireFormatTests
     public async Task DistributedReadCopiesSharedValue(bool borrowed)
     {
         byte[] frame = [1, 63, 75];
-        var reply = borrowed
-            ? GetDistributedAsyncResponse.Parser.ParseBorrowed(frame)
-            : new GetDistributedAsyncResponse { Found = true, Value = frame.AsMemory(1) };
+        var reply = borrowed ? GetDistributedAsyncResponse.Parser.ParseBorrowed(frame) : new GetDistributedAsyncResponse { Found = true, Value = frame.AsMemory(1) };
         var first = reply.TakeValue();
         first[0] = 0;
         var second = reply.TakeValue();
@@ -203,14 +199,14 @@ public sealed class CacheWireFormatTests
     {
         byte[][] frames =
         [
-            [8],                         // Reserved presence flag.
-            [2, 1],                      // Negative UTC ticks.
-            [4, 128],                    // Truncated duration.
-            [4, 128, 0],                 // Noncanonical duration.
-            [1, 5, 2],                   // Invalid Boolean.
-            [1, 2, 1, 255],              // Invalid UTF-8.
-            [1, 7, 255, 255, 255, 127],  // Binary length exceeds the frame.
-            [0, 0],                      // Trailing data.
+            [8], // Reserved presence flag.
+            [2, 1], // Negative UTC ticks.
+            [4, 128], // Truncated duration.
+            [4, 128, 0], // Noncanonical duration.
+            [1, 5, 2], // Invalid Boolean.
+            [1, 2, 1, 255], // Invalid UTF-8.
+            [1, 7, 255, 255, 255, 127], // Binary length exceeds the frame.
+            [0, 0], // Trailing data.
         ];
         foreach (var frame in frames)
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws(frame, static bytes => _ = CacheEntryWire.Parser.ParseFrom(bytes));
@@ -229,8 +225,7 @@ public sealed class CacheWireFormatTests
             _ = await Assert.That(decoded.Key).IsEqualTo("x");
         }
 
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(names, static remembered =>
-            _ = GetValueAsyncRequest.Parser.ParseFrom([1, 255, 1, 120], remembered));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(names, static remembered => _ = GetValueAsyncRequest.Parser.ParseFrom([1, 255, 1, 120], remembered));
     }
 
     /// <summary>Both array and memory-manager slices keep their original bounds and ownership.</summary>

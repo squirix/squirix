@@ -61,8 +61,8 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         var journal = persistent ? host.Server.Services.GetRequiredService<IJournalCoordinator>() : null;
         var before = journal?.AppendedOps;
         var failures = RespTestHost.Command("SET", "live", "new", "NX", "EX", "5") + RespTestHost.Command("SET", "absent", "new", "XX", "EX", "5") +
-                       RespTestHost.Command("SET", "live", "new", "NX", "XX") + RespTestHost.Command("SETNX", "live", "new") +
-                       RespTestHost.Command("GET", "live") + RespTestHost.Command("PTTL", "live");
+                       RespTestHost.Command("SET", "live", "new", "NX", "XX") + RespTestHost.Command("SETNX", "live", "new") + RespTestHost.Command("GET", "live") +
+                       RespTestHost.Command("PTTL", "live");
         await RespCacheTests.ExchangeAsync(stream, failures, "$-1\r\n$-1\r\n-ERR syntax error\r\n:0\r\n$3\r\nold\r\n:1200\r\n", cancellationToken);
         _ = await Assert.That(journal?.AppendedOps).IsEqualTo(before);
 
@@ -107,7 +107,9 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         var lookup = new GetEntryAsyncRequest { CacheName = "resp", Key = "x" };
         var pair = await native.Reads.GetEntryAsync(lookup, cancellationToken);
         var value = Encoding.ASCII.GetString(pair.Entry!.Value.Value!.BinaryValue.Span);
-        (string Value, TimeSpan? Remaining) expected = string.Equals(value, "r", StringComparison.Ordinal) ? ("r", TimeSpan.FromMilliseconds(3600)) : ("n", TimeSpan.FromMilliseconds(1800));
+        (string Value, TimeSpan? Remaining) expected = string.Equals(value, "r", StringComparison.Ordinal)
+            ? ("r", TimeSpan.FromMilliseconds(3600))
+            : ("n", TimeSpan.FromMilliseconds(1800));
         _ = await Assert.That((value, pair.Remaining)).IsEqualTo(expected);
     }
 
@@ -138,16 +140,17 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     public async Task ConditionalWritesUseNativeAuthorization(CancellationToken cancellationToken)
     {
         var credentials = TestJwtHelper.CreateRandomCredentials();
-        await using var host = await RespTestHost.StartAsync(cancellationToken, jwt: credentials, register: static services =>
-        {
-            _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyConditionalWrites());
-        });
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            jwt: credentials,
+            register: static services => { _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyConditionalWrites()); });
         await using var stream = await host.ConnectAsync(cancellationToken);
         var commands = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) + RespTestHost.Command("SET", "live", "old") +
                        RespTestHost.Command("SETEX", "literalNx", "30", "NX") + RespTestHost.Command("PSETEX", "literalXx", "30000", "XX") +
                        RespTestHost.Command("SETNX", "miss", "no") + RespTestHost.Command("SET", "miss", "no", "PX", "300", "NX") +
                        RespTestHost.Command("SET", "live", "no", "XX") + RespTestHost.Command("GET", "live") + RespTestHost.Command("GET", "miss");
-        const string expected = "+OK\r\n+OK\r\n+OK\r\n+OK\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n$3\r\nold\r\n$-1\r\n";
+        const string expected =
+            "+OK\r\n+OK\r\n+OK\r\n+OK\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n-NOPERM cache operation denied\r\n$3\r\nold\r\n$-1\r\n";
         await RespCacheTests.ExchangeAsync(stream, commands, expected, cancellationToken);
     }
 
@@ -158,13 +161,12 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
     public async Task UpdatePermissionAloneCannotReplaceEntry(CancellationToken cancellationToken)
     {
         var credentials = TestJwtHelper.CreateRandomCredentials();
-        await using var host = await RespTestHost.StartAsync(cancellationToken, jwt: credentials, register: static services =>
-        {
-            _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyFullEntryWrites());
-        });
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            jwt: credentials,
+            register: static services => { _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyFullEntryWrites()); });
         await using var stream = await host.ConnectAsync(cancellationToken);
-        var setup = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) +
-                    RespTestHost.Command("SET", "live", "old", "NX", "EX", "60");
+        var setup = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) + RespTestHost.Command("SET", "live", "old", "NX", "EX", "60");
         await RespCacheTests.ExchangeAsync(stream, setup, "+OK\r\n+OK\r\n", cancellationToken);
 
         var extend = await WriteAndReadLineAsync(stream, RespTestHost.Command("SET", "live", "new", "XX", "EX", "120"), cancellationToken);
@@ -183,18 +185,14 @@ public sealed class RespConditionalWriteTests : IsolatedStorageTestBase
         return await reader.ReadLineAsync(cancellationToken);
     }
 
-    private ValueTask<RespTestHost> StartAsync(TimeProvider clock, bool persistent, CancellationToken cancellationToken) =>
-        RespTestHost.StartAsync(
-            cancellationToken,
-            configure: options =>
-            {
-                if (persistent)
-                    options.UsePersistence(Dir);
-            },
-            register: services =>
-            {
-                _ = services.AddSingleton(clock);
-            });
+    private ValueTask<RespTestHost> StartAsync(TimeProvider clock, bool persistent, CancellationToken cancellationToken) => RespTestHost.StartAsync(
+        cancellationToken,
+        configure: options =>
+        {
+            if (persistent)
+                options.UsePersistence(Dir);
+        },
+        register: services => { _ = services.AddSingleton(clock); });
 
     private sealed class DenyFullEntryWrites : IBinaryAuthorizationHook
     {
