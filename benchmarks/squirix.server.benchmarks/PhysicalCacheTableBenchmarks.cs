@@ -22,7 +22,7 @@ public class PhysicalCacheTableBenchmarks
     private PhysicalCache<string> _cache = CreateCache();
 
     /// <summary>Prepares disjoint sets of short and long keys outside the timed region.</summary>
-    [GlobalSetup(Targets = new[] { nameof(InsertThroughGrowth), nameof(RemoveAndRefill), nameof(ReplaceOneAtATime) })]
+    [GlobalSetup(Targets = [nameof(InsertThroughGrowth), nameof(RemoveAndRefill), nameof(ReplaceOneAtATime)])]
     public void PrepareKeys()
     {
         for (var i = 0; i < _keys.Length; i++)
@@ -33,7 +33,7 @@ public class PhysicalCacheTableBenchmarks
     }
 
     /// <summary>Warms the overwrite path before setting up either timed table state.</summary>
-    [GlobalSetup(Targets = new[] { nameof(OverwriteDuringGrowth), nameof(OverwriteAfterGrowth) })]
+    [GlobalSetup(Targets = [nameof(OverwriteDuringGrowth), nameof(OverwriteAfterGrowth)])]
     public void WarmOverwrites()
     {
         PrepareKeys();
@@ -43,7 +43,7 @@ public class PhysicalCacheTableBenchmarks
     }
 
     /// <summary>Starts each remove/refill batch with the original keys present.</summary>
-    [IterationSetup(Targets = new[] { nameof(RemoveAndRefill), nameof(ReplaceOneAtATime) })]
+    [IterationSetup(Targets = [nameof(RemoveAndRefill), nameof(ReplaceOneAtATime)])]
     public void PrepareRemoval() => Populate(KeyCount);
 
     /// <summary>Positions the current incremental table partway through a resize.</summary>
