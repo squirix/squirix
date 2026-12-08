@@ -40,6 +40,8 @@ public sealed class IndexGrowthTests
             _ = await Assert.That((await observer.GetValueAsync(expected, cancellationToken)).Value).IsEqualTo(expected);
         }
 
+        return;
+
         async Task ProbeAsync(string value)
         {
             _ = await Assert.That((await observer.GetValueAsync("stable", cancellationToken)).Value).IsEqualTo("original");
