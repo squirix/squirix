@@ -44,15 +44,11 @@ internal sealed class BinaryRequestSlots
 
     internal void Release(int id)
     {
-        if (id < 64)
-            _ = Interlocked.Or(ref _low, 1UL << id);
-        else
-            _ = Interlocked.Or(ref _high, 1UL << (id - 64));
-        if (_queued)
-        {
-            lock (_gate)
-                Drain();
-        }
+        _ = id < 64 ? Interlocked.Or(ref _low, 1UL << id) : Interlocked.Or(ref _high, 1UL << (id - 64));
+        if (!_queued)
+            return;
+        lock (_gate)
+            Drain();
     }
 
     internal void Close()
@@ -149,10 +145,7 @@ internal sealed class BinaryRequestSlots
         internal void Finish(int id)
         {
             _ = _registration.Unregister();
-            if (id >= 0)
-                _ = TrySetResult(id);
-            else
-                _ = TrySetException(new ChannelClosedException());
+            _ = id >= 0 ? TrySetResult(id) : TrySetException(new ChannelClosedException());
         }
     }
 }

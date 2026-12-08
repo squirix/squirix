@@ -24,15 +24,13 @@ public sealed class SquirixClient : ISquirixClient
     /// <summary>Connects using the endpoints defined in the application's appsettings.json.</summary>
     /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>
     /// <returns>A remote <see cref="ISquirixClient" /> session.</returns>
-    public static ValueTask<ISquirixClient> ConnectAsync(CancellationToken cancellationToken = default) =>
-        ConnectFromSettingsAsync(cancellationToken: cancellationToken);
+    public static ValueTask<ISquirixClient> ConnectAsync(CancellationToken cancellationToken = default) => ConnectFromSettingsAsync(cancellationToken: cancellationToken);
 
     /// <summary>Connects using appsettings.json with optional programmatic configuration.</summary>
     /// <param name="configure">Applies overrides and sets runtime options such as the bearer token provider.</param>
     /// <param name="cancellationToken">Cancellation token for loading settings and client warm-up.</param>
     /// <returns>A remote <see cref="ISquirixClient" /> session.</returns>
-    public static async ValueTask<ISquirixClient> ConnectFromSettingsAsync(
-        Action<SquirixClientOptions>? configure = null, CancellationToken cancellationToken = default)
+    public static async ValueTask<ISquirixClient> ConnectFromSettingsAsync(Action<SquirixClientOptions>? configure = null, CancellationToken cancellationToken = default)
     {
         var options = await AppSettings.LoadAsync(cancellationToken).ConfigureAwait(false);
         configure?.Invoke(options);
@@ -98,7 +96,7 @@ public sealed class SquirixClient : ISquirixClient
 
         RegisterSerializerContexts(options);
         var session = await RemoteClientSessionFactory.ConnectAsync(options.Endpoints, options.BearerTokenProvider, options.Serializer, tlsOptions, cancellationToken)
-                                                       .ConfigureAwait(false);
+                                                      .ConfigureAwait(false);
         return new SquirixClient(session);
     }
 

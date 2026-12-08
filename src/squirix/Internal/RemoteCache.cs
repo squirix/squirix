@@ -102,10 +102,7 @@ internal sealed class RemoteCache<T> : ICache<T>
     {
         KeyInputValidator.Validate(key, nameof(key));
         var request = new RemoveAsyncRequest { CacheName = _cacheName, Key = key };
-        var response = await _rpc.ExecuteAsync(
-            static (client, state, options) => client.RemoveAsync(state, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.RemoveAsync(state, in options), request, cancellationToken).ConfigureAwait(false);
 
         return response.Removed;
     }
@@ -114,10 +111,8 @@ internal sealed class RemoteCache<T> : ICache<T>
     {
         KeyInputValidator.Validate(key, nameof(key));
         var request = new RemoveExpirationAsyncRequest { CacheName = _cacheName, Key = key };
-        var response = await _rpc.ExecuteAsync(
-            static (client, state, options) => client.RemoveExpirationAsync(state, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.RemoveExpirationAsync(state, in options), request, cancellationToken)
+                                 .ConfigureAwait(false);
 
         return response.Found;
     }
@@ -128,10 +123,7 @@ internal sealed class RemoteCache<T> : ICache<T>
         var request = _rpc.ToSetEntryAsyncRequest(key, value);
         request.Entry = _rpc.WithExpiration(request.Entry, options);
 
-        _ = await _rpc.ExecuteAsync(
-            static (client, state, options) => client.SetEntryAsync(state, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
+        _ = await _rpc.ExecuteAsync(static (client, state, options) => client.SetEntryAsync(state, in options), request, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> TouchAsync(string key, TimeSpan expiration, CancellationToken cancellationToken = default)
@@ -139,10 +131,7 @@ internal sealed class RemoteCache<T> : ICache<T>
         KeyInputValidator.Validate(key, nameof(key));
         expiration.ThrowIfNegativeOrZero(nameof(expiration), "expiration must be greater than zero.");
         var request = new TouchAsyncRequest { CacheName = _cacheName, Key = key, Expiration = expiration };
-        var response = await _rpc.ExecuteAsync(
-            static (client, state, options) => client.TouchAsync(state, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.TouchAsync(state, in options), request, cancellationToken).ConfigureAwait(false);
 
         return response.Found;
     }
@@ -160,10 +149,8 @@ internal sealed class RemoteCache<T> : ICache<T>
         var request = _rpc.ToTryAddEntryAsyncRequest(key, value);
         request.Entry = _rpc.WithExpiration(request.Entry, options);
 
-        var response = await _rpc.ExecuteAsync(
-            static (client, state, options) => client.AddEntryIfMissingAsync(state, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.AddEntryIfMissingAsync(state, in options), request, cancellationToken)
+                                 .ConfigureAwait(false);
 
         return response.Added;
     }
@@ -178,10 +165,7 @@ internal sealed class RemoteCache<T> : ICache<T>
             Entry = WireMapping.CreateWireEntry(value, _serializer),
         };
 
-        var response = await _rpc.ExecuteAsync(
-            static (client, state, options) => client.UpdateAsync(state, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.UpdateAsync(state, in options), request, cancellationToken).ConfigureAwait(false);
 
         return response.Updated;
     }
@@ -191,10 +175,8 @@ internal sealed class RemoteCache<T> : ICache<T>
         var cache = state.Cache;
         var request = cache._rpc.ToGetOrAddAsyncRequest(state.Key, created);
         request.Entry = cache._rpc.WithExpiration(request.Entry, state.Options);
-        var r = await cache._rpc.ExecuteAsync(
-            static (client, requestState, options) => client.GetOrAddAsync(requestState, in options),
-            request,
-            cancellationToken).ConfigureAwait(false);
+        var r = await cache._rpc.ExecuteAsync(static (client, requestState, options) => client.GetOrAddAsync(requestState, in options), request, cancellationToken)
+                           .ConfigureAwait(false);
 
         // An add answers without the value: the caller already holds the instance it created.
         return (r.Added, r.Found) switch
@@ -333,12 +315,19 @@ internal sealed class RemoteCache<T> : ICache<T>
         }
 
         private ValueTask<TResult> ExecuteOnNodeAsync<TState, TResult>(
-            string nodeId, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, in DeadlineBudget budget, CancellationToken cancellationToken, Action<SquirixTransportException>? onFailure = null)
+            string nodeId,
+            Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
+            TState state,
+            in DeadlineBudget budget,
+            CancellationToken cancellationToken,
+            Action<SquirixTransportException>? onFailure = null)
         {
             var node = _clients.ForNode(nodeId);
             return node.Policy.ExecuteTransportAsync(
                 static (execution, token, expires) => execution.Action(
-                    execution.Client, execution.State, new BinaryCallOptions(execution.Budget.ForwardDeadlineUtc, token, execution.CallerToken, expires)),
+                    execution.Client,
+                    execution.State,
+                    new BinaryCallOptions(execution.Budget.ForwardDeadlineUtc, token, execution.CallerToken, expires)),
                 (Action: action, node.Client, State: state, Budget: budget, CallerToken: cancellationToken),
                 budget,
                 onFailure,
