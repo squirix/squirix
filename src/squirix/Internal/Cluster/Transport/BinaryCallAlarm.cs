@@ -91,10 +91,9 @@ internal sealed class BinaryCallAlarm : IDisposable
                 Arm(earliest);
         }
 
-        if (expired != null)
-        {
-            for (var i = 0; i < expired.Count; i++)
-                expired[i].Call.Expire(expired[i].Due);
-        }
+        if (expired == null)
+            return;
+        for (var i = 0; i < expired.Count; i++)
+            expired[i].Call.Expire(expired[i].Due);
     }
 }

@@ -47,7 +47,7 @@ public sealed class JournalRecoveryReadinessIntegrationTests : NodeIntegrationTe
         }
     }
 
-    private static async Task AssertRecoveredStateAsync(ILogicalNamespacedCache<Squirix.Server.Core.StoredValue> cache, CancellationToken cancellationToken)
+    private static async Task AssertRecoveredStateAsync(ILogicalNamespacedCache<StoredValue> cache, CancellationToken cancellationToken)
     {
         var recovered = await cache.GetValueAsync(ServerCacheNames.DefaultNamespace, PersistedKey, cancellationToken);
         _ = await Assert.That(recovered.Found).IsTrue();

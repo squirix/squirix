@@ -43,8 +43,7 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
             journal.Writer.Flush.Release();
 
             _ = await Assert.That(await shrinking).IsTrue();
-            _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
-                growing, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(growing, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
         }
         finally
         {
@@ -64,7 +63,12 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
         var harness = new FusedWriteHarness(Dir, journal, replacementAdmission: static _ => CriticalAdmission());
         var result = await harness.Cache.TryReplaceEntryAsync(
-            string.Empty, FusedWriteHarness.CacheName, FusedWriteHarness.Key, Entry(new string('b', 512)), null, cancellationToken);
+            string.Empty,
+            FusedWriteHarness.CacheName,
+            FusedWriteHarness.Key,
+            Entry(new string('b', 512)),
+            null,
+            cancellationToken);
 
         _ = await Assert.That(result).IsFalse();
         _ = await Assert.That(journal.Journal.AppendedOps).IsEqualTo(0);
@@ -77,13 +81,16 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
     public async Task PendingReplacementReservesJournalBudget(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var harness = new FusedWriteHarness(Dir, journal, replacementAdmission: static physical => new ReplacementAdmission<StoredValue>(
-            new PressureGate(
-                new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 2_000, CriticalPressureThresholdPercent = 100 }),
-                new MemoryUsageAccounting(physical),
-                "node",
-                null),
-            new CacheEntrySizeEstimator<StoredValue>()));
+        var harness = new FusedWriteHarness(
+            Dir,
+            journal,
+            replacementAdmission: static physical => new ReplacementAdmission<StoredValue>(
+                new PressureGate(
+                    new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 2_000, CriticalPressureThresholdPercent = 100 }),
+                    new MemoryUsageAccounting(physical),
+                    "node",
+                    null),
+                new CacheEntrySizeEstimator<StoredValue>()));
         const string cacheName = FusedWriteHarness.CacheName;
         const string firstKey = "a";
         const string secondKey = "b";
@@ -98,8 +105,7 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
         {
             await journal.Writer.Flush.Entered.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
             var second = harness.Cache.TryReplaceEntryAsync(string.Empty, cacheName, secondKey, larger, null, cancellationToken).AsTask();
-            _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
-                second, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+            _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(second, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
             _ = await Assert.That(journal.Journal.AppendedOps).IsEqualTo(3);
         }
         finally

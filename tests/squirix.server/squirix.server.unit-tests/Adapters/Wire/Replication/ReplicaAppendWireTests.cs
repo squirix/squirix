@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -16,7 +17,7 @@ public sealed class ReplicaAppendWireTests
     [Test]
     public async Task ConsecutiveEntriesUseOneTerm()
     {
-        var request = new AppendReplicaEntriesRequest { PrevLogIndex = 126, Entries = [new(127, 7, new byte[] { 170 }), new(128, 7, new byte[] { 187 })] };
+        var request = new AppendReplicaEntriesRequest { PrevLogIndex = 126, Entries = [new FollowerLogEntry(127, 7, new byte[] { 170 }), new FollowerLogEntry(128, 7, new byte[] { 187 })] };
         byte[] expected = [2, 126, 0, 0, 2, 7, 1, 170, 1, 187];
         _ = await Assert.That(request.ToByteArray().AsSpan().SequenceEqual(expected)).IsTrue();
 
@@ -38,7 +39,7 @@ public sealed class ReplicaAppendWireTests
     [Arguments(12UL, 7UL)]
     public async Task IrregularEntriesRetainExplicitPositions(ulong secondIndex, ulong secondTerm)
     {
-        var request = new AppendReplicaEntriesRequest { PrevLogIndex = 9, Entries = [new(10, 7, default), new(secondIndex, secondTerm, default)] };
+        var request = new AppendReplicaEntriesRequest { PrevLogIndex = 9, Entries = [new FollowerLogEntry(10, 7, default), new FollowerLogEntry(secondIndex, secondTerm, default)] };
         var bytes = request.ToByteArray();
         _ = await Assert.That(bytes[0]).IsEqualTo(byte.CreateChecked(0));
         var decoded = AppendReplicaEntriesRequest.Parser.ParseFrom(bytes);
@@ -50,7 +51,7 @@ public sealed class ReplicaAppendWireTests
     [Test]
     public async Task SequentialBatchCanEndAtMaximumIndex()
     {
-        var request = new AppendReplicaEntriesRequest { PrevLogIndex = ulong.MaxValue - 1, Entries = [new(ulong.MaxValue, ulong.MaxValue, default)] };
+        var request = new AppendReplicaEntriesRequest { PrevLogIndex = ulong.MaxValue - 1, Entries = [new FollowerLogEntry(ulong.MaxValue, ulong.MaxValue, default)] };
         var bytes = request.ToByteArray();
         _ = await Assert.That(bytes[0]).IsEqualTo(byte.CreateChecked(2));
         _ = await Assert.That(AppendReplicaEntriesRequest.Parser.ParseFrom(bytes).Entries[0].LogIndex).IsEqualTo(ulong.MaxValue);
@@ -66,7 +67,7 @@ public sealed class ReplicaAppendWireTests
             PrevLogIndex = 128,
             PrevLogTerm = 17,
             LeaderCommitIndex = 128,
-            Entries = [new(129, 17, new byte[] { 42 })],
+            Entries = [new FollowerLogEntry(129, 17, new byte[] { 42 })],
         };
         byte[] expected = [31, 1, 0, 0, 0, 17, 0, 128, 1, 1, 1, 42];
         _ = await Assert.That(request.ToByteArray().AsSpan().SequenceEqual(expected)).IsTrue();

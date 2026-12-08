@@ -57,8 +57,8 @@ internal static class NodeHost
             args.MemoryPressureOptions = _options.MemoryPressureOptions;
             if (_options.EvictionBudgetBytes is { } budget)
             {
-                args.Eviction = new Squirix.Server.Core.EvictionOptions { EvictOnMemoryPressure = true };
-                args.MemoryPressureOptions = new Squirix.Server.Node.MemoryPressure.PressureOptions { MaxEstimatedCacheBytes = budget, MemoryAccountingEnabled = true };
+                args.Eviction = new Core.EvictionOptions { EvictOnMemoryPressure = true };
+                args.MemoryPressureOptions = new Node.MemoryPressure.PressureOptions { MaxEstimatedCacheBytes = budget, MemoryAccountingEnabled = true };
             }
 
             args.SecurityOptions = _options.SecurityOptions;

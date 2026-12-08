@@ -39,7 +39,13 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <param name="clock">Time source that pins the absolute expiration deadlines of prepared records.</param>
     /// <param name="log">Logger of the records found inconsistent at prepare.</param>
     /// <param name="selectCapacityVictim">Selects a resident in the original owner's scope, when bounded.</param>
-    internal ReplicaMutationFactory(ILogicalNamespacedCache<StoredValue> local, string groupId, ulong term, TimeProvider clock, IServerLogger log, Func<CacheKey, CacheKey?>? selectCapacityVictim = null)
+    internal ReplicaMutationFactory(
+        ILogicalNamespacedCache<StoredValue> local,
+        string groupId,
+        ulong term,
+        TimeProvider clock,
+        IServerLogger log,
+        Func<CacheKey, CacheKey?>? selectCapacityVictim = null)
     {
         ArgumentNullException.ThrowIfNull(local);
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
@@ -215,7 +221,12 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <param name="index">Reserved group log index.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The prepared mutation.</returns>
-    internal async ValueTask<PreparedReplicaMutation> PrepareRemoveExpirationAsync(string operationId, string cacheName, string key, ulong index, CancellationToken cancellationToken)
+    internal async ValueTask<PreparedReplicaMutation> PrepareRemoveExpirationAsync(
+        string operationId,
+        string cacheName,
+        string key,
+        ulong index,
+        CancellationToken cancellationToken)
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
@@ -396,8 +407,10 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         return BuildUpdate(operationId, cacheName, key, index, now, ReplicaOperationFingerprints.ReplaceEntry(operationId, cacheName, key, entry), in decision);
     }
 
-    private static ReplicaLogRecord DecodeRecord(ReadOnlyMemory<byte> payload, ulong logIndex) =>
-        ReplicaLogCodec.DecodeBorrowed(payload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidDataException($"Replica log entry {logIndex} carries an undecodable canonical payload."));
+    private static ReplicaLogRecord DecodeRecord(ReadOnlyMemory<byte> payload, ulong logIndex) => ReplicaLogCodec.DecodeBorrowed(payload) ??
+                                                                                                  ThrowHelper.Throw<ReplicaLogRecord>(
+                                                                                                      new InvalidDataException(
+                                                                                                          $"Replica log entry {logIndex} carries an undecodable canonical payload."));
 
     private static void EnsureDistributedRecordFits(long bytes)
     {
@@ -407,7 +420,13 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     }
 
     private PreparedReplicaMutation BuildUpdate(
-        string operationId, string cacheName, string key, ulong index, DateTime now, byte[] fingerprint, in ReplicaMutationDecisions.ReplicaDecision decision)
+        string operationId,
+        string cacheName,
+        string key,
+        ulong index,
+        DateTime now,
+        byte[] fingerprint,
+        in ReplicaMutationDecisions.ReplicaDecision decision)
     {
         var record = new ReplicaLogRecord(
             index,
@@ -441,8 +460,8 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <exception cref="ServerCallException">The insertion and its eviction exceed the replication message budget.</exception>
     private PreparedReplicaMutation Build(string scope, ReplicaLogRecord record, ulong index, string? key = null, PreparedJournalEntryBase? entry = null)
     {
-        if (SelectCapacityVictim != null && key != null && entry != null &&
-            (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) || string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
+        if (SelectCapacityVictim != null && key != null && entry != null && (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) ||
+                                                                             string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
             record = record with { EvictedKey = SelectCapacityVictim(new CacheKey(record.CacheName, key))?.Key };
 
         byte[] canonical;

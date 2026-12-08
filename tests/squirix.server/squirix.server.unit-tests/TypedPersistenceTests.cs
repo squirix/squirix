@@ -105,7 +105,7 @@ public sealed class TypedPersistenceTests
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < retained.Length; i++)
         {
-            if (!CacheEntryCodec.TryRead<StoredValue>(encoded, out retained[i], out _))
+            if (!CacheEntryCodec.TryRead(encoded, out retained[i], out _))
                 throw new InvalidOperationException("The test entry must decode.");
         }
 

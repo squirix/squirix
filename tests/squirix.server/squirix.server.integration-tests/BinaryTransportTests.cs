@@ -41,12 +41,18 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         var timeout = TimeSpan.FromSeconds(30);
 
         var read = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            client.GetEntryAsync(new GetEntryAsyncRequest(), cancellationToken: cancellationToken), timeout, TimeProvider.System, cancellationToken);
+            client.GetEntryAsync(new GetEntryAsyncRequest(), cancellationToken: cancellationToken),
+            timeout,
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(read.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
         _ = await Assert.That(read.Message).IsEqualTo("Cache key is required.");
 
         var remove = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
-            client.RemoveAsync(new RemoveAsyncRequest(), cancellationToken: cancellationToken), timeout, TimeProvider.System, cancellationToken);
+            client.RemoveAsync(new RemoveAsyncRequest(), cancellationToken: cancellationToken),
+            timeout,
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(remove.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
         _ = await Assert.That(remove.Message).IsEqualTo("cache_name is required for internal cluster RPCs.");
 
@@ -216,7 +222,10 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             _ = await Assert.That(manifest.LastSnapshot != null).IsEqualTo(withSnapshot);
             if (manifest.LastSnapshot is { } published)
             {
-                var loaded = await node.GetRequiredService<ISnapshotReader>().LoadStrictAsync<StoredValue>(SnapshotFileName.BuildPath(node.DataDir, published.Index), null, cancellationToken);
+                var loaded = await node.GetRequiredService<ISnapshotReader>().LoadStrictAsync<StoredValue>(
+                    SnapshotFileName.BuildPath(node.DataDir, published.Index),
+                    null,
+                    cancellationToken);
                 _ = await Assert.That(loaded.Entries.Count).IsEqualTo(1);
                 var bytes = StoredValueProbe.Binary(loaded.Entries[0].Entry.Value);
                 _ = await Assert.That(bytes.AsSpan().SequenceEqual(expected)).IsTrue();
@@ -249,7 +258,11 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         maximum[^1] = 255;
         _ = await client.SetEntryAsync(Request(key, maximum), cancellationToken: cancellationToken);
         var tooLarge = new byte[maximum.Length + 1];
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.SetEntryAsync(Request(key, tooLarge), cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.SetEntryAsync(Request(key, tooLarge), cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.ResourceExhausted);
         _ = await Assert.That(failure.FindTrailer(Frames.ErrorCodeTrailer)).IsEqualTo(Frames.PayloadTooLargeCode);
         await AssertValueAsync(client, key, maximum, cancellationToken);
@@ -271,7 +284,8 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         {
             var local = cluster[id].GetRequiredService<PhysicalCache<StoredValue>>();
             await (Cache: local, Key: new CacheKey(CacheName, key), Expected: expected).WaitUntilValueAsync(
-                static (state, token) => ValueTask.FromResult(state.Cache.GetValue(state.Key, token).Value is { Kind: StoredValueKind.Binary } binary && binary.Bytes.AsSpan().SequenceEqual(state.Expected)),
+                static (state, token) => ValueTask.FromResult(
+                    state.Cache.GetValue(state.Key, token).Value is { Kind: StoredValueKind.Binary } binary && binary.Bytes.AsSpan().SequenceEqual(state.Expected)),
                 WipedCluster.Bound,
                 cancellationToken);
         }
@@ -383,7 +397,11 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         await AssertDistributedEntryAsync(leader, cacheKey, request, deadline.Value, cancellationToken);
         var changed = SetDistributedAsyncRequest.Parser.ParseFrom(request.ToByteArray());
         changed.ExpiresAtUnixMs++;
-        var conflict = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.SetDistributedAsync(changed, cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var conflict = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.SetDistributedAsync(changed, cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(conflict.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
     }
 
@@ -396,7 +414,12 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     public async Task DistributedAccessRetriesReadCurrent(bool refresh, CancellationToken cancellationToken)
     {
         var loss = new LostForwardResponseProbe();
-        await using var cluster = await StartClusterAsync("node-a", "node-b", "node-c", WipedCluster.Options("distributed-access", true, services: loss.Register), cancellationToken);
+        await using var cluster = await StartClusterAsync(
+            "node-a",
+            "node-b",
+            "node-c",
+            WipedCluster.Options("distributed-access", true, services: loss.Register),
+            cancellationToken);
         await WipedCluster.AwaitOwnerLeadsAsync(cluster, cancellationToken);
         var owner = cluster["node-a"];
         var key = owner.FindKeyOwnedBy(CacheName, "node-a");
@@ -597,7 +620,12 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         clock.Advance(TimeSpan.FromTicks(1));
         _ = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), set.Key, false, cancellationToken);
         _ = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), set.Key, true, cancellationToken);
-        await AssertDistributedEntryAsync(node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(), new CacheKey(CacheName, set.Key), set, deadline.AddMilliseconds(1), cancellationToken);
+        await AssertDistributedEntryAsync(
+            node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(),
+            new CacheKey(CacheName, set.Key),
+            set,
+            deadline.AddMilliseconds(1),
+            cancellationToken);
     }
 
     /// <summary>A capped sliding entry is a fenced read, not a new replicated outcome on every access.</summary>
@@ -663,7 +691,12 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await Assert.That(first.Found).IsTrue();
         _ = await Assert.That(first.Value.Span.SequenceEqual(request.Value.Span)).IsTrue();
         var renewedDeadline = clock.GetUtcNow().AddSeconds(10).UtcDateTime;
-        await AssertDistributedEntryAsync(node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(), new CacheKey(CacheName, request.Key), request, renewedDeadline, cancellationToken);
+        await AssertDistributedEntryAsync(
+            node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(),
+            new CacheKey(CacheName, request.Key),
+            request,
+            renewedDeadline,
+            cancellationToken);
 
         if (persistent)
         {
@@ -673,7 +706,12 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             await node.AbruptShutdownAsync();
             await JournalSegmentLeaseWait.WaitForReleasedAsync(node.DataDir, cancellationToken);
             node = await cluster.RestartNodeAsync(NodeId, null, cancellationToken);
-            await AssertDistributedEntryAsync(node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(), new CacheKey(CacheName, request.Key), request, renewedDeadline, cancellationToken);
+            await AssertDistributedEntryAsync(
+                node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(),
+                new CacheKey(CacheName, request.Key),
+                request,
+                renewedDeadline,
+                cancellationToken);
         }
 
         using var replayChannel = CreateBinaryChannel(node.Uri);
@@ -685,7 +723,8 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         await AssertValueAsync(replayClient, request.Key, new DistributedCachePolicy(null, null).Encode(replacement), cancellationToken);
         _ = await replayClient.SetEntryAsync(Request(missingRemove.Key, [7]), cancellationToken: cancellationToken);
         _ = await Assert.That((await replayClient.RemoveAsync(missingRemove, cancellationToken: cancellationToken)).Removed).IsTrue();
-        _ = await Assert.That((await replayClient.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = missingRemove.Key }, cancellationToken: cancellationToken)).Found).IsFalse();
+        _ = await Assert.That(
+            (await replayClient.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = missingRemove.Key }, cancellationToken: cancellationToken)).Found).IsFalse();
     }
 
     /// <summary>Single-copy writes do not require an operation ID and each execution sees current state.</summary>
@@ -720,7 +759,14 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await Assert.That(loaded.Entries[0].Entry.ExpiresUtc).IsEqualTo(deadline);
     }
 
-    private static async Task AssertRepairedRenewalAsync(TestCluster<IntegrationStartOptions> cluster, CacheKey key, string operationId, bool refresh, byte[] payload, long cap, CancellationToken cancellationToken)
+    private static async Task AssertRepairedRenewalAsync(
+        TestCluster<IntegrationStartOptions> cluster,
+        CacheKey key,
+        string operationId,
+        bool refresh,
+        byte[] payload,
+        long cap,
+        CancellationToken cancellationToken)
     {
         var repaired = await cluster.RestartWipedNodeAsync("node-c", cancellationToken);
         _ = await WipedCluster.AwaitRepairedCopyAsync(repaired, "node-a", "node-a", cancellationToken);
@@ -772,7 +818,11 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         var invalid = SetDistributedAsyncRequest.Parser.ParseFrom(request.ToByteArray());
         invalid.OperationId = Guid.NewGuid().ToString("N");
         invalid.SlidingTicks = 0;
-        var rejection = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.SetDistributedAsync(invalid, cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var rejection = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            client.SetDistributedAsync(invalid, cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
         _ = await Assert.That(rejection.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
     }
 
@@ -780,7 +830,9 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     {
         if (refresh)
         {
-            _ = await client.RefreshDistributedAsync(new RefreshDistributedAsyncRequest { CacheName = CacheName, Key = key, OperationId = operationId }, cancellationToken: cancellationToken);
+            _ = await client.RefreshDistributedAsync(
+                new RefreshDistributedAsyncRequest { CacheName = CacheName, Key = key, OperationId = operationId },
+                cancellationToken: cancellationToken);
             return null;
         }
 
@@ -788,7 +840,12 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         return response.Found ? response.Value : default(ReadOnlyMemory<byte>?);
     }
 
-    private static async Task AssertDistributedEntryAsync(ILocalCacheReadOperations<StoredValue> cache, CacheKey key, SetDistributedAsyncRequest request, DateTime expectedDeadline, CancellationToken cancellationToken)
+    private static async Task AssertDistributedEntryAsync(
+        ILocalCacheReadOperations<StoredValue> cache,
+        CacheKey key,
+        SetDistributedAsyncRequest request,
+        DateTime expectedDeadline,
+        CancellationToken cancellationToken)
     {
         var read = cache.GetValueWithDeadline(key, cancellationToken);
         _ = await Assert.That(read.Found).IsTrue();

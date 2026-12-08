@@ -227,6 +227,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         if (!IPAddress.TryParse(host, out var address))
             address = Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
         Add(address);
+        return;
 
         void Add(IPAddress listenAddress)
         {
@@ -358,7 +359,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     private ValueTask<bool> AuthenticateManagementAsync(string bearer, CancellationToken cancellationToken)
     {
         var validator = _services.Find<NativeConnectionAuthenticationValidator>();
-        return validator == null ? ValueTask.FromResult(false) : validator.ValidateBearerAsync(bearer, cancellationToken);
+        return validator?.ValidateBearerAsync(bearer, cancellationToken) ?? ValueTask.FromResult(false);
     }
 
     private static class ListenerCertificate

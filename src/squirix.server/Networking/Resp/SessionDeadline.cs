@@ -60,12 +60,10 @@ internal sealed class SessionDeadline : IDisposable
                 throw new InvalidOperationException("Overlapping RESP commands.");
             _started = _clock.GetTimestamp();
             _active = new Command(this);
-            if (!_armed)
-            {
-                _armed = true;
-                _ = _timer.Change(_timeout, Timeout.InfiniteTimeSpan);
-            }
-
+            if (_armed)
+                return _active;
+            _armed = true;
+            _ = _timer.Change(_timeout, Timeout.InfiniteTimeSpan);
             return _active;
         }
     }
@@ -111,11 +109,10 @@ internal sealed class SessionDeadline : IDisposable
 
         internal void Signal()
         {
-            if (!_signaling && !IsCancellationRequested)
-            {
-                _signaling = true;
-                _ = SignalAsync();
-            }
+            if (_signaling || IsCancellationRequested)
+                return;
+            _signaling = true;
+            _ = SignalAsync();
         }
 
         protected override void Dispose(bool disposing)

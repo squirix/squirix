@@ -62,7 +62,11 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
 
         foreach (var call in CreateCalls())
         {
-            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call(adapter, CancellationToken.None), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+            var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+                call(adapter, CancellationToken.None),
+                TimeSpan.FromSeconds(30),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
             _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
         }
@@ -86,11 +90,13 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
         ReadOnlyMemory<byte> borrowed = new byte[64 * 1024];
         var request = new SetDistributedAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId, Value = borrowed };
         var forwarded = new List<ReadOnlyMemory<byte>>(2);
-        var invoker = new CapturingCallInvoker(static _ => new SetAsyncResponse(), () =>
-        {
-            forwarded.Add(request.Value);
-            return forwarded.Count == 1 ? StaleOwnerWithHint("node-c") : null;
-        });
+        var invoker = new CapturingCallInvoker(
+            static _ => new SetAsyncResponse(),
+            () =>
+            {
+                forwarded.Add(request.Value);
+                return forwarded.Count == 1 ? StaleOwnerWithHint("node-c") : null;
+            });
         await using var policy = CreatePolicy();
         var adapter = CreateAdapter(invoker, policy, false, new FakeLeaderTable(Self, new LeaderRoute(Remote, 2)));
 
@@ -111,7 +117,12 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
         await using var policy = CreatePolicy();
         var adapter = CreateAdapter(invoker, policy, false);
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(adapter.Mutations.SetEntryAsync(new SetEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId }, CancellationToken.None).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            adapter.Mutations.SetEntryAsync(new SetEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId }, CancellationToken.None)
+                   .AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
         _ = await Assert.That(failure.FindTrailer("squirix-error-code")).IsEqualTo("stale-owner");
@@ -140,16 +151,26 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
     [
         static async (adapter, context) => _ = await adapter.Reads.GetEntryAsync(new GetEntryAsyncRequest { CacheName = "c", Key = "k" }, context),
         static async (adapter, context) => _ = await adapter.Reads.GetExpirationAsync(new GetExpirationAsyncRequest { CacheName = "c", Key = "k" }, context),
-        static async (adapter, context) => _ = await adapter.Mutations.GetOrAddAsync(new GetOrAddAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId }, context),
+        static async (adapter, context) => _ = await adapter.Mutations.GetOrAddAsync(
+            new GetOrAddAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
+            context),
         static async (adapter, context) => _ = await adapter.Reads.GetValueAsync(new GetValueAsyncRequest { CacheName = "c", Key = "k" }, context),
         static async (adapter, context) => _ = await adapter.Mutations.RemoveAsync(new RemoveAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, context),
-        static async (adapter, context) => _ = await adapter.Mutations.RemoveExpirationAsync(new RemoveExpirationAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId }, context),
-        static async (adapter, context) => _ = await adapter.Mutations.SetEntryAsync(new SetEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId }, context),
+        static async (adapter, context) => _ = await adapter.Mutations.RemoveExpirationAsync(
+            new RemoveExpirationAsyncRequest { CacheName = "c", Key = "k", OperationId = OperationId },
+            context),
+        static async (adapter, context) => _ = await adapter.Mutations.SetEntryAsync(
+            new SetEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
+            context),
         static async (adapter, context) => _ = await adapter.Mutations.TouchAsync(
             new TouchAsyncRequest { CacheName = "c", Key = "k", Expiration = CreateEntry().Expiration, OperationId = OperationId },
             context),
-        static async (adapter, context) => _ = await adapter.Mutations.AddEntryIfAbsentAsync(new TryAddEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId }, context),
-        static async (adapter, context) => _ = await adapter.Mutations.UpdateAsync(new UpdateAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId }, context),
+        static async (adapter, context) => _ = await adapter.Mutations.AddEntryIfAbsentAsync(
+            new TryAddEntryAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
+            context),
+        static async (adapter, context) => _ = await adapter.Mutations.UpdateAsync(
+            new UpdateAsyncRequest { CacheName = "c", Key = "k", Entry = CreateEntry(), OperationId = OperationId },
+            context),
     ];
 
     private static async Task AssertRerouteSendsSameRequestAsync(Func<RoutedCacheOperations<StoredValue>, CancellationToken, Task> call, ServerCallPolicy policy)
@@ -186,7 +207,14 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
 
         var router = table == null
             ? OwnerRouters.Static(ownership.Object, invocation.Object, Self)
-            : new OwnerRouter(ownership.Object, invocation.Object, RingAgreements.Create(), table, OwnerRouters.LeaderWait, TimeProvider.System, OwnerRouters.Locator(Self, Remote, "node-c"));
+            : new OwnerRouter(
+                ownership.Object,
+                invocation.Object,
+                RingAgreements.Create(),
+                table,
+                OwnerRouters.LeaderWait,
+                TimeProvider.System,
+                OwnerRouters.Locator(Self, Remote, "node-c"));
 
         // The cache operations and the coordinator have no setups: any call to them fails the test.
         return new RoutedCacheOperations<StoredValue>(
@@ -197,5 +225,7 @@ public sealed class SquirixServiceAdapterRoutingTests : DisposableServerUnitTest
             TimeProvider.System);
     }
 
-    private ServerCallPolicy CreatePolicy() => new(new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_testMeter), new ServerRpcTimeoutMetrics(_testMeter)), TimeProvider.System);
+    private ServerCallPolicy CreatePolicy() => new(
+        new ServerCallPolicyInstrumentation(new ServerCallPolicyMetrics(_testMeter), new ServerRpcTimeoutMetrics(_testMeter)),
+        TimeProvider.System);
 }

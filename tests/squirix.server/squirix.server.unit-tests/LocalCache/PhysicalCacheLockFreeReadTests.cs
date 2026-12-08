@@ -60,7 +60,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
             },
         };
 
-        Func<Task> read = () =>
+        var read = () =>
         {
             for (var i = 0; i < WriterIterations; i++)
             {

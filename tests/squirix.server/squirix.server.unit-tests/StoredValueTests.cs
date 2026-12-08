@@ -79,19 +79,24 @@ public sealed class StoredValueTests
         if (packed)
             FillPage(cache, key, cancellationToken);
         var invalid = 0;
-        _ = Parallel.For(0, 4, new ParallelOptions { CancellationToken = cancellationToken }, worker =>
-        {
-            for (var i = 0; i < 4096; i++)
+        _ = Parallel.For(
+            0,
+            4,
+            new ParallelOptions { CancellationToken = cancellationToken },
+            worker =>
             {
-                cache.Set(key, ((i + worker) & 1) == 0 ? text : number, cancellationToken);
-                var hit = cache.GetEntry(key, cancellationToken)!;
-                var valid = hit.Version == 1
-                    ? hit.ExpiresUtc == DateTime.MaxValue && hit.Tags?.ContainsKey("kind") == true && hit.Value.Kind == StoredValueKind.Text && hit.Value.Bytes.AsSpan().SequenceEqual("one"u8)
-                    : hit is { Version: 2, ExpiresUtc: null, Tags: null, Value: { Kind: StoredValueKind.Integer, Integer: long.MinValue } };
-                if (!valid)
-                    _ = Interlocked.Increment(ref invalid);
-            }
-        });
+                for (var i = 0; i < 4096; i++)
+                {
+                    cache.Set(key, ((i + worker) & 1) == 0 ? text : number, cancellationToken);
+                    var hit = cache.GetEntry(key, cancellationToken)!;
+                    var valid = hit.Version == 1
+                        ? hit.ExpiresUtc == DateTime.MaxValue && hit.Tags?.ContainsKey("kind") == true && hit.Value.Kind == StoredValueKind.Text &&
+                          hit.Value.Bytes.AsSpan().SequenceEqual("one"u8)
+                        : hit is { Version: 2, ExpiresUtc: null, Tags: null, Value: { Kind: StoredValueKind.Integer, Integer: long.MinValue } };
+                    if (!valid)
+                        _ = Interlocked.Increment(ref invalid);
+                }
+            });
         _ = await Assert.That(invalid).IsEqualTo(0);
     }
 

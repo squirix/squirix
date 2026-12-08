@@ -145,7 +145,7 @@ public sealed class PublicBinaryChannel : IDisposable
 
         var body = GC.AllocateUninitializedArray<byte>(size);
         await stream.ReadExactlyAsync(body, cancellationToken).ConfigureAwait(false);
-        return status == 0 ? (parser.ParseBorrowed(body), null) : (default, new ServerCallException(Unsafe.BitCast<int, FrameStatus>(status), BinaryCallError.Parser.ParseFrom(body)));
+        return status == 0 ? (parser.ParseBorrowed(body), null) : (null, new ServerCallException(Unsafe.BitCast<int, FrameStatus>(status), BinaryCallError.Parser.ParseFrom(body)));
     }
 
     private static void ThrowUnexpectedResponseId() => throw new InvalidDataException("Unexpected response ID.");

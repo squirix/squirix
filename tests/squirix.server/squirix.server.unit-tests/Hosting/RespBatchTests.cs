@@ -117,8 +117,10 @@ public sealed class RespBatchTests
         var observer = new BlockRenewal();
         var credentials = TestJwtHelper.CreateRandomCredentials();
         var token = TestJwtHelper.CreateBearerToken(credentials);
-        await using var host = await RespTestHost.StartAsync(cancellationToken, jwt: credentials, register: services =>
-            _ = services.AddSingleton<IConnectionTokenObserver>(observer));
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            jwt: credentials,
+            register: services => _ = services.AddSingleton<IConnectionTokenObserver>(observer));
         var services = host.Server.Services;
         var validator = services.Require<NativeConnectionAuthenticationValidator>();
         var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, false);
@@ -153,8 +155,10 @@ public sealed class RespBatchTests
         var observer = new BlockRenewal();
         var credentials = TestJwtHelper.CreateRandomCredentials();
         var token = TestJwtHelper.CreateBearerToken(credentials);
-        await using var host = await RespTestHost.StartAsync(cancellationToken, jwt: credentials, register: services =>
-            _ = services.AddSingleton<IConnectionTokenObserver>(observer));
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            jwt: credentials,
+            register: services => _ = services.AddSingleton<IConnectionTokenObserver>(observer));
         var services = host.Server.Services;
         var validator = services.Require<NativeConnectionAuthenticationValidator>();
         var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, false);
@@ -162,7 +166,11 @@ public sealed class RespBatchTests
         var requests = RespTestHost.Command("AUTH", token) + RespTestHost.Command("PING") + RespTestHost.Command("AUTH", token);
         await using var stream = new RecordingReplyStream(Encoding.ASCII.GetBytes(requests), int.MaxValue, true);
 
-        var error = await NodeAsyncAssert.ThrowsAsync<IOException>(session.RunAsync(stream, cancellationToken, cancellationToken), TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+        var error = await NodeAsyncAssert.ThrowsAsync<IOException>(
+            session.RunAsync(stream, cancellationToken, cancellationToken),
+            TimeSpan.FromSeconds(5),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(error.Message).IsEqualTo("Write failed.");
         _ = await Assert.That(observer.Cancelled.Task.IsCompletedSuccessfully).IsTrue();
@@ -179,20 +187,23 @@ public sealed class RespBatchTests
 
         internal TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken)
+        public async ValueTask<ClaimsPrincipal?> OnValidatedAsync(
+            ClaimsPrincipal principal,
+            IServiceProvider services,
+            IClientConnection? connection,
+            CancellationToken cancellationToken)
         {
-            if (Interlocked.Increment(ref _calls) == 2)
+            if (Interlocked.Increment(ref _calls) != 2)
+                return principal;
+            _ = Entered.TrySetResult();
+            try
             {
-                _ = Entered.TrySetResult();
-                try
-                {
-                    await Release.Task.WaitAsync(cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    _ = Cancelled.TrySetResult();
-                    throw;
-                }
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _ = Cancelled.TrySetResult();
+                throw;
             }
 
             return principal;

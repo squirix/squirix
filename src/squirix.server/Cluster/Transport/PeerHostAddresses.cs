@@ -26,17 +26,16 @@ internal sealed class PeerHostAddresses
         lock (_sync)
         {
             // A native resolver may keep running after all callers leave. Never queue more lookups behind it.
-            if (_pending?.IsCompleted != false)
+            if (_pending?.IsCompleted == false)
+                return _pending.WaitAsync(cancellationToken);
+            _pending = _lookup(Endpoint.Host);
+            if (!_pending.IsCompletedSuccessfully)
             {
-                _pending = _lookup(Endpoint.Host);
-                if (!_pending.IsCompletedSuccessfully)
-                {
-                    _ = _pending.ContinueWith(
-                        static failed => { _ = failed.Exception; },
-                        CancellationToken.None,
-                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default);
-                }
+                _ = _pending.ContinueWith(
+                    static failed => { _ = failed.Exception; },
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
             }
 
             return _pending.WaitAsync(cancellationToken);

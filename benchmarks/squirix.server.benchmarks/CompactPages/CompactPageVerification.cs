@@ -33,7 +33,8 @@ internal static class CompactPageVerification
         }
 
         VerifyAll(cache, true, true);
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"PASS: {KeyCount} mixed entries, 49 kind transitions, {KeyCount / 2} removals, {3 * KeyCount} verified lookups."));
+        Console.WriteLine(
+            string.Create(CultureInfo.InvariantCulture, $"PASS: {KeyCount} mixed entries, 49 kind transitions, {KeyCount / 2} removals, {3 * KeyCount} verified lookups."));
     }
 
     private static string Key(int id) => id.ToString("X8", CultureInfo.InvariantCulture);
@@ -53,13 +54,14 @@ internal static class CompactPageVerification
             0 => default,
             1 => StoredValue.FromBoolean((number & 1) == 0),
             2 => StoredValue.FromInteger((id % 4) switch { 0 => long.MinValue, 1 => long.MaxValue, _ => number }),
-            3 => StoredValue.FromDouble((id % 5) switch
-            {
-                0 => -0.0,
-                1 => BitConverter.Int64BitsToDouble(0x7FF8000000000042L),
-                2 => double.NegativeInfinity,
-                _ => number + 0.125,
-            }),
+            3 => StoredValue.FromDouble(
+                (id % 5) switch
+                {
+                    0 => -0.0,
+                    1 => BitConverter.Int64BitsToDouble(0x7FF8000000000042L),
+                    2 => double.NegativeInfinity,
+                    _ => number + 0.125,
+                }),
             4 => StoredValue.FromText(id % 19 == 0 ? string.Empty : "я" + Key(number)),
             5 => StoredValue.FromBinary(Binary(number)),
             _ => StoredValue.FromJson(Encoding.UTF8.GetBytes("{\"id\":\"" + Key(number) + "\",\"v\":1,\"v\":2}")),
@@ -77,28 +79,30 @@ internal static class CompactPageVerification
 
     private static void VerifyAll(CompactPageCache cache, bool replaced, bool removedEven)
     {
-        Parallel.For(0, 8, partition =>
-        {
-            for (var id = partition; id < KeyCount; id += 8)
+        Parallel.For(
+            0,
+            8,
+            partition =>
             {
-                var actual = default(StoredValue);
-                var found = cache.Access(Key(id), CompactPageCache.Operation.Get, ref actual);
-                var expectedFound = !removedEven || (id & 1) != 0;
-                if (found != expectedFound || (found && !Matches(in actual, Expected(id, replaced))))
-                    throw new InvalidOperationException($"Incorrect presence, kind or value at key {id}.");
-            }
-        });
+                for (var id = partition; id < KeyCount; id += 8)
+                {
+                    var actual = default(StoredValue);
+                    var found = cache.Access(Key(id), CompactPageCache.Operation.Get, ref actual);
+                    var expectedFound = !removedEven || (id & 1) != 0;
+                    if (found != expectedFound || (found && !Matches(in actual, Expected(id, replaced))))
+                        throw new InvalidOperationException($"Incorrect presence, kind or value at key {id}.");
+                }
+            });
     }
 
-    private static bool Matches(in StoredValue actual, in StoredValue expected) =>
-        actual.Kind == expected.Kind && expected.Kind switch
-        {
-            StoredValueKind.Null => true,
-            StoredValueKind.Boolean => actual.Boolean == expected.Boolean,
-            StoredValueKind.Integer => actual.Integer == expected.Integer,
-            StoredValueKind.Double => BitConverter.DoubleToInt64Bits(actual.Double) == BitConverter.DoubleToInt64Bits(expected.Double),
-            _ => actual.Bytes.AsSpan().SequenceEqual(expected.Bytes),
-        };
+    private static bool Matches(in StoredValue actual, in StoredValue expected) => actual.Kind == expected.Kind && expected.Kind switch
+    {
+        StoredValueKind.Null => true,
+        StoredValueKind.Boolean => actual.Boolean == expected.Boolean,
+        StoredValueKind.Integer => actual.Integer == expected.Integer,
+        StoredValueKind.Double => BitConverter.DoubleToInt64Bits(actual.Double) == BitConverter.DoubleToInt64Bits(expected.Double),
+        _ => actual.Bytes.AsSpan().SequenceEqual(expected.Bytes),
+    };
 
     private static void CheckPayloadOwnership(CompactPageCache cache)
     {

@@ -158,7 +158,7 @@ internal sealed class ConnectionPump
                 var header = buffer;
                 buffer = buffer.Slice(Frames.RequestBytes);
                 consumed = examined = buffer.Start;
-                var frame = FrameIO.ReadHeader(in header);
+                var frame = FrameIo.ReadHeader(in header);
                 if (frame.Size == Frames.ExtendedSize || buffer.Length < frame.Size)
                     return new PartialFrame(slot, frame);
 
@@ -317,7 +317,7 @@ internal sealed class ConnectionPump
                 if (frame.Size == Frames.ExtendedSize)
                     return await ReadExtendedAsync(stream, partial, deadline.Token).ConfigureAwait(false);
 
-                var read = FrameIO.ReadBodyAsync(stream, frame.Size, deadline.Token);
+                var read = FrameIo.ReadBodyAsync(stream, frame.Size, deadline.Token);
                 PublishBeforeWait(read.IsCompletedSuccessfully);
                 body = await read.ConfigureAwait(false);
             }
@@ -342,12 +342,12 @@ internal sealed class ConnectionPump
             throw new InvalidDataException("Extended cache frames were not negotiated.");
 
         PublishReady();
-        var (size, valueBytes) = await FrameIO.ReadExtensionAsync(stream, cancellationToken).ConfigureAwait(false);
+        var (size, valueBytes) = await FrameIo.ReadExtensionAsync(stream, cancellationToken).ConfigureAwait(false);
         if (admission.Admit(size, valueBytes) is { } refusal)
         {
             var response = new PendingResponse(partial.Slot, partial.Frame.Id, refusal);
             _ = Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
-            await FrameIO.SkipBodyAsync(stream, size, cancellationToken).ConfigureAwait(false);
+            await FrameIo.SkipBodyAsync(stream, size, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -532,13 +532,11 @@ internal sealed class ConnectionPump
             }
 
             response = Take(ref current, index++);
-            if (index == current.Count)
-            {
-                current.Release();
-                current = default;
-                index = 0;
-            }
-
+            if (index != current.Count)
+                return true;
+            current.Release();
+            current = default;
+            index = 0;
             return true;
         }
 
@@ -574,7 +572,7 @@ internal sealed class ConnectionPump
         }
     }
 
-    private static class FrameIO
+    private static class FrameIo
     {
         internal static async ValueTask<(int Size, int ValueBytes)> ReadExtensionAsync(Stream input, CancellationToken cancellationToken)
         {
@@ -747,7 +745,7 @@ internal sealed class ConnectionPump
         private static async ValueTask<bool> FlushAsync(ConnectionPump pump, ConnectionFlush output)
         {
             var flush = await output.WriteAsync(pump._transport.Output).ConfigureAwait(false);
-            if (!flush.IsCanceled && !flush.IsCompleted)
+            if (flush is { IsCanceled: false, IsCompleted: false })
                 return true;
 
             pump._abort();
@@ -759,7 +757,7 @@ internal sealed class ConnectionPump
             frame = default;
             if (bytes.Length < Frames.RequestBytes)
                 return false;
-            frame = FrameIO.ReadHeader(bytes);
+            frame = FrameIo.ReadHeader(bytes);
             return frame.Size <= InlineRequestBytes && bytes.Length >= Frames.RequestBytes + frame.Size;
         }
     }
@@ -837,20 +835,19 @@ internal sealed class ConnectionPump
                 bytes += Frames.ReplyBytes + size;
             }
 
-            if (count > 0)
+            if (count <= 0)
+                return largeSize;
+            var writer = connection._transport.Output;
+            var target = writer.GetSpan(bytes);
+            for (var i = 0; i < count; i++)
             {
-                var writer = connection._transport.Output;
-                var target = writer.GetSpan(bytes);
-                for (var i = 0; i < count; i++)
-                {
-                    ref var item = ref frames[i];
-                    EncodeResponse(target, in item.Frame, item.Size);
-                    target = target[(Frames.ReplyBytes + item.Size)..];
-                    _ = connection.Queues.Slots.Writer.TryWrite(item.Frame.Slot);
-                }
-
-                writer.Advance(bytes);
+                ref var item = ref frames[i];
+                EncodeResponse(target, in item.Frame, item.Size);
+                target = target[(Frames.ReplyBytes + item.Size)..];
+                _ = connection.Queues.Slots.Writer.TryWrite(item.Frame.Slot);
             }
+
+            writer.Advance(bytes);
 
             return largeSize;
         }

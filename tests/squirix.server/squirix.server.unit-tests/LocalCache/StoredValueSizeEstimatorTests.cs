@@ -23,7 +23,7 @@ public sealed class StoredValueSizeEstimatorTests : ServerUnitTestBase
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var key = new CacheKey(CacheName, Key);
-        var small = new NodeCacheEntry<StoredValue>(StoredValue.FromJson(System.Text.Encoding.UTF8.GetBytes("[]")));
+        var small = new NodeCacheEntry<StoredValue>(StoredValue.FromJson(Encoding.UTF8.GetBytes("[]")));
         var large = new NodeCacheEntry<StoredValue>(StoredValue.FromJson(Encoding.UTF8.GetBytes("[" + new string('9', 5000) + "]")));
 
         _ = await Assert.That(estimator.EstimateBytes(key, large, false) - estimator.EstimateBytes(key, small, false)).IsEqualTo(5000L);

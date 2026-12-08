@@ -88,7 +88,10 @@ public sealed class RespHostingTests
     {
         var options = new RespOptions { Enabled = true, BindAddress = "0.0.0.0" };
         var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, RespTestHost>(
-            RespTestHost.StartAsync(cancellationToken, options), TimeSpan.FromSeconds(20), TimeProvider.System, cancellationToken);
+            RespTestHost.StartAsync(cancellationToken, options),
+            TimeSpan.FromSeconds(20),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(error.Message.Contains("Configure JWT settings", StringComparison.Ordinal)).IsTrue();
     }
@@ -127,10 +130,9 @@ public sealed class RespHostingTests
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
         var requests = RespTestHost.Command("CLIENT", "GETNAME") + RespTestHost.Command("HELLO", "3") + RespTestHost.Command("CLIENT", "GETNAME") +
-                       RespTestHost.Command("HELLO", "4") + RespTestHost.Command("CLIENT", "GETNAME") + RespTestHost.Command("HELLO", "2") +
-                       RespTestHost.Command("SELECT", "1") + RespTestHost.Command("SELECT", "0") + RespTestHost.Command("ECHO") + RespTestHost.Command("ping", "end");
-        var replies = "$-1\r\n" + RespTestHost.FirstHelloReply(3) +
-                      "_\r\n-NOPROTO unsupported protocol version\r\n_\r\n" + RespTestHost.FirstHelloReply(2) +
+                       RespTestHost.Command("HELLO", "4") + RespTestHost.Command("CLIENT", "GETNAME") + RespTestHost.Command("HELLO", "2") + RespTestHost.Command("SELECT", "1") +
+                       RespTestHost.Command("SELECT", "0") + RespTestHost.Command("ECHO") + RespTestHost.Command("ping", "end");
+        var replies = "$-1\r\n" + RespTestHost.FirstHelloReply(3) + "_\r\n-NOPROTO unsupported protocol version\r\n_\r\n" + RespTestHost.FirstHelloReply(2) +
                       "-ERR only database 0 is supported\r\n+OK\r\n-ERR wrong number of arguments\r\n$3\r\nend\r\n";
 
         await stream.WriteAsync(Encoding.UTF8.GetBytes(requests), cancellationToken);
@@ -147,13 +149,13 @@ public sealed class RespHostingTests
         var token = TestJwtHelper.CreateBearerToken(credentials);
         await using var host = await RespTestHost.StartAsync(cancellationToken, jwt: credentials);
         await using var stream = await host.ConnectAsync(cancellationToken);
-        var requests = RespTestHost.Command("PING") + RespTestHost.Command("HELLO", "3") +
-                       RespTestHost.Command("AUTH", "default", ExpiredToken(credentials)) + RespTestHost.Command("AUTH", "not-a-token") +
-                       RespTestHost.Command("HELLO", "3", "AUTH", "default", token, "SETNAME", "probe") + RespTestHost.Command("CLIENT", "GETNAME") +
-                       RespTestHost.Command("HELLO", "2", "AUTH", "default", "wrong") + RespTestHost.Command("HELLO") + RespTestHost.Command("AUTH", token);
+        var requests = RespTestHost.Command("PING") + RespTestHost.Command("HELLO", "3") + RespTestHost.Command("AUTH", "default", ExpiredToken(credentials)) +
+                       RespTestHost.Command("AUTH", "not-a-token") + RespTestHost.Command("HELLO", "3", "AUTH", "default", token, "SETNAME", "probe") +
+                       RespTestHost.Command("CLIENT", "GETNAME") + RespTestHost.Command("HELLO", "2", "AUTH", "default", "wrong") + RespTestHost.Command("HELLO") +
+                       RespTestHost.Command("AUTH", token);
         var replies = "-NOAUTH Authentication required.\r\n-NOAUTH Authentication required.\r\n-WRONGPASS invalid username-password pair\r\n" +
-                      "-WRONGPASS invalid username-password pair\r\n" + RespTestHost.FirstHelloReply(3) + "$5\r\nprobe\r\n" +
-                      "-WRONGPASS invalid username-password pair\r\n" + RespTestHost.FirstHelloReply(3) + "+OK\r\n";
+                      "-WRONGPASS invalid username-password pair\r\n" + RespTestHost.FirstHelloReply(3) + "$5\r\nprobe\r\n-WRONGPASS invalid username-password pair\r\n" +
+                      RespTestHost.FirstHelloReply(3) + "+OK\r\n";
 
         await stream.WriteAsync(Encoding.UTF8.GetBytes(requests), cancellationToken);
         await AssertReplyAsync(stream, replies, cancellationToken);
@@ -170,8 +172,8 @@ public sealed class RespHostingTests
         await using var host = await RespTestHost.StartAsync(
             cancellationToken,
             jwt: credentials,
-            register: services => _ = services.AddSingleton(provider =>
-                new NativeConnectionAuthenticationValidator(provider.Require<Func<JwtValidationOptions>>(), clock, provider)));
+            register: services =>
+                _ = services.AddSingleton(provider => new NativeConnectionAuthenticationValidator(provider.Require<Func<JwtValidationOptions>>(), clock, provider)));
         await using var original = await host.ConnectAsync(cancellationToken);
         var now = clock.GetUtcNow();
         var token = CreateToken(credentials, now.AddMinutes(-1), now.AddMinutes(1));
@@ -207,8 +209,8 @@ public sealed class RespHostingTests
         await using var host = await RespTestHost.StartAsync(
             cancellationToken,
             jwt: credentials,
-            register: services => _ = services.AddSingleton(provider =>
-                new NativeConnectionAuthenticationValidator(provider.Require<Func<JwtValidationOptions>>(), clock, provider)));
+            register: services =>
+                _ = services.AddSingleton(provider => new NativeConnectionAuthenticationValidator(provider.Require<Func<JwtValidationOptions>>(), clock, provider)));
         await using var stream = await host.ConnectAsync(cancellationToken);
         var now = clock.GetUtcNow();
         var original = CreateToken(credentials, now.AddMinutes(-1), now.AddMinutes(1));
@@ -242,10 +244,7 @@ public sealed class RespHostingTests
     {
         var clock = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
         var credentials = TestJwtHelper.CreateRandomCredentials();
-        await using var host = await RespTestHost.StartAsync(
-            cancellationToken,
-            jwt: credentials,
-            register: services => _ = services.AddSingleton<TimeProvider>(clock));
+        await using var host = await RespTestHost.StartAsync(cancellationToken, jwt: credentials, register: services => _ = services.AddSingleton<TimeProvider>(clock));
         await using var stream = await host.ConnectAsync(cancellationToken);
         var ping = RespTestHost.Command("PING");
         await RespCacheTests.ExchangeAsync(stream, ping, "-NOAUTH Authentication required.\r\n", cancellationToken);
@@ -291,8 +290,7 @@ public sealed class RespHostingTests
             register: services =>
             {
                 _ = services.AddSingleton<IConnectionTokenObserver>(new ExpireDuringRenewal(clock, runExpiryTimer));
-                _ = services.AddSingleton(provider =>
-                    new NativeConnectionAuthenticationValidator(provider.Require<Func<JwtValidationOptions>>(), clock, provider));
+                _ = services.AddSingleton(provider => new NativeConnectionAuthenticationValidator(provider.Require<Func<JwtValidationOptions>>(), clock, provider));
             });
         await using var stream = await host.ConnectAsync(cancellationToken);
         var first = CreateToken(credentials, now.AddMinutes(-1), now.AddMinutes(1));
@@ -379,16 +377,19 @@ public sealed class RespHostingTests
             _runExpiryTimer = runExpiryTimer;
         }
 
-        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(ClaimsPrincipal principal, IServiceProvider services, IClientConnection? connection, CancellationToken cancellationToken)
+        public ValueTask<ClaimsPrincipal?> OnValidatedAsync(
+            ClaimsPrincipal principal,
+            IServiceProvider services,
+            IClientConnection? connection,
+            CancellationToken cancellationToken)
         {
-            if (Interlocked.Increment(ref _observed) == 2)
-            {
-                var step = TimeSpan.FromMinutes(4);
-                if (_runExpiryTimer)
-                    _clock.Advance(step);
-                else
-                    _clock.StepWallClock(step);
-            }
+            if (Interlocked.Increment(ref _observed) != 2)
+                return ValueTask.FromResult<ClaimsPrincipal?>(principal);
+            var step = TimeSpan.FromMinutes(4);
+            if (_runExpiryTimer)
+                _clock.Advance(step);
+            else
+                _clock.StepWallClock(step);
 
             return ValueTask.FromResult<ClaimsPrincipal?>(principal);
         }

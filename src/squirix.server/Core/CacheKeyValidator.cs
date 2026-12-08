@@ -77,13 +77,10 @@ internal static class CacheKeyValidator
 
     internal static bool TryValidate(string? key, IRoutedKeyContext? routing, out ServerKeyValidationError error)
     {
-        if (routing?.TryGet(key, out var routedError) == true)
-        {
-            error = routedError.GetValueOrDefault();
-            return routedError == null;
-        }
-
-        return TryValidate(key, out error);
+        if (routing?.TryGet(key, out var routedError) != true)
+            return TryValidate(key, out error);
+        error = routedError.GetValueOrDefault();
+        return routedError == null;
     }
 
     /// <summary>Validates a key and returns it, or throws <see cref="ArgumentException" />.</summary>

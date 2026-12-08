@@ -91,13 +91,15 @@ public sealed class RespClusterTests
         var key = KeyOwnerHelper.ThreeNode.FindKeyOwnedBy(CacheName, KeyOwner, "resp-replay");
         var ownerNode = cluster.Cluster[KeyOwner];
         await ownerNode.SeedBinaryAsync(CacheName, key, new byte[] { 1 }, cancellationToken);
-        probe.LoseOnce(key, async () =>
-        {
-            var applied = await owner.GetValueAsync(key, cancellationToken);
-            _ = await Assert.That(applied.Found).IsTrue();
-            _ = await Assert.That(applied.Value.AsSpan().SequenceEqual(new byte[] { 2 })).IsTrue();
-            await ownerNode.SeedBinaryAsync(CacheName, key, new byte[] { 3 }, cancellationToken);
-        });
+        probe.LoseOnce(
+            key,
+            async () =>
+            {
+                var applied = await owner.GetValueAsync(key, cancellationToken);
+                _ = await Assert.That(applied.Found).IsTrue();
+                _ = await Assert.That(applied.Value.AsSpan().SequenceEqual(new byte[] { 2 })).IsTrue();
+                await ownerNode.SeedBinaryAsync(CacheName, key, new byte[] { 3 }, cancellationToken);
+            });
         await using var connection = await ConnectAsync(cluster, ingress, RedisProtocol.Resp3, cancellationToken);
 
         var write = connection.GetDatabase().StringSetAsync(key, new byte[] { 2 }, Expiry, When.Exists);

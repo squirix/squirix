@@ -255,7 +255,7 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         try
         {
             stream = await RentAsync(replyBudget?.Clock, cancellationToken).ConfigureAwait(false);
-            using var replyTimeout = StartTimeout(replyBudget?.Timeout ?? default, replyBudget?.Clock);
+            using var replyTimeout = StartTimeout(replyBudget?.Timeout ?? TimeSpan.Zero, replyBudget?.Clock);
             using var exchange = replyTimeout == null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, replyTimeout.Token);
             var token = exchange?.Token ?? cancellationToken;
 
@@ -365,7 +365,7 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
 
         // Allow a cold election connection time for TLS while preserving the dial timeout.
         using var coldDeadline = StartTimeout(ElectionConnectTimeout, electionClock);
-        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, coldDeadline?.Token ?? default);
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, coldDeadline?.Token ?? CancellationToken.None);
         if (coldDeadline == null)
             handshake.CancelAfter(TimeSpan.FromSeconds(5));
 

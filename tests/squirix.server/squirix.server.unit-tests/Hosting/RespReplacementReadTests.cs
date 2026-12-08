@@ -60,9 +60,7 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
         bool extendExpiration,
         CancellationToken cancellationToken)
     {
-        var replacement = extendExpiration
-            ? RespTestHost.Command("SET", "x", "new", "XX", "PX", "5000")
-            : RespTestHost.Command("SET", "x", "new", "XX");
+        var replacement = extendExpiration ? RespTestHost.Command("SET", "x", "new", "XX", "PX", "5000") : RespTestHost.Command("SET", "x", "new", "XX");
         gated.Writer.Flush.Arm();
         var writing = RespCacheTests.ExchangeAsync(connections.Writer, replacement, "+OK\r\n", cancellationToken);
         try
@@ -98,7 +96,11 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
             _ = await Assert.That(expiration.HasExpiration).IsEqualTo(extendExpiration);
             if (extendExpiration)
                 _ = await Assert.That(expiration.Remaining).IsEqualTo(TimeSpan.FromSeconds(4));
-            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, GetDistributedAsyncResponse>(new ValueTask<GetDistributedAsyncResponse>(distributedRead), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+            var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException, GetDistributedAsyncResponse>(
+                new ValueTask<GetDistributedAsyncResponse>(distributedRead),
+                TimeSpan.FromSeconds(10),
+                TimeProvider.System,
+                cancellationToken);
             _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.DataLoss);
         }
         finally
@@ -118,11 +120,7 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
         _ = await Assert.That(await reader.ReadLineAsync(cancellationToken)).IsEqualTo(extendExpiration ? ":4000" : ":-1");
     }
 
-    private ValueTask<RespTestHost> StartWithGatedJournalAsync(
-        StallableJournal gated,
-        TimeProvider clock,
-        TaskCompletionSource enteredRead,
-        CancellationToken cancellationToken) =>
+    private ValueTask<RespTestHost> StartWithGatedJournalAsync(StallableJournal gated, TimeProvider clock, TaskCompletionSource enteredRead, CancellationToken cancellationToken) =>
         RespTestHost.StartAsync(
             cancellationToken,
             configure: options => options.UsePersistence(Path.Join(Dir, "host")),
@@ -130,10 +128,11 @@ public sealed class RespReplacementReadTests : IsolatedStorageTestBase
             {
                 _ = services.AddSingleton(clock);
                 _ = services.AddSingleton<IJournalCoordinator>(gated.Journal);
-                _ = services.AddSingleton(new BinaryCallObserver(context =>
-                {
-                    if (context.Path.EndsWith("/GetValue", StringComparison.Ordinal))
-                        _ = enteredRead.TrySetResult();
-                }));
+                _ = services.AddSingleton(
+                    new BinaryCallObserver(context =>
+                    {
+                        if (context.Path.EndsWith("/GetValue", StringComparison.Ordinal))
+                            _ = enteredRead.TrySetResult();
+                    }));
             });
 }

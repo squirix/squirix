@@ -50,6 +50,8 @@ public sealed class BlockedReplyTests
                 _ = await Assert.That(completed[i].Value?.StringValue).IsEqualTo(responses[i].Value?.StringValue);
         }
 
+        return;
+
         static async Task<GetValueAsyncResponse> ObserveReadAsync(ValueTask<GetValueAsyncResponse> read)
         {
             return await read.ConfigureAwait(false);

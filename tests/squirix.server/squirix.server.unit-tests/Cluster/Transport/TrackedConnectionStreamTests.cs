@@ -29,7 +29,11 @@ public sealed class TrackedConnectionStreamTests : ServerUnitTestBase
         using var invoker = new HttpMessageInvoker(handler, false);
         using var message = new HttpRequestMessage(HttpMethod.Get, new Uri($"https://127.0.0.1:{ReserveClosedPort()}/"));
 
-        _ = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(invoker.SendAsync(message, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(
+            invoker.SendAsync(message, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(connections.Pending).IsEqualTo(0);
     }
@@ -45,7 +49,11 @@ public sealed class TrackedConnectionStreamTests : ServerUnitTestBase
         using var invoker = new HttpMessageInvoker(handler, false);
         using var message = new HttpRequestMessage(HttpMethod.Get, new Uri($"https://127.0.0.1:{ReserveClosedPort()}/"));
 
-        var failure = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(invoker.SendAsync(message, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAsync<HttpRequestException>(
+            invoker.SendAsync(message, cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(failure.InnerException).IsTypeOf<ObjectDisposedException>();
         _ = await Assert.That(connections.Pending).IsEqualTo(0);
@@ -73,8 +81,7 @@ public sealed class TrackedConnectionStreamTests : ServerUnitTestBase
     {
         var first = new TaskCompletionSource<IPAddress[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var lookups = 0;
-        var addresses = new PeerHostAddresses(new DnsEndPoint("peer", 5001), _ =>
-            ++lookups == 1 ? first.Task : Task.FromResult(new[] { IPAddress.IPv6Loopback }));
+        var addresses = new PeerHostAddresses(new DnsEndPoint("peer", 5001), _ => ++lookups == 1 ? first.Task : Task.FromResult(new[] { IPAddress.IPv6Loopback }));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var cancelled = addresses.ResolveAsync(deadline.Token);
         var survivor = addresses.ResolveAsync(cancellationToken);
@@ -97,8 +104,7 @@ public sealed class TrackedConnectionStreamTests : ServerUnitTestBase
     {
         var first = new TaskCompletionSource<IPAddress[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var lookups = 0;
-        var addresses = new PeerHostAddresses(new DnsEndPoint("peer", 5001), _ =>
-            ++lookups == 1 ? first.Task : Task.FromResult(new[] { IPAddress.Loopback }));
+        var addresses = new PeerHostAddresses(new DnsEndPoint("peer", 5001), _ => ++lookups == 1 ? first.Task : Task.FromResult(new[] { IPAddress.Loopback }));
         var pending = addresses.ResolveAsync(cancellationToken);
         first.SetException(new SocketException());
 

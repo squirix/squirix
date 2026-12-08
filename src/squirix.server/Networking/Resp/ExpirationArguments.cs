@@ -23,7 +23,7 @@ internal static class ExpirationArguments
 
     internal static bool TryReadDuration(ReadOnlySpan<byte> bytes, bool seconds, DateTime now, out TimeSpan duration)
     {
-        duration = default;
+        duration = TimeSpan.Zero;
         if (!TryReadInteger(bytes, out var amount))
             return false;
 

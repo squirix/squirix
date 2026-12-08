@@ -161,12 +161,10 @@ public static class Configurator
         configure?.Invoke(options);
         ApplyRuntimeDefaults(options);
         options.Validate();
-        if (options.Eviction?.EvictOnMemoryPressure == true)
-        {
-            var raw = await PressureBootstrap.LoadAsync(cancellationToken, options.SettingsFilePath).ConfigureAwait(false);
-            PressureBootstrap.ValidateEviction(options.Eviction, options.MemoryAccountingEnabled ?? raw.MemoryAccountingEnabled);
-        }
-
+        if (options.Eviction?.EvictOnMemoryPressure != true)
+            return options;
+        var raw = await PressureBootstrap.LoadAsync(cancellationToken, options.SettingsFilePath).ConfigureAwait(false);
+        PressureBootstrap.ValidateEviction(options.Eviction, options.MemoryAccountingEnabled ?? raw.MemoryAccountingEnabled);
         return options;
     }
 
@@ -239,9 +237,7 @@ public static class Configurator
     /// <summary>Resolves a settings file path from an explicit path or the standard discovery order.</summary>
     /// <param name="explicitPath">Optional explicit settings path.</param>
     /// <returns>The resolved path when found; otherwise <see langword="null" />.</returns>
-    public static string? ResolveSettingsPath(string? explicitPath = null) => explicitPath == null
-        ? SettingsJson.FindSettingsPath()
-        : ResolveValidatedFilePath(explicitPath);
+    public static string? ResolveSettingsPath(string? explicitPath = null) => explicitPath == null ? SettingsJson.FindSettingsPath() : ResolveValidatedFilePath(explicitPath);
 
     /// <summary>Validates and canonicalizes an operator-supplied file path.</summary>
     /// <param name="path">Absolute or relative file path.</param>
@@ -317,7 +313,10 @@ public static class Configurator
     }
 
     private static async Task<(bool Success, SquirixServerOptions? Options, string? Error)> LoadFromFileAsync(
-        string path, MissingCluster missingCluster, bool applyRespEnvironment, CancellationToken cancellationToken)
+        string path,
+        MissingCluster missingCluster,
+        bool applyRespEnvironment,
+        CancellationToken cancellationToken)
     {
         string validatedPath;
         try
@@ -343,9 +342,7 @@ public static class Configurator
                 return (false, null, "Settings file must define Squirix.Cluster.");
 
             var options = hasCluster
-                ? ThrowHelper.Required(
-                    cluster.Deserialize(SquirixServerHostingJsonContext.Default.SquirixServerOptions),
-                    "Cannot deserialize Squirix.Cluster.")
+                ? ThrowHelper.Required(cluster.Deserialize(SquirixServerHostingJsonContext.Default.SquirixServerOptions), "Cannot deserialize Squirix.Cluster.")
                 : CreateDefaultOptions(missingCluster);
             options.SettingsFilePath = validatedPath;
             options.Eviction = EvictionSettings.Read(squirix);
@@ -372,8 +369,7 @@ public static class Configurator
         }
     }
 
-    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(
-        string? path, MissingCluster missingCluster, CancellationToken cancellationToken)
+    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(string? path, MissingCluster missingCluster, CancellationToken cancellationToken)
     {
         if (path == null)
         {

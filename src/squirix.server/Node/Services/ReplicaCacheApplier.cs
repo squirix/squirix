@@ -105,6 +105,8 @@ internal static class ReplicaCacheApplier
                 throw new ArgumentOutOfRangeException(nameof(record), effect, "Unsupported replica effect.");
         }
 
+        return;
+
         ValueTask<bool> RemoveAsync(string key)
         {
             return replicaApply

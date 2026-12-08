@@ -16,13 +16,10 @@ internal static class InboundAdmission
         ICacheRequestContext? request,
         CancellationToken cancellationToken)
     {
-        if (gate is AdmissionGate admission && request?.IsAdmitted(admission) == true)
-        {
-            ObjectDisposedException.ThrowIf(admission.IsDisposed, admission);
-            cancellationToken.ThrowIfCancellationRequested();
-            return ValueTask.FromResult((Decision.Accepted(), Lease.Empty));
-        }
-
-        return gate.AcquireAsync(transport, operation, request?.AdmissionClientId ?? clients.Resolve(), cancellationToken);
+        if (gate is not AdmissionGate admission || request?.IsAdmitted(admission) != true)
+            return gate.AcquireAsync(transport, operation, request?.AdmissionClientId ?? clients.Resolve(), cancellationToken);
+        ObjectDisposedException.ThrowIf(admission.IsDisposed, admission);
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult((Decision.Accepted(), Lease.Empty));
     }
 }

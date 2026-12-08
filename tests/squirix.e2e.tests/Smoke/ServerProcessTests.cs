@@ -169,6 +169,8 @@ public sealed class ServerProcessTests
             directory.Delete(true);
         }
 
+        return;
+
         Task ConfigurePersistenceAsync(ProcessStartInfo start, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();

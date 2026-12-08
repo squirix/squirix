@@ -178,6 +178,7 @@ internal sealed class SynchronousBinaryConnection : IDisposable
 
         using var flow = ExecutionContext.SuppressFlow();
         Start();
+        return;
 
         void Start()
         {

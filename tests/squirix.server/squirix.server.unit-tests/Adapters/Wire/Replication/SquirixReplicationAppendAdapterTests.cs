@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -61,7 +62,7 @@ public sealed class SquirixReplicationAppendAdapterTests : ServerUnitTestBase
         var firstPayload = CanonicalPayload(1, 6);
         var secondPayload = CanonicalPayload(2, 7);
         var original = AppendRequest(follower, 1, 6, firstPayload);
-        original.Entries = [.. original.Entries, new(2, 7, secondPayload)];
+        original.Entries = [.. original.Entries, new FollowerLogEntry(2, 7, secondPayload)];
         var length = original.CalculateSize();
         var wire = new byte[offset + length + 3];
         original.WriteTo(wire.AsSpan(offset, length));
@@ -90,5 +91,5 @@ public sealed class SquirixReplicationAppendAdapterTests : ServerUnitTestBase
     }
 
     private static AppendReplicaEntriesRequest AppendRequest(FollowerScope follower, ulong logIndex, ulong term, byte[] payload) =>
-        new() { Header = follower.Header, Entries = [new(logIndex, term, payload)] };
+        new() { Header = follower.Header, Entries = [new FollowerLogEntry(logIndex, term, payload)] };
 }

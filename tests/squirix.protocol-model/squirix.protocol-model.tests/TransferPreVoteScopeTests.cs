@@ -75,19 +75,19 @@ public sealed class TransferPreVoteScopeTests
     }
 
     private static bool GrantsBypass(State state, bool ignoreScope) =>
-        state.Recent && state.Pending == Request.Transfer && (ignoreScope || (state.SourceTerm && state.ConfigurationMatches));
+        state is { Recent: true, Pending: Request.Transfer } && (ignoreScope || state is { SourceTerm: true, ConfigurationMatches: true });
 
     private static bool LegalBypass(State state) =>
-        state.Retired && state.Accepted && state.SourceTerm && state.ConfigurationMatches;
+        state is { Retired: true, Accepted: true, SourceTerm: true, ConfigurationMatches: true };
 
     private static IEnumerable<(State State, string Event)> Steps(State state)
     {
         if (!state.Retired)
             yield return (state with { Retired = true }, "retire");
-        if (state.Retired && !state.Accepted && state.TargetReady)
+        if (state is { Retired: true, Accepted: false, TargetReady: true })
             yield return (state with { Accepted = true }, "accept hint");
         yield return (state with { TargetReady = !state.TargetReady }, "change target readiness");
-        if (!state.Retired && state.SourceTerm)
+        if (state is { Retired: false, SourceTerm: true })
             yield return (state with { Recent = true }, "refresh source contact");
         if (state.Recent)
             yield return (state with { Recent = false }, "expire voter contact");
@@ -96,7 +96,7 @@ public sealed class TransferPreVoteScopeTests
         if (state.Pending == Request.None)
         {
             yield return (state with { Pending = Request.Ordinary }, "send ordinary pre-vote");
-            if (state.Accepted && state.TargetReady)
+            if (state is { Accepted: true, TargetReady: true })
                 yield return (state with { Pending = Request.Transfer }, "send transfer pre-vote");
         }
         else

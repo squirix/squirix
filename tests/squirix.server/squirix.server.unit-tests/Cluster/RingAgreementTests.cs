@@ -86,8 +86,9 @@ public sealed class RingAgreementTests : ServerUnitTestBase
         agreement.EnsureInboundDigestAgreement(local.Digest.Span, "n2");
         _ = await Assert.That(agreement.IsFenced).IsFalse();
 
-        var failure = NodeExceptionAssert.For<ServerCallException>().Throws((agreement, other), static state =>
-            state.agreement.EnsureInboundDigestAgreement(state.other.Digest.Span, "n2"));
+        var failure = NodeExceptionAssert.For<ServerCallException>().Throws(
+            (agreement, other),
+            static state => state.agreement.EnsureInboundDigestAgreement(state.other.Digest.Span, "n2"));
 
         _ = await Assert.That(RingMismatchFailure.IsMismatch(failure)).IsTrue();
         _ = await Assert.That(agreement.FirstMismatch).IsEqualTo(new RingMismatchReport("n2", RingMismatchDirection.Inbound, other.Value));
@@ -152,8 +153,11 @@ public sealed class RingAgreementTests : ServerUnitTestBase
         _ = await Assert.That(log.Count(MismatchLoggedEventId)).IsEqualTo(1);
     }
 
-    private static Task StartReportAsync(RingAgreement agreement, CancellationToken cancellationToken) =>
-        Task.Factory.StartNew(() => agreement.ReportOutboundMismatch("n2"), cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    private static Task StartReportAsync(RingAgreement agreement, CancellationToken cancellationToken) => Task.Factory.StartNew(
+        () => agreement.ReportOutboundMismatch("n2"),
+        cancellationToken,
+        TaskCreationOptions.LongRunning,
+        TaskScheduler.Default);
 
     private static RingAgreement Create(EventRecordingLogger log) => new(LocalFingerprint(), log);
 

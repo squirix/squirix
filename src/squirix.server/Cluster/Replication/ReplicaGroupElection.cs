@@ -562,11 +562,10 @@ internal sealed class ReplicaGroupElection
                 if (slot == election._selfSlot || !election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout))
                     continue;
 
-                if (election._leadership.MatchIndex(election.GroupId, slot) is { } matched && (target == null || matched > freshest))
-                {
-                    target = slot;
-                    freshest = matched;
-                }
+                if (election._leadership.MatchIndex(election.GroupId, slot) is not { } matched || (target != null && matched <= freshest))
+                    continue;
+                target = slot;
+                freshest = matched;
             }
 
             return target;

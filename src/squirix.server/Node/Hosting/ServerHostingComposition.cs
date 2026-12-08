@@ -165,7 +165,8 @@ internal static class ServerHostingComposition
         var persistence = args.PersistenceOptions == null ? null : PersistenceOptionsResolver.Resolve(cluster, args.PersistenceOptions, replicated);
         var persistenceEnabled = persistence != null;
         var pressure = args.MemoryPressureOptions ?? OptionsResolver.Resolve(
-            await PressureBootstrap.LoadAsync(cancellationToken, args.SettingsFilePath).ConfigureAwait(false), GcMemoryBudgetProvider.Instance);
+            await PressureBootstrap.LoadAsync(cancellationToken, args.SettingsFilePath).ConfigureAwait(false),
+            GcMemoryBudgetProvider.Instance);
         if (args.MemoryAccountingEnabled is { } enabled)
             pressure = pressure with { MemoryAccountingEnabled = enabled };
         PressureBootstrap.ValidateEviction(args.Eviction, pressure.MemoryAccountingEnabled);
@@ -186,7 +187,11 @@ internal static class ServerHostingComposition
             },
             cancellationToken).ConfigureAwait(false);
 
-        RegisterRuntimeServices(services, args, pressure.MemoryAccountingEnabled, pressure.MemoryAccountingEnabled && !persistenceEnabled && !replicated ? pressure.CriticalBytes : null);
+        RegisterRuntimeServices(
+            services,
+            args,
+            pressure.MemoryAccountingEnabled,
+            pressure.MemoryAccountingEnabled && !persistenceEnabled && !replicated ? pressure.CriticalBytes : null);
         AddSquirixClusterStack(services, cluster, args);
         RegisterPersistenceAndReplication(services, cluster, persistence, mtlsOptions, args);
 
@@ -204,9 +209,7 @@ internal static class ServerHostingComposition
         if (args.RespUri is { } respUri)
             ExternalAccessSecurity.EnsureDataPlaneAuthenticatedForListenUri(respUri, authEnabled);
         _ = services.AddSquirixFrameworkServices();
-        _ = services.Own(static sp => new LargeCacheRequests(
-            sp.Require<FeatureState>().NetworkReplicationEnabled,
-            sp.Require<PressureOptions>().MaxEstimatedCacheBytes));
+        _ = services.Own(static sp => new LargeCacheRequests(sp.Require<FeatureState>().NetworkReplicationEnabled, sp.Require<PressureOptions>().MaxEstimatedCacheBytes));
         _ = services.Own(sp => new NativeClientService(
             sp,
             cluster,
@@ -407,9 +410,7 @@ internal static class ServerHostingComposition
 
             _ = services.Own(sp => CreateReplicaGroupRegistry(sp, cluster, persistence.DataDir, activation));
 
-            _ = services.Own<IReplicaMembership>(static sp => new ReplicaMembership(
-                sp.Require<IReplicaGroupLocator>(),
-                sp.Require<ReplicaGroupRegistry>().GroupIds));
+            _ = services.Own<IReplicaMembership>(static sp => new ReplicaMembership(sp.Require<IReplicaGroupLocator>(), sp.Require<ReplicaGroupRegistry>().GroupIds));
 
             AddReplicaGroupAppliers(services);
 
@@ -417,9 +418,9 @@ internal static class ServerHostingComposition
             if (LeadsByElection(cluster))
             {
                 _ = services.ReplaceFactory<IGroupLeaderTable>(static sp => new ReplicaLeaderTable(
-                        sp.Require<ReplicaGroupRegistry>(),
-                        sp.Require<TopologyOptions>().NodeId,
-                        sp.Require<IReplicaGroupLocator>()));
+                    sp.Require<ReplicaGroupRegistry>(),
+                    sp.Require<TopologyOptions>().NodeId,
+                    sp.Require<IReplicaGroupLocator>()));
             }
 
             // Factory registrations let the container own disposal: the registry closes follower-log durability workers

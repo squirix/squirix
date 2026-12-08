@@ -25,7 +25,7 @@ public sealed class RemoteClientSerializerTests
     public void BypassesUnhandledExceptionFilter()
     {
         var innerExpectations = ISquirixSerializer.Mock(MockBehavior.Strict);
-        _ = innerExpectations.SerializeToUtf8Bytes<string>(Arg.Any<string?>(), default(JsonTypeInfo<string>?)).Throws<InvalidCastException>();
+        _ = innerExpectations.SerializeToUtf8Bytes(Arg.Any<string?>(), default(JsonTypeInfo<string>?)).Throws<InvalidCastException>();
         var serializer = RemoteClientSessionFactory.CreateSerializer(innerExpectations.Object);
         _ = ExceptionAssert.For<InvalidCastException>().Throws(serializer, static value => value.SerializeToUtf8Bytes("x"));
     }
@@ -80,7 +80,7 @@ public sealed class RemoteClientSerializerTests
     public void RethrowsNotSupportedFailures()
     {
         var innerExpectations = ISquirixSerializer.Mock(MockBehavior.Strict);
-        _ = innerExpectations.SerializeToUtf8Bytes<string>(Arg.Any<string?>(), default(JsonTypeInfo<string>?)).Throws<NotSupportedException>();
+        _ = innerExpectations.SerializeToUtf8Bytes(Arg.Any<string?>(), default(JsonTypeInfo<string>?)).Throws<NotSupportedException>();
         var serializer = RemoteClientSessionFactory.CreateSerializer(innerExpectations.Object);
         _ = ExceptionAssert.For<NotSupportedException>().Throws(serializer, static value => value.SerializeToUtf8Bytes("x"));
     }

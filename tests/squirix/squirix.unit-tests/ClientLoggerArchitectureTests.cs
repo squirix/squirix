@@ -22,7 +22,7 @@ public sealed class ClientLoggerArchitectureTests
     {
         var violations = Findings.Value.StaticMembers;
 
-        _ = await Assert.That(violations).IsEmpty().Because(string.Join(Environment.NewLine, violations));
+        _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
     }
 
     /// <summary>Ensures static classes take no logger parameters apart from source-generated logging methods.</summary>
@@ -31,7 +31,7 @@ public sealed class ClientLoggerArchitectureTests
     {
         var violations = Findings.Value.StaticClassParameters;
 
-        _ = await Assert.That(violations).IsEmpty().Because(string.Join(Environment.NewLine, violations));
+        _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
     }
 
     /// <summary>Ensures logger parameters, fields and properties are required and immutable.</summary>
@@ -40,6 +40,6 @@ public sealed class ClientLoggerArchitectureTests
     {
         var violations = Findings.Value.OptionalLoggers;
 
-        _ = await Assert.That(violations).IsEmpty().Because(string.Join(Environment.NewLine, violations));
+        _ = await Assert.That(violations.AsMemory()).IsEmpty().Because(string.Join(Environment.NewLine, violations.AsSpan()));
     }
 }

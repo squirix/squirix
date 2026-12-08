@@ -26,14 +26,13 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var host = await StartAsync(clock, persistent, cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
-        var first = RespTestHost.Command("TTL", "x") + RespTestHost.Command("SET", "x", "v") + RespTestHost.Command("PTTL", "x") +
-                    RespTestHost.Command("PEXPIRE", "x", "1500") + RespTestHost.Command("TTL", "x") + RespTestHost.Command("PTTL", "x");
+        var first = RespTestHost.Command("TTL", "x") + RespTestHost.Command("SET", "x", "v") + RespTestHost.Command("PTTL", "x") + RespTestHost.Command("PEXPIRE", "x", "1500") +
+                    RespTestHost.Command("TTL", "x") + RespTestHost.Command("PTTL", "x");
         await RespCacheTests.ExchangeAsync(stream, first, ":-2\r\n+OK\r\n:-1\r\n:1\r\n:2\r\n:1500\r\n", cancellationToken);
 
         clock.Advance(TimeSpan.FromMilliseconds(1));
-        var second = RespTestHost.Command("TTL", "x") + RespTestHost.Command("EXPIRE", "x", "30") +
-                     RespTestHost.Command("PTTL", "x") + RespTestHost.Command("PERSIST", "x") + RespTestHost.Command("PERSIST", "x") +
-                     RespTestHost.Command("TTL", "x") + RespTestHost.Command("EXPIRE", "x", "-1") + RespTestHost.Command("GET", "x") +
+        var second = RespTestHost.Command("TTL", "x") + RespTestHost.Command("EXPIRE", "x", "30") + RespTestHost.Command("PTTL", "x") + RespTestHost.Command("PERSIST", "x") +
+                     RespTestHost.Command("PERSIST", "x") + RespTestHost.Command("TTL", "x") + RespTestHost.Command("EXPIRE", "x", "-1") + RespTestHost.Command("GET", "x") +
                      RespTestHost.Command("PEXPIRE", "x", "0") + RespTestHost.Command("PERSIST", "x");
         await RespCacheTests.ExchangeAsync(stream, second, ":1\r\n:1\r\n:30000\r\n:1\r\n:0\r\n:-1\r\n:1\r\n$-1\r\n:0\r\n:0\r\n", cancellationToken);
     }
@@ -47,10 +46,10 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var host = await StartAsync(clock, false, cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
-        var commands = RespTestHost.Command("SET", "x", "old", "EX", "12") + RespTestHost.Command("SET", "x", "new", "PX", "-1") +
-                       RespTestHost.Command("SETEX", "x", "01", "new") + RespTestHost.Command("PSETEX", "x", "9223372036854775807", "new") +
-                       RespTestHost.Command("SET", "x", "new", "EX", "1", "PX", "2") + RespTestHost.Command("EXPIRE", "x", "120x") +
-                       RespTestHost.Command("PEXPIRE", "x", "0", "XX") + RespTestHost.Command("GET", "x") + RespTestHost.Command("PTTL", "x");
+        var commands = RespTestHost.Command("SET", "x", "old", "EX", "12") + RespTestHost.Command("SET", "x", "new", "PX", "-1") + RespTestHost.Command("SETEX", "x", "01", "new") +
+                       RespTestHost.Command("PSETEX", "x", "9223372036854775807", "new") + RespTestHost.Command("SET", "x", "new", "EX", "1", "PX", "2") +
+                       RespTestHost.Command("EXPIRE", "x", "120x") + RespTestHost.Command("PEXPIRE", "x", "0", "XX") + RespTestHost.Command("GET", "x") +
+                       RespTestHost.Command("PTTL", "x");
         const string expected = "+OK\r\n-ERR invalid expire time\r\n-ERR invalid expire time\r\n-ERR invalid expire time\r\n-ERR syntax error\r\n" +
                                 "-ERR invalid expire time\r\n-ERR wrong number of arguments\r\n$3\r\nold\r\n:12000\r\n";
         await RespCacheTests.ExchangeAsync(stream, commands, expected, cancellationToken);
@@ -89,10 +88,10 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
     public async Task ImmediateExpiryNeedsRemovePermission(CancellationToken cancellationToken)
     {
         var credentials = TestJwtHelper.CreateRandomCredentials();
-        await using var host = await RespTestHost.StartAsync(cancellationToken, jwt: credentials, register: static services =>
-        {
-            _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyRemoval());
-        });
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            jwt: credentials,
+            register: static services => { _ = services.AddSingleton<IBinaryAuthorizationHook>(new DenyRemoval()); });
         await using var stream = await host.ConnectAsync(cancellationToken);
         var commands = RespTestHost.Command("AUTH", TestJwtHelper.CreateBearerToken(credentials)) + RespTestHost.Command("SET", "x", "kept") +
                        RespTestHost.Command("EXPIRE", "x", "120") + RespTestHost.Command("EXPIRE", "x", "-1") + RespTestHost.Command("PEXPIRE", "x", "0") +
@@ -101,18 +100,14 @@ public sealed class RespExpirationTests : IsolatedStorageTestBase
         await RespCacheTests.ExchangeAsync(stream, commands, expected, cancellationToken);
     }
 
-    private ValueTask<RespTestHost> StartAsync(TimeProvider clock, bool persistent, CancellationToken cancellationToken) =>
-        RespTestHost.StartAsync(
-            cancellationToken,
-            configure: options =>
-            {
-                if (persistent)
-                    options.UsePersistence(Dir);
-            },
-            register: services =>
-            {
-                _ = services.AddSingleton(clock);
-            });
+    private ValueTask<RespTestHost> StartAsync(TimeProvider clock, bool persistent, CancellationToken cancellationToken) => RespTestHost.StartAsync(
+        cancellationToken,
+        configure: options =>
+        {
+            if (persistent)
+                options.UsePersistence(Dir);
+        },
+        register: services => { _ = services.AddSingleton(clock); });
 
     private sealed class DenyRemoval : IBinaryAuthorizationHook
     {

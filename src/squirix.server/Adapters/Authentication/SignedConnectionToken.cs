@@ -120,15 +120,15 @@ internal sealed record SignedConnectionToken(string Issuer, JwtVerificationKey S
         var issuer = root.GetProperty("iss").GetString();
         if (issuer == null || !MatchesAudience(root.GetProperty("aud"), options.Audience))
             return null;
-        if (!options.AcceptsIssuer(issuer, metadata))
+        if (options.AcceptsIssuer(issuer, metadata))
         {
-            refresh = true;
-            return null;
+            return ReadValidity(root, key) is { } validity && now >= validity.Lower && now < validity.Upper
+                ? new SignedConnectionToken(issuer, key, CreatePrincipal(root, issuer), validity.Lower, validity.Upper)
+                : null;
         }
 
-        return ReadValidity(root, key) is { } validity && now >= validity.Lower && now < validity.Upper
-            ? new SignedConnectionToken(issuer, key, CreatePrincipal(root, issuer), validity.Lower, validity.Upper)
-            : null;
+        refresh = true;
+        return null;
     }
 
     private static (DateTime Lower, DateTime Upper)? ReadValidity(JsonElement root, JwtVerificationKey key)

@@ -52,8 +52,7 @@ public sealed class BinaryDeadlineTests
     /// <summary>Reuses one wire ID while an earlier response still belongs to its original caller.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public Task DelayedConsumerKeepsItsOwnReply(CancellationToken cancellationToken) =>
-        AsyncBinaryCompletionTests.WithPeerAsync(VerifyDelayedConsumerAsync, cancellationToken);
+    public Task DelayedConsumerKeepsItsOwnReply(CancellationToken cancellationToken) => AsyncBinaryCompletionTests.WithPeerAsync(VerifyDelayedConsumerAsync, cancellationToken);
 
     /// <summary>A timer observation from the previous use of a slot cannot cancel a later call.</summary>
     [Test]
@@ -82,12 +81,11 @@ public sealed class BinaryDeadlineTests
     [Arguments(true, true)]
     [Arguments(false, false)]
     [Arguments(false, true)]
-    public Task ConnectionPreservesIndependentDeadlines(bool read, bool cancelCaller, CancellationToken cancellationToken) =>
-        AsyncBinaryCompletionTests.WithPeerAsync(
-            (client, peer, token) => read
-                ? VerifyIndependentDeadlinesAsync(client, peer, AsyncBinaryCompletionTests.ReadLifetime, cancelCaller, token)
-                : VerifyIndependentDeadlinesAsync(client, peer, AsyncBinaryCompletionTests.MutationLifetime, cancelCaller, token),
-            cancellationToken);
+    public Task ConnectionPreservesIndependentDeadlines(bool read, bool cancelCaller, CancellationToken cancellationToken) => AsyncBinaryCompletionTests.WithPeerAsync(
+        (client, peer, token) => read
+            ? VerifyIndependentDeadlinesAsync(client, peer, AsyncBinaryCompletionTests.ReadLifetime, cancelCaller, token)
+            : VerifyIndependentDeadlinesAsync(client, peer, AsyncBinaryCompletionTests.MutationLifetime, cancelCaller, token),
+        cancellationToken);
 
     private static async Task CheckOversizedWriteAsync(BinaryCacheClient client, SslStream peer, CancellationToken token)
     {
@@ -100,7 +98,11 @@ public sealed class BinaryDeadlineTests
         {
             await bytes.Entered.Task.WaitAsync(token);
             await attempt.CancelAsync();
-            var error = await AsyncAssert.ThrowsAsync<SquirixTransportException, SetAsyncResponse>(new ValueTask<SetAsyncResponse>(write), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            var error = await AsyncAssert.ThrowsAsync<SquirixTransportException, SetAsyncResponse>(
+                new ValueTask<SetAsyncResponse>(write),
+                TimeSpan.FromSeconds(5),
+                TimeProvider.System,
+                token);
             _ = await Assert.That(error.StatusCode).IsEqualTo(CacheTransportStatusCode.ResourceExhausted);
             _ = await Assert.That(error.Status.PayloadTooLarge).IsTrue();
         }
@@ -140,12 +142,16 @@ public sealed class BinaryDeadlineTests
     }
 
     private static async Task VerifyIndependentDeadlinesAsync<TRequest, TResponse>(
-        BinaryCacheClient client, SslStream peer, AsyncBinaryCompletionTests.LifetimeOperation<TRequest, TResponse> operation, bool cancelCaller, CancellationToken token)
+        BinaryCacheClient client,
+        SslStream peer,
+        AsyncBinaryCompletionTests.LifetimeOperation<TRequest, TResponse> operation,
+        bool cancelCaller,
+        CancellationToken token)
         where TRequest : WireMessage
         where TResponse : WireMessage
     {
         var deadline = DateTime.UtcNow.AddSeconds(15);
-        var survivorOptions = new BinaryCallOptions(deadline, default, default, BinaryCallAlarm.DueAfter(TimeSpan.FromSeconds(15)));
+        var survivorOptions = new BinaryCallOptions(deadline, CancellationToken.None, CancellationToken.None, BinaryCallAlarm.DueAfter(TimeSpan.FromSeconds(15)));
         var survivor = operation.Send(client, operation.Request, survivorOptions);
         var survivorId = await AsyncBinaryCompletionTests.ReadRequestAsync(peer, operation.Code, operation.Request, token);
         using var caller = new CancellationTokenSource();
@@ -162,7 +168,11 @@ public sealed class BinaryDeadlineTests
         }
         else
         {
-            var error = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, TResponse>(new ValueTask<TResponse>(urgent), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            var error = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, TResponse>(
+                new ValueTask<TResponse>(urgent),
+                TimeSpan.FromSeconds(5),
+                TimeProvider.System,
+                token);
             _ = await Assert.That(error.CancellationToken.IsCancellationRequested).IsTrue();
             if (cancelCaller)
                 _ = await Assert.That(error.CancellationToken).IsEqualTo(caller.Token);

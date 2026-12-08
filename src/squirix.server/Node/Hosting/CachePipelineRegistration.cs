@@ -126,9 +126,7 @@ internal static class CachePipelineRegistration
         }
 
         _ = services.Own(static sp => new BackpressureCacheDecorator<StoredValue>(
-            sp.Find<MetricsCacheDecorator<StoredValue>>() is { } metrics
-                ? metrics
-                : AfterMemoryAdmission(sp),
+            sp.Find<MetricsCacheDecorator<StoredValue>>() ?? AfterMemoryAdmission(sp),
             sp.Require<IBackpressureGate>(),
             sp.Require<IBackpressureClientIdResolver>()));
         _ = services.Own(static sp =>
@@ -156,7 +154,7 @@ internal static class CachePipelineRegistration
     }
 
     private static ILogicalNamespacedCache<StoredValue> AfterMemoryAdmission(IServiceProvider services) =>
-        services.Find<MemoryAdmissionCacheDecorator<StoredValue>>() is { } admission ? admission : ResolveLocalCache(services);
+        services.Find<MemoryAdmissionCacheDecorator<StoredValue>>() ?? ResolveLocalCache(services);
 
     private static void AddOwnershipGuardLayer(NodeServices services, bool persistenceEnabled, string? orderedReadCacheName)
     {

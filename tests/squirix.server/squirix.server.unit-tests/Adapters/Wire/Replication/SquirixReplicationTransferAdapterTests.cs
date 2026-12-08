@@ -45,7 +45,7 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
         var replies = await RunAsync(scope);
 
         _ = await Assert.That(replies.Length).IsEqualTo(7);
-        _ = await Assert.That(Array.TrueForAll(replies, static r => r.Success && r.RefusalCode.Length == 0)).IsTrue();
+        _ = await Assert.That(Array.TrueForAll(replies, static r => r is { Success: true, RefusalCode.Length: 0 })).IsTrue();
         _ = await Assert.That((replies[3].More, replies[4].More)).IsEqualTo((true, false));
         _ = await Assert.That(replies[6].Term).IsEqualTo(1UL);
         await SequenceAssert.EqualAsync(["enter", "wipe", "wipe", "write", "seal", "reset", "leave"], scope.Sink.Calls, StringComparer.Ordinal);
@@ -244,7 +244,7 @@ public sealed class SquirixReplicationTransferAdapterTests : ServerUnitTestBase
             replies.Add(await scope.Adapter.TransferReplicaStateAsync(Request(scope, sequence++, static r => r.Wipe = new ReplicaTransferWipe()), scope.Context));
         while (replies[^1].More);
 
-        var batch = new ReplicaTransferEntries { Entries = new ReplicaStateEntry[] { WireEntry("cache", "k-1", 0L), WireEntry("other", "k-2", 123456L) } };
+        var batch = new ReplicaTransferEntries { Entries = new[] { WireEntry("cache", "k-1", 0L), WireEntry("other", "k-2", 123456L) } };
         replies.Add(await scope.Adapter.TransferReplicaStateAsync(Request(scope, sequence++, r => r.Entries = batch), scope.Context));
         replies.Add(await scope.Adapter.TransferReplicaStateAsync(Request(scope, sequence, static r => r.End = new WireEnd { EntryCount = 2UL, EntriesCrc32C = 0U }), scope.Context));
         return [.. replies];

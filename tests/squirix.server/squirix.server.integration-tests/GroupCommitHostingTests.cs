@@ -61,6 +61,8 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
             _ = await client.SetEntryAsync(CreateSet("window", "value"), cancellationToken: cancellationToken);
         }
 
+        return;
+
         void ConfigureWindow(SquirixServerOptions options)
         {
             if (configuredMs is { } wait)

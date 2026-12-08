@@ -46,7 +46,11 @@ public sealed class SquirixServer : IAsyncDisposable
     public static async ValueTask<SquirixServer> StartAsync(SquirixServerOptions options, CancellationToken cancellationToken = default)
     {
         if ((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) && Environment.Version is { Major: 10, Build: < 15 })
-            throw new PlatformNotSupportedException($"Squirix.Server requires .NET 10.0.15 or later on Linux and macOS to report disk flush failures. The current runtime is {Environment.Version}.");
+        {
+            throw new PlatformNotSupportedException(
+                $"Squirix.Server requires .NET 10.0.15 or later on Linux and macOS to report disk flush failures. The current runtime is {Environment.Version}.");
+        }
+
         Configurator.ApplyRuntimeDefaults(options);
         options.Validate();
 
@@ -54,8 +58,7 @@ public sealed class SquirixServer : IAsyncDisposable
         var environment = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? "Production";
         var settingsFilePath = options.SettingsFilePath;
         var settingsDirectory = settingsFilePath == null ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(settingsFilePath)!;
-        var configuration = new ServerLoggingSettings(
-            Path.Join(AppContext.BaseDirectory, "appsettings.defaults.json"), settingsDirectory, environment, settingsFilePath);
+        var configuration = new ServerLoggingSettings(Path.Join(AppContext.BaseDirectory, "appsettings.defaults.json"), settingsDirectory, environment, settingsFilePath);
         try
         {
 #pragma warning disable RS0030 // The standalone composition root supplies the console writer to its injected logging factory.
@@ -72,7 +75,10 @@ public sealed class SquirixServer : IAsyncDisposable
 #pragma warning disable CA2000 // StartApplicationAsync takes ownership, including rollback on startup failure.
         var application = ServerApplication.Build(services, configuration);
 #pragma warning restore CA2000
-        var handle = await ApplicationHandle.StartApplicationAsync(application, static (app, token) => ServerHostingComposition.OpenStorageAsync(app.Services, token), cancellationToken).ConfigureAwait(false);
+        var handle = await ApplicationHandle.StartApplicationAsync(
+            application,
+            static (app, token) => ServerHostingComposition.OpenStorageAsync(app.Services, token),
+            cancellationToken).ConfigureAwait(false);
         return new SquirixServer(handle);
     }
 
@@ -108,6 +114,7 @@ public sealed class SquirixServer : IAsyncDisposable
         }
 
         internal Uri ManagementUri => _app.Services.Require<NativeClientService>().ManagementUri!;
+
         internal Uri? RespUri => _app.Services.Require<NativeClientService>().RespUri;
 
         internal CancellationToken ApplicationStopping => _app.Services.Require<INodeLifetime>().ApplicationStopping;
@@ -130,7 +137,10 @@ public sealed class SquirixServer : IAsyncDisposable
         /// <param name="configure">Callback applied to the built application before it starts.</param>
         /// <param name="cancellationToken">Cancellation token for startup only; cleanup does not observe it.</param>
         /// <returns>A handle owning the started application.</returns>
-        internal static async ValueTask<ApplicationHandle> StartApplicationAsync(ServerApplication app, Func<ServerApplication, CancellationToken, Task> configure, CancellationToken cancellationToken)
+        internal static async ValueTask<ApplicationHandle> StartApplicationAsync(
+            ServerApplication app,
+            Func<ServerApplication, CancellationToken, Task> configure,
+            CancellationToken cancellationToken)
         {
             await StartWithRollbackAsync(app, configure, cancellationToken).ConfigureAwait(false);
             return new ApplicationHandle(app);
@@ -163,14 +173,9 @@ public sealed class SquirixServer : IAsyncDisposable
 #pragma warning restore CA1031
         }
 
-        private static void LogCleanupFailure(IServerLogger logger, Exception cleanupException)
-        {
-            // A failing logger must not replace the startup failure that is being rethrown, and a logging
-            // failure has nowhere else to go without global state, so it is discarded by design.
-            _ = Isolated.Run(
-                (Logger: logger, Cleanup: cleanupException),
-                static state => DiagnosticsLog.HostDisposeFailedAfterStartFailure(state.Logger, state.Cleanup));
-        }
+        private static void LogCleanupFailure(IServerLogger logger, Exception cleanupException) => _ = Isolated.Run(
+            (Logger: logger, Cleanup: cleanupException),
+            static state => DiagnosticsLog.HostDisposeFailedAfterStartFailure(state.Logger, state.Cleanup));
 
         private async Task RunDisposeAsync()
         {
