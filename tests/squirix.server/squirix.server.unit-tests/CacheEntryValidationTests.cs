@@ -57,18 +57,20 @@ public sealed class CacheEntryValidationTests : ServerUnitTestBase
         _ = await Assert.That(allocated).IsEqualTo(0L);
     }
 
-    /// <summary>Malformed JSON is rejected even when all outer lengths fit.</summary>
-    /// <param name="json">Invalid JSON text.</param>
+    /// <summary>Malformed JSON is opaque user data: the structural check accepts and keeps it.</summary>
+    /// <param name="json">The JSON text.</param>
     [Test]
     [Arguments("")]
     [Arguments("[1,]")]
     [Arguments("{} {}")]
     [Arguments("/*comment*/{}")]
-    public async Task InvalidJsonIsRejected(string json)
+    public async Task InvalidJsonIsOpaque(string json)
     {
         var bytes = JsonValueKit.EncodeEntryAround(System.Text.Encoding.UTF8.GetBytes(json));
-        _ = await Assert.That(CacheEntryCodec.IsWellFormed(bytes)).IsFalse();
-        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(bytes, out _, out _)).IsFalse();
+        _ = await Assert.That(CacheEntryCodec.IsWellFormed(bytes)).IsTrue();
+        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(bytes, out var entry, out _)).IsTrue();
+        var value = (await Assert.That(entry!.Value).IsTypeOf<JsonUtf8Value>())!;
+        _ = await Assert.That(value.Bytes.Span.SequenceEqual(System.Text.Encoding.UTF8.GetBytes(json))).IsTrue();
     }
 
     /// <summary>The same version exception occurs only after valid contents have been parsed.</summary>
@@ -79,7 +81,7 @@ public sealed class CacheEntryValidationTests : ServerUnitTestBase
         BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(2), 0L);
         _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(bytes, static data => _ = CacheEntryCodec.IsWellFormed(data));
         _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(bytes, static data => _ = CacheEntryCodec.TryRead<object?>(data, out _, out _));
-        bytes[^1] = 0;
+        bytes[12] = byte.MaxValue;
         _ = await Assert.That(CacheEntryCodec.IsWellFormed(bytes)).IsFalse();
         _ = await Assert.That(CacheEntryCodec.TryRead<object?>(bytes, out _, out _)).IsFalse();
     }

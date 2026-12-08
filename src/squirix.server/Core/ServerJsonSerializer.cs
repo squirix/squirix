@@ -39,7 +39,7 @@ internal static class ServerJsonSerializer
             : ServerSerializerMetadata.SerializeToElement(value, typeof(T));
     }
 
-    /// <summary>Serializes a value into a validated UTF-8 JSON value.</summary>
+    /// <summary>Serializes a value into UTF-8 JSON bytes.</summary>
     /// <typeparam name="T">Value type.</typeparam>
     /// <param name="value">Value to serialize.</param>
     /// <param name="typeInfo">AOT-safe metadata for <typeparamref name="T" />; resolved from registered contexts when <see langword="null" />.</param>

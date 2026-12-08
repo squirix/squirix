@@ -79,7 +79,7 @@ public sealed class JournalPreparedValueEncodingTests : ServerUnitTestBase
         var text = "\"" + new string('x', 65536) + "\"";
         var bytes = Encoding.UTF8.GetBytes(text);
         using var memory = new ReadCountingMemory(bytes);
-        _ = await Assert.That(JsonUtf8Value.TryCreate(memory.Bytes, out var json)).IsTrue();
+        var json = JsonUtf8Value.FromOwned(memory.Bytes);
         var readsBefore = memory.SpanReads;
         using var value = JournalEntryPayload.PrepareValue(json);
         _ = await Assert.That(memory.SpanReads - readsBefore).IsEqualTo(0);

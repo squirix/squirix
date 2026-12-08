@@ -66,10 +66,10 @@ Each record is:
 | Json    | 7  | `u32` length + one JSON value as UTF-8 text                             |
 
 A structured value (an object, an array, a number that does not fit a primitive kind, an arbitrary POCO) is stored as the
-UTF-8 JSON text the client sent, byte for byte: property order, duplicate names, white space and number text are kept, so
-every digit of a number survives a restart and a replica. The text is exactly one JSON value without a byte order mark, with
-valid UTF-8, no comments, no trailing commas and nesting of at most 64 levels. A reader checks this and refuses an entry that
-fails, and it copies the text into its own buffer. Value kinds that are not listed (including `8` and above) are refused.
+UTF-8 JSON text the client sent, byte for byte: property order, duplicate names, white space, comments, trailing commas
+and number text are kept, so every digit of a number survives a restart and a replica. The reader does not parse or
+validate the text; it copies the bytes into its own buffer and returns them unchanged. Value kinds that are not listed
+(including `8` and above) are refused.
 
 ## Historical node outcome body
 

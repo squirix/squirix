@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -23,6 +22,53 @@ namespace Squirix.Server.UnitTests;
 [Immutable]
 public sealed class BinaryValueTests : ServerUnitTestBase
 {
+    /// <summary>Memory accounting measures actual binary length and retains the estimate after codec recovery.</summary>
+    [Test]
+    public async Task BinaryAccountingSurvivesRecovery()
+    {
+        var estimator = new CacheEntrySizeEstimator<StoredValue>();
+        var key = new CacheKey("binary", "key");
+        var small = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[1]));
+        var large = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[65536]));
+        var difference = estimator.EstimateBytes(key, large, false) - estimator.EstimateBytes(key, small, false);
+        _ = await Assert.That(difference).IsEqualTo(65535);
+        _ = await Assert.That(estimator.HasUnknownPayloadMagnitude(large, false)).IsFalse();
+        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(large)];
+        CacheEntryCodec.Write(large, encoded);
+        _ = await Assert.That(CacheEntryCodec.TryRead<StoredValue>(encoded, out var restored, out _)).IsTrue();
+        _ = await Assert.That(estimator.EstimateBytes(key, restored!, false)).IsEqualTo(estimator.EstimateBytes(key, large, false));
+    }
+
+    /// <summary>Opaque bytes cannot silently pass through the scalar JSON fallback.</summary>
+    [Test]
+    public void BinaryCannotUseScalarJsonFallback()
+    {
+        var wire = new CacheValue { BinaryValue = new byte[] { 255 } };
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            wire,
+            static value =>
+            {
+                Span<byte> destination = stackalloc byte[16];
+                _ = CacheValueWire.WriteScalarJson(value, destination);
+            });
+    }
+
+    /// <summary>The existing Bytes=3 disk fixture round-trips exactly and does not alias the encoded buffer.</summary>
+    [Test]
+    public async Task BinaryDiskFixtureIsStableAndOwned()
+    {
+        byte[] golden = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 255, 128];
+        _ = await Assert.That(CacheEntryCodec.TryRead<StoredValue>(golden, out var entry, out var consumed)).IsTrue();
+        _ = await Assert.That(consumed).IsEqualTo(golden.Length);
+        var bytes = StoredValueProbe.Binary(entry!.Value);
+        _ = await Assert.That(bytes.AsSpan().SequenceEqual(new byte[] { 0, 255, 128 })).IsTrue();
+        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(entry)];
+        CacheEntryCodec.Write(entry, encoded);
+        _ = await Assert.That(encoded.AsSpan().SequenceEqual(golden)).IsTrue();
+        golden[^1] = 42;
+        _ = await Assert.That(bytes[2]).IsEqualTo(byte.CreateChecked(128));
+    }
+
     /// <summary>Inbound and outbound mappings copy buffers and preserve invalid UTF-8 and zero bytes.</summary>
     [Test]
     public async Task BinaryMappingsOwnTheirBuffers()
@@ -41,6 +87,19 @@ public sealed class BinaryValueTests : ServerUnitTestBase
         _ = await Assert.That(wire.Value.BinaryValue.Span[1]).IsEqualTo(byte.MaxValue);
         _ = await Assert.That(wire.Value.BinaryValue.Span[2]).IsEqualTo(byte.CreateChecked(128));
         _ = await Assert.That(stored.Bytes[1]).IsEqualTo(byte.MaxValue);
+    }
+
+    /// <summary>Canonical remove outcomes omit binary bytes entirely.</summary>
+    [Test]
+    public async Task BinaryRemoveOutcomeOmitsPayload()
+    {
+        byte[] expected = [0, 255, 128];
+        var decision = ReplicaMutationDecisions.DecideRemove(
+            new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(expected)),
+            new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(decision.Outcome)).IsTrue();
+        _ = await Assert.That(decision.Outcome.Length).IsEqualTo(5);
+        _ = await Assert.That(decision.Entry).IsNull();
     }
 
     /// <summary>Empty binary retains its discriminator across binary serialization.</summary>
@@ -66,22 +125,6 @@ public sealed class BinaryValueTests : ServerUnitTestBase
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(futureKind, static value => _ = CacheValue.Parser.ParseFrom(value));
     }
 
-    /// <summary>The existing Bytes=3 disk fixture round-trips exactly and does not alias the encoded buffer.</summary>
-    [Test]
-    public async Task BinaryDiskFixtureIsStableAndOwned()
-    {
-        byte[] golden = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 255, 128];
-        _ = await Assert.That(CacheEntryCodec.TryRead<StoredValue>(golden, out var entry, out var consumed)).IsTrue();
-        _ = await Assert.That(consumed).IsEqualTo(golden.Length);
-        var bytes = StoredValueProbe.Binary(entry!.Value);
-        _ = await Assert.That(bytes.AsSpan().SequenceEqual(new byte[] { 0, 255, 128 })).IsTrue();
-        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(entry)];
-        CacheEntryCodec.Write(entry, encoded);
-        _ = await Assert.That(encoded.AsSpan().SequenceEqual(golden)).IsTrue();
-        golden[^1] = 42;
-        _ = await Assert.That(bytes[2]).IsEqualTo(byte.CreateChecked(128));
-    }
-
     /// <summary>Truncated and corrupt binary lengths are rejected without accepting partial entries.</summary>
     [Test]
     public async Task InvalidBinaryDiskLengthsAreRejected()
@@ -102,43 +145,5 @@ public sealed class BinaryValueTests : ServerUnitTestBase
     {
         byte[] truncated = [0x07, 2, 0];
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(truncated, static value => _ = CacheValue.Parser.ParseFrom(value));
-    }
-
-    /// <summary>Opaque bytes cannot silently pass through the scalar JSON fallback.</summary>
-    [Test]
-    public async Task BinaryCannotUseScalarJsonFallback()
-    {
-        var wire = new CacheValue { BinaryValue = new byte[] { 255 } };
-        var destination = new ArrayBufferWriter<byte>();
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws((wire, destination), static state => CacheValueWire.WriteScalarJson(state.wire, state.destination));
-        _ = await Assert.That(destination.WrittenCount).IsEqualTo(0);
-    }
-
-    /// <summary>Canonical remove outcomes omit binary bytes entirely.</summary>
-    [Test]
-    public async Task BinaryRemoveOutcomeOmitsPayload()
-    {
-        byte[] expected = [0, 255, 128];
-        var decision = ReplicaMutationDecisions.DecideRemove(new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(expected)), new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(decision.Outcome)).IsTrue();
-        _ = await Assert.That(decision.Outcome.Length).IsEqualTo(5);
-        _ = await Assert.That(decision.Entry).IsNull();
-    }
-
-    /// <summary>Memory accounting measures actual binary length and retains the estimate after codec recovery.</summary>
-    [Test]
-    public async Task BinaryAccountingSurvivesRecovery()
-    {
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var key = new CacheKey("binary", "key");
-        var small = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[1]));
-        var large = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[65536]));
-        var difference = estimator.EstimateBytes(key, large, false) - estimator.EstimateBytes(key, small, false);
-        _ = await Assert.That(difference).IsEqualTo(65535);
-        _ = await Assert.That(estimator.HasUnknownPayloadMagnitude(large, false)).IsFalse();
-        var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(large)];
-        CacheEntryCodec.Write(large, encoded);
-        _ = await Assert.That(CacheEntryCodec.TryRead<StoredValue>(encoded, out var restored, out _)).IsTrue();
-        _ = await Assert.That(estimator.EstimateBytes(key, restored!, false)).IsEqualTo(estimator.EstimateBytes(key, large, false));
     }
 }

@@ -84,14 +84,6 @@ internal static class JournalEntryPayload
     /// <returns>Whether the payload decodes.</returns>
     internal static bool IsWellFormed(ReadOnlySpan<byte> source) => CacheEntryCodec.IsWellFormed(source);
 
-    /// <summary>Measures the encoded length of an entry from the encoded length of its value, without reading the value.</summary>
-    /// <typeparam name="T">The cache value type.</typeparam>
-    /// <param name="entry">The entry that supplies the deadline and tags; its value is not read.</param>
-    /// <param name="valueLength">The encoded length of the value of <paramref name="entry" />.</param>
-    /// <returns>The same length <see cref="PreparedJournalEntryBase.MeasureEncodedLength{T}" /> returns for <paramref name="entry" />.</returns>
-    internal static int MeasureSerializedBytes<T>(NodeCacheEntry<T> entry, int valueLength) =>
-        CacheEntryCodec.ComputeEncodedLength(JournalEntryExpirationMaterializer.ForJournalSizing(entry.ExpiresUtc, entry.Expiration), null, entry.Tags, valueLength);
-
     internal static PreparedJournalEntryBase PrepareEncode<T>(NodeCacheEntry<T> entry) => PreparedJournalEntryBase.From(entry);
 
     internal static PreparedJournalEntryBase PrepareEncode<T>(NodeCacheEntry<T> entry, int encodedLength) => PreparedJournalEntryBase.From(entry, encodedLength);

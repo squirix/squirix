@@ -4,7 +4,6 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -23,10 +22,9 @@ public sealed class JsonUtf8ValueTests : ServerUnitTestBase
     public async Task OwnedBytesAreWrappedWithoutCopy()
     {
         var bytes = Encoding.UTF8.GetBytes(ObjectText);
+        var value = JsonUtf8Value.FromOwned(bytes);
 
-        _ = await Assert.That(JsonUtf8Value.TryCreate(bytes, out var value)).IsTrue();
-
-        _ = await Assert.That(value!.Bytes.Span.Overlaps(bytes, out var offset)).IsTrue();
+        _ = await Assert.That(value.Bytes.Span.Overlaps(bytes, out var offset)).IsTrue();
         _ = await Assert.That(offset).IsEqualTo(0);
     }
 
@@ -35,33 +33,11 @@ public sealed class JsonUtf8ValueTests : ServerUnitTestBase
     public async Task CopiedBytesSurviveSourceOverwrite()
     {
         var bytes = Encoding.UTF8.GetBytes(ObjectText);
-        _ = await Assert.That(JsonUtf8Value.TryCreateCopy(bytes, out var value)).IsTrue();
+        var value = JsonUtf8Value.FromCopy(bytes);
 
         bytes.AsSpan().Clear();
 
-        _ = await Assert.That(Encoding.UTF8.GetString(value!.Bytes.Span)).IsEqualTo(ObjectText);
-    }
-
-    /// <summary>Bytes that are not one JSON value do not produce a value.</summary>
-    [Test]
-    public async Task InvalidBytesProduceNoValue()
-    {
-        var bytes = Encoding.UTF8.GetBytes("{\"a\":1} {}");
-
-        _ = await Assert.That(JsonUtf8Value.TryCreate(bytes, out var owned)).IsFalse();
-        _ = await Assert.That(owned).IsNull();
-        _ = await Assert.That(JsonUtf8Value.TryCreateCopy(bytes, out var copied)).IsFalse();
-        _ = await Assert.That(copied).IsNull();
-    }
-
-    /// <summary>The element of a value is self-contained and has the text of the bytes.</summary>
-    [Test]
-    public async Task ElementHasTheTextOfTheBytes()
-    {
-        var element = JsonValueKit.Create(ObjectText).ToJsonElement();
-
-        _ = await Assert.That(element.GetRawText()).IsEqualTo(ObjectText);
-        _ = await Assert.That(element.GetProperty("id").GetInt32()).IsEqualTo(7);
+        _ = await Assert.That(Encoding.UTF8.GetString(value.Bytes.Span)).IsEqualTo(ObjectText);
     }
 
     /// <summary>Normalizing an object, array or number element copies its text into a value, and the copy does not follow the document.</summary>
@@ -100,29 +76,40 @@ public sealed class JsonUtf8ValueTests : ServerUnitTestBase
         _ = await Assert.That(NodeCacheEntry<object?>.NormalizeValue(value)).IsSameReferenceAs(value);
     }
 
-    /// <summary>A serializer that produces something other than one JSON value cannot reach storage.</summary>
+    /// <summary>A serializer output is wrapped as the very array it produced, never as a copy.</summary>
     [Test]
-    public void FaultySerializerOutputIsRefused() =>
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(Encoding.UTF8.GetBytes("{}{}"), static bytes => _ = JsonUtf8Value.FromSerialized(bytes));
+    public async Task SerializedBytesAreWrappedWithoutCopy()
+    {
+        var bytes = Encoding.UTF8.GetBytes(ObjectText);
 
-    /// <summary>An element parsed with comments and trailing commas normalizes to strict JSON text.</summary>
+        var value = JsonUtf8Value.FromSerialized(bytes);
+
+        _ = await Assert.That(value.Bytes.Span.Overlaps(bytes, out var offset)).IsTrue();
+        _ = await Assert.That(offset).IsEqualTo(0);
+    }
+
+    /// <summary>An element parsed with comments and trailing commas keeps its raw text, which the server does not rewrite.</summary>
     [Test]
-    public async Task LenientElementNormalizesToStrictText()
+    public async Task LenientElementKeepsItsRawText()
     {
         var element = JsonElement.Parse("""{"a":1, /* note */ "b":[1,2,],}""", new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
         var normalized = NodeCacheEntry<object?>.NormalizeValue(element);
 
         var value = (await Assert.That(normalized).IsTypeOf<JsonUtf8Value>())!;
-        _ = await Assert.That(Encoding.UTF8.GetString(value.Bytes.Span)).IsEqualTo("""{"a":1,"b":[1,2]}""");
+        _ = await Assert.That(Encoding.UTF8.GetString(value.Bytes.Span)).IsEqualTo(element.GetRawText());
     }
 
-    /// <summary>An element nested deeper than the validator allows is still refused.</summary>
+    /// <summary>An element nested deeper than a JSON reader accepts by default is kept without a server-side depth check.</summary>
     [Test]
-    public void TooDeepElementIsRefused()
+    public async Task DeepElementIsKept()
     {
-        var element = JsonElement.Parse(new string('[', 70) + new string(']', 70), new JsonDocumentOptions { MaxDepth = 100 });
+        var text = new string('[', 70) + new string(']', 70);
+        var element = JsonElement.Parse(text, new JsonDocumentOptions { MaxDepth = 100 });
 
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(element, static value => _ = NodeCacheEntry<object?>.NormalizeValue(value));
+        var normalized = NodeCacheEntry<object?>.NormalizeValue(element);
+
+        var value = (await Assert.That(normalized).IsTypeOf<JsonUtf8Value>())!;
+        _ = await Assert.That(Encoding.UTF8.GetString(value.Bytes.Span)).IsEqualTo(text);
     }
 }

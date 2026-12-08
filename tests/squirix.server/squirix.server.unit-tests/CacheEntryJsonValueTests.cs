@@ -54,13 +54,16 @@ public sealed class CacheEntryJsonValueTests : ServerUnitTestBase
         _ = await Assert.That(Encoding.UTF8.GetString(json.Bytes.Span)).IsEqualTo(text);
     }
 
-    /// <summary>JSON bytes that are not valid UTF-8 do not decode.</summary>
+    /// <summary>JSON bytes that are not valid UTF-8 round-trip opaquely: the codec does not parse or validate user JSON.</summary>
     [Test]
-    public async Task InvalidUtf8JsonIsRejected()
+    public async Task InvalidUtf8JsonRoundTripsOpaquely()
     {
         byte[] json = [0x22, 0xFF, 0x22];
 
-        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(JsonValueKit.EncodeEntryAround(json), out _, out _)).IsFalse();
+        _ = await Assert.That(CacheEntryCodec.TryRead<object?>(JsonValueKit.EncodeEntryAround(json), out var decoded, out _)).IsTrue();
+
+        var value = (await Assert.That(decoded!.Value).IsTypeOf<JsonUtf8Value>())!;
+        _ = await Assert.That(value.Bytes.Span.SequenceEqual(json)).IsTrue();
     }
 
     /// <summary>The computed length of a JSON value entry is the number of bytes written, and the kind, the length and the bytes follow the tags.</summary>

@@ -10,7 +10,7 @@ Client and server packages keep **separate** serializer hosts:
 
 - **Client:** each `SquirixClient.ConnectAsync` session gets its own serializer from `SquirixClientOptions.Serializer`
   (or the built-in default when unset). The serializer instance is session-local; application JSON metadata registration is additive and process-wide.
-- **Server:** keeps structured values as the validated UTF-8 JSON bytes the client sent and uses a built-in JSON encoder for
+- **Server:** keeps structured values as the UTF-8 JSON bytes the client sent, without parsing or rewriting them, and uses a built-in JSON encoder for
   the rare values it has to serialize itself. `SquirixServer.StartAsync`
   do not expose a serializer hook on `SquirixServerOptions`.
 
@@ -113,9 +113,11 @@ mutate process-wide client state and does **not** change the server journal/snap
 
 ## What travels on the wire
 
-Native scalar values bypass the serializer. Application values that use it, including `decimal`, must encode
-as one valid UTF-8 JSON value. See [Value encoding](api.md#value-encoding) for wire value kinds, JSON validation,
-and how the SDK reads them back.
+Native scalar values bypass the serializer. Application values that use it, including `decimal`, are sent as UTF-8 JSON
+text. The server keeps that text opaque and does not validate or rewrite it. Reading a stored JSON value back as
+`object` or `JsonElement` parses it tolerantly: comments and trailing commas are accepted and there is no depth limit. A
+typed read into an application type uses the session serializer. See [Value encoding](api.md#value-encoding) for wire
+value kinds and how the SDK reads them back.
 
 A typed `ICache<byte[]>` write with the default JSON serializer sends Base64 JSON. The
 [distributed cache adapter](distributed-cache.md) writes opaque binary values instead.

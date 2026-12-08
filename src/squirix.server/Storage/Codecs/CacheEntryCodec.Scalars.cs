@@ -3,7 +3,6 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.Json;
 using Squirix.Server.Core;
 using Squirix.Server.Utils;
 
@@ -82,7 +81,7 @@ internal static partial class CacheEntryCodec
             }
 
             if (value is not T ok)
-                return TryCoerceNumericOrJson(value, out result);
+                return TryCoerceNumeric(value, out result);
             result = ok;
             return true;
         }
@@ -142,8 +141,7 @@ internal static partial class CacheEntryCodec
         {
             value = default;
             bytesRead = 0;
-            if (!TagEncoding.TryReadUtf32Prefixed(source[1..], out var payload, out var length) ||
-                (source[0] == ValueKind.Json && !JsonUtf8Validator.IsValid(payload)))
+            if (!TagEncoding.TryReadUtf32Prefixed(source[1..], out var payload, out var length))
                 return false;
             value = source[0] switch
             {
@@ -216,29 +214,8 @@ internal static partial class CacheEntryCodec
             return true;
         }
 
-        private static bool TryCoerceJsonElement<T>(object value, out T? result)
+        private static bool TryCoerceNumeric<T>(object value, out T? result)
         {
-            if (value is JsonElement element)
-            {
-                result = Reinterpret<T, JsonElement>(element);
-                return true;
-            }
-
-            if (value is JsonUtf8Value json)
-            {
-                result = Reinterpret<T, JsonElement>(json.ToJsonElement());
-                return true;
-            }
-
-            result = default;
-            return false;
-        }
-
-        private static bool TryCoerceNumericOrJson<T>(object value, out T? result)
-        {
-            if (typeof(T) == typeof(JsonElement))
-                return TryCoerceJsonElement(value, out result);
-
             if (typeof(T) == typeof(int) || typeof(T) == typeof(long))
                 return TryCoerceInteger(value, out result);
 
@@ -330,16 +307,7 @@ internal static partial class CacheEntryCodec
 
             // The source is a pooled or windowed buffer that is overwritten once the caller moves on, so the value copies the bytes.
             if (materialize)
-            {
-                if (!JsonUtf8Value.TryCreateCopy(json, out var jsonValue))
-                    return false;
-
-                value = jsonValue;
-            }
-            else if (!JsonUtf8Validator.IsValid(json))
-            {
-                return false;
-            }
+                value = JsonUtf8Value.FromCopy(json);
 
             bytesRead = 1 + jsonBytesRead;
             return true;

@@ -16,15 +16,15 @@ namespace Squirix.Server.Cluster.Transport;
 /// <summary>Version-two peer RPC framing over mutually authenticated TLS. One in-flight call owns a stream.</summary>
 internal static class PeerFrames
 {
-    internal const int RequestBytes = 20;
     internal const int ReplyBytes = 8;
+    internal const int RequestBytes = 20;
     internal static readonly TimeSpan IdleTimeout = RpcAttemptTimeout.PerAttempt;
     internal static readonly SslApplicationProtocol Protocol = new("squirix-peer/2");
     internal static readonly UTF8Encoding Text = new(false, true);
+    private const int BinaryTraceParentFlag = 1 << 28;
+    private const int DigestFingerprintFlag = 1 << 27;
     private const uint Magic = 0x53515032;
     private const int SizeMask = 0x00ff_ffff;
-    private const int DigestFingerprintFlag = 1 << 27;
-    private const int BinaryTraceParentFlag = 1 << 28;
     private static readonly SearchValues<char> UppercaseHex = SearchValues.Create("0123456789ABCDEF");
 
     internal static (byte[] Bytes, bool IsDigest) EncodeFingerprint(string? fingerprint)
@@ -37,18 +37,14 @@ internal static class PeerFrames
             : (Text.GetBytes(fingerprint), false);
     }
 
-    internal static void WriteRequest(Span<byte> header, in Request request)
+    internal static (int Status, int Size) ReadReply(ReadOnlySpan<byte> header)
     {
-        if (!HasValidSendBody(request.Body) || request.Fingerprint < 0 || request.Parent < 0 || request.State < 0 || !HasValidMetadata(in request, 0))
-            throw new ArgumentOutOfRangeException(nameof(request));
-
-        var operation = uint.CreateChecked(Unsafe.BitCast<PeerOperation, byte>(request.Operation));
-        var body = (operation << 24) | uint.CreateChecked(request.Body);
-        var flags = (request.FingerprintIsDigest ? DigestFingerprintFlag : 0) | (request.TraceParentIsBinary ? BinaryTraceParentFlag : 0);
-        var metadata = flags | (request.Fingerprint << 19) | (request.Parent << 10) | request.State;
-        BinaryPrimitives.WriteUInt64BigEndian(header, (ulong.CreateChecked(Magic) << 32) | body);
-        BinaryPrimitives.WriteInt64BigEndian(header[8..], request.Budget);
-        BinaryPrimitives.WriteInt32BigEndian(header[16..], metadata);
+        var word = ReadPackedWord(header);
+        var status = word >>> 24;
+        var size = word & SizeMask;
+        return status > 16 || (size > EntryLimits.MaxReceiveMessageSizeBytes && size != Frames.ExtendedSize)
+            ? throw new InvalidDataException("Invalid peer response status or length.")
+            : (status, size);
     }
 
     internal static Request ReadRequest(ReadOnlySpan<byte> header)
@@ -79,23 +75,27 @@ internal static class PeerFrames
         BinaryPrimitives.WriteUInt64BigEndian(header, (ulong.CreateChecked(Magic) << 32) | uint.CreateTruncating((status << 24) | length));
     }
 
-    internal static (int Status, int Size) ReadReply(ReadOnlySpan<byte> header)
+    internal static void WriteRequest(Span<byte> header, in Request request)
     {
-        var word = ReadPackedWord(header);
-        var status = word >>> 24;
-        var size = word & SizeMask;
-        return status > 16 || (size > EntryLimits.MaxReceiveMessageSizeBytes && size != Frames.ExtendedSize)
-            ? throw new InvalidDataException("Invalid peer response status or length.")
-            : (status, size);
-    }
+        if (!HasValidSendBody(request.Body) || request.Fingerprint < 0 || request.Parent < 0 || request.State < 0 || !HasValidMetadata(in request, 0))
+            throw new ArgumentOutOfRangeException(nameof(request));
 
-    private static bool HasValidSendBody(int size) => size is >= 0 and <= EntryLimits.MaxSendMessageSizeBytes || size == Frames.ExtendedSize;
+        var operation = uint.CreateChecked(Unsafe.BitCast<PeerOperation, byte>(request.Operation));
+        var body = (operation << 24) | uint.CreateChecked(request.Body);
+        var flags = (request.FingerprintIsDigest ? DigestFingerprintFlag : 0) | (request.TraceParentIsBinary ? BinaryTraceParentFlag : 0);
+        var metadata = flags | (request.Fingerprint << 19) | (request.Parent << 10) | request.State;
+        BinaryPrimitives.WriteUInt64BigEndian(header, (ulong.CreateChecked(Magic) << 32) | body);
+        BinaryPrimitives.WriteInt64BigEndian(header[8..], request.Budget);
+        BinaryPrimitives.WriteInt32BigEndian(header[16..], metadata);
+    }
 
     private static bool HasValidMetadata(in Request request, int metadata) =>
         (metadata >>> 29) == 0 &&
-        request is { Fingerprint: <= 128, Parent: <= Frames.MaxTraceParentLength } && request.State <= Frames.MaxTraceStateLength &&
+        request is { Fingerprint: <= 128, Parent: <= Frames.MaxTraceParentLength, State: <= Frames.MaxTraceStateLength } &&
         (!request.TraceParentIsBinary || request.Parent == WireTraceParent.ByteCount) &&
         (!request.FingerprintIsDigest || request.Fingerprint == RingFingerprint.DigestBytes);
+
+    private static bool HasValidSendBody(int size) => size is >= 0 and <= EntryLimits.MaxSendMessageSizeBytes || size == Frames.ExtendedSize;
 
     private static int ReadPackedWord(ReadOnlySpan<byte> header)
     {

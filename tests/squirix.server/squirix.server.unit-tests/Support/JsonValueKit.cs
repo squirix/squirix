@@ -16,12 +16,10 @@ internal static class JsonValueKit
     private const int EnvelopeLength = 1 + 1 + 8 + 2;
     private const int VersionOffset = 2;
 
-    /// <summary>Creates a value over the UTF-8 bytes of valid JSON text.</summary>
+    /// <summary>Creates a value over the UTF-8 bytes of JSON text.</summary>
     /// <param name="json">The JSON text.</param>
     /// <returns>The value.</returns>
-    /// <exception cref="ArgumentException">The text is not one JSON value.</exception>
-    internal static JsonUtf8Value Create(string json) =>
-        JsonUtf8Value.TryCreate(Encoding.UTF8.GetBytes(json), out var value) ? value : throw new ArgumentException("The text is not one JSON value.", nameof(json));
+    internal static JsonUtf8Value Create(string json) => JsonUtf8Value.FromOwned(Encoding.UTF8.GetBytes(json));
 
     /// <summary>Builds the wire form of a JSON value.</summary>
     /// <param name="json">The JSON text.</param>

@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Core;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -44,6 +45,25 @@ public sealed class LoadEquivalenceTests : IsolatedStorageTestBase
         _ = await Assert.That(live.Entries.Count).IsLessThan(all.Entries.Count);
         _ = await Assert.That(live.EncodedLengths.Count).IsEqualTo(live.Entries.Count);
         _ = await Assert.That(all.IdempotencyRecords.Count).IsEqualTo(2);
+    }
+
+    /// <summary>Opaque JSON bytes that are not valid JSON survive a snapshot round trip byte for byte.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task InvalidJsonSurvivesSnapshot(CancellationToken cancellationToken)
+    {
+        byte[] json = [0xFF, 0x7B, 0x22, 0x61, 0x22];
+        var writer = new SnapshotWriter(Dir);
+        var path = await writer.WriteAsync(
+            writer.AllocateIndex(0),
+            [(CacheKey.Default("invalid-json"), new NodeCacheEntry<object?>(JsonUtf8Value.FromCopy(json)))],
+            [],
+            cancellationToken);
+
+        var loaded = await StoreFactory.CreateReader(64).LoadStrictAsync<object?>(path, null, cancellationToken);
+
+        var value = (await Assert.That(loaded.Entries[0].Entry.Value).IsTypeOf<JsonUtf8Value>())!;
+        _ = await Assert.That(value.Bytes.Span.SequenceEqual(json)).IsTrue();
     }
 
     /// <summary>Entries, lengths and idempotency records equal the oracle for windows that split records at many offsets.</summary>

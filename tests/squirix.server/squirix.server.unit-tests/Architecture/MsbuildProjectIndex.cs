@@ -1,7 +1,6 @@
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using System.Xml.XPath;
 using Squirix.Server.Attributes;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -12,7 +11,6 @@ namespace Squirix.Server.UnitTests.Architecture;
 [Immutable]
 internal sealed class MsbuildProjectIndex
 {
-    private readonly FrozenDictionary<string, List<XPathNavigator>> _includedElements;
     private readonly FrozenDictionary<string, List<string>> _includes;
     private readonly FrozenSet<string> _localNames;
     private readonly FrozenDictionary<string, string> _properties;
@@ -20,12 +18,10 @@ internal sealed class MsbuildProjectIndex
     internal MsbuildProjectIndex(
         FrozenDictionary<string, string> properties,
         FrozenDictionary<string, List<string>> includes,
-        FrozenDictionary<string, List<XPathNavigator>> includedElements,
         FrozenSet<string> localNames)
     {
         _properties = properties;
         _includes = includes;
-        _includedElements = includedElements;
         _localNames = localNames;
     }
 

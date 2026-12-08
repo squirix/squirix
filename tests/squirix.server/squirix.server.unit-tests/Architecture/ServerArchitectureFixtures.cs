@@ -52,7 +52,6 @@ internal static class ServerArchitectureFixtures
         return new MsbuildProjectIndex(
             properties.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
             includes.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
-            includedElements.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
             localNames.ToFrozenSet(StringComparer.OrdinalIgnoreCase));
     }
 
