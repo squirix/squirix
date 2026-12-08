@@ -20,7 +20,7 @@ internal readonly record struct Response
     private readonly long _number;
     private readonly ResponseKind _kind;
 
-    private Response(ResponseKind kind, ReadOnlyMemory<byte> data = default, long number = default)
+    private Response(ResponseKind kind, ReadOnlyMemory<byte> data = default, long number = 0)
     {
         _kind = kind;
         _data = data;
