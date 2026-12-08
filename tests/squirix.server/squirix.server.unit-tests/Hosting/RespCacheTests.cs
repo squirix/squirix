@@ -143,7 +143,7 @@ public sealed class RespCacheTests
         var largestKey = new string('界', 1024);
         var validMaximum = RespTestHost.Command("SET", largestKey, "max") + RespTestHost.Command("GET", largestKey);
         await ExchangeAsync(stream, validMaximum, "+OK\r\n$3\r\nmax\r\n", cancellationToken);
-        var writes = RespTestHost.Command("SET", largestKey + "界", "no") + RespTestHost.Command("SET", "\u0000", "no") + RespTestHost.Command("SET", "�", "ok") +
+        var writes = RespTestHost.Command("SET", largestKey + "界", "no") + RespTestHost.Command("SET", "\0", "no") + RespTestHost.Command("SET", "�", "ok") +
                      RespTestHost.Command("SET", "é", "one") + RespTestHost.Command("SET", "e\u0301", "two");
         await ExchangeAsync(stream, writes, "-ERR invalid cache key\r\n-ERR invalid cache key\r\n+OK\r\n+OK\r\n+OK\r\n", cancellationToken);
         byte[] invalid = [.. "*3\r\n$3\r\nSET\r\n$1\r\n"u8, 255, .. "\r\n$3\r\nbad\r\n"u8];
