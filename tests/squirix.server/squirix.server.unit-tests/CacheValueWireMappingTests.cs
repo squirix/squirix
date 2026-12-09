@@ -164,16 +164,15 @@ public sealed class CacheValueWireMappingTests : ServerUnitTestBase
         _ = await Assert.That(wire.Expiration).IsNull();
     }
 
-    /// <summary>An element parsed with comments and trailing commas maps to strict JSON text.</summary>
+    /// <summary>An element parsed with comments and trailing commas maps to its own raw text, which the server does not rewrite.</summary>
     [Test]
-    public async Task LenientElementMapsToStrictText()
+    public async Task LenientElementKeepsRawText()
     {
         var element = JsonElement.Parse("[1, /* note */ 2,]", new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
 
         var wire = ServerWireMapping.CacheValueToWire(element);
 
         _ = await Assert.That(wire.KindCase).IsEqualTo(CacheValue.KindOneofCase.JsonUtf8);
-        _ = await Assert.That(Encoding.UTF8.GetString(wire.JsonUtf8.Span)).IsEqualTo("[1,2]");
-        _ = await Assert.That(JsonUtf8Validator.IsValid(wire.JsonUtf8.Span)).IsTrue();
+        _ = await Assert.That(Encoding.UTF8.GetString(wire.JsonUtf8.Span)).IsEqualTo(element.GetRawText());
     }
 }

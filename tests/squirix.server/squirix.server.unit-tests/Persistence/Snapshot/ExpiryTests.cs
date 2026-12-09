@@ -55,19 +55,16 @@ public sealed class ExpiryTests : IsolatedStorageTestBase
         _ = await Assert.That(loaded.Entries[2].Entry.Expiration).IsEqualTo(TimeSpan.FromMinutes(1));
     }
 
-    /// <summary>Expired malformed values still fail like the materializing reader, even with valid outer checksums.</summary>
-    /// <param name="damage">Invalid JSON, a truncated value or an unknown value kind.</param>
+    /// <summary>Expired structurally malformed values still fail like the materializing reader, even with valid outer checksums.</summary>
+    /// <param name="damage">A truncated value or an unknown value kind.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    [Arguments(0)]
     [Arguments(1)]
     [Arguments(2)]
     public async Task ExpiredCorruptionMatchesOracle(int damage, CancellationToken cancellationToken)
     {
         var body = EncodeExpiredBody(out var entryStart);
-        if (damage == 0)
-            body[^1] = 120;
-        else if (damage == 1)
+        if (damage == 1)
             body = body[..^1];
         else
             body[entryStart + sizeof(byte) + sizeof(long) + sizeof(byte) + sizeof(long) + sizeof(ushort)] = 255;

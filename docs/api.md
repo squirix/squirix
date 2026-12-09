@@ -161,10 +161,13 @@ Cache values carry an explicit kind so an empty binary value and a present null 
 | `json_utf8` | JSON values such as objects, arrays, `decimal`, and numbers of a JSON element |
 | `binary_value` | opaque bytes, including an empty byte array (since `0.1.0-preview.11`) |
 
-`json_utf8` holds exactly one JSON value as UTF-8: no byte order mark, valid UTF-8, no comments, no trailing commas, nesting
-of at most 64 levels. The server checks it and refuses anything else with `InvalidArgument` before any durable effect, then
-stores, journals, replicates and returns the very same bytes: it does not parse, reformat or canonicalize the JSON, so every
-digit of a number survives.
+`json_utf8` carries UTF-8 JSON text. The server treats it as opaque user data: it stores, journals, replicates, snapshots
+and returns the very same bytes without parsing, validating, reformatting or canonicalizing them, so property order,
+white space, comments, trailing commas and every digit of a number survive. The SDK sends an object, array or number
+`JsonElement` as its raw text without rewriting it. When the SDK reads a JSON value back as `object` or `JsonElement`, it
+parses the stored text tolerantly: comments and trailing commas are accepted and there is no depth limit. A typed read
+that deserializes into an application type uses the client session serializer, so that serializer's rules and exceptions
+apply.
 
 The SDK sends scalar `JsonElement` values as native kinds where possible. Numbers, objects, and arrays use their raw
 JSON text. `ICache<object>` reads native integers as `long` and JSON values as `JsonElement`. When the server returns

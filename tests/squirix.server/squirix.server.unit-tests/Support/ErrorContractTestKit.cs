@@ -1,5 +1,4 @@
 using System;
-using System.Text.Json;
 using System.Threading.Tasks;
 using Squirix.Server.Errors;
 using Squirix.Transport.Binary;
@@ -11,29 +10,6 @@ namespace Squirix.Server.UnitTests.Support;
 /// <summary>Shared assertions for REST/gRPC error contract tests.</summary>
 internal static class ErrorContractTestKit
 {
-    /// <summary>Asserts canonical REST error JSON fields.</summary>
-    /// <param name="payload">Parsed error response body.</param>
-    /// <param name="status">Observed HTTP status code.</param>
-    /// <param name="expectedStatus">Expected HTTP status code.</param>
-    /// <param name="expectedError">Expected stable error name.</param>
-    /// <param name="expectedPublicCode">Expected public error token.</param>
-    /// <param name="expectedDetail">Expected bounded detail text.</param>
-    internal static async Task AssertErrorJsonPayloadAsync(
-        JsonDocument payload,
-        int status,
-        int expectedStatus,
-        string expectedError,
-        string expectedPublicCode,
-        string expectedDetail)
-    {
-        ArgumentNullException.ThrowIfNull(payload);
-
-        _ = await Assert.That(status).IsEqualTo(expectedStatus);
-        _ = await Assert.That(payload.RootElement.GetProperty("error").GetString()).IsEqualTo(expectedError);
-        _ = await Assert.That(payload.RootElement.GetProperty("code").GetString()).IsEqualTo(expectedPublicCode);
-        _ = await Assert.That(payload.RootElement.GetProperty("detail").GetString()).IsEqualTo(expectedDetail);
-    }
-
     /// <summary>Asserts a resource-exhausted gRPC mapping for a structured squirix error contract.</summary>
     /// <param name="contract">Structured error from <see cref="ServerOpContract" />.</param>
     /// <param name="expectedCode">Expected stable squirix error code.</param>

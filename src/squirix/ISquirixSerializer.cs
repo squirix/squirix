@@ -9,8 +9,8 @@ namespace Squirix;
 /// <remarks>
 /// Cache values that are not a scalar or a <see cref="JsonElement" /> travel as the bytes of
 /// <see cref="SerializeToUtf8Bytes{T}" /> and are read back through <see cref="Deserialize{T}(ReadOnlySpan{byte}, JsonTypeInfo{T})" />.
-/// The server refuses bytes that are not exactly one well-formed JSON value (UTF-8, no byte order mark, no comments, no trailing
-/// commas, nesting of at most 64 levels), so an implementation must write JSON, and it must not change a returned array afterwards.
+/// The server stores those bytes opaquely, so an implementation must write JSON that the intended reader accepts, and it
+/// must not change a returned array afterwards.
 /// All members are AOT-safe when <c language="csharp">typeInfo</c> is provided.
 /// When it is omitted, metadata is resolved from registered source-generation contexts;
 /// types without registered metadata throw <see cref="InvalidOperationException" /> instead

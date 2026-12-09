@@ -191,12 +191,12 @@ public sealed class ReplicaEffectResolutionTests : ServerUnitTestBase
         _ = await Assert.That(allocated).IsEqualTo(0L);
     }
 
-    /// <summary>Validation still rejects malformed JSON inside a complete entry envelope.</summary>
+    /// <summary>Malformed JSON inside a complete entry envelope is opaque and resolves as an upsert.</summary>
     [Test]
-    public void InvalidJsonEffectIsRefused()
+    public async Task InvalidJsonEffectIsUpsert()
     {
         var record = Record(ReplicaMutationKinds.Set, true, true, 0, false) with { MutationPayload = JsonValueKit.EncodeEntryAround("[1,]"u8) };
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(record, static candidate => _ = ReplicaCacheApplier.ResolveEffect(in candidate));
+        _ = await Assert.That(ReplicaCacheApplier.ResolveEffect(in record)).IsEqualTo(ReplicaEffectKind.Upsert);
     }
 
     private static ReplicaLogRecord Record(string kind, bool applied, bool hasPayload, long ticks, bool hasPrevious) => new(

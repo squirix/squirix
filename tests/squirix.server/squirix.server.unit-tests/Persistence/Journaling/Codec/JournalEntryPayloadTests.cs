@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
@@ -28,7 +29,8 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
         _ = await Assert.That(JournalEntryPayload.TryDecode<object?>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
         _ = await Assert.That(roundTrip).IsNotNull();
         var json = (await Assert.That(roundTrip.Value).IsTypeOf<JsonUtf8Value>())!;
-        var element = json.ToJsonElement();
+        using var document = JsonDocument.Parse(json.Bytes);
+        var element = document.RootElement;
         _ = await Assert.That(element.TryGetProperty("DerivedField", out var field) || element.TryGetProperty("derivedField", out field)).IsTrue();
         _ = await Assert.That(field.GetString()).IsEqualTo("journal-survives");
     }
@@ -46,6 +48,21 @@ public sealed class JournalEntryPayloadTests : ServerUnitTestBase
         lease.Dispose();
         lease.Dispose();
         lease.Dispose();
+    }
+
+    /// <summary>Opaque JSON bytes that are not valid JSON survive the journal round trip byte for byte.</summary>
+    [Test]
+    public async Task InvalidJsonPayloadRoundTripsOpaquely()
+    {
+        byte[] json = [0xFF, 0x7B, 0x22, 0x61, 0x22];
+        var entry = new NodeCacheEntry<object?>(JsonUtf8Value.FromCopy(json), 9);
+        var prepared = JournalEntryPayload.PrepareEncode(entry);
+        using var buffer = JournalEntryPayload.Encode(in prepared);
+
+        _ = await Assert.That(JournalEntryPayload.TryDecode<object?>(buffer.Memory.Span, out var roundTrip, out _)).IsTrue();
+
+        var value = (await Assert.That(roundTrip!.Value).IsTypeOf<JsonUtf8Value>())!;
+        _ = await Assert.That(value.Bytes.Span.SequenceEqual(json)).IsTrue();
     }
 
     /// <summary>Put payload round-trip entry metadata through the binary cache-entry codec.</summary>

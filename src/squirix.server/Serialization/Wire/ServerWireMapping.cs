@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Squirix.Server.Core;
@@ -13,7 +12,7 @@ namespace Squirix.Server.Serialization.Wire;
 internal static class ServerWireMapping
 {
     private const string IncompatibleBinaryDetail = "Opaque binary data requires a binary cache value type.";
-    private const string InvalidJsonDetail = "The cache value is not exactly one valid JSON value (UTF-8, no byte order mark, at most 64 levels of nesting, no comments or trailing commas).";
+    private const string InvalidJsonDetail = "The cache value is not valid JSON for the requested type.";
     private const string MissingValueDetail = "The cache value is missing.";
 
     /// <summary>Maps a cache value to its wire form.</summary>
@@ -76,11 +75,24 @@ internal static class ServerWireMapping
     private static TOut CastScalar<TOut, TIn>(TIn input)
         where TIn : struct => Unsafe.As<TIn, TOut>(ref input);
 
+    private static T? DeserializeJson<T>(ReadOnlySpan<byte> json)
+    {
+        try
+        {
+            return ServerJsonSerializer.Deserialize<T>(json);
+        }
+        catch (JsonException error)
+        {
+            throw new ServerCallException(FrameStatus.InvalidArgument, InvalidJsonDetail, error);
+        }
+    }
+
     private static T? DeserializeScalar<T>(CacheValue wire)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        CacheValueWire.WriteScalarJson(wire, buffer);
-        return ServerJsonSerializer.Deserialize<T>(buffer.WrittenSpan);
+        var length = CacheValueWire.GetScalarJsonLength(wire);
+        var buffer = length <= CacheValueWire.StackScalarJsonBytes ? stackalloc byte[CacheValueWire.StackScalarJsonBytes] : new byte[length];
+        var written = CacheValueWire.WriteScalarJson(wire, buffer);
+        return DeserializeJson<T>(buffer[..written]);
     }
 
     private static long NarrowIntegerToInt64<T>(T value) => value switch
@@ -118,8 +130,7 @@ internal static class ServerWireMapping
         CacheValue.KindOneofCase.DoubleValue => StoredValue.FromDouble(value.DoubleValue),
         CacheValue.KindOneofCase.StringValue => StoredValue.FromText(value.EncodedText ?? System.Text.Encoding.UTF8.GetBytes(value.StringValue)),
         CacheValue.KindOneofCase.BinaryValue => StoredValue.FromBinary(value.OwnedBinaryValue ?? value.BinaryValue.ToArray()),
-        CacheValue.KindOneofCase.JsonUtf8 when JsonUtf8Validator.IsValid(value.JsonUtf8.Span) => StoredValue.FromJson(value.JsonUtf8),
-        CacheValue.KindOneofCase.JsonUtf8 => throw new ServerCallException(FrameStatus.InvalidArgument, InvalidJsonDetail),
+        CacheValue.KindOneofCase.JsonUtf8 => StoredValue.FromJson(value.JsonUtf8),
         _ => throw new ServerCallException(FrameStatus.InvalidArgument, MissingValueDetail),
     };
 
@@ -129,8 +140,7 @@ internal static class ServerWireMapping
         {
             CacheValue.KindOneofCase.NullValue => default,
             CacheValue.KindOneofCase.BinaryValue => ReadBinary<T>(wire),
-            CacheValue.KindOneofCase.JsonUtf8 when JsonUtf8Validator.IsValid(wire.JsonUtf8.Span) => ServerJsonSerializer.Deserialize<T>(wire.JsonUtf8.Span),
-            CacheValue.KindOneofCase.JsonUtf8 => throw new ServerCallException(FrameStatus.InvalidArgument, InvalidJsonDetail),
+            CacheValue.KindOneofCase.JsonUtf8 => DeserializeJson<T>(wire.JsonUtf8.Span),
             CacheValue.KindOneofCase.StringValue or CacheValue.KindOneofCase.BoolValue or CacheValue.KindOneofCase.Int64Value or CacheValue.KindOneofCase.DoubleValue =>
                 DeserializeScalar<T>(wire),
             _ => throw new ServerCallException(FrameStatus.InvalidArgument, MissingValueDetail),

@@ -20,6 +20,49 @@ namespace Squirix.Server.IntegrationTests;
 /// <summary>Checks the admission labels observed at the public binary endpoint.</summary>
 public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
 {
+    /// <summary>The admitted call carries its deadline and the enclosing trace ends after the call.</summary>
+    /// <param name="cancellationToken">Test cancellation token.</param>
+    [Test]
+    public async Task AdmittedRequestCarriesDeadline(CancellationToken cancellationToken)
+    {
+        var marker = new object();
+        var after = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = static source => string.Equals(source.Name, ActivitySourceHolder.SourceName, StringComparison.Ordinal),
+            Sample = static (ref _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (ReferenceEquals(activity.GetCustomProperty(nameof(AdmittedRequestCarriesDeadline)), marker))
+                    after.SetResult();
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        var inside = new TaskCompletionSource<ServerDeadlineBudget?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new IntegrationStartOptions
+        {
+            ServicesConfigure = services => services.AddSingleton(
+                new BinaryCallObserver(call =>
+                {
+                    Activity.Current!.SetCustomProperty(nameof(AdmittedRequestCarriesDeadline), marker);
+                    inside.SetResult(call.Deadline);
+                })),
+        };
+        const string node = "dispatch-deadline";
+        await using var cluster = await StartClusterAsync(node, options, cancellationToken);
+        using var channel = CreateBinaryChannel(cluster[node].Uri);
+        var response = await channel.ExchangeAsync(
+            BinaryOperation.GetValue,
+            new GetValueAsyncRequest { CacheName = "default", Key = "missing" },
+            GetValueAsyncResponse.Parser,
+            null,
+            cancellationToken);
+
+        _ = await Assert.That(response.Found).IsFalse();
+        _ = await Assert.That(await inside.Task.WaitAsync(cancellationToken)).IsNotNull();
+        await after.Task.WaitAsync(cancellationToken);
+    }
+
     /// <summary>Each wire operation reaches the gate under its established logical name.</summary>
     /// <param name="cancellationToken">Test cancellation token.</param>
     [Test]
@@ -69,7 +112,7 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
             ServicesConfigure = services => services.AddSingleton(provider =>
             {
                 var gate = provider.GetRequiredService<IBackpressureGate>();
-                return new BinaryCallObserver(call => observed.SetResult((call, call.IsAdmitted(gate))));
+                return new BinaryCallObserver(context => observed.SetResult((context, context.IsAdmitted(gate))));
             }),
         };
         await using var cluster = await StartClusterAsync(node, options, cancellationToken);
@@ -86,49 +129,6 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
         _ = await Assert.That(admitted).IsTrue();
         var hostGate = host.GetRequiredService<IBackpressureGate>();
         _ = await Assert.That(call.IsAdmitted(hostGate)).IsFalse();
-    }
-
-    /// <summary>The admitted call carries its deadline and the enclosing trace ends after the call.</summary>
-    /// <param name="cancellationToken">Test cancellation token.</param>
-    [Test]
-    public async Task AdmittedRequestCarriesDeadline(CancellationToken cancellationToken)
-    {
-        var marker = new object();
-        var after = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var listener = new ActivityListener
-        {
-            ShouldListenTo = static source => string.Equals(source.Name, ActivitySourceHolder.SourceName, StringComparison.Ordinal),
-            Sample = static (ref _) => ActivitySamplingResult.AllData,
-            ActivityStopped = activity =>
-            {
-                if (ReferenceEquals(activity.GetCustomProperty(nameof(AdmittedRequestCarriesDeadline)), marker))
-                    after.SetResult();
-            },
-        };
-        ActivitySource.AddActivityListener(listener);
-        var inside = new TaskCompletionSource<ServerDeadlineBudget?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var options = new IntegrationStartOptions
-        {
-            ServicesConfigure = services => services.AddSingleton(
-                new BinaryCallObserver(call =>
-                {
-                    Activity.Current!.SetCustomProperty(nameof(AdmittedRequestCarriesDeadline), marker);
-                    inside.SetResult(call.Deadline);
-                })),
-        };
-        const string node = "dispatch-deadline";
-        await using var cluster = await StartClusterAsync(node, options, cancellationToken);
-        using var channel = CreateBinaryChannel(cluster[node].Uri);
-        var response = await channel.ExchangeAsync(
-            BinaryOperation.GetValue,
-            new GetValueAsyncRequest { CacheName = "default", Key = "missing" },
-            GetValueAsyncResponse.Parser,
-            null,
-            cancellationToken);
-
-        _ = await Assert.That(response.Found).IsFalse();
-        _ = await Assert.That(await inside.Task.WaitAsync(cancellationToken)).IsNotNull();
-        await after.Task.WaitAsync(cancellationToken);
     }
 
     private sealed class RejectingGate : IBackpressureGate

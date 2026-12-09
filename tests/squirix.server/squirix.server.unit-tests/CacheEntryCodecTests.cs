@@ -1,7 +1,6 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
-using System.Text.Json;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
@@ -36,9 +35,9 @@ public sealed class CacheEntryCodecTests : ServerUnitTestBase
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws(new NodeCacheEntry<object?>(null, tags: tags), static value => CacheEntryCodec.ComputeEncodedLength(value));
     }
 
-    /// <summary>Numeric and JsonElement coercions used by typed journal reads succeed.</summary>
+    /// <summary>Numeric coercions used by typed journal reads succeed.</summary>
     [Test]
-    public async Task ReadCoercesNumericAndJsonValues()
+    public async Task ReadCoercesNumericValues()
     {
         _ = await Assert.That(CacheEntryCodec.TryRead<int>(JournalEntryPayloadKit.EncodePut(42L), out var asInt, out _)).IsTrue();
         _ = await Assert.That(asInt!.Value).IsEqualTo(42);
@@ -51,13 +50,6 @@ public sealed class CacheEntryCodecTests : ServerUnitTestBase
 
         _ = await Assert.That(CacheEntryCodec.TryRead<double>(JournalEntryPayloadKit.EncodePut(2.5d), out var asDouble, out _)).IsTrue();
         _ = await Assert.That(asDouble!.Value).IsEqualTo(2.5d);
-
-        using var document = JsonDocument.Parse("""{"k":1}""");
-        _ = await Assert.That(CacheEntryCodec.TryRead<JsonElement>(JournalEntryPayloadKit.EncodePut(document.RootElement.Clone()), out var asJson, out _)).IsTrue();
-        _ = await Assert.That(asJson!.Value.GetProperty("k").GetInt32()).IsEqualTo(1);
-
-        _ = await Assert.That(CacheEntryCodec.TryRead<JsonElement>(JournalEntryPayloadKit.EncodePut(JsonValueKit.Create("""{"k":2}""")), out var fromBytes, out _)).IsTrue();
-        _ = await Assert.That(fromBytes!.Value.GetProperty("k").GetInt32()).IsEqualTo(2);
 
         _ = await Assert.That(CacheEntryCodec.TryRead<int>(JournalEntryPayloadKit.EncodePut("nope"), out _, out _)).IsFalse();
         _ = await Assert.That(CacheEntryCodec.TryRead<string>(JournalEntryPayloadKit.EncodePut(null), out var asNull, out _)).IsTrue();

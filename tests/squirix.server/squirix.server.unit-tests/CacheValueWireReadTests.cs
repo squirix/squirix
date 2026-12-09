@@ -46,7 +46,7 @@ public sealed class CacheValueWireReadTests : ServerUnitTestBase
         _ = await Assert.That(offset).IsEqualTo(0);
     }
 
-    /// <summary>Text that is not exactly one valid JSON value is an invalid argument, and nothing is stored.</summary>
+    /// <summary>Text that is not one JSON value is stored opaquely: the server does not parse or validate user JSON.</summary>
     /// <param name="json">The text sent as the JSON kind.</param>
     [Test]
     [Arguments("")]
@@ -55,28 +55,44 @@ public sealed class CacheValueWireReadTests : ServerUnitTestBase
     [Arguments("// c\n{}")]
     [Arguments("NaN")]
     [Arguments("{\"a\":")]
-    public async Task InvalidJsonIsInvalidArgument(string json)
+    public async Task NonJsonTextIsStoredOpaquely(string json)
     {
         var entry = new CacheEntryWire { Value = JsonValueKit.Wire(json) };
 
-        var failure = NodeExceptionAssert.For<ServerCallException>().Throws(entry, static value => _ = value.MapFromWire<StoredValue>());
+        var value = entry.MapFromWire<StoredValue>().Value;
 
-        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
+        _ = await Assert.That(value.Kind).IsEqualTo(StoredValueKind.Json);
+        _ = await Assert.That(Encoding.UTF8.GetString(value.Bytes)).IsEqualTo(json);
     }
 
-    /// <summary>JSON bytes with a byte order mark or invalid UTF-8, and nesting beyond 64 levels, are invalid arguments.</summary>
+    /// <summary>JSON bytes with a byte order mark, invalid UTF-8 or deep nesting are stored opaquely.</summary>
     [Test]
-    public async Task MalformedJsonBytesAreInvalidArguments()
+    public async Task MalformedJsonBytesAreStoredOpaquely()
     {
-        var bom = new CacheEntryWire { Value = new CacheValue { JsonUtf8 = new byte[] { 0xEF, 0xBB, 0xBF, 0x7B, 0x7D } } };
-        var utf8 = new CacheEntryWire { Value = new CacheValue { JsonUtf8 = new byte[] { 0x22, 0xFF, 0x22 } } };
-        var deep = new CacheEntryWire { Value = JsonValueKit.Wire(new string('[', 65) + new string(']', 65)) };
+        byte[] bomBytes = [0xEF, 0xBB, 0xBF, 0x7B, 0x7D];
+        byte[] invalidUtf8 = [0x22, 0xFF, 0x22];
+        var deep = Encoding.UTF8.GetBytes(new string('[', 65) + new string(']', 65));
 
-        foreach (var entry in new[] { bom, utf8, deep })
+        foreach (var bytes in new[] { bomBytes, invalidUtf8, deep })
         {
-            var failure = NodeExceptionAssert.For<ServerCallException>().Throws(entry, static value => _ = value.MapFromWire<StoredValue>());
-            _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
+            var entry = new CacheEntryWire { Value = new CacheValue { JsonUtf8 = bytes } };
+
+            var value = entry.MapFromWire<StoredValue>().Value;
+
+            _ = await Assert.That(value.Kind).IsEqualTo(StoredValueKind.Json);
+            _ = await Assert.That(value.Bytes.SequenceEqual(bytes)).IsTrue();
         }
+    }
+
+    /// <summary>A typed read of malformed JSON is an invalid argument at that boundary.</summary>
+    [Test]
+    public async Task MalformedJsonTypedReadIsInvalidArgument()
+    {
+        var entry = new CacheEntryWire { Value = JsonValueKit.Wire("{\"a\":1,}") };
+
+        var failure = NodeExceptionAssert.For<ServerCallException>().Throws(entry, static value => _ = value.MapFromWire<SamplePayload>());
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
     }
 
     /// <summary>An entry without a value, and a value without a kind, are invalid arguments.</summary>
@@ -203,10 +219,14 @@ public sealed class CacheValueWireReadTests : ServerUnitTestBase
         _ = await Assert.That(ServerWireMapping.MapCacheValue<JsonElement>(new CacheValue { StringValue = "s" })).IsNotDefault();
     }
 
-    /// <summary>An int64 outside the int range does not read as an int.</summary>
+    /// <summary>An int64 outside the int range does not read as an int and is an invalid argument.</summary>
     [Test]
-    public void OutOfRangeIntegerDoesNotReadAsInt() =>
-        _ = NodeExceptionAssert.For<JsonException>().Throws(new CacheValue { Int64Value = int.MaxValue + 1L }, static wire => _ = ServerWireMapping.MapCacheValue<int>(wire));
+    public async Task OutOfRangeIntegerDoesNotReadAsInt()
+    {
+        var failure = NodeExceptionAssert.For<ServerCallException>().Throws(new CacheValue { Int64Value = int.MaxValue + 1L }, static wire => _ = ServerWireMapping.MapCacheValue<int>(wire));
+
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
+    }
 
     /// <summary>An explicit epoch deadline and a relative expiration are both preserved.</summary>
     [Test]

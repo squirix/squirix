@@ -10,8 +10,10 @@ namespace Squirix.Server.TestKit.Mtls;
 internal sealed class PeerOptionsLifetime : IDisposable
 {
     private readonly Lock _gate = new();
-    private MtlsCertificate.Hold? _hold;
     private int _disposed;
+    private MtlsCertificate.Hold? _hold;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public void Dispose()
     {
@@ -29,7 +31,7 @@ internal sealed class PeerOptionsLifetime : IDisposable
     {
         lock (_gate)
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (IsDisposed)
             {
                 hold.Dispose();
                 return;
@@ -39,5 +41,5 @@ internal sealed class PeerOptionsLifetime : IDisposable
         }
     }
 
-    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(IsDisposed, this);
 }

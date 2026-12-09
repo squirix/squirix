@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
@@ -32,7 +33,8 @@ public sealed class NodeCacheEntryTests : ServerUnitTestBase
 
         var normalized = new NodeCacheEntry<object?>(new IdPayload { Id = 1 }).Normalize();
         var json = (await Assert.That(normalized).IsTypeOf<JsonUtf8Value>())!;
-        var element = json.ToJsonElement();
+        using var document = JsonDocument.Parse(json.Bytes);
+        var element = document.RootElement;
         _ = await Assert.That(element.TryGetProperty("Id", out var id) || element.TryGetProperty("id", out id)).IsTrue();
         _ = await Assert.That(id.GetInt32()).IsEqualTo(1);
     }
@@ -47,7 +49,8 @@ public sealed class NodeCacheEntryTests : ServerUnitTestBase
         var entry = new NodeCacheEntry<IValueContract>(new DerivedValue { DerivedField = "survives" });
         var normalized = entry.Normalize();
         var json = (await Assert.That(normalized).IsTypeOf<JsonUtf8Value>())!;
-        var element = json.ToJsonElement();
+        using var document = JsonDocument.Parse(json.Bytes);
+        var element = document.RootElement;
         _ = await Assert.That(element.TryGetProperty("DerivedField", out var field) || element.TryGetProperty("derivedField", out field)).IsTrue();
         _ = await Assert.That(field.GetString()).IsEqualTo("survives");
     }
