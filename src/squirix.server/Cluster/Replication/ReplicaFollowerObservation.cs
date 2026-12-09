@@ -124,23 +124,6 @@ internal static class ReplicaFollowerObservation
         }
     }
 
-    private static void ReportAbandoned(Task completed, Action<Exception>? faultReporter)
-    {
-        if (completed.Exception is not { } fault || faultReporter == null)
-            return;
-
-        try
-        {
-            faultReporter(fault);
-        }
-#pragma warning disable CA1031, ERP022, RCS1075 // A diagnostic callback failure must not escape shutdown or fault a discarded continuation.
-        catch (Exception)
-        {
-            // The original task fault was already observed.
-        }
-#pragma warning restore CA1031, ERP022, RCS1075
-    }
-
     private static void ObserveAbandoned(IEnumerable<Task> remaining, Action<Exception>? faultReporter)
     {
         foreach (var task in remaining)
@@ -152,6 +135,23 @@ internal static class ReplicaFollowerObservation
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
         }
+    }
+
+    private static void ReportAbandoned(Task completed, Action<Exception>? faultReporter)
+    {
+        if (completed.Exception is not { } fault || faultReporter == null)
+            return;
+
+        try
+        {
+            faultReporter(fault);
+        }
+#pragma warning disable ERP022, RCS1075 // A diagnostic callback failure must not escape shutdown or fault a discarded continuation.
+        catch (Exception)
+        {
+            // The original task fault was already observed.
+        }
+#pragma warning restore ERP022, RCS1075
     }
 
     private sealed record CompletionSubscription(ChannelWriter<Task> Writer, Action<Exception>? FaultReporter);

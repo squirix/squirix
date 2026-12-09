@@ -13,14 +13,14 @@ namespace Squirix.Server.Node.Hosting;
 /// <summary>Runs node services in registration order and drains them before closing their storage.</summary>
 internal sealed class ServerApplication : IAsyncDisposable
 {
-    private readonly IAsyncDisposable _owner;
-    private readonly bool _listenForSignals;
     private readonly IDisposable? _configuration;
     private readonly ServerLifetime _lifetime;
+    private readonly bool _listenForSignals;
     private readonly IServerLogger<ServerApplication> _logger;
+    private readonly IAsyncDisposable _owner;
+    private readonly List<PosixSignalRegistration> _signals = [];
     private readonly List<INodeService> _started = [];
     private readonly List<Task> _workers = [];
-    private readonly List<PosixSignalRegistration> _signals = [];
 
     private ServerApplication(IServiceProvider services, IAsyncDisposable owner, ServerLifetime lifetime, IDisposable? configuration, bool listenForSignals)
     {
@@ -90,7 +90,6 @@ internal sealed class ServerApplication : IAsyncDisposable
         budget.CancelAfter(TimeSpan.FromSeconds(30));
         var failures = new List<Exception>();
         _lifetime.StopApplication();
-#pragma warning disable CA1031 // Each stop failure is collected and rethrown after the journal drains.
         for (var index = _started.Count - 1; index >= 0; index--)
         {
             try
@@ -119,16 +118,9 @@ internal sealed class ServerApplication : IAsyncDisposable
             }
         }
 
-#pragma warning restore CA1031
         await Task.WhenAll(_workers).WaitAsync(budget.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         if (failures.Count > 0)
             throw new AggregateException(failures);
-    }
-
-    private void TrackWorker(NodeWorkerBase worker)
-    {
-        if (worker.ExecuteTask != null)
-            _workers.Add(ObserveWorkerAsync(worker, _lifetime.ApplicationStopping));
     }
 
     private async Task ObserveWorkerAsync(NodeWorkerBase worker, CancellationToken stopping)
@@ -143,7 +135,6 @@ internal sealed class ServerApplication : IAsyncDisposable
         {
             // The service observed its shutdown token.
         }
-#pragma warning disable CA1031 // A failed background worker must signal process shutdown.
         catch (Exception ex)
         {
             try
@@ -157,11 +148,15 @@ internal sealed class ServerApplication : IAsyncDisposable
         }
     }
 
-#pragma warning restore CA1031
-
     private void OnSignal(PosixSignalContext context)
     {
         context.Cancel = true;
         _lifetime.StopApplication();
+    }
+
+    private void TrackWorker(NodeWorkerBase worker)
+    {
+        if (worker.ExecuteTask != null)
+            _workers.Add(ObserveWorkerAsync(worker, _lifetime.ApplicationStopping));
     }
 }

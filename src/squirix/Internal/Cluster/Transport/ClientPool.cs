@@ -110,7 +110,6 @@ internal sealed class ClientPool : IClientPool
     /// <summary>Marks every peer policy as draining; a policy that fails is counted and does not stop the others.</summary>
     private void BeginDrain()
     {
-#pragma warning disable CA1031 // Policies come from the pool's factory and are not restricted to known exception types; draining runs on the dispose path, which never throws.
         for (var i = 0; i < _nodeIds.Length; i++)
         {
             var nodeId = _nodeIds[i];
@@ -123,7 +122,6 @@ internal sealed class ClientPool : IClientPool
                 ClientPoolMetrics.AddPolicyDisposeFailure(nodeId, ex);
             }
         }
-#pragma warning restore CA1031
     }
 
     private async Task DisposeCoreAsync()
@@ -131,7 +129,6 @@ internal sealed class ClientPool : IClientPool
         // Best-effort shutdown: a failure of one peer must not leave the remaining peers undisposed, and disposal never throws. Failures
         // are counted per peer, stage and exception type because the client has no logging pipeline.
         BeginDrain();
-#pragma warning disable CA1031 // Policies come from the pool's factory and channels dispose pool-created HTTP handlers; neither is restricted to known exception types.
         for (var i = 0; i < _nodeIds.Length; i++)
         {
             var nodeId = _nodeIds[i];
@@ -158,7 +155,6 @@ internal sealed class ClientPool : IClientPool
                 ClientPoolMetrics.AddChannelDisposeFailure(nodeId, ex);
             }
         }
-#pragma warning restore CA1031
     }
 
     private string[] RegisterPeers(

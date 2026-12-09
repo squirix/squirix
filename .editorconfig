@@ -624,6 +624,7 @@ resharper_csharp_wrap_ternary_expr_style = chop_if_long # SA1143: chop before '?
 [*.cs]
 # Use the trailing commas required by the C# build (SA1413 and MA0007).
 resharper_csharp_trailing_comma_in_multiline_lists = true
+dotnet_diagnostic.CA1031.severity = suggestion # Broad exception handling is permitted at infrastructure boundaries.
 
 [src/**/*.cs]
 dotnet_diagnostic.ZA0503.severity = error # detect boxing arguments outside loops; disabled by default, so category severity does not enable it
@@ -681,17 +682,7 @@ dotnet_diagnostic.CA1515.severity = none # design-time Raft safety explorer; not
 dotnet_diagnostic.CS1591.severity = none # test projects omit XML docs on fixtures
 
 [src/squirix.server/Threading/{Isolated,TaskExtensions}.cs]
-dotnet_diagnostic.CA1031.severity = none # The isolation helpers exist to catch every failure and hand it back to the caller, which decides how to report it
 dotnet_diagnostic.VSTHRD003.severity = none # Awaiting the caller's task is the purpose of these helpers; the caller owns the work it represents
-
-[benchmarks/squirix.benchmarks/Support/BenchmarkAsyncDisposableExtensions.cs]
-dotnet_diagnostic.CA1031.severity = none # The disposal capture exists to catch every rollback failure and hand it back to the caller, which decides how to report it
-
-[benchmarks/squirix.e2e.benchmarks/Support/E2EBenchmarkAsyncDisposableExtensions.cs]
-dotnet_diagnostic.CA1031.severity = none # The disposal capture exists to catch every rollback failure and hand it back to the caller, which decides how to report it
-
-[**/*Grpc.cs]
-dotnet_diagnostic.SA1518.severity = none # StyleCop: line endings at EOF must match settings (disabled for generated gRPC files)
 
 [**/*.g.cs]
 dotnet_diagnostic.EPC29.severity = none # Generated sources often use bare [ExcludeFromCodeCoverage] without justification

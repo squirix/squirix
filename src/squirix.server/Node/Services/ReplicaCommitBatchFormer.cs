@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
@@ -158,20 +157,19 @@ internal sealed class ReplicaCommitBatchFormer
         return more;
     }
 
-    /// <summary>Tells whether the idempotency capacity and the payload bytes still hold the entries of the batch.</summary>
-    /// <returns><see langword="true" /> when the batch can take another write.</returns>
-    private bool FitsAnother() => Fits(0L, 0);
-
     private bool Fits(long charge, int payloadBytes) =>
         _bytes + payloadBytes <= ReplicaGroupCommitterBatches.MaxBatchBytes
         && (_log?.Idempotency.HasRoomFor(_chargedRecords + (charge > 0 ? 1 : 0), _chargedBytes + charge) ?? true);
+
+    /// <summary>Tells whether the idempotency capacity and the payload bytes still hold the entries of the batch.</summary>
+    /// <returns><see langword="true" /> when the batch can take another write.</returns>
+    private bool FitsAnother() => Fits(0L, 0);
 
     /// <summary>Prepares the mutation of a taken write; a failure refuses the write alone.</summary>
     /// <param name="candidate">The taken write.</param>
     /// <param name="index">The log index of the write in the batch.</param>
     /// <param name="cancellationToken">The commit budget token.</param>
     /// <returns>The mutation, or <see langword="null" /> when the write is refused, and whether the budget ended the batch.</returns>
-    [SuppressMessage("Design", "CA1031", Justification = "A fault of the prepare is recorded as the failure of that write alone, whose caller rethrows it.")]
     private async Task<(PreparedReplicaMutation? Mutation, bool Ended)> PrepareAsync(ReplicaCommitRequestBase candidate, ulong index, CancellationToken cancellationToken)
     {
         try
@@ -197,15 +195,6 @@ internal sealed class ReplicaCommitBatchFormer
         return (null, false);
     }
 
-    /// <summary>Hands a taken write back to the head of the queue; a disposal that took it from the queue meanwhile leaves its decision here.</summary>
-    /// <param name="candidate">The write, which is the last one taken.</param>
-    private void Return(ReplicaCommitRequestBase candidate)
-    {
-        _taken!.RemoveAt(_taken.Count - 1);
-        if (!_committer.Combiner.Restore(candidate))
-            _committer.Refuse(candidate, ServerOpContract.NoLeaderAuthority());
-    }
-
     /// <summary>Tells whether the batch already holds the cache key or the operation identity of a write.</summary>
     /// <param name="candidate">The write.</param>
     /// <returns><see langword="true" /> when the write repeats either.</returns>
@@ -220,6 +209,15 @@ internal sealed class ReplicaCommitBatchFormer
         var only = Entries[0].Request;
         return string.Equals(candidate.Scope, only.Scope, StringComparison.Ordinal)
                && (string.Equals(candidate.Key, only.Key, StringComparison.Ordinal) || string.Equals(candidate.OperationId, only.OperationId, StringComparison.Ordinal));
+    }
+
+    /// <summary>Hands a taken write back to the head of the queue; a disposal that took it from the queue meanwhile leaves its decision here.</summary>
+    /// <param name="candidate">The write, which is the last one taken.</param>
+    private void Return(ReplicaCommitRequestBase candidate)
+    {
+        _taken!.RemoveAt(_taken.Count - 1);
+        if (!_committer.Combiner.Restore(candidate))
+            _committer.Refuse(candidate, ServerOpContract.NoLeaderAuthority());
     }
 
     /// <summary>Adds a prepared write to the batch, unless it would not fit.</summary>

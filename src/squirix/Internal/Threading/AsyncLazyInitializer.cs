@@ -45,9 +45,7 @@ internal static class AsyncLazyInitializer
         {
             completion.SetCanceled(ex.CancellationToken);
         }
-#pragma warning disable CA1031 // Every failure, including a synchronous throw from the action, must reach the callers through the shared task.
         catch (Exception ex)
-#pragma warning restore CA1031
         {
             completion.SetException(ex);
         }

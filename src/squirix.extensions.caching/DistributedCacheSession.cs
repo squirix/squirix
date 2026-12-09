@@ -74,7 +74,6 @@ internal sealed class DistributedCacheSession<T> : IAsyncDisposable
 
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _stopping), this);
 
-    [SuppressMessage("Design", "CA1031", Justification = "Failed initialization has no session to release and its error belongs to its callers.")]
     [SuppressMessage("Usage", "VSTHRD003", Justification = "The shared connection always starts on the thread pool and cannot require the disposal caller's context.")]
     private static async Task DisposeConnectedAsync(Task<T> connection)
     {
