@@ -23,14 +23,14 @@ public sealed class SquirixServer : IAsyncDisposable
         _handle = handle;
     }
 
+    /// <summary>Gets the signal raised when the host receives a shutdown request.</summary>
+    public CancellationToken ApplicationStopping => _handle.ApplicationStopping;
+
     /// <summary>Gets the bound HTTP or HTTPS address of the management listener.</summary>
     public Uri ManagementUri => _handle.ManagementUri;
 
     /// <summary>Gets the bound RESP address, or <see langword="null" /> when the listener is disabled.</summary>
     public Uri? RespUri => _handle.RespUri;
-
-    /// <summary>Gets the signal raised when the host receives a shutdown request.</summary>
-    public CancellationToken ApplicationStopping => _handle.ApplicationStopping;
 
     /// <summary>Starts the Squirix server host runtime using discovered settings or ephemeral defaults.</summary>
     /// <param name="cancellationToken">Cancellation token for server startup.</param>
@@ -113,11 +113,11 @@ public sealed class SquirixServer : IAsyncDisposable
             _app = app;
         }
 
+        internal CancellationToken ApplicationStopping => _app.Services.Require<INodeLifetime>().ApplicationStopping;
+
         internal Uri ManagementUri => _app.Services.Require<NativeClientService>().ManagementUri!;
 
         internal Uri? RespUri => _app.Services.Require<NativeClientService>().RespUri;
-
-        internal CancellationToken ApplicationStopping => _app.Services.Require<INodeLifetime>().ApplicationStopping;
 
         /// <summary>Stops the server application, then releases the owned host; repeated and concurrent calls share one disposal.</summary>
         /// <returns>A task that completes when the application is disposed.</returns>
@@ -151,7 +151,6 @@ public sealed class SquirixServer : IAsyncDisposable
             ArgumentNullException.ThrowIfNull(app);
             ArgumentNullException.ThrowIfNull(configure);
             var logger = app.Services.Require<IServerLoggerFactory>().CreateLogger<SquirixServer>();
-#pragma warning disable CA1031 // The original startup failure is rethrown; cleanup and its logging must never replace it.
             try
             {
                 await configure(app, cancellationToken).ConfigureAwait(false);
@@ -170,7 +169,6 @@ public sealed class SquirixServer : IAsyncDisposable
 
                 throw;
             }
-#pragma warning restore CA1031
         }
 
         private static void LogCleanupFailure(IServerLogger logger, Exception cleanupException) => _ = Isolated.Run(
@@ -179,7 +177,6 @@ public sealed class SquirixServer : IAsyncDisposable
 
         private async Task RunDisposeAsync()
         {
-#pragma warning disable CA1031 // A failed stop is logged and disposal continues; any other failure is delivered to every caller through the shared task.
             try
             {
                 var logger = _app.Services.Require<IServerLoggerFactory>().CreateLogger<SquirixServer>();
@@ -203,7 +200,6 @@ public sealed class SquirixServer : IAsyncDisposable
             {
                 _disposed.SetException(ex);
             }
-#pragma warning restore CA1031
         }
     }
 }

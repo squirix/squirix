@@ -53,12 +53,10 @@ internal sealed class NodeProvider : IServiceProvider, IAsyncDisposable
                 else if (_disposables[index] is IDisposable synchronous)
                     synchronous.Dispose();
             }
-#pragma warning disable CA1031 // Release every component, including the directory lock, before reporting disposal failures.
             catch (Exception ex)
             {
                 (failures ??= []).Add(ex);
             }
-#pragma warning restore CA1031
         }
 
         if (failures is { Count: 1 })

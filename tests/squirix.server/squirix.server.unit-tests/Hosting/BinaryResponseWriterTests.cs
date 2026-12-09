@@ -42,12 +42,10 @@ public sealed class BinaryResponseWriterTests
             stop.Cancel,
             async (frame, _, _, _) =>
             {
-                if (frame.Id == 9)
-                {
-                    entered.SetResult();
-                    await release.Task.WaitAsync(stop.Token);
-                }
-
+                if (frame.Id != 9)
+                    return Reply(frame.Id, payloadBytes);
+                entered.SetResult();
+                await release.Task.WaitAsync(stop.Token);
                 return Reply(frame.Id, payloadBytes);
             },
             NullLogger.Instance,

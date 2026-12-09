@@ -25,23 +25,24 @@ internal sealed class ConnectionPump
     /// <summary>Stable category used by existing operator log filters.</summary>
     internal const string LogCategory = "Squirix.Server.Adapters.Endpoint.BinaryConnectionPump";
 
-    private const int MaxPending = 16;
     private const int DispatchBatchLimit = 4;
 
     private const int InlineRequestBytes = 4 * 1024;
+
+    private const int MaxPending = 16;
     private const int ReadyBatchLimit = 8;
+    private readonly Action _abort;
+    private readonly CancellationToken _connectionClosed;
+    private readonly LargeCacheRequests? _largeRequests;
+    private readonly IServerLogger _log;
+    private readonly Func<RequestFrame, ReadOnlyMemory<byte>, TimeSpan, Task, ValueTask<BinaryResponse>> _process;
+    private readonly TimeProvider _timeProvider;
 
     private readonly IDuplexPipe _transport;
-    private readonly CancellationToken _connectionClosed;
-    private readonly Action _abort;
-    private readonly IServerLogger _log;
-    private readonly TimeProvider _timeProvider;
-    private readonly Func<RequestFrame, ReadOnlyMemory<byte>, TimeSpan, Task, ValueTask<BinaryResponse>> _process;
-    private readonly LargeCacheRequests? _largeRequests;
+    private Task _previousOrdered = Task.CompletedTask;
     private MultiplexedQueues? _queues;
 
     private ResponseBatch _ready;
-    private Task _previousOrdered = Task.CompletedTask;
 
     internal ConnectionPump(
         IDuplexPipe transport,
@@ -70,63 +71,27 @@ internal sealed class ConnectionPump
         await RunPumpsAsync(flush, readStop).ConfigureAwait(false);
     }
 
-    private async Task RunPumpsAsync(ConnectionFlush flush, CancellationToken readStop)
+    private async Task CompleteAsync(Task writer)
     {
-        Task? writer = null;
         try
         {
-            if (!await BufferedDispatch.RunAsync(this, flush, readStop).ConfigureAwait(false))
-                return;
-            _queues ??= new MultiplexedQueues(false);
-            writer = ResponseWriter.RunAsync(this, flush);
-            await ReadAsync(readStop).ConfigureAwait(false);
+#pragma warning disable VSTHRD003 // The connection tasks use ConfigureAwait(false) and unblock on peer disconnect.
+            await Task.WhenAll(Queues.Jobs).ConfigureAwait(false);
         }
         finally
         {
-            if (_queues != null)
+            _ = Queues.Outgoing.Writer.TryComplete();
+            try
             {
-                writer ??= ResponseWriter.RunAsync(this, flush);
-                await CompleteAsync(writer).ConfigureAwait(false);
+                await writer.ConfigureAwait(false);
             }
-        }
-    }
-
-    private async Task ReadAsync(CancellationToken stop)
-    {
-        var input = _transport.Input;
-        try
-        {
-            while (!stop.IsCancellationRequested)
+            finally
             {
-                var read = input.ReadAsync(stop);
-                PublishBeforeWait(read.IsCompletedSuccessfully);
-                var result = await read.ConfigureAwait(false);
-                var partial = ConsumeBuffered(input, result, stop, out var waitingForSlot);
-                if (waitingForSlot && !await WaitForSlotAsync(stop).ConfigureAwait(false))
-                    return;
-                if (partial is { } frame && !await ReadPartialAsync(input, frame, stop).ConfigureAwait(false))
-                    return;
+                while (Queues.Outgoing.Reader.TryRead(out var pending))
+                    pending.Release();
             }
+#pragma warning restore VSTHRD003
         }
-        catch (Exception error) when (error is IOException or InvalidDataException)
-        {
-            _abort();
-        }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
-        {
-            // Allow already accepted calls to complete during graceful shutdown.
-        }
-        finally
-        {
-            PublishReady();
-        }
-    }
-
-    private ValueTask<bool> WaitForSlotAsync(CancellationToken stop)
-    {
-        var slots = Queues.Slots.Reader.WaitToReadAsync(stop);
-        PublishBeforeWait(slots.IsCompletedSuccessfully);
-        return slots;
     }
 
     private PartialFrame? ConsumeBuffered(PipeReader input, ReadResult result, CancellationToken stop, out bool waitingForSlot)
@@ -188,14 +153,6 @@ internal sealed class ConnectionPump
         }
     }
 
-    private bool WaitForSlotOnEof(ReadResult result, long remaining)
-    {
-        var reachedEof = result.IsCompleted && remaining == result.Buffer.Length;
-
-        // Drain an already accepted call before closing a full connection at EOF.
-        return reachedEof && Queues.Slots.Reader.TryPeek(out _) ? throw new EndOfStreamException() : reachedEof;
-    }
-
     private void Dispatch(int slot, in RequestFrame frame, in FrameBody body, ref QueuedCall[]? batch, ref int count)
     {
         var predecessor = _previousOrdered;
@@ -238,43 +195,50 @@ internal sealed class ConnectionPump
         }
     }
 
-    private void HandOffPending(int slot, in RequestFrame frame, ValueTask<PendingResponse?> pending)
+    private async ValueTask<PendingResponse?> ExecuteCallAsync(QueuedCall call, bool borrowUntilReturn = false)
     {
-        var job = Queues.Jobs[slot] = PublishOnCompletionAsync(pending);
-        if (frame.RequiresMutationOrder)
-            _previousOrdered = job;
-    }
+        try
+        {
+            if (_connectionClosed.IsCancellationRequested)
+                return null;
 
-    private void PublishBeforeWait(bool completed)
-    {
-        if (!completed)
-            PublishReady();
-    }
+            var elapsed = _timeProvider.GetElapsedTime(call.Received);
+            var pending = _process(call.Frame, call.Body.Bytes.AsMemory(call.Body.Offset, call.Frame.Size), elapsed, call.Predecessor);
 
-    private void PublishReady() => Publish(ref _ready);
+            // The reader still owns this page until inline dispatch returns to ConsumeBuffered.
+            if (borrowUntilReturn && !pending.IsCompleted)
+            {
+                call.Body.Page!.Retain();
+                borrowUntilReturn = false;
+            }
 
-    private void QueueExecution(ref QueuedCall[]? queued, ref int queuedCount)
-    {
-        if (queued is not { } batch)
-            return;
-
-        var count = queuedCount;
-        queued = null;
-        queuedCount = 0;
-        Span<int> slots = stackalloc int[DispatchBatchLimit];
-        for (var i = 0; i < count; i++)
-            slots[i] = batch[i].Slot;
-
-        var job = Task.Factory.StartNew(
-            static state => state is QueuedDispatch work
-                ? work.Pump.ExecuteQueuedAsync(work.Batch, work.Count)
-                : throw new InvalidOperationException("Missing queued binary dispatch."),
-            new QueuedDispatch(this, batch, count),
-            CancellationToken.None,
-            TaskCreationOptions.DenyChildAttach,
-            TaskScheduler.Default).Unwrap();
-        for (var i = 0; i < count; i++)
-            Queues.Jobs[slots[i]] = job;
+            var response = await pending.ConfigureAwait(false);
+            return new PendingResponse(call.Slot, call.Frame.Id, response);
+        }
+        catch (OperationCanceledException) when (_connectionClosed.IsCancellationRequested)
+        {
+            // The transport is closed; the reply has no receiver.
+            return null;
+        }
+        catch (Exception error)
+        {
+            if (_log.IsEnabled(ServerLogLevel.Error))
+                Events.CallFailure.Write(_log, ServerLogLevel.Error, error, ValueTuple.Create(call.Frame.Id));
+            return new PendingResponse(call.Slot, call.Frame.Id, new BinaryResponse(FrameStatus.Unknown));
+        }
+        finally
+        {
+            if (call.Frame.ValueBytes != null)
+                _largeRequests!.Release(call.Frame.Size);
+            else if (!borrowUntilReturn)
+                call.Body.Release();
+            if (call.Completion is { } completion)
+            {
+                // A rejected or expired request still links its successor to older mutations.
+                await call.Predecessor.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                completion.SetResult();
+            }
+        }
     }
 
     private async Task ExecuteQueuedAsync(QueuedCall[] batch, int count)
@@ -304,36 +268,90 @@ internal sealed class ConnectionPump
         }
     }
 
-    private async ValueTask<bool> ReadPartialAsync(PipeReader input, PartialFrame partial, CancellationToken stop)
+    private void HandOffPending(int slot, in RequestFrame frame, ValueTask<PendingResponse?> pending)
     {
-        var stream = input.AsStream(true);
-        await using var streamLifetime = stream.ConfigureAwait(false);
-        byte[] body;
-        var frame = partial.Frame;
-        using (var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, _timeProvider, stop))
-        {
-            try
-            {
-                if (frame.Size == Frames.ExtendedSize)
-                    return await ReadExtendedAsync(stream, partial, deadline.Token).ConfigureAwait(false);
+        var job = Queues.Jobs[slot] = PublishOnCompletionAsync(pending);
+        if (frame.RequiresMutationOrder)
+            _previousOrdered = job;
+    }
 
-                var read = FrameIo.ReadBodyAsync(stream, frame.Size, deadline.Token);
-                PublishBeforeWait(read.IsCompletedSuccessfully);
-                body = await read.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
+    private void Publish(ref ResponseBatch ready)
+    {
+        if (ready.Count == 0)
+            return;
+
+        if (!Queues.Outgoing.Writer.TryWrite(ready))
+            ready.Release();
+        ready = default;
+    }
+
+    private void PublishBeforeWait(bool completed)
+    {
+        if (!completed)
+            PublishReady();
+    }
+
+    private async Task PublishOnCompletionAsync(ValueTask<PendingResponse?> pending)
+    {
+        if (await pending.ConfigureAwait(false) is { } response)
+            _ = Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
+    }
+
+    private void PublishReady() => Publish(ref _ready);
+
+    private void QueueExecution(ref QueuedCall[]? queued, ref int queuedCount)
+    {
+        if (queued is not { } batch)
+            return;
+
+        var count = queuedCount;
+        queued = null;
+        queuedCount = 0;
+        Span<int> slots = stackalloc int[DispatchBatchLimit];
+        for (var i = 0; i < count; i++)
+            slots[i] = batch[i].Slot;
+
+        var job = Task.Factory.StartNew(
+            static state => state is QueuedDispatch work
+                ? work.Pump.ExecuteQueuedAsync(work.Batch, work.Count)
+                : throw new InvalidOperationException("Missing queued binary dispatch."),
+            new QueuedDispatch(this, batch, count),
+            CancellationToken.None,
+            TaskCreationOptions.DenyChildAttach,
+            TaskScheduler.Default).Unwrap();
+        for (var i = 0; i < count; i++)
+            Queues.Jobs[slots[i]] = job;
+    }
+
+    private async Task ReadAsync(CancellationToken stop)
+    {
+        var input = _transport.Input;
+        try
+        {
+            while (!stop.IsCancellationRequested)
             {
-                // A timed-out body leaves the connection between frame boundaries.
-                _abort();
-                return false;
+                var read = input.ReadAsync(stop);
+                PublishBeforeWait(read.IsCompletedSuccessfully);
+                var result = await read.ConfigureAwait(false);
+                var partial = ConsumeBuffered(input, result, stop, out var waitingForSlot);
+                if (waitingForSlot && !await WaitForSlotAsync(stop).ConfigureAwait(false))
+                    return;
+                if (partial is { } frame && !await ReadPartialAsync(input, frame, stop).ConfigureAwait(false))
+                    return;
             }
         }
-
-        QueuedCall[]? batch = null;
-        var count = 0;
-        Dispatch(partial.Slot, partial.Frame, new FrameBody(body), ref batch, ref count);
-        QueueExecution(ref batch, ref count);
-        return true;
+        catch (Exception error) when (error is IOException or InvalidDataException)
+        {
+            _abort();
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // Allow already accepted calls to complete during graceful shutdown.
+        }
+        finally
+        {
+            PublishReady();
+        }
     }
 
     private async ValueTask<bool> ReadExtendedAsync(Stream stream, PartialFrame partial, CancellationToken cancellationToken)
@@ -369,6 +387,59 @@ internal sealed class ConnectionPump
         }
     }
 
+    private async ValueTask<bool> ReadPartialAsync(PipeReader input, PartialFrame partial, CancellationToken stop)
+    {
+        var stream = input.AsStream(true);
+        await using var streamLifetime = stream.ConfigureAwait(false);
+        byte[] body;
+        var frame = partial.Frame;
+        using (var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, _timeProvider, stop))
+        {
+            try
+            {
+                if (frame.Size == Frames.ExtendedSize)
+                    return await ReadExtendedAsync(stream, partial, deadline.Token).ConfigureAwait(false);
+
+                var read = FrameIo.ReadBodyAsync(stream, frame.Size, deadline.Token);
+                PublishBeforeWait(read.IsCompletedSuccessfully);
+                body = await read.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
+            {
+                // A timed-out body leaves the connection between frame boundaries.
+                _abort();
+                return false;
+            }
+        }
+
+        QueuedCall[]? batch = null;
+        var count = 0;
+        Dispatch(partial.Slot, partial.Frame, new FrameBody(body), ref batch, ref count);
+        QueueExecution(ref batch, ref count);
+        return true;
+    }
+
+    private async Task RunPumpsAsync(ConnectionFlush flush, CancellationToken readStop)
+    {
+        Task? writer = null;
+        try
+        {
+            if (!await BufferedDispatch.RunAsync(this, flush, readStop).ConfigureAwait(false))
+                return;
+            _queues ??= new MultiplexedQueues(false);
+            writer = ResponseWriter.RunAsync(this, flush);
+            await ReadAsync(readStop).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_queues != null)
+            {
+                writer ??= ResponseWriter.RunAsync(this, flush);
+                await CompleteAsync(writer).ConfigureAwait(false);
+            }
+        }
+    }
+
     private void Stage(in PendingResponse response, ref ResponseBatch ready)
     {
         ready = ready.Append(in response);
@@ -376,91 +447,19 @@ internal sealed class ConnectionPump
             Publish(ref ready);
     }
 
-    private void Publish(ref ResponseBatch ready)
+    private ValueTask<bool> WaitForSlotAsync(CancellationToken stop)
     {
-        if (ready.Count == 0)
-            return;
-
-        if (!Queues.Outgoing.Writer.TryWrite(ready))
-            ready.Release();
-        ready = default;
+        var slots = Queues.Slots.Reader.WaitToReadAsync(stop);
+        PublishBeforeWait(slots.IsCompletedSuccessfully);
+        return slots;
     }
 
-    private async Task PublishOnCompletionAsync(ValueTask<PendingResponse?> pending)
+    private bool WaitForSlotOnEof(ReadResult result, long remaining)
     {
-        if (await pending.ConfigureAwait(false) is { } response)
-            _ = Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
-    }
+        var reachedEof = result.IsCompleted && remaining == result.Buffer.Length;
 
-    private async Task CompleteAsync(Task writer)
-    {
-        try
-        {
-#pragma warning disable VSTHRD003 // The connection tasks use ConfigureAwait(false) and unblock on peer disconnect.
-            await Task.WhenAll(Queues.Jobs).ConfigureAwait(false);
-        }
-        finally
-        {
-            _ = Queues.Outgoing.Writer.TryComplete();
-            try
-            {
-                await writer.ConfigureAwait(false);
-            }
-            finally
-            {
-                while (Queues.Outgoing.Reader.TryRead(out var pending))
-                    pending.Release();
-            }
-#pragma warning restore VSTHRD003
-        }
-    }
-
-    private async ValueTask<PendingResponse?> ExecuteCallAsync(QueuedCall call, bool borrowUntilReturn = false)
-    {
-        try
-        {
-            if (_connectionClosed.IsCancellationRequested)
-                return null;
-
-            var elapsed = _timeProvider.GetElapsedTime(call.Received);
-            var pending = _process(call.Frame, call.Body.Bytes.AsMemory(call.Body.Offset, call.Frame.Size), elapsed, call.Predecessor);
-
-            // The reader still owns this page until inline dispatch returns to ConsumeBuffered.
-            if (borrowUntilReturn && !pending.IsCompleted)
-            {
-                call.Body.Page!.Retain();
-                borrowUntilReturn = false;
-            }
-
-            var response = await pending.ConfigureAwait(false);
-            return new PendingResponse(call.Slot, call.Frame.Id, response);
-        }
-        catch (OperationCanceledException) when (_connectionClosed.IsCancellationRequested)
-        {
-            // The transport is closed; the reply has no receiver.
-            return null;
-        }
-#pragma warning disable CA1031 // A failed application call must not terminate its multiplexed peers.
-        catch (Exception error)
-#pragma warning restore CA1031
-        {
-            if (_log.IsEnabled(ServerLogLevel.Error))
-                Events.CallFailure.Write(_log, ServerLogLevel.Error, error, ValueTuple.Create(call.Frame.Id));
-            return new PendingResponse(call.Slot, call.Frame.Id, new BinaryResponse(FrameStatus.Unknown));
-        }
-        finally
-        {
-            if (call.Frame.ValueBytes != null)
-                _largeRequests!.Release(call.Frame.Size);
-            else if (!borrowUntilReturn)
-                call.Body.Release();
-            if (call.Completion is { } completion)
-            {
-                // A rejected or expired request still links its successor to older mutations.
-                await call.Predecessor.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-                completion.SetResult();
-            }
-        }
+        // Drain an already accepted call before closing a full connection at EOF.
+        return reachedEof && Queues.Slots.Reader.TryPeek(out _) ? throw new EndOfStreamException() : reachedEof;
     }
 
     [StructLayout(LayoutKind.Auto)]
@@ -469,17 +468,6 @@ internal sealed class ConnectionPump
         internal bool RequiresMutationOrder => Unsafe.BitCast<int, BinaryOperation>(Frames.ReadOperationId(Control))
             is not (BinaryOperation.GetDistributed or BinaryOperation.GetValue);
     }
-
-    [StructLayout(LayoutKind.Auto)]
-    private readonly record struct PartialFrame(int Slot, RequestFrame Frame);
-
-    private readonly record struct QueuedCall(
-        int Slot,
-        RequestFrame Frame,
-        FrameBody Body,
-        long Received,
-        Task Predecessor,
-        TaskCompletionSource? Completion);
 
     private readonly record struct FrameBody(byte[] Bytes, int Offset = 0, ReadPage? Page = null)
     {
@@ -513,7 +501,18 @@ internal sealed class ConnectionPump
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct PartialFrame(int Slot, RequestFrame Frame);
+
     private readonly record struct PendingResponse(int Slot, int Id, BinaryResponse Response);
+
+    private readonly record struct QueuedCall(
+        int Slot,
+        RequestFrame Frame,
+        FrameBody Body,
+        long Received,
+        Task Predecessor,
+        TaskCompletionSource? Completion);
 
     [Mutable]
     private readonly record struct ResponseBatch(PendingResponse First, PendingResponse[]? Remaining, int Count)
@@ -572,73 +571,7 @@ internal sealed class ConnectionPump
         }
     }
 
-    private static class FrameIo
-    {
-        internal static async ValueTask<(int Size, int ValueBytes)> ReadExtensionAsync(Stream input, CancellationToken cancellationToken)
-        {
-            var bytes = ArrayPool<byte>.Shared.Rent(Frames.ExtendedRequestBytes);
-            try
-            {
-                await input.ReadExactlyAsync(bytes.AsMemory(0, Frames.ExtendedRequestBytes), cancellationToken).ConfigureAwait(false);
-                return (Frames.ReadExtendedSize(bytes), BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(sizeof(int))));
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(bytes);
-            }
-        }
-
-        internal static async ValueTask SkipBodyAsync(Stream input, int size, CancellationToken cancellationToken)
-        {
-            var buffer = ArrayPool<byte>.Shared.Rent(Frames.MaxBatchBytes);
-            try
-            {
-                while (size > 0)
-                {
-                    var length = Math.Min(size, Frames.MaxBatchBytes);
-                    await input.ReadExactlyAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
-                    size -= length;
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
-        }
-
-        internal static async ValueTask<byte[]> ReadBodyAsync(Stream input, int size, CancellationToken cancellationToken)
-        {
-            var body = ArrayPool<byte>.Shared.Rent(size);
-            try
-            {
-                await input.ReadExactlyAsync(body.AsMemory(0, size), cancellationToken).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                return body;
-            }
-            catch
-            {
-                ArrayPool<byte>.Shared.Return(body);
-                throw;
-            }
-        }
-
-        internal static RequestFrame ReadHeader(in ReadOnlySequence<byte> buffer)
-        {
-            var first = buffer.FirstSpan;
-            if (first.Length >= Frames.RequestBytes)
-                return ReadHeader(first);
-
-            Span<byte> header = stackalloc byte[Frames.RequestBytes];
-            buffer.Slice(0, Frames.RequestBytes).CopyTo(header);
-            return ReadHeader(header);
-        }
-
-        internal static RequestFrame ReadHeader(ReadOnlySpan<byte> header)
-        {
-            var (id, size, control) = Frames.ReadRequest(header);
-            return new RequestFrame(id, size, control);
-        }
-    }
+    private sealed record QueuedDispatch(ConnectionPump Pump, QueuedCall[] Batch, int Count);
 
     /// <summary>Dispatches contiguous pages directly until an operation needs the multiplexed reader and writer.</summary>
     private static class BufferedDispatch
@@ -717,8 +650,6 @@ internal sealed class ConnectionPump
             }
         }
 
-        private static bool ShouldStop(ReadResult read) => read.IsCanceled || read.Buffer.IsEmpty;
-
         private static int EncodeOrTransfer(ConnectionPump pump, in PendingResponse reply, ref Memory<byte> output, int used)
         {
             if (output.IsEmpty)
@@ -752,6 +683,8 @@ internal sealed class ConnectionPump
             return false;
         }
 
+        private static bool ShouldStop(ReadResult read) => read.IsCanceled || read.Buffer.IsEmpty;
+
         private static bool TryRead(ReadOnlySpan<byte> bytes, out RequestFrame frame)
         {
             frame = default;
@@ -759,6 +692,79 @@ internal sealed class ConnectionPump
                 return false;
             frame = FrameIo.ReadHeader(bytes);
             return frame.Size <= InlineRequestBytes && bytes.Length >= Frames.RequestBytes + frame.Size;
+        }
+    }
+
+    private static class Events
+    {
+        internal static readonly LogEvent CallFailure = new(3032, "LogCallFailure", "Binary cache request {RequestId} failed");
+    }
+
+    private static class FrameIo
+    {
+        internal static async ValueTask<byte[]> ReadBodyAsync(Stream input, int size, CancellationToken cancellationToken)
+        {
+            var body = ArrayPool<byte>.Shared.Rent(size);
+            try
+            {
+                await input.ReadExactlyAsync(body.AsMemory(0, size), cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                return body;
+            }
+            catch
+            {
+                ArrayPool<byte>.Shared.Return(body);
+                throw;
+            }
+        }
+
+        internal static async ValueTask<(int Size, int ValueBytes)> ReadExtensionAsync(Stream input, CancellationToken cancellationToken)
+        {
+            var bytes = ArrayPool<byte>.Shared.Rent(Frames.ExtendedRequestBytes);
+            try
+            {
+                await input.ReadExactlyAsync(bytes.AsMemory(0, Frames.ExtendedRequestBytes), cancellationToken).ConfigureAwait(false);
+                return (Frames.ReadExtendedSize(bytes), BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(sizeof(int))));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(bytes);
+            }
+        }
+
+        internal static RequestFrame ReadHeader(in ReadOnlySequence<byte> buffer)
+        {
+            var first = buffer.FirstSpan;
+            if (first.Length >= Frames.RequestBytes)
+                return ReadHeader(first);
+
+            Span<byte> header = stackalloc byte[Frames.RequestBytes];
+            buffer.Slice(0, Frames.RequestBytes).CopyTo(header);
+            return ReadHeader(header);
+        }
+
+        internal static RequestFrame ReadHeader(ReadOnlySpan<byte> header)
+        {
+            var (id, size, control) = Frames.ReadRequest(header);
+            return new RequestFrame(id, size, control);
+        }
+
+        internal static async ValueTask SkipBodyAsync(Stream input, int size, CancellationToken cancellationToken)
+        {
+            var buffer = ArrayPool<byte>.Shared.Rent(Frames.MaxBatchBytes);
+            try
+            {
+                while (size > 0)
+                {
+                    var length = Math.Min(size, Frames.MaxBatchBytes);
+                    await input.ReadExactlyAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                    size -= length;
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
     }
 
@@ -797,6 +803,38 @@ internal sealed class ConnectionPump
             finally
             {
                 current.Release();
+            }
+        }
+
+        private static void EncodeResponse(Span<byte> target, in PendingResponse frame, int size)
+        {
+            var status = frame.Response.Status;
+            if (size > Frames.MaxResponseBytes)
+            {
+                size = 0;
+                status = FrameStatus.ResourceExhausted;
+            }
+
+            if (size == 0 || frame.Response.Payload == null)
+                Frames.WriteReply(target, frame.Id, 0, Unsafe.BitCast<FrameStatus, int>(status));
+            else
+                Frames.WriteReplyMessage(target, frame.Id, size, Unsafe.BitCast<FrameStatus, int>(status), frame.Response.Payload);
+        }
+
+        private static async ValueTask WriteExtendedResponseAsync(PipeWriter writer, PendingResponse frame, int size, CancellationToken cancellationToken)
+        {
+            using var segments = new WireSegments();
+            const int headerBytes = Frames.ReplyBytes + Frames.ExtendedReplyBytes;
+            var header = segments.GetMemory(headerBytes);
+            Frames.WriteReply(header.Span, frame.Id, Frames.ExtendedSize, Unsafe.BitCast<FrameStatus, int>(frame.Response.Status));
+            Frames.WriteExtendedSize(header.Span[Frames.ReplyBytes..], size);
+            segments.Advance(headerBytes);
+            frame.Response.Payload!.WriteTo(segments);
+            foreach (var chunk in segments.Chunks())
+            {
+                var flush = await writer.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
+                if (flush.IsCanceled || flush.IsCompleted)
+                    throw new IOException("Extended cache reply was interrupted.");
             }
         }
 
@@ -851,45 +889,6 @@ internal sealed class ConnectionPump
 
             return largeSize;
         }
-
-        private static void EncodeResponse(Span<byte> target, in PendingResponse frame, int size)
-        {
-            var status = frame.Response.Status;
-            if (size > Frames.MaxResponseBytes)
-            {
-                size = 0;
-                status = FrameStatus.ResourceExhausted;
-            }
-
-            if (size == 0 || frame.Response.Payload == null)
-                Frames.WriteReply(target, frame.Id, 0, Unsafe.BitCast<FrameStatus, int>(status));
-            else
-                Frames.WriteReplyMessage(target, frame.Id, size, Unsafe.BitCast<FrameStatus, int>(status), frame.Response.Payload);
-        }
-
-        private static async ValueTask WriteExtendedResponseAsync(PipeWriter writer, PendingResponse frame, int size, CancellationToken cancellationToken)
-        {
-            using var segments = new WireSegments();
-            const int headerBytes = Frames.ReplyBytes + Frames.ExtendedReplyBytes;
-            var header = segments.GetMemory(headerBytes);
-            Frames.WriteReply(header.Span, frame.Id, Frames.ExtendedSize, Unsafe.BitCast<FrameStatus, int>(frame.Response.Status));
-            Frames.WriteExtendedSize(header.Span[Frames.ReplyBytes..], size);
-            segments.Advance(headerBytes);
-            frame.Response.Payload!.WriteTo(segments);
-            foreach (var chunk in segments.Chunks())
-            {
-                var flush = await writer.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
-                if (flush.IsCanceled || flush.IsCompleted)
-                    throw new IOException("Extended cache reply was interrupted.");
-            }
-        }
-    }
-
-    private sealed record QueuedDispatch(ConnectionPump Pump, QueuedCall[] Batch, int Count);
-
-    private static class Events
-    {
-        internal static readonly LogEvent CallFailure = new(3032, "LogCallFailure", "Binary cache request {RequestId} failed");
     }
 
     private sealed class MultiplexedQueues
@@ -903,9 +902,9 @@ internal sealed class ConnectionPump
 
         internal Task[] Jobs { get; } = new Task[MaxPending];
 
-        internal Channel<int> Slots { get; } = Channel.CreateBounded<int>(MaxPending);
-
         internal Channel<ResponseBatch> Outgoing { get; } = Channel.CreateBounded<ResponseBatch>(
             new BoundedChannelOptions(MaxPending) { SingleReader = true });
+
+        internal Channel<int> Slots { get; } = Channel.CreateBounded<int>(MaxPending);
     }
 }

@@ -126,42 +126,6 @@ internal sealed class SnapshotTriggerService : NodeWorkerBase, ISnapshotReadines
         Volatile.Write(ref _currentFailure, null);
     }
 
-    /// <summary>Runs one snapshot attempt; a failure the node can outlive backs off and returns, any other failure latches the service.</summary>
-    /// <param name="stoppingToken">The host stop token.</param>
-    /// <returns><see langword="false" /> when the service latched fatally and the loop must end.</returns>
-    private async Task<bool> TrySnapshotAsync(CancellationToken stoppingToken)
-    {
-        try
-        {
-            // A tick the triggers skip, or an attempt that publishes nothing, proves nothing about the failure.
-            if (await _coordinator.SnapshotAsync(_journal, stoppingToken).ConfigureAwait(false))
-                RecordSuccess();
-
-            return true;
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            throw;
-        }
-#pragma warning disable CA1031 // Any failure outside the retriable list latches the service fatally instead of stopping the host.
-        catch (Exception ex)
-#pragma warning restore CA1031
-        {
-            // A latched journal pipeline cannot recover without a restart, and neither can a failure this service does not know.
-            if (!IsRetriable(ex) || _journal.GetJournalThreadFailure() != null)
-            {
-                RecordFatalCrash(ex);
-                return false;
-            }
-
-            var failure = PublishFailure(ex);
-            var backoff = ComputeBackoff(failure.ConsecutiveFailures);
-            SnapshotLog.SnapshotFailedRetrying(_log, ex, failure.ConsecutiveFailures, Convert.ToInt32(backoff.TotalMilliseconds));
-            await Task.Delay(backoff, _timeProvider, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            return true;
-        }
-    }
-
     private async Task RunSnapshotLoopAsync(CancellationToken stoppingToken)
     {
         // The tick is one more snapshot request from a single one-shot timer, re-armed after every round so it fires a period after the
@@ -196,6 +160,40 @@ internal sealed class SnapshotTriggerService : NodeWorkerBase, ISnapshotReadines
                 break;
 
             _ = tick.Change(period, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>Runs one snapshot attempt; a failure the node can outlive backs off and returns, any other failure latches the service.</summary>
+    /// <param name="stoppingToken">The host stop token.</param>
+    /// <returns><see langword="false" /> when the service latched fatally and the loop must end.</returns>
+    private async Task<bool> TrySnapshotAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            // A tick the triggers skip, or an attempt that publishes nothing, proves nothing about the failure.
+            if (await _coordinator.SnapshotAsync(_journal, stoppingToken).ConfigureAwait(false))
+                RecordSuccess();
+
+            return true;
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // A latched journal pipeline cannot recover without a restart, and neither can a failure this service does not know.
+            if (!IsRetriable(ex) || _journal.GetJournalThreadFailure() != null)
+            {
+                RecordFatalCrash(ex);
+                return false;
+            }
+
+            var failure = PublishFailure(ex);
+            var backoff = ComputeBackoff(failure.ConsecutiveFailures);
+            SnapshotLog.SnapshotFailedRetrying(_log, ex, failure.ConsecutiveFailures, Convert.ToInt32(backoff.TotalMilliseconds));
+            await Task.Delay(backoff, _timeProvider, stoppingToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            return true;
         }
     }
 }

@@ -145,9 +145,7 @@ internal sealed class TcpListenerHost
         {
             LogConnectionFailure(_log, exception);
         }
-#pragma warning disable CA1031 // Isolate an unexpected session failure from other connections and the accept loop.
         catch (Exception exception)
-#pragma warning restore CA1031
         {
             LogSessionFailure(_log, exception);
         }

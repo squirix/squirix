@@ -20,9 +20,7 @@ internal static class TaskCompletionSourceExtensions
             {
                 action(state);
             }
-#pragma warning disable CA1031 // The failure is delivered to the awaiter of the source, so it must not escape to the caller
             catch (Exception ex)
-#pragma warning restore CA1031
             {
                 _ = source.TrySetException(ex);
                 return;

@@ -84,7 +84,6 @@ internal sealed class JournalStopper
         var passes = IsAttemptRunning() ? 2 : 1;
         for (var pass = 0; pass < passes && !IsStopped(); pass++)
         {
-#pragma warning disable CA1031 // Disposal must not throw; the failure is logged loudly and the journal stays open for a later stop.
             try
             {
                 await StopAsync(HasAttempted() ? _owner.GraceJoinFloor : _owner.ShutdownBudget).ConfigureAwait(false);
@@ -94,7 +93,6 @@ internal sealed class JournalStopper
             {
                 failure = ex;
             }
-#pragma warning restore CA1031
         }
 
         if (failure != null)
@@ -102,6 +100,28 @@ internal sealed class JournalStopper
     }
 
     private static TimeSpan StageWait(long deadline, TimeSpan floor) => ShutdownStageWait(deadline, Environment.TickCount64, floor);
+
+    /// <summary>
+    /// Gives callers whose frame is already durable a bounded chance to apply it to memory before the mutation gate is disposed
+    /// under them, so they get a definite success instead of a commit-unknown failure.
+    /// </summary>
+    /// <param name="wait">How long to wait for the in-flight applies.</param>
+    /// <returns>A task that completes when the in-flight applies drained or the wait gave up.</returns>
+    private async ValueTask AwaitInFlightAppliesAsync(TimeSpan wait)
+    {
+        // Called only after the journal thread joined and every durability waiter completed or faulted, so an applier still
+        // counted here waits only for the mutation gate or its own memory apply. Stopping holds that gate at no point, so the wait cannot deadlock
+        // with such an applier; a gate held elsewhere is bounded by the timeout, after which the applier fails on the disposed gate.
+        using var timeout = new CancellationTokenSource(wait);
+        try
+        {
+            await _owner.InFlightApplyGate.WaitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            DiagnosticsLog.JournalInFlightApplyWaitTimedOut(_log);
+        }
+    }
 
     /// <summary>
     /// Releases every caller the journal can still reach, pending or in flight, so none outlives a failed stop on a stuck disk. The accepted
@@ -258,7 +278,6 @@ internal sealed class JournalStopper
             // the stop), and quarantined buffers return to the pool immediately.
             _ = FaultReachableWaiters();
             _abandonedAppends += _owner.DurabilityPipeline.ReclaimAbandonedAppendsPostJoin();
-#pragma warning disable CA1031 // The failure is reported after the remaining resources are released and the in-flight applies had their wait.
             try
             {
                 _segmentWriter.Dispose();
@@ -272,7 +291,6 @@ internal sealed class JournalStopper
                 _owner.Ring.Dispose();
                 _owner.BackgroundCancellation.Dispose();
             }
-#pragma warning restore CA1031
 
             await AwaitInFlightAppliesAsync(StageWait(deadline, InFlightApplyWaitFloor)).ConfigureAwait(false);
         }
@@ -284,27 +302,5 @@ internal sealed class JournalStopper
         }
 
         return disposeFailure;
-    }
-
-    /// <summary>
-    /// Gives callers whose frame is already durable a bounded chance to apply it to memory before the mutation gate is disposed
-    /// under them, so they get a definite success instead of a commit-unknown failure.
-    /// </summary>
-    /// <param name="wait">How long to wait for the in-flight applies.</param>
-    /// <returns>A task that completes when the in-flight applies drained or the wait gave up.</returns>
-    private async ValueTask AwaitInFlightAppliesAsync(TimeSpan wait)
-    {
-        // Called only after the journal thread joined and every durability waiter completed or faulted, so an applier still
-        // counted here waits only for the mutation gate or its own memory apply. Stopping holds that gate at no point, so the wait cannot deadlock
-        // with such an applier; a gate held elsewhere is bounded by the timeout, after which the applier fails on the disposed gate.
-        using var timeout = new CancellationTokenSource(wait);
-        try
-        {
-            await _owner.InFlightApplyGate.WaitAsync(timeout.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            DiagnosticsLog.JournalInFlightApplyWaitTimedOut(_log);
-        }
     }
 }

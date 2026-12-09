@@ -28,26 +28,6 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
 
     private static readonly byte[] Payload = [1, 2, 3];
 
-    /// <summary>A waiter parked in an open batch at graceful stop completes successfully and later waits succeed at once.</summary>
-    /// <param name="cancellationToken">The test cancellation token.</param>
-    [Test]
-    public async Task StopCompletesParkedWaiter(CancellationToken cancellationToken)
-    {
-        var options = CreateOptions();
-        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        using var writer = new FlushSegmentWriter();
-        await using var journal = new JournalCoordinator(options, await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken), manifestStore, new AsyncManualResetEvent(true), writer, NullLoggerFactory.Instance, TimeProvider.System);
-        await journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken);
-        var parked = CommitAsync(journal);
-        _ = await Assert.That(parked.IsCompleted).IsFalse();
-
-        // ReSharper disable once DisposeOnUsingVariable
-        await journal.DisposeAsync();
-
-        await parked.WaitAsync(Bound, TimeProvider.System, cancellationToken);
-        await CommitAsync(journal).WaitAsync(Bound, TimeProvider.System, cancellationToken);
-    }
-
     /// <summary>A failure recorded before the stop keeps parked and later waits failing, and the seal does not override it.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -83,11 +63,30 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
         _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(journal, cancellationToken, static (j, token) => _ = j.AwaitDurabilityCommitAsync(token).AsTask());
     }
 
+    /// <summary>A waiter parked in an open batch at graceful stop completes successfully and later waits succeed at once.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task StopCompletesParkedWaiter(CancellationToken cancellationToken)
+    {
+        var options = CreateOptions();
+        using var manifestStore = new Ledger(options, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
+        using var writer = new FlushSegmentWriter();
+        await using var journal = new JournalCoordinator(options, await manifestStore.ReadCurrentOrDefaultAsync(cancellationToken), manifestStore, new AsyncManualResetEvent(true), writer, NullLoggerFactory.Instance, TimeProvider.System);
+        await journal.AppendPutUnderGateAsync(new CacheKey("ns", "k"), Payload, cancellationToken);
+        var parked = CommitAsync(journal);
+        _ = await Assert.That(parked.IsCompleted).IsFalse();
+
+        // ReSharper disable once DisposeOnUsingVariable
+        await journal.DisposeAsync();
+
+        await parked.WaitAsync(Bound, TimeProvider.System, cancellationToken);
+        await CommitAsync(journal).WaitAsync(Bound, TimeProvider.System, cancellationToken);
+    }
+
     private static Task CommitAsync(JournalCoordinator journal) => journal.AwaitDurabilityCommitAsync(CancellationToken.None).AsTask();
 
     private static async Task<Exception?> StopAsync(JournalCoordinator journal)
     {
-#pragma warning disable CA1031 // The failed final flush may also surface from the stop; the caller only observes the waiter outcome.
         try
         {
             await journal.DisposeAsync();
@@ -97,7 +96,6 @@ public sealed class JournalGroupCommitSealTests : IsolatedStorageTestBase
         {
             return ex;
         }
-#pragma warning restore CA1031
     }
 
     private PersistenceOptions CreateOptions() => new()
