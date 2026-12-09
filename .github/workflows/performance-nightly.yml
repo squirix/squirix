@@ -115,6 +115,9 @@ jobs:
                     - name: Pipelined SDK cache fill
                       manifest: pipelined-fill-baseline
                       artifact: pipelined-fill-performance
+                    - name: JSON wire performance
+                      manifest: json-wire-baseline
+                      artifact: json-wire-performance
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
