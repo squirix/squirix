@@ -1,0 +1,38 @@
+{
+  "baselineTag": "json-wire@c291628b2add",
+  "baselineCommit": "c291628b2add6ef4086218e7181309d58a8b19ca",
+  "timeTolerance": 0.2,
+  "allocationTolerance": 0.05,
+  "maxRelativeStandardError": 0.05,
+  "minSamples": 10,
+  "suites": [
+    {
+      "name": "server-json",
+      "project": "benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj",
+      "entryPoint": "tools/ci/performance-guard/Program.cs",
+      "sources": [
+        "CacheValueWireBenchmarks.cs",
+        "CacheEntryJsonValueBenchmarks.cs"
+      ],
+      "filters": [
+        "*CacheValueWireBenchmarks.MapStoredJson",
+        "*CacheValueWireBenchmarks.MapElementToWire",
+        "*CacheEntryJsonValueBenchmarks.Decode(PropertyCount: 64)"
+      ],
+      "cases": [
+        {
+          "name": "CacheValueWireBenchmarks.MapStoredJson",
+          "checkTime": true
+        },
+        {
+          "name": "CacheValueWireBenchmarks.MapElementToWire",
+          "checkTime": true
+        },
+        {
+          "name": "CacheEntryJsonValueBenchmarks.Decode(PropertyCount=64)",
+          "checkTime": true
+        }
+      ]
+    }
+  ]
+}
