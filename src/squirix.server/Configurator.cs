@@ -104,6 +104,10 @@ public static class Configurator
         target.ExpirationSweepIntervalMilliseconds = source.ExpirationSweepIntervalMilliseconds;
         target.Resp = source.Resp;
         target.ClusterId = source.ClusterId;
+        target.DynamicClusterEnabled = source.DynamicClusterEnabled;
+        target.GenesisManifestPath = source.GenesisManifestPath;
+        target.Join = source.Join?.Snapshot();
+        target.MetadataReplacement = source.MetadataReplacement?.Snapshot();
         target.NodeId = source.NodeId;
         target.Uri = source.Uri;
         target.VirtualNodes = source.VirtualNodes;

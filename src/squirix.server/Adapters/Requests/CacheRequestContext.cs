@@ -1,6 +1,7 @@
 using System;
 using System.Security.Claims;
 using System.Threading;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
@@ -23,11 +24,16 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     public bool Forwarded { get; internal set; }
 
+    public string? RequiredLocalGroup { get; internal set; }
+    public ClusterDirectHint? ClusterDirectHint => DirectCall?.Hint;
+
     public bool ReportUnknownMutationOutcome { get; internal set; }
 
     public string? AdmissionClientId { get; internal set; }
 
-    internal required string Path { get; init; }
+    internal ClusterDirectCall? DirectCall { get; set; }
+
+    internal required string Path { get; set; }
 
     internal IServiceProvider? RequestServices { get; init; }
 

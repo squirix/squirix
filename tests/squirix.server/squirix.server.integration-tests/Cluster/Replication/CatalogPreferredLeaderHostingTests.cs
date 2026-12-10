@@ -1,0 +1,185 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Composition;
+using Squirix.Server.IntegrationTests.Support;
+using Squirix.Server.Logging;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Replication;
+using Squirix.Server.Storage;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+
+/// <summary>Exercises the first transfer to the admitted preferred voter over real mTLS replication.</summary>
+[NotInParallel]
+public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
+{
+    /// <summary>A late preferred voter takes the first tenure without changing ownership or losing a confirmed value.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(125_000)]
+    public async Task AdmittedPreferredVoterTakesFirstTenure(CancellationToken token)
+    {
+        ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri()), new("n4", GetNextHttpUri())];
+        ClusterIdentity? identity = null;
+        var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+        using var owned = identity!;
+        using var volumes = new TempDirectory("catalog-preferred-late");
+        var genesis = new GenesisManifest(1, Guid.NewGuid(), [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
+        var applicant = CatalogElectionHostingTests.Voter(peers[3], 4);
+        var path = Path.Join(volumes, "genesis.json");
+        var disk = Path.Join(volumes, "preferred");
+        try
+        {
+            await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+            await using var a = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token);
+            await using var b = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token);
+            var (group, unmoved, term, key) = await PrepareFirstTenureAsync((a, b), (owned, nodes[3], peers), (genesis.ClusterId, disk, applicant), token);
+
+            using var transfer = new StartupTransferLog(group.StorageId);
+            await using var d = await CatalogElectionHostingTests.StartVoterAsync(
+                owned, (nodes[3], peers), null, disk, token, (null, genesis.ClusterId), (null, null, null, transfer.Bind));
+            _ = await Assert.That(await transfer.Processed.WaitAsync(TimeSpan.FromSeconds(25), TimeProvider.System, token)).IsEqualTo(term);
+            await VerifyStartupTransferAsync((a, b, d), (nodes[0].Uri, group, unmoved, term, key), token);
+        }
+        finally
+        {
+            foreach (var node in nodes)
+                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+            foreach (var voter in genesis.Voters)
+                ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+            ListenPortPool.IntegrationTests.ReleasePort(applicant.RespAddress.Port);
+        }
+    }
+
+    private static async Task<(CatalogGroupPlan Group, CatalogSlotRange Unmoved, ulong Term, string Key)> PrepareFirstTenureAsync(
+        (ServerApplication First, ServerApplication Second) hosts,
+        (ClusterIdentity Identity, ClusterNode Node, ServerPeer[] Peers) network,
+        (Guid Cluster, string Disk, CatalogNodeIdentity Node) joining,
+        CancellationToken token)
+    {
+        var catalog = hosts.First.Services.Require<CatalogHostState>();
+        await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(35), TimeProvider.System, token);
+        await AdmitWithoutStartingAsync(network, joining, token);
+        var target = CatalogInitialPlacement.GroupIdFor(joining.Cluster, joining.Node.NodeId);
+        var group = target.ToString("N");
+        var a = hosts.First.Services.Require<IGroupLeaderTable>();
+        var b = hosts.Second.Services.Require<IGroupLeaderTable>();
+        await (First: a, Second: b, Group: group).WaitUntilAsync(
+            static state => state.First.HasLocalAuthority(state.Group, out _) || state.Second.HasLocalAuthority(state.Group, out _),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            token);
+        _ = await Assert.That(a.HasLocalAuthority(group, out var term) || b.HasLocalAuthority(group, out term)).IsTrue();
+        var last = catalog.Current!.Slots!.Ranges[^1];
+        var unmoved = last with { Start = last.End - 1 };
+        var key = CatalogElectionHostingTests.KeyInRange(in unmoved, "preferred-value");
+        await CatalogElectionHostingTests.WriteToLeaderAsync(hosts, (network.Peers[0].Uri, network.Peers[1].Uri), key, token);
+        return (catalog.Current.Groups!.FindPlan(target)!, unmoved, term, key);
+    }
+
+    private static async Task AdmitWithoutStartingAsync(
+        (ClusterIdentity Identity, ClusterNode Node, ServerPeer[] Peers) network,
+        (Guid Cluster, string Disk, CatalogNodeIdentity Node) joining,
+        CancellationToken token)
+    {
+        var (identity, node, peers) = network;
+        var (_, _, certificate) = await ClusterIdentity.ResolveForNodeAsync(identity, new TopologyOptions(peers) { NodeId = node.NodeId, Uri = node.Uri }, token);
+        using var material = certificate!;
+        _ = Directory.CreateDirectory(joining.Disk);
+        using var directoryLock = DataDirectoryLock.Acquire(joining.Disk);
+        var store = new CatalogJoinStore(joining.Disk);
+        var request = await store.PrepareAsync(joining.Cluster, joining.Node with { Incarnation = Guid.Empty }, token);
+        var client = new CatalogSeedClient(material, TimeProvider.System);
+        var reply = await client.JoinForAdmissionAsync([(peers[0].NodeId, peers[0].InterNodeUri!), (peers[1].NodeId, peers[1].InterNodeUri!)], request, token);
+        _ = await Assert.That(reply.Status).IsEqualTo(CatalogJoinStatus.Accepted);
+        _ = await store.CompleteAsync(reply, token);
+    }
+
+    private static async Task VerifyStartupTransferAsync(
+        (ServerApplication First, ServerApplication Second, ServerApplication Preferred) hosts,
+        (Uri Endpoint, CatalogGroupPlan Group, CatalogSlotRange Unmoved, ulong PriorTerm, string Key) confirmed,
+        CancellationToken token)
+    {
+        var d = hosts.Preferred.Services.Require<IGroupLeaderTable>();
+        var group = confirmed.Group.StorageId;
+        await (Leaders: d, Group: group, confirmed.PriorTerm).WaitUntilAsync(
+            static state => state.Leaders.HasLocalAuthority(state.Group, out var term) && term > state.PriorTerm,
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            token);
+        _ = await Assert.That(d.HasLocalAuthority(group, out var elected)).IsTrue();
+        _ = await Assert.That(elected).IsEqualTo(confirmed.PriorTerm + 1);
+        _ = await Assert.That(hosts.First.Services.Require<IGroupLeaderTable>().HasLocalAuthority(group, out _)).IsFalse();
+        _ = await Assert.That(hosts.Second.Services.Require<IGroupLeaderTable>().HasLocalAuthority(group, out _)).IsFalse();
+
+        var registry = hosts.Preferred.Services.Require<ReplicaGroupRegistry>();
+        _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
+        var status = await log!.GetStatusAsync(token);
+        var votes = status.VotingConfiguration!;
+        _ = await Assert.That((status.CurrentTerm, votes.Index, votes.Term, votes.IsJoint)).IsEqualTo((elected, 1UL, 1UL, false));
+        _ = await Assert.That(votes.Members.AsSpan().SequenceEqual(confirmed.Group.Voters.AsSpan())).IsTrue();
+        var catalog = hosts.Preferred.Services.Require<CatalogHostState>();
+        var slot = RedisHashSlot.GetSlot(confirmed.Key);
+        var owned = catalog.Current!.Slots!.Find(slot);
+        _ = await Assert.That((owned.GroupId, owned.Epoch)).IsEqualTo((confirmed.Unmoved.GroupId, confirmed.Unmoved.Epoch));
+        using var channel = CreateBinaryChannel(confirmed.Endpoint);
+        var value = await new CacheWireClient(channel).GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = confirmed.Key }, cancellationToken: token);
+        _ = await Assert.That(value.Found).IsTrue();
+        _ = await Assert.That(value.Value?.StringValue).IsEqualTo("catalog-ready");
+    }
+
+    private sealed class StartupTransferLog : IServerLoggerFactory, IServerLogger
+    {
+        private readonly string _group;
+        private readonly TaskCompletionSource<ulong> _processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal StartupTransferLog(string group)
+        {
+            _group = group;
+        }
+
+        internal Task<ulong> Processed => _processed.Task;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public IServerLogger CreateLogger(string categoryName) => this;
+
+        public void Dispose()
+        {
+        }
+
+        public bool IsEnabled(ServerLogLevel logLevel) => logLevel == ServerLogLevel.Information;
+
+        public void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (string.Equals(eventId.Name, "TransferProcessed", StringComparison.Ordinal) &&
+                state is LogEventState<(string Group, ulong Term)> info &&
+                info[0].Value is string group && string.Equals(group, _group, StringComparison.Ordinal) &&
+                info[1].Value is ulong term)
+            {
+                _ = _processed.TrySetResult(term);
+                Console.WriteLine(formatter(state, exception));
+            }
+        }
+
+        internal void Bind(TestServiceCollection services) =>
+            _ = services.RemoveAll<IServerLoggerFactory>().AddSingleton<IServerLoggerFactory>(this);
+    }
+}

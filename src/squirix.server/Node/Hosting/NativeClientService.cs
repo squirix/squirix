@@ -21,7 +21,10 @@ using Squirix.Server.Networking.Management;
 using Squirix.Server.Networking.Peer;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.Networking.Scurry;
+using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Observability.Metrics;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
@@ -213,8 +216,14 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var feature = _services.Require<FeatureState>();
         var peer = new NativePeerEndpoint(_services, peerPort, feature.NetworkReplicationEnabled || feature.FoundationOnly);
         var verifier = new PeerHandshakeVerifier(material.PeerChains!, TimeProvider.System, _services.Require<IServerLoggerFactory>().CreateLogger<PeerHandshakeVerifier>());
-        var handshake = new InboundPeerHandshake(verifier, material.NodeCertificate!, MtlsTopology.GetRemotePeerNodeIds(_topology));
-        ListenerBinding.Add(internalUri, socket => new TcpListenerHost(socket, handshake.CreateServerOptions, peer.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256), listeners);
+        var join = _services.Find<CatalogJoinService>();
+        var handshake = new InboundPeerHandshake(verifier, material.NodeCertificate!, MtlsTopology.GetRemotePeerNodeIds(_topology), join != null);
+        Func<SslStream, IPEndPoint, CancellationToken, CancellationToken, Task> serve = join == null
+            ? peer.ServeAsync
+            : (stream, remote, graceful, abort) => stream.NegotiatedApplicationProtocol == CatalogJoinWire.Protocol
+                ? join.ServeAsync(stream, graceful, abort)
+                : peer.ServeAsync(stream, remote, graceful, abort);
+        ListenerBinding.Add(internalUri, socket => new TcpListenerHost(socket, handshake.CreateServerOptions, serve, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256), listeners);
     }
 
     private TcpListenerHost CreateBinaryListener(Socket socket, SslServerAuthenticationOptions? tls)
@@ -234,9 +243,12 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var logger = _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory);
         var index = listeners.Count;
         var clock = _services.Require<TimeProvider>();
-        var cache = new CacheCommands(_services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay);
+        var cache = new CacheCommands(
+            _services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay, _services.Find<IRespSlotAuthority>(), _services.Find<OwnerRouteMetrics>());
+        var discovery = _services.Find<IClusterTopologyDiscovery>();
         Func<Stream, IPEndPoint, CancellationToken, CancellationToken, Task> serve =
-            (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock).RunAsync(stream, graceful, abort);
+            (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock, discovery, _topology.NodeId)
+                .RunAsync(stream, graceful, abort);
         ListenerBinding.Add(_respUri, socket => new TcpListenerHost(socket, tls, serve, logger, 64), listeners);
         if (listeners[index].Socket.LocalEndPoint is IPEndPoint bound)
             RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;

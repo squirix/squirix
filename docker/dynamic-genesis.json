@@ -1,0 +1,27 @@
+{
+  "Version": 1,
+  "ClusterId": "c8cb61ef-c00a-42c0-890d-abf25c8cd8b2",
+  "Voters": [
+    {
+      "NodeId": "A",
+      "Incarnation": "64836847-4569-439c-ac79-ed08931aca59",
+      "NativeAddress": "https://squirix-node-a:5000/",
+      "PeerAddress": "https://squirix-node-a:5100/",
+      "RespAddress": "rediss://squirix-node-a:6379/"
+    },
+    {
+      "NodeId": "B",
+      "Incarnation": "c2dde208-8ade-4382-a34b-815d8be0db20",
+      "NativeAddress": "https://squirix-node-b:5000/",
+      "PeerAddress": "https://squirix-node-b:5100/",
+      "RespAddress": "rediss://squirix-node-b:6379/"
+    },
+    {
+      "NodeId": "C",
+      "Incarnation": "d694daed-b531-4a4a-b284-a2cabb595446",
+      "NativeAddress": "https://squirix-node-c:5000/",
+      "PeerAddress": "https://squirix-node-c:5100/",
+      "RespAddress": "rediss://squirix-node-c:6379/"
+    }
+  ]
+}

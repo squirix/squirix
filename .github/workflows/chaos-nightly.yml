@@ -20,11 +20,11 @@ jobs:
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
         steps:
-            - name: Checkout the workflow commit
+            - name: Checkout source for checker controls
               id: checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: ${{ github.sha }}
+                  ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
                   persist-credentials: false
 
             - name: Setup .NET
@@ -36,6 +36,7 @@ jobs:
               run: |
                   echo "CONTROLS_ROOT=$RUNNER_TEMP/squirix-chaos-controls" >> "$GITHUB_ENV"
                   mkdir -p "$RUNNER_TEMP/squirix-chaos-controls"
+                  echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
             - name: Verify scheduler controls
               run: |
@@ -57,6 +58,12 @@ jobs:
                     --results-directory "$CONTROLS_ROOT/model-results" \
                     "-bl:$CONTROLS_ROOT/model-controls-{}.binlog"
 
+            - name: Verify slot handoff and single-writer model
+              run: |
+                  dotnet test --project tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj \
+                    --treenode-filter '/*/*/HandoffModelTests/*' --report-trx --minimum-expected-tests 16 --zero-tests-policy strict \
+                    --results-directory "$CONTROLS_ROOT/handoff-results"
+
             - name: Verify leadership transfer policy controls
               run: |
                   dotnet test --project tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj \
@@ -71,6 +78,238 @@ jobs:
                   retention-days: 30
                   if-no-files-found: warn
                   path: ${{ runner.temp }}/squirix-chaos-controls/**
+
+    dynamic-cluster-correctness:
+        needs: checker-controls
+        runs-on: windows-latest
+        timeout-minutes: 40
+        steps:
+            - name: Checkout the checked revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.checker-controls.outputs.commit }}
+                  persist-credentials: false
+
+            - name: Record the workflow and source revisions
+              shell: pwsh
+              run: |
+                  $tested = git rev-parse HEAD
+                  New-Item -ItemType Directory -Force TestResults | Out-Null
+                  @{workflow = $env:GITHUB_WORKFLOW_SHA; tested = $tested; schedules = 'fixed-regression'} |
+                    ConvertTo-Json | Set-Content TestResults/revision.json
+                  "Workflow revision $env:GITHUB_WORKFLOW_SHA and tested revision $tested" >> $env:GITHUB_STEP_SUMMARY
+
+            - name: Run dynamic cluster suites
+              uses: ./.github/actions/run-test-suite
+              env:
+                  SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-histories
+                  SQUIRIX_RESP_JOIN_PACE_MS: '0'
+              with:
+                  os: windows-latest
+                  suite: dynamic-cluster
+                  build: 'true'
+
+            - name: Verify dynamic regression counts
+              shell: pwsh
+              run: |
+                  $expected = @{
+                    'dynamic-process' = @(
+                      'ClientRecoversAfterSeedAndLeaderExit(3)', 'ClientRecoversAfterSeedAndLeaderExit(4)', 'ClientRecoversAfterSeedAndLeaderExit(5)',
+                      'CandidateRestoresMovedSlot(3)', 'CandidateRestoresMovedSlot(5)', 'CatalogQuorumLossFencesAdmission',
+                      'DataQuorumLossKeepsCatalogAdmission', 'ReplacedMetadataVoterKeepsAdmission',
+                      'RegisterHandoffKeepsLegalHistory(3)', 'RegisterHandoffKeepsLegalHistory(5)',
+                      'RespClientRecoversAfterSlotMove(3)', 'RespClientRecoversAfterSlotMove(5)'
+                    )
+                    'dynamic-hosting' = @(
+                      'ActivationReplayAfterSnapshot', 'AdmittedPreferredVoterTakesFirstTenure', 'CandidateRecoversPromotedDataGroup(False)', 'CandidateRecoversPromotedDataGroup(True)',
+                      'CompetingDecisionsSurviveElection(False)', 'CompetingDecisionsSurviveElection(True)',
+                      'CursorSurvivesBothLeaderExits(3)', 'CursorSurvivesBothLeaderExits(5)',
+                      'DurableGenesisNeedsLiveMajority', 'ElectedSourceWaitsForAppliedFreeze', 'ExpirySurvivesElectionAndReplay', 'FreezeWaitsForCommittedWriteApply',
+                      'FiveVotersFenceCompetingCreates(False)', 'FiveVotersFenceCompetingCreates(True)',
+                      'FrozenIntervalRefusesLiveTraffic', 'FrozenRangeSurvivesMetadataOutage',
+                      'HandoffContinuesAfterLeaderLoss(False, False, False)', 'HandoffContinuesAfterLeaderLoss(False, False, True)',
+                      'HandoffContinuesAfterLeaderLoss(False, True, False)', 'HandoffContinuesAfterLeaderLoss(True, False, False)',
+                      'HandoffResumesAfterSeedlessRestart(False)', 'HandoffResumesAfterSeedlessRestart(True)',
+                      'JointMajoritiesCannotActSeparately(False)', 'JointMajoritiesCannotActSeparately(True)',
+                      'LargeStagingSurvivesTargetDiskLoss', 'LearnerRestoresLargeMovedSlot', 'LatePeerRepliesCannotRestoreAuthority', 'LateVoterInstallsCatalogAndSuffix',
+                      'LivePartitionsFenceBothProtocols(3)', 'LivePartitionsFenceBothProtocols(5)', 'QueuedWriteCannotAcknowledgeReusedIndex',
+                      'RedisClientDiscoversServingPrimaries', 'ReplacedMetadataQuorumRestartsSeedless', 'RecoversInterruptedSnapshotAndSuffix'
+                    )
+                  }
+                  foreach ($suite in $expected.Keys) {
+                    [xml]$report = Get-Content -Raw "TestResults/$suite.trx"
+                    $passed = @($report.TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Passed' | ForEach-Object testName)
+                    $missing = @($expected[$suite] | Where-Object { $_ -notin $passed })
+                    if ($missing.Count -gt 0) {
+                      throw "Missing or unsuccessful scenarios in ${suite}: $($missing -join ', ')"
+                    }
+                    "$suite passed $($passed.Count) tests" >> $env:GITHUB_STEP_SUMMARY
+                  }
+
+            - name: Replay dynamic handoff histories offline
+              shell: pwsh
+              run: |
+                  $metadata = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/rf3-metadata-replacement.json"
+                  if (!(Test-Path $metadata)) {
+                    throw "Missing RF3 metadata replacement and seedless admission evidence."
+                  }
+                  $replicaCounts = @(3, 5)
+                  foreach ($replicas in $replicaCounts) {
+                    $prefix = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-handoff"
+                    $resp = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-resp-handoff.json"
+                    if (!(Test-Path $resp)) {
+                      throw "Missing RESP handoff measurements for RF$replicas."
+                    }
+                    $election = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-joined-follower.json"
+                    if (!(Test-Path $election)) {
+                      throw "Missing promoted follower election evidence for RF$replicas."
+                    }
+                    if (!(Test-Path "$prefix.fault.json")) {
+                      throw "Missing dynamic handoff fault evidence for RF$replicas."
+                    }
+                    $batches = Get-Content -Raw "$prefix.batches.json" | ConvertFrom-Json
+                    if ($batches.completedSamples -le 0 -or $batches.p99StallMs -le 0 -or $null -eq $batches.slowestBatch) {
+                      throw "Missing timed handoff batches for RF$replicas."
+                    }
+                    $histories = [ordered]@{ "before-restart" = "$prefix.before-restart.history.json"; "after-restart" = "$prefix.history.json" }
+                    foreach ($replay in $histories.GetEnumerator()) {
+                      if (!(Test-Path $replay.Value)) {
+                        throw "Missing dynamic handoff history for RF$replicas ($($replay.Key))."
+                      }
+                      $env:SQUIRIX_CHAOS_HISTORY = $replay.Value
+                      dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                        --treenode-filter '/*/*/ProcessChaosTests/SavedHistoryHasLegalOrder' `
+                        --minimum-expected-tests 1 --zero-tests-policy strict `
+                        --results-directory TestResults --report-trx --report-trx-filename "dynamic-history-rf$replicas-$($replay.Key)-replay.trx"
+                      if ($LASTEXITCODE -ne 0) {
+                        throw "Dynamic handoff history replay failed for RF$replicas ($($replay.Key))."
+                      }
+                    }
+                  }
+
+            - name: Verify Native batches and interrupted source capture across a held slot freeze
+              shell: pwsh
+              run: |
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicBatchFreezeTests/(HealthyBatchItemsContinueDuringFreeze)|(RecoversInterruptedSourceImage)' `
+                    --minimum-expected-tests 2 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-batch-freeze.trx
+
+            - name: Refuse populated 0.2 volumes before bootstrap and join
+              shell: pwsh
+              run: |
+                  $tools = Join-Path $env:RUNNER_TEMP 'legacy-server'
+                  dotnet tool install squirix.server.tool --version 0.2.0 --framework net10.0 --tool-path $tools
+                  if ($LASTEXITCODE -ne 0) { throw 'Failed to install the pinned server.' }
+                  $hosts = @(Get-ChildItem $tools -Force -Recurse -Filter Squirix.Server.Host.dll |
+                    Where-Object { $_.Directory.Parent.Name -eq 'net10.0' })
+                  if ($hosts.Count -ne 1) { throw 'Expected one .NET 10 server from the pinned package.' }
+                  $env:SQUIRIX_LEGACY_SERVER_HOST = $hosts[0].FullName
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicLegacyVolumeTests/RefusesPopulatedVolume' `
+                    --minimum-expected-tests 1 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-legacy-volume.trx
+
+            - name: Verify recovery at genesis publication boundaries
+              shell: pwsh
+              run: |
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicGenesisProcessTests/*' `
+                    --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-genesis.trx
+
+            - name: Run a recorded metadata quorum loss schedule
+              shell: pwsh
+              env:
+                  CHAOS_REPLICAS: '5'
+                  SQUIRIX_FAULT_SEED: ${{ inputs.seed }}
+              run: |
+                  $seed = dotnet run --file tools/chaos/run.cs -- --ci-seed
+                  if ($LASTEXITCODE -ne 0 -or $seed -notmatch '^-?\d+$') {
+                    throw "The dynamic quorum-loss seed could not be resolved."
+                  }
+                  $env:SQUIRIX_DYNAMIC_TEST_SEED = $seed
+                  $revision = Get-Content -Raw TestResults/revision.json | ConvertFrom-Json
+                  $revision | Add-Member -NotePropertyName quorumLossSeed -NotePropertyValue $seed
+                  $revision | ConvertTo-Json | Set-Content TestResults/revision.json
+                  "Dynamic metadata quorum-loss seed $seed" >> $env:GITHUB_STEP_SUMMARY
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicProcessTests/CatalogQuorumLossFencesAdmission' `
+                    --minimum-expected-tests 1 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-quorum-loss-rotation.trx
+
+            - name: Verify RF3 transfer beyond a closed snapshot
+              shell: pwsh
+              env:
+                  SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-histories
+              run: |
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicLargeTransferTests/MovesMoreThanClosedSnapshotSize' `
+                    --minimum-expected-tests 1 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-large-transfer.trx
+
+            - name: Upload dynamic cluster revision and results
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: dynamic-cluster-correctness-attempt-${{ github.run_attempt }}
+                  retention-days: 30
+                  if-no-files-found: warn
+                  path: |
+                      TestResults/revision.json
+                      TestResults/dynamic-*.trx
+                      TestResults/dynamic-histories/*.json
+                      test-output-dynamic-*.log
+
+    dynamic-cluster-balance:
+        needs: checker-controls
+        runs-on: ubuntu-latest
+        timeout-minutes: 165
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - replicas: 3
+                      filter: RfThreeExpansionBalancesAllSlots
+                    - replicas: 5
+                      filter: RfFiveExpansionBalancesAllSlots
+        env:
+            SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-balance
+        steps:
+            - name: Checkout the checked revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.checker-controls.outputs.commit }}
+                  persist-credentials: false
+
+            - name: Setup .NET
+              uses: ./.github/actions/setup-sdk
+              with:
+                  net10-runtime: 'true'
+
+            - name: Ensure Dev HTTPS Certificate
+              shell: bash
+              run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
+
+            - name: Verify complete RF${{ matrix.replicas }} slot balance
+              shell: pwsh
+              run: |
+                  New-Item -ItemType Directory -Force TestResults | Out-Null
+                  @{workflow = $env:GITHUB_WORKFLOW_SHA; tested = (git rev-parse HEAD)} |
+                    ConvertTo-Json | Set-Content TestResults/revision.json
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release `
+                    --treenode-filter '/*/*/DynamicWholeBalanceTests/${{ matrix.filter }}' `
+                    --minimum-expected-tests 1 --zero-tests-policy strict `
+                    --results-directory TestResults --report-trx --report-trx-filename dynamic-whole-balance.trx
+
+            - name: Upload dynamic balance evidence
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: dynamic-cluster-balance-rf${{ matrix.replicas }}-attempt-${{ github.run_attempt }}
+                  retention-days: 30
+                  if-no-files-found: warn
+                  path: TestResults/
 
     process-chaos:
         needs: checker-controls
@@ -117,6 +356,15 @@ jobs:
                   cp tools/chaos/start.sh "$CHAOS_ROOT/bundle/start.sh"
                   docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$CHAOS_ROOT/bundle"
 
+            - name: Verify dynamic RF3 and RF5 handoff on Linux
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
+              run: |
+                  mkdir -p "$CHAOS_ROOT/dynamic-handoff"
+                  docker run --rm --entrypoint bash \
+                    --mount "type=bind,source=$GITHUB_WORKSPACE/tools/chaos/run-dynamic-process.sh,target=/app/run-dynamic-process.sh,readonly" \
+                    --mount "type=bind,source=$CHAOS_ROOT/dynamic-handoff,target=/results" \
+                    squirix-chaos:local /app/run-dynamic-process.sh "$(git rev-parse HEAD)"
+
             - name: Verify disk-full write refusal and recovery
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
               run: |
@@ -130,7 +378,7 @@ jobs:
                     --output "$CHAOS_ROOT/run" --commit "$(git rev-parse HEAD)"
 
             - name: Verify leader exit with stable addressing
-              if: ${{ !cancelled() && steps.build-image.outcome == 'success' && github.event_name == 'schedule' }}
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
                   dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario leader-exit \
                     --output "$CHAOS_ROOT/leader-exit" --commit "$(git rev-parse HEAD)"
@@ -149,6 +397,7 @@ jobs:
                   retention-days: 30
                   if-no-files-found: error
                   path: |
+                      ${{ runner.temp }}/squirix-chaos/dynamic-handoff/**
                       ${{ runner.temp }}/squirix-chaos/dns-loss/run.json
                       ${{ runner.temp }}/squirix-chaos/dns-loss/*.log
                       ${{ runner.temp }}/squirix-chaos/dns-loss/control/**

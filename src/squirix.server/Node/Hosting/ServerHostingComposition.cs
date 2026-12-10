@@ -9,6 +9,7 @@ using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
@@ -41,7 +42,7 @@ internal static class ServerHostingComposition
     /// <param name="configure">Optional composition overrides callback.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when builder configuration finishes.</returns>
-    internal static Task ConfigureBuilderAsync(
+    internal static async Task ConfigureBuilderAsync(
         NodeServices services,
         TopologyOptions cluster,
         Action<CompositionArgs>? configure = null,
@@ -49,13 +50,19 @@ internal static class ServerHostingComposition
     {
         var args = new CompositionArgs();
         configure?.Invoke(args);
-        return ConfigureBuilderCoreAsync(services, cluster, args, cancellationToken);
+        if (args.DynamicJoin != null)
+            args.DynamicJoinReceipt = await CatalogHosting.PrepareJoinAsync(cluster, args, cancellationToken).ConfigureAwait(false);
+
+        args.DynamicGenesis = args.DynamicJoinReceipt?.Manifest ?? args.DynamicGenesis?.Canonicalize();
+        var topology = CatalogHosting.ConfigureTopology(cluster, args.DynamicGenesis, args.DynamicJoinReceipt);
+        await ConfigureBuilderCoreAsync(services, topology, args, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Locks the data directory, checks the activated-topology stamp, then opens persistence and the replica group logs in the order that preserves container disposal order.</summary>
     /// <param name="services">The built service provider.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes when every storage component is open.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the configured topology differs from the durable identity.</exception>
     /// <remarks>
     /// The data directory lock is taken first, so a directory held by another node is refused before anything reads or writes it; the only things changed before the stamp check are the directory, its lock file, and the modes of the node's own entries in it.
     /// The topology stamp is checked before persistence opens, so a directory the node refuses is never repaired or otherwise modified.
@@ -72,6 +79,29 @@ internal static class ServerHostingComposition
         // Resolved first so the container disposes the lock last, and so no other process touches the directory from here on.
         _ = services.Require<DataDirectoryLock>();
         var registry = services.Find<ReplicaGroupRegistry>();
+        var catalog = services.Find<CatalogHostState>();
+        if (catalog == null)
+            await ValidateStaticStorageAsync(services, persistence, registry, cancellationToken).ConfigureAwait(false);
+        else
+            await catalog.AuthorizeAsync(cancellationToken).ConfigureAwait(false);
+
+        await PersistenceServiceRegistration.OpenPersistenceAsync(services, cancellationToken).ConfigureAwait(false);
+        if (registry == null)
+            return;
+
+        await registry.OpenAsync(cancellationToken, catalog?.SkipsInitialMetadataLog == true).ConfigureAwait(false);
+        if (catalog != null)
+            await catalog.AttachAsync(registry, services.Require<ReplicaGroupAppliers>(), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task ValidateStaticStorageAsync(IServiceProvider services, PersistenceOptions persistence, ReplicaGroupRegistry? registry, CancellationToken cancellationToken)
+    {
+        var genesis = await new CatalogGenesisStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
+        var catalog = await new CatalogCheckpointStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (genesis != null || catalog != null ||
+            System.IO.File.Exists(System.IO.Path.Join(persistence.DataDir, CatalogJoinStore.RequestName)) ||
+            System.IO.File.Exists(System.IO.Path.Join(persistence.DataDir, CatalogJoinStore.ReceiptName)))
+            throw new InvalidOperationException("Data directory contains a dynamic cluster catalog. Start with its dynamic cluster configuration.");
         var cluster = services.Require<TopologyOptions>();
         if (cluster.ReplicaCount <= 1)
         {
@@ -87,12 +117,6 @@ internal static class ServerHostingComposition
                 cluster.ReplicaCount,
                 cancellationToken).ConfigureAwait(false);
         }
-
-        await PersistenceServiceRegistration.OpenPersistenceAsync(services, cancellationToken).ConfigureAwait(false);
-        if (registry == null)
-            return;
-
-        await registry.OpenAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -111,9 +135,12 @@ internal static class ServerHostingComposition
     {
         var feature = FeatureState.Resolve(cluster, args.FoundationOnly);
         _ = services.AddSquirixClusterLocator(cluster, EntryLimits.ValueBytes(feature.NetworkReplicationEnabled));
-        _ = services.Use(new ReadinessCheck("ring_agreement", static sp => new RingAgreementHealthCheck(sp.Require<RingAgreement>())));
         _ = services.AddSquirixClusterTransport(cluster, null, (args.BackpressureOptions ?? new AdmissionOptions()).MaxInFlight);
         _ = services.AddSquirixClusterReplication(cluster, args.FoundationOnly);
+        if (args.DynamicGenesis is { } manifest)
+            CatalogHosting.RegisterRoutes(services, manifest);
+        else
+            _ = services.Use(new ReadinessCheck("ring_agreement", static sp => new RingAgreementHealthCheck(sp.Require<RingAgreement>())));
 
         RegisterLocalCacheMaintenance(services, args, feature);
 
@@ -352,6 +379,7 @@ internal static class ServerHostingComposition
     /// <param name="persistence">Resolved persistence options; <see langword="null" /> when persistence is disabled.</param>
     /// <param name="mtlsOptions">Cluster mTLS options resolved for this node.</param>
     /// <param name="args">Composition arguments.</param>
+    /// <exception cref="InvalidOperationException">Catalog genesis was requested without persistence.</exception>
     private static void RegisterPersistenceAndReplication(
         NodeServices services,
         TopologyOptions cluster,
@@ -360,14 +388,18 @@ internal static class ServerHostingComposition
         CompositionArgs args)
     {
         if (persistence == null)
+        {
+            if (args.DynamicGenesis != null)
+                throw new InvalidOperationException("Dynamic metadata genesis requires a persistent data directory.");
             return;
+        }
 
         // Registered before every storage component: the container disposes in reverse order of creation, so the lock is released last.
         _ = services.Own(sp => AcquireDataDirectoryLock(sp, persistence.DataDir));
         _ = services.AddPersistenceServices(persistence, args.WaitForRecovery, args.MetricsEnabled);
 
         if (cluster.ReplicaCount > 1 && !args.FoundationOnly)
-            ReplicaGroups.Register(services, cluster, persistence, mtlsOptions, args.ExpirationSweepInterval);
+            ReplicaGroups.Register(services, cluster, persistence, mtlsOptions, args);
     }
 
     private static (MtlsOptions Options, MtlsCertificate Material) ResolveClusterTransportSecurity(TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled)
@@ -412,19 +444,32 @@ internal static class ServerHostingComposition
         /// <param name="cluster">Cluster topology configuration.</param>
         /// <param name="persistence">Resolved persistence options.</param>
         /// <param name="mtlsOptions">Cluster mTLS options resolved for this node.</param>
-        /// <param name="sweepInterval">The optional interval between leader expiry passes.</param>
+        /// <param name="args">Hosting settings including topology mode and background expiry.</param>
         /// <remarks>
         /// One group per owner whose replica group includes this node (its own group among them); other groups are not opened.
         /// The logs open in <see cref="OpenStorageAsync" />, so any replication RPC fails closed until its log is ready.
         /// </remarks>
-        internal static void Register(NodeServices services, TopologyOptions cluster, PersistenceOptions persistence, MtlsOptions mtlsOptions, TimeSpan? sweepInterval)
+        internal static void Register(NodeServices services, TopologyOptions cluster, PersistenceOptions persistence, MtlsOptions mtlsOptions, CompositionArgs args)
         {
-            var activation = new ReplicaGroupActivation([.. TopologyFingerprint.CreateFromTopology(cluster, mtlsOptions).Bytes]);
+            var genesis = args.DynamicGenesis;
+            var joined = args.DynamicJoinReceipt;
+            var activation = new ReplicaGroupActivation(genesis == null
+                ? [.. TopologyFingerprint.CreateFromTopology(cluster, mtlsOptions).Bytes]
+                : [.. Convert.FromHexString(CatalogGenesisStore.ComputeDigest(genesis))]);
             _ = services.Use(activation);
 
-            _ = services.Own(sp => CreateReplicaGroupRegistry(sp, cluster, persistence.DataDir, activation));
+            _ = services.Own(sp => CreateReplicaGroupRegistry(sp, cluster, persistence.DataDir, activation, (genesis, joined != null)));
 
-            _ = services.Own<IReplicaMembership>(static sp => new ReplicaMembership(sp.Require<IReplicaGroupLocator>(), sp.Require<ReplicaGroupRegistry>().GroupIds));
+            if (genesis == null)
+            {
+                _ = services.Own<IReplicaMembership>(static sp => new ReplicaMembership(
+                    sp.Require<IReplicaGroupLocator>(),
+                    sp.Require<ReplicaGroupRegistry>().GroupIds));
+            }
+            else
+            {
+                _ = services.Own<IReplicaMembership>(static sp => sp.Require<CatalogReplicaLocator>());
+            }
 
             AddReplicaGroupAppliers(services);
 
@@ -441,7 +486,10 @@ internal static class ServerHostingComposition
             // and the committers drain their coordinators on host shutdown.
             _ = services.Own(static sp => CreateReplicaGroupCommitters(sp, sp.Require<ReplicaGroupActivation>().FingerprintBytes));
             AddReplicaGroupReadiness(services);
-            ReplicaGroupBootstrapRegistration.Add(services);
+            if (genesis == null)
+                ReplicaGroupBootstrapRegistration.Add(services);
+            else
+                CatalogHosting.RegisterBootstrap(services, persistence.DataDir, genesis, cluster.NodeId, joined, args.MetadataReplacement);
             _ = services.RunService(static sp => new ReplicaApplyService(
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<ReplicaGroupAppliers>(),
@@ -450,6 +498,17 @@ internal static class ServerHostingComposition
                 sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaApplyService>(),
                 sp.Require<TimeProvider>()));
             _ = services.Use(new ReplicaLogCompactionOptions());
+            if (genesis == null)
+                AddDataGroupMaintenance(services, args.ExpirationSweepInterval);
+
+            // Network replication is activated here; automatic failover adds the election drivers, which run for groups of three or more.
+            if (cluster.AutomaticFailoverEnabled)
+                AddReplicaElection(services);
+            ReplicaStatusRegistration.Add(services);
+        }
+
+        private static void AddDataGroupMaintenance(NodeServices services, TimeSpan? sweepInterval)
+        {
             _ = services.RunService(static sp => new ReplicaLogCompactionService(
                 sp.Require<ReplicaGroupCommitters>(),
                 sp.Require<IJournalCoordinator>(),
@@ -470,11 +529,6 @@ internal static class ServerHostingComposition
                     Interval = interval,
                 });
             }
-
-            // Network replication is activated here; automatic failover adds the election drivers, which run for groups of three or more.
-            if (cluster.AutomaticFailoverEnabled)
-                AddReplicaElection(services);
-            ReplicaStatusRegistration.Add(services);
         }
 
         /// <summary>Registers the election drivers of the served groups, which hand won terms to the committers.</summary>
@@ -503,7 +557,8 @@ internal static class ServerHostingComposition
             sp.Require<TopologyOptions>().NodeId,
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
-            sp.Require<INodeLocator>()));
+            sp.Require<INodeLocator>(),
+            sp.Require<ILocalCacheSnapshotReader<StoredValue>>()));
 
         /// <summary>Registers the verification of the followers of the led groups, with its retry schedule.</summary>
         /// <param name="services">Node component registrations.</param>
@@ -532,6 +587,7 @@ internal static class ServerHostingComposition
         {
             var topology = sp.Require<TopologyOptions>();
             var physical = sp.Require<PhysicalCache<StoredValue>>();
+            var catalog = sp.Find<CatalogHostState>();
             return new ReplicaGroupCommitter(
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<IReplicaGroupLocator>(),
@@ -541,6 +597,11 @@ internal static class ServerHostingComposition
                 new ReplicaTopologyStamp(fingerprint.AsMemory(), topology.ConfigurationGeneration),
                 sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupCommitter>())
             {
+                ReadCatalog = catalog == null ? null : () => catalog.Current,
+                HandoffDurability = catalog == null ? null : sp.Require<IJournalCoordinator>(),
+                SourceImageCopy = catalog == null
+                    ? null
+                    : new ReplicaSourceImageCopy(sp.Require<ILocalCacheSnapshotReader<StoredValue>>(), sp.Require<CatalogHandoffEvents>()),
                 TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
                 SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
@@ -593,25 +654,34 @@ internal static class ServerHostingComposition
         /// <param name="cluster">Cluster topology configuration.</param>
         /// <param name="dataDir">Exclusive node data directory.</param>
         /// <param name="activation">The activated topology fingerprint.</param>
+        /// <param name="mode">The metadata configuration and whether this host joined as a nonvoter.</param>
         /// <returns>The registry; its logs open in <see cref="OpenStorageAsync" />.</returns>
-        private static ReplicaGroupRegistry CreateReplicaGroupRegistry(IServiceProvider sp, TopologyOptions cluster, string dataDir, ReplicaGroupActivation activation)
+        private static ReplicaGroupRegistry CreateReplicaGroupRegistry(IServiceProvider sp, TopologyOptions cluster, string dataDir, ReplicaGroupActivation activation, (GenesisManifest? Genesis, bool Joined) mode)
         {
+            var genesis = mode.Genesis;
             var peerIds = new string[cluster.Peers.Count];
             for (var i = 0; i < peerIds.Length; i++)
                 peerIds[i] = cluster.Peers[i].NodeId;
 
+            var metadataGroups = !mode.Joined && genesis?.IsVoter(cluster.NodeId) == true ? new[] { CatalogLogCommand.GroupId } : [];
+            var groups = genesis == null
+                ? ReplicaGroupMembership.GroupsServedBy(sp.Require<IReplicaGroupLocator>(), peerIds, cluster.NodeId)
+                : metadataGroups;
             return new ReplicaGroupRegistry(
                 dataDir,
-                ReplicaGroupMembership.GroupsServedBy(sp.Require<IReplicaGroupLocator>(), peerIds, cluster.NodeId),
-                cluster.ReplicaCount,
+                groups,
+                genesis == null ? cluster.ReplicaCount : GenesisManifest.MetadataVoters,
                 activation.FingerprintBytes.AsMemory(),
                 cluster.ConfigurationGeneration,
                 sp.Require<IServerLoggerFactory>(),
-                ReplicaGroupLogOptions(sp))
+                ReplicaGroupLogOptions(sp, cluster.NodeId))
             {
                 Election = sp.Find<ElectionTimerOptions>() ?? new ElectionTimerOptions(),
                 ElectionClock = sp.Require<TimeProvider>(),
                 QuorumReads = cluster.QuorumReadsEnabled && LeadsByElection(cluster),
+                EntryPolicy = genesis == null ? default : new ReplicaEntryPolicy(genesis.ClusterId),
+                ExplicitMetadataGenesis = genesis != null,
+                MetadataGenesisVoters = genesis == null ? [] : sp.Require<CatalogReplicaLocator>().GetInitialMetadataVoters(),
             };
         }
 
@@ -622,10 +692,12 @@ internal static class ServerHostingComposition
 
         /// <summary>Returns the settings of the replica group logs: the idempotency window of the replication policy and the host clock.</summary>
         /// <param name="sp">The service provider.</param>
+        /// <param name="nodeId">The local authenticated node identifier.</param>
         /// <returns>The follower log settings.</returns>
         /// <remarks>The policy values are hashed into the topology fingerprint, so every member of a group keeps outcomes for the same window.</remarks>
-        private static FollowerLogOptions ReplicaGroupLogOptions(IServiceProvider sp) => new()
+        private static FollowerLogOptions ReplicaGroupLogOptions(IServiceProvider sp, string nodeId) => new()
         {
+            LocalNodeId = nodeId,
             IdempotencyCapacity = PolicyOptions.RfIdempotencyMaxInFlightRecords,
             IdempotencyRetention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyRetentionTicks),
             IdempotencyMinRetention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyMinRetentionTicks),

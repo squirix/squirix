@@ -35,7 +35,7 @@ internal sealed class ReplicaPendingApplies
     /// <param name="idempotency">Group idempotency state that resolves re-applied entries.</param>
     /// <param name="resolved">Called after a re-applied entry resolved its idempotency record.</param>
     /// <param name="recovered">
-    /// Uncommitted tail recovered at start, retained with an unresolved idempotency pin per entry, or <see langword="null" /> when the
+    /// Uncommitted tail recovered at start, retained with an unresolved idempotency pin per client entry, or <see langword="null" /> when the
     /// log tail is fully committed.
     /// </param>
     /// <exception cref="InvalidOperationException">A recovered entry cannot be pinned: its identity is retained with another fingerprint.</exception>
@@ -58,6 +58,10 @@ internal sealed class ReplicaPendingApplies
         // A same-identity retry must find the recovered entry pinned, never re-execute it: its outcome is unknown until a commit covers it.
         foreach (var entry in recovered.Mutations)
         {
+            _ = _entries.Add(entry);
+            if (entry.IsControlRecord)
+                continue;
+
             var kind = GroupRecordKinds.FromScope(entry.OperationScope);
             var reserved = idempotency.Reserve(
                 entry.OperationScope,
@@ -66,11 +70,9 @@ internal sealed class ReplicaPendingApplies
                 kind,
                 entry.LogIndex,
                 entry.Term,
-                new GroupReserveOptions(true, entry.OutcomePayload.Length));
+                new GroupReserveOptions(true, entry.OutcomePayload.Length, entry.RoutingKey));
             if (reserved != GroupIdempotencyReserveResult.Success)
                 throw new InvalidOperationException($"Recovered log entry {entry.LogIndex} cannot be pinned for idempotent retries: {reserved}.");
-
-            _ = _entries.Add(entry);
         }
     }
 

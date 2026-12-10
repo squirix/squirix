@@ -154,15 +154,15 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
             cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, bool replicaApply, CancellationToken cancellationToken, object? scope = null)
+    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, bool replicaApply, CancellationToken cancellationToken, object? scope = null, ReplicaEntryOrigin retiredThrough = default)
     {
         var cacheKey = new CacheKey(cacheName, key);
         var ordered = string.Equals(cacheName, _orderedReadCacheName, StringComparison.Ordinal);
         return _executor.ExecuteAsync(
             cacheKey,
-            ordered ? EvaluateRemovePreconditionAsync : static (_, _) => ValueTask.FromResult(DurableMutationCondition<bool>.Apply()),
+            ordered || retiredThrough.IsKnown ? EvaluateRemovePreconditionAsync : static (_, _) => ValueTask.FromResult(DurableMutationCondition<bool>.Apply()),
             new DurableMutationPipeline<RemoveMutationArgs, bool>(
-                new RemoveMutationArgs(this, cacheKey, operationId, ordered ? new StrongBox<bool>() : null),
+                new RemoveMutationArgs(this, cacheKey, operationId, ordered ? new StrongBox<bool>() : null) { RetiredThrough = retiredThrough },
                 static (s, ownership, ct) => s.Self._journal.AppendRemoveAsync(ownership, s.Key, ct),
                 ordered ? ApplyOrderedRemoveAsync : static (s, ct) => s.Self._inner.RemoveAsync(s.OperationId, s.Key.Namespace, s.Key.Key, ct)),
             cancellationToken,
@@ -171,10 +171,19 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
 
         static async ValueTask<DurableMutationCondition<bool>> EvaluateRemovePreconditionAsync(RemoveMutationArgs state, CancellationToken cancellationToken)
         {
-            var current = await state.Self.ReadCurrentAsync(state.Key.Namespace, state.Key.Key, cancellationToken).ConfigureAwait(false);
+            var current = state.RetiredThrough.IsKnown
+                ? state.Self._rawReader.GetEntryRaw(state.Key, cancellationToken)
+                : await state.Self.ReadCurrentAsync(state.Key.Namespace, state.Key.Key, cancellationToken).ConfigureAwait(false);
+
+            var origin = current?.ReplicaOrigin ?? default;
+            if (state.RetiredThrough.IsKnown &&
+                (!origin.IsKnown || origin.Group != state.RetiredThrough.Group || origin.Index > state.RetiredThrough.Index))
+                return DurableMutationCondition<bool>.Skip(false);
 
             // A missing value can still have a put in the journal, including a value expired by this process's clock.
-            state.RecordedPresence!.Value = current != null;
+            if (state.RecordedPresence is { } presence)
+                presence.Value = current != null;
+
             return DurableMutationCondition<bool>.Apply();
         }
 
@@ -361,7 +370,10 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     private readonly record struct PutJournalArgs(CacheKey CacheKey, ReadOnlyMemory<byte> Payload);
 
     [Immutable]
-    private readonly record struct RemoveMutationArgs(JournalLoggingCacheDecorator<T> Self, CacheKey Key, string OperationId, StrongBox<bool>? RecordedPresence);
+    private readonly record struct RemoveMutationArgs(JournalLoggingCacheDecorator<T> Self, CacheKey Key, string OperationId, StrongBox<bool>? RecordedPresence)
+    {
+        internal ReplicaEntryOrigin RetiredThrough { get; init; }
+    }
 
     [Immutable]
     private readonly record struct SetMemoryArgs(string OperationId, string CacheName, string Key, NodeCacheEntry<T> Entry, int EncodedLength, CapacityDecision? Capacity);

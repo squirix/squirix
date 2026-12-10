@@ -4,14 +4,15 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Text.Unicode;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Core;
 
 /// <summary>Central validation for user cache entry keys.</summary>
 internal static class CacheKeyValidator
 {
-    /// <summary>Maximum allowed length for a cache key (Unicode scalar values; .NET string length).</summary>
-    internal const int MaxLength = 1024;
+    /// <summary>Maximum allowed length for a cache key in UTF-16 code units.</summary>
+    internal const int MaxLength = RedisHashSlot.MaxKeyLength;
 
     /// <summary>Maps U+0000 through U+001F and U+0080 through U+009F to zero. DEL is checked separately.</summary>
     private const ushort ControlRangeMask = 0xFF60;
@@ -28,6 +29,7 @@ internal static class CacheKeyValidator
         ServerKeyValidationError.Required => "Cache key is required.",
         ServerKeyValidationError.TooLong => TooLongMessage,
         ServerKeyValidationError.ControlCharacters => "Cache key contains control characters.",
+        ServerKeyValidationError.InvalidEncoding => "Cache key contains invalid UTF-16.",
         _ => throw new ArgumentOutOfRangeException(nameof(error), "Unsupported cache key validation error."),
     };
 
@@ -52,6 +54,12 @@ internal static class CacheKeyValidator
         if (ContainsControl(key))
         {
             error = ServerKeyValidationError.ControlCharacters;
+            return false;
+        }
+
+        if (!RedisHashSlot.IsWellFormedUtf16(key))
+        {
+            error = ServerKeyValidationError.InvalidEncoding;
             return false;
         }
 

@@ -101,6 +101,7 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
     [Arguments(0xAD)]
     [Arguments(0x2028)]
     [Arguments(0x4E2D)]
+    [Arguments(0x1F600)]
     public async Task AcceptsNonControlCharacters(int code)
     {
         var key = "a" + char.ConvertFromUtf32(code) + "b";
@@ -159,13 +160,13 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
         _ = await Assert.That(error).IsEqualTo(ServerKeyValidationError.ControlCharacters);
     }
 
-    /// <summary>Control detection agrees with char.IsControl for every UTF-16 code unit.</summary>
+    /// <summary>Every isolated UTF-16 code unit is valid in a key unless it is a control character or an unpaired surrogate.</summary>
     /// <param name="length">A short key or one spanning vector blocks with an overlapping tail.</param>
     [Test]
     [Arguments(3)]
     [Arguments(14)]
     [Arguments(37)]
-    public async Task ControlDetectionMatchesCharIsControl(int length)
+    public async Task IsolatedUtf16CodeUnitsMatchKeyContract(int length)
     {
         var mismatches = 0;
         var key = new string('k', length).ToCharArray();
@@ -174,7 +175,7 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
         {
             key[^1] = ch;
             var accepted = CacheKeyValidator.TryValidate(new string(key), out _);
-            if (accepted == char.IsControl(ch))
+            if (accepted == (char.IsControl(ch) || char.IsSurrogate(ch)))
                 mismatches++;
         }
         while (ch++ != char.MaxValue);

@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Replication;
 
 namespace Squirix.Server.Node.Services;
 
@@ -31,5 +33,61 @@ internal static class ReplicaGroupLoops
 
         if (failed != null)
             await failed.ConfigureAwait(false);
+    }
+
+    internal static async Task RunDynamicAsync(
+        ReplicaGroupRegistry registry, Func<string, CancellationToken, Task> start, CancellationTokenSource stopping)
+    {
+        var started = new HashSet<string>(StringComparer.Ordinal);
+        var loops = new List<Task>();
+        var token = stopping.Token;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var added = registry.GroupAdded;
+                foreach (var group in registry.GroupIds)
+                {
+                    if (started.Add(group))
+                    {
+                        loops.Add(registry.RunLocalWorkerAsync(
+                            group,
+                            (Group: group, Start: start, Stopping: stopping),
+                            static (context, retirement) => TrackAsync(context.Group, context.Start, context.Stopping, retirement)));
+                    }
+                }
+
+                await added.WaitAsync(token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Host shutdown or a failed group stopped the worker.
+        }
+        finally
+        {
+            await AwaitAllAsync(loops, stopping).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task TrackAsync(string group, Func<string, CancellationToken, Task> start, CancellationTokenSource stopping, CancellationToken retirement)
+    {
+        if (retirement.IsCancellationRequested)
+            return;
+
+        using var local = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token, retirement);
+        try
+        {
+            await start(group, local.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (local.IsCancellationRequested)
+        {
+            // Assignment retirement and host stop both cancel the group worker.
+        }
+        catch
+        {
+            await stopping.CancelAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 }

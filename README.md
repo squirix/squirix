@@ -115,6 +115,11 @@ With quorum reads enabled, the leader confirms its read index with a majority be
 See [Clustering](https://squirix.io/docs/clustering/), [Persistence](https://squirix.io/docs/persistence/),
 and [Consistency](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/consistency.md) for configuration and guarantees.
 
+For online admission and slot routing in 0.3 preview, see
+[Dynamic cluster setup](https://github.com/squirix/docs/blob/4107dcf6b400b6fc6ea07903e2b36b18ed8e6a2b/docs/squirix/architecture/dynamic-cluster.md).
+Moving from 0.2 to a dynamic cluster requires fresh volumes and starts with an empty cache.
+See the [0.3.0 breaking changes](https://github.com/squirix/docs/blob/4107dcf6b400b6fc6ea07903e2b36b18ed8e6a2b/docs/squirix/release-notes/v0.3.0.md).
+
 ## Microsoft distributed caching
 
 The caching adapter provides `IDistributedCache` and integrates with Microsoft HybridCache as its secondary cache.

@@ -16,6 +16,11 @@ var suites = new Dictionary<string, (string Project, string Filter, bool Https)>
     ["server-unit"] = ("tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj", "/*/*/*/*[Suite!=Stress]", true),
     ["server-integration"] = ("tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj", string.Empty, true),
     ["smoke"] = (e2e, "/*/*/*/*[Suite=Smoke]", true),
+    ["dynamic-process"] = (e2e, "/*/*/(DynamicProcessTests)|(DynamicMetadataReplacementTests)/*", true),
+    ["dynamic-hosting"] = (
+        "tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj",
+        "/*/*/(CatalogElectionHostingTests)|(CatalogHandoffElectionHostingTests)|(CatalogLearnerHostingTests)|(CatalogPreferredLeaderHostingTests)|(CatalogMetadataJointHostingTests)|(CatalogMetadataReplacementHostingTests)|(CatalogRespDiscoveryHostingTests)|(CatalogSnapshotHostingTests)|(CatalogSourceHandoffHostingTests)|(DynamicPartitionHostingTests)/*",
+        true),
     ["e2e-single-node"] = (e2e, "/*/Squirix.E2ETests.Cache.SingleNode*/*/*[Suite!=Stress]", true),
     ["e2e-multi-node"] = (e2e, "/*/(*)&(!Squirix.E2ETests.Cache.SingleNode*)&(!Squirix.E2ETests.Cache.MultiNode.Failover*)&(!Squirix.E2ETests.Smoke*)/*/*[Suite!=Stress]", true),
     ["e2e-failover"] = (e2e, "/*/Squirix.E2ETests.Cache.MultiNode.Failover*/(!ProcessChaosTests)/*[Suite!=Stress]", true),
@@ -26,6 +31,7 @@ string[] light = ["unit", "caching-unit", "client-integration", "protocol-model"
 var groups = new Dictionary<string, string[]>(StringComparer.Ordinal)
 {
     ["light"] = light,
+    ["dynamic-cluster"] = ["dynamic-process", "dynamic-hosting"],
     ["light-e2e"] = [.. light, "e2e-multi-node"],
     ["server-unit-failover"] = ["server-unit", "e2e-failover"],
     ["server-unit-e2e"] = ["server-unit", "e2e-multi-node", "e2e-failover"],

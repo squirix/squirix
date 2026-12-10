@@ -115,7 +115,7 @@ public sealed class ProcessChaosTests
                 finally
                 {
                     _ = done.TrySetResult();
-                    await FinishWorkloadAsync(running, failed && stop.IsCancellationRequested, (prefix + ".history.json", workload.History));
+                    await RegisterHistoryFile.SaveAfterAsync(running, failed && stop.IsCancellationRequested, (prefix + ".history.json", workload.History));
                 }
             }
             finally
@@ -139,22 +139,6 @@ public sealed class ProcessChaosTests
     [Explicit]
     public async Task SavedHistoryHasLegalOrder(CancellationToken cancellationToken) =>
         _ = await Assert.That(await RegisterHistoryFile.CheckAsync(Required("SQUIRIX_CHAOS_HISTORY"), cancellationToken)).IsEmpty();
-
-    internal static async Task FinishWorkloadAsync(Task running, bool ignoreCancellation, (string Path, RegisterHistory History) artifact)
-    {
-        try
-        {
-            await running;
-        }
-        catch (OperationCanceledException) when (ignoreCancellation)
-        {
-            // Preserve the original failure when cleanup cancels the workload.
-        }
-        finally
-        {
-            await RegisterHistoryFile.SaveAsync(artifact.Path, artifact.History, CancellationToken.None);
-        }
-    }
 
     private static async Task AssertConfirmedAsync(ICache<string> cache, Dictionary<string, string> confirmed, CancellationToken cancellationToken)
     {

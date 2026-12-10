@@ -13,7 +13,7 @@ internal static class ReplicaGroupCommitterTransfer
     extension(ReplicaGroupCommitter committer)
     {
         /// <summary>Captures the group snapshot at the applied index of the led group and pins the log at it.</summary>
-        /// <param name="target">The follower the state is for, with the pipeline and the term its catch-up runs in.</param>
+        /// <param name="target">The leader pipeline and term under which the catch-up runs.</param>
         /// <param name="durability">The node cache journal whose frames the applies appended.</param>
         /// <param name="pin">The hold of the transfer attempt; it is taken at the captured index before the gate is left.</param>
         /// <param name="cancellationToken">Cancellation token.</param>
@@ -33,7 +33,7 @@ internal static class ReplicaGroupCommitterTransfer
         /// </para>
         /// </remarks>
         internal async Task<(ReplicaTransferOutcome Outcome, GroupSnapshot Snapshot)> CaptureForTransferAsync(
-            ReplicaCatchUpTarget target,
+            (IReplicaCommitPipeline Pipeline, ulong Term) target,
             IJournalDurabilityCoordinator durability,
             ReplicaTransferPin.Session pin,
             CancellationToken cancellationToken)
@@ -60,8 +60,17 @@ internal static class ReplicaGroupCommitterTransfer
             if (capture.Snapshot.LastIncludedIndex != committer.Applier.AppliedIndex)
                 return (ReplicaTransferOutcome.PendingApply, default);
 
-            pin.Hold(capture.Snapshot.LastIncludedIndex);
-            return (ReplicaTransferOutcome.Transferred, capture.Snapshot);
+            var snapshot = capture.Snapshot;
+            if (committer.Applier.Catalog is { } catalog)
+            {
+                if (catalog.AttachImage(in snapshot) is not { } image)
+                    return (ReplicaTransferOutcome.PendingApply, default);
+
+                snapshot = image;
+            }
+
+            pin.Hold(snapshot.LastIncludedIndex);
+            return (ReplicaTransferOutcome.Transferred, snapshot);
         }
 
         /// <summary>Flushes the applied index once nothing waits to be applied and the idempotency outcomes of the log are rebuilt.</summary>

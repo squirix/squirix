@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -39,7 +40,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     private const string PendingApplyRefusalReason = "replica_apply_pending";
 
     private readonly Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>>> _expiration;
-    private readonly IReplicaGroupLocator _locator;
     private readonly Lazy<ReplicaVerificationProbe> _probe;
     private ReplicaCommitCoordinator? _coordinator;
     private int _disposed;
@@ -79,7 +79,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(log);
         Log = log;
         Registry = registry;
-        _locator = locator;
         Gateway = gateway;
         Local = local;
         GroupId = identity.GroupId;
@@ -92,6 +91,12 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         // caller token: the commit budget bounds the wait before the append, and the commit itself is budget-bounded.
         _expiration = new Lazy<ReplicaExpirationCoordinator<NodeCacheEntry<StoredValue>>>(CreateExpiration, LazyThreadSafetyMode.ExecutionAndPublication);
     }
+
+    internal Func<CatalogCheckpoint?>? ReadCatalog { get; init; }
+
+    internal IJournalDurabilityCoordinator? HandoffDurability { get; init; }
+
+    internal ReplicaSourceImageCopy? SourceImageCopy { get; init; }
 
     /// <summary>Gets or initializes the applier of the led group, which this committer drives for as long as it leads the group.</summary>
     /// <remarks>
@@ -322,6 +327,36 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <remarks>Called by the election driver, which must not wait for a gate that a hung append holds.</remarks>
     internal ReplicaAppendProgress AppendProgress() => LocalAppends.Snapshot();
 
+    /// <summary>Disposes the coordinator of the previous start, if any, once its committed entries are applied.</summary>
+    /// <param name="drainFollowers">Whether pending deliveries should finish before closing the senders. A configuration change already requires a fully committed tail.</param>
+    /// <returns>An asynchronous operation.</returns>
+    /// <exception cref="Errors.SquirixException">A committed entry of the previous coordinator stays unapplied; the resync is refused.</exception>
+    internal async Task RetireCoordinatorAsync(bool drainFollowers = true)
+    {
+        if (_coordinator == null)
+            return;
+
+        // The old coordinator's retained entries are not recovered by the new one (it starts from the durable log status, with
+        // an empty apply queue), so disposing it with entries still unapplied would lose them from memory. Apply the committed
+        // ones first; while any stays pending (the apply keeps failing, or no majority covers it yet) refuse the resync and
+        // keep the old coordinator, whose late-majority path and the next attempt can still apply them.
+        if (!await TryApplyPendingAsync().ConfigureAwait(false))
+            throw ServerOpContract.TooManyRequests(PendingApplyRefusalReason);
+
+        // The old pipeline stops admitting and delivers what it queued to its followers, within the commit budget, before it closes, so
+        // the new start verifies them as holding its log instead of leaving them to catch up. It also finishes before the new pipeline
+        // exists, so its appends cannot reach a follower after the new pipeline's.
+        if (_pipeline != null)
+        {
+            if (drainFollowers)
+                await _pipeline.DrainAsync(CommitBudget).ConfigureAwait(false);
+
+            await this.CloseSendersAsync(_pipeline).ConfigureAwait(false);
+        }
+
+        await _coordinator.DisposeAsync().ConfigureAwait(false);
+    }
+
     /// <summary>Forgets the coordinator, the pipeline, and the mutation factory of the last start, and drops the started state.</summary>
     /// <remarks>Runs under the commit gate, after the pipeline and the coordinator are closed or are being closed.</remarks>
     internal void ClearRun()
@@ -364,7 +399,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         // Dropping the started state re-probes the followers on the next write. Decisions are prepared from live memory, so an
         // entry that is appended but not yet applied would leave the decision blind to its effect: such a
         // write fails definitely and may be retried; only this gate appends, so the check cannot go stale before the prepare.
-        var majority = !write || Registry.EligibilityFor(GroupId).HasWriteMajority();
+        var majority = !write || Registry.EligibilityFor(GroupId).HasWriteMajority(_pipeline?.VotingConfiguration?.Voting);
         var applied = !write || (majority && await TryApplyPendingAsync().ConfigureAwait(false));
         if (!majority)
         {
@@ -482,7 +517,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         var leaderIndex = Probe.LeaderReplicaIndex;
 
         // The pipeline is published only with its coordinator: a failed creation has already closed it and leaves nothing behind.
-        _coordinator = await this.CreateCoordinatorAsync((_locator.ReplicaCount, leaderIndex), (pipeline, factory, read, term, eligibility), log).ConfigureAwait(false);
+        _coordinator = await this.CreateCoordinatorAsync((eligibility.ReplicaCount, leaderIndex), (pipeline, factory, read, term, eligibility), log).ConfigureAwait(false);
         _pipeline = pipeline;
 
         // Before a restart the outcomes of the committed entries above the snapshot lived only in memory; their records carry them, so
@@ -578,33 +613,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         ShutdownTimeProvider = ShutdownTimeProvider,
         ShutdownLeakReporter = budget => ReplicaMaintenanceLog.ReplicaExpirationLeakedOnShutdown(Log, budget),
     };
-
-    /// <summary>Disposes the coordinator of the previous start, if any, once its committed entries are applied.</summary>
-    /// <returns>An asynchronous operation.</returns>
-    /// <exception cref="Errors.SquirixException">A committed entry of the previous coordinator stays unapplied; the resync is refused.</exception>
-    private async Task RetireCoordinatorAsync()
-    {
-        if (_coordinator == null)
-            return;
-
-        // The old coordinator's retained entries are not recovered by the new one (it starts from the durable log status, with
-        // an empty apply queue), so disposing it with entries still unapplied would lose them from memory. Apply the committed
-        // ones first; while any stays pending (the apply keeps failing, or no majority covers it yet) refuse the resync and
-        // keep the old coordinator, whose late-majority path and the next attempt can still apply them.
-        if (!await TryApplyPendingAsync().ConfigureAwait(false))
-            throw ServerOpContract.TooManyRequests(PendingApplyRefusalReason);
-
-        // The old pipeline stops admitting and delivers what it queued to its followers, within the commit budget, before it closes, so
-        // the new start verifies them as holding its log instead of leaving them to catch up. It also finishes before the new pipeline
-        // exists, so its appends cannot reach a follower after the new pipeline's.
-        if (_pipeline != null)
-        {
-            await _pipeline.DrainAsync(CommitBudget).ConfigureAwait(false);
-            await this.CloseSendersAsync(_pipeline).ConfigureAwait(false);
-        }
-
-        await _coordinator.DisposeAsync().ConfigureAwait(false);
-    }
 
     /// <summary>No-op fault hooks for production commits outside fault-injection tests.</summary>
     [Immutable]

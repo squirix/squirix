@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -42,7 +41,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     private readonly ReplicaTransferOptions _options;
     private readonly ReplicaGroupRegistry _registry;
     private readonly IReplicaStateSink _sink;
-    private readonly FrozenDictionary<string, ReplicaTransferSlot> _slots;
+    private readonly Dictionary<string, ReplicaTransferSlot> _slots;
+    private readonly Lock _slotsGate = new();
+    private int _disposed;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaTransferReceiver" /> class.</summary>
     /// <param name="registry">Replica group registry of this node; each of its groups gets an install gate.</param>
@@ -75,19 +76,22 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         _options = options;
         _clock = clock;
         _log = log;
-        var ended = new Action<ReplicaTransferTicket, ReplicaTransferEnd>(OnEnded);
-        var slots = new Dictionary<string, ReplicaTransferSlot>(registry.GroupIds.Count, StringComparer.Ordinal);
-        for (var i = 0; i < registry.GroupIds.Count; i++)
-            slots.Add(registry.GroupIds[i], new ReplicaTransferSlot(clock, options.IdleTimeout, ended));
-
-        _slots = slots.ToFrozenDictionary(StringComparer.Ordinal);
+        _slots = new Dictionary<string, ReplicaTransferSlot>(registry.GroupIds.Count, StringComparer.Ordinal);
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
-        foreach (var slot in _slots.Values)
-            slot.Dispose();
+        lock (_slotsGate)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            foreach (var slot in _slots.Values)
+                slot.Dispose();
+
+            _slots.Clear();
+        }
     }
 
     /// <summary>Aborts the transfer the group holds; the copy stays as it is.</summary>
@@ -134,7 +138,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     /// </returns>
     internal async Task<ReplicaTransferReply> BeginAsync(ReplicaTransferHeader header, ReplicaTransferBaseline baseline, CancellationToken cancellationToken)
     {
-        if (!TryResolve(header.GroupId, out var slot, out var log) || !_members.IsMember(header.GroupId, header.LeaderNodeId))
+        if (!_members.IsMember(header.GroupId, header.LeaderNodeId) || !TryResolve(header.GroupId, out var slot, out var log))
             return Refuse(header.GroupId, 0UL, RefusalCodes.NotMember);
 
         if (_options.ValidationFailure(in header, in baseline) is { } invalid)
@@ -146,7 +150,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             var view = _registry.TryGetState(header.GroupId, out var election) ? election.ReadRoute() : default;
             var refusal = ReplicaTransferAdmission.Refusal(in header, in baseline, in status, in view) ?? ReplaceHeld(slot, in header);
-            if (refusal == null && _sink.IsJournalBusy)
+            if (refusal == null && !_registry.EntryPolicy.IsCatalogGroup(header.GroupId) && _sink.IsJournalBusy)
                 refusal = _sink.IsSnapshotFailed ? RefusalCodes.JournalFull : RefusalCodes.JournalBusy;
 
             if (refusal == null && !await _sink.EnterAsync(header.GroupId, cancellationToken).ConfigureAwait(false))
@@ -238,8 +242,12 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     /// </remarks>
     internal async Task ReleaseAsync(string groupId, CancellationToken cancellationToken)
     {
-        if (!_slots.TryGetValue(groupId, out var slot))
-            return;
+        ReplicaTransferSlot? slot;
+        lock (_slotsGate)
+        {
+            if (!_slots.TryGetValue(groupId, out slot))
+                return;
+        }
 
         // The gate is taken before the ticket is looked at: a begin that holds the apply driver but has not opened its ticket is not missed.
         await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -353,7 +361,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
 
         // The sink awaits the journal durability barrier before it reports what it wrote, so the complete record below follows the barrier.
-        var totals = await _sink.SealAsync(ticket.Header.GroupId, cancellationToken).ConfigureAwait(false);
+        var snapshot = ticket.Snapshot;
+        var catalog = !snapshot.CatalogImage.IsEmpty;
+        var totals = catalog ? default : await _sink.SealAsync(ticket.Header.GroupId, cancellationToken).ConfigureAwait(false);
         if (totals.EntryCount != message.EntryCount || totals.Crc != message.EntriesCrc)
         {
             ReplicaTransferLog.TotalsMismatch(_log, _nodeId, ticket.Header, new ReplicaStateTotals(message.EntryCount, message.EntriesCrc), totals);
@@ -365,6 +375,8 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return Fail(group.Slot, ticket, installed.Refusal, term);
 
         // The apply driver is still held, so no pass runs between the complete record and the reseed.
+        if (catalog)
+            _sink.AdoptCatalog(in snapshot);
         _sink.ResetAppliedTo(ticket.Header.GroupId, ticket.Baseline.Index);
         ticket.Entries = totals.EntryCount;
         _ = group.Slot.Drop(ticket, ReplicaTransferEnd.Completed);
@@ -415,6 +427,11 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         if (!ticket.TryDecode(_options.MaxSnapshotBytes, out var failure))
             return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, failure, "Snapshot");
 
+        var snapshot = ticket.Snapshot;
+        var catalog = _registry.EntryPolicy.IsCatalogGroup(snapshot.GroupId);
+        if (catalog == snapshot.CatalogImage.IsEmpty || (catalog && !_sink.ValidatesCatalog(in snapshot)))
+            return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "snapshot-catalog-mismatch", "Snapshot");
+
         ticket.ReleaseImage();
         ticket.Phase = ReplicaTransferPhase.Wipe;
         return ReplicaTransferReply.Accepted(term);
@@ -431,6 +448,8 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
             if (slot.Admit(in header, message.Sequence) is not { } ticket)
                 return Refuse(message.GroupId, status.CurrentTerm, RefusalCodes.TransferStale);
+            if (!_members.IsMember(message.GroupId, ticket.Header.LeaderNodeId))
+                return Fail(slot, ticket, RefusalCodes.NotMember, status.CurrentTerm);
 
             var reply = default(ReplicaTransferReply);
             var handled = false;
@@ -464,8 +483,21 @@ internal sealed class ReplicaTransferReceiver : IDisposable
 
     private bool TryResolve(string groupId, [NotNullWhen(true)] out ReplicaTransferSlot? slot, [NotNullWhen(true)] out IFollowerLog? log)
     {
-        log = null;
-        return _slots.TryGetValue(groupId, out slot) && _registry.TryGetLog(groupId, out log);
+        lock (_slotsGate)
+        {
+            slot = null;
+            log = null;
+            if (Volatile.Read(ref _disposed) != 0 || !_registry.TryGetPeerLog(groupId, _members, out log))
+                return false;
+
+            if (!_slots.TryGetValue(groupId, out slot))
+            {
+                slot = new ReplicaTransferSlot(_clock, _options.IdleTimeout, OnEnded);
+                _slots.Add(groupId, slot);
+            }
+
+            return true;
+        }
     }
 
     private async ValueTask<ReplicaTransferReply> WipeStepAsync(
@@ -488,7 +520,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             ticket.InstallBegun = true;
         }
 
-        var step = await _sink.WipeStepAsync(ticket.Header.GroupId, _options.WipeStepKeys, cancellationToken).ConfigureAwait(false);
+        var step = ticket.Snapshot.CatalogImage.IsEmpty
+            ? await _sink.WipeStepAsync(ticket.Header.GroupId, _options.WipeStepKeys, cancellationToken).ConfigureAwait(false)
+            : ReplicaWipeStep.Done;
         if (step == ReplicaWipeStep.JournalBusy)
             return _sink.IsSnapshotFailed ? Fail(group.Slot, ticket, RefusalCodes.JournalFull, term) : Refuse(ticket.Header.GroupId, term, RefusalCodes.JournalBusy);
 
@@ -514,6 +548,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
     {
         if (ticket.Phase != ReplicaTransferPhase.Entries)
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
+
+        if (!ticket.Snapshot.CatalogImage.IsEmpty)
+            return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "catalog-snapshot-cannot-write-cache-entries", "Entries");
 
         // A resent batch is the batch the journal took in part: it continues from the first entry not written.
         var start = ticket.ResumeAt;

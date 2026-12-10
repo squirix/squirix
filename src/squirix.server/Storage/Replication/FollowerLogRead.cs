@@ -28,6 +28,7 @@ internal static class FollowerLogRead
             meta.MemberState)
         {
             CommitHint = owner.CommitHint,
+            VotingConfiguration = journal.Voting.At(lastLogIndex),
         };
     }
 

@@ -4,9 +4,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
 
@@ -67,6 +69,61 @@ internal static class ReplicaGroupCommitterCommits
 
             return decode(await committer.SubmitAsync(request, cancellationToken).ConfigureAwait(false));
         }
+
+        /// <summary>Commits a metadata command under the elected leader's normal admission and quorum gate.</summary>
+        /// <param name="command">The command to stamp with the current term and log position.</param>
+        /// <param name="cancellationToken">Cancellation token for admission before the commit is prepared.</param>
+        /// <returns>The durable catalog at the applied command's revision.</returns>
+        /// <exception cref="InvalidOperationException">The group has no catalog applier or failed to publish the committed revision.</exception>
+        internal async Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, CancellationToken cancellationToken)
+        {
+            if (committer.Applier.Catalog is not { } catalog || committer.Election == null)
+                throw new InvalidOperationException("A catalog command requires an elected metadata group committer.");
+
+            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            var stamped = command with { Term = committer.Tenure!.Term, Index = committer.PeekNextIndex() };
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.PrepareCatalog(stamped)).ConfigureAwait(false);
+
+            // A transfer participant may need this decision before the next periodic Raft heartbeat.
+            if (command.Operation == CatalogOperation.Transfer)
+                committer.RunningPipeline?.Heartbeat(true);
+
+            return catalog.Current is { } published && published.Revision >= stamped.Index
+                ? published
+                : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");
+        }
+
+        internal async Task<HandoffLogPosition?> CommitSourceHandoffAsync(ReplicaSourceHandoffRecord command, CancellationToken cancellationToken)
+        {
+            if (committer.Applier.SourceAuthority is not { } source || committer.Election == null)
+                throw new InvalidOperationException("A source fence requires an elected dynamic data group.");
+
+            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var batch = FindAuthorizedBatch(committer, command.ClusterId, command.Intent, command.Intent.Source);
+            if (!AuthorizesSource(batch, command))
+                return null;
+
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            if (command.Action == ReplicaSourceHandoffAction.Freeze &&
+                source.Read(command.Intent.Slot)?.Frozen is { } existing && existing.Intent == command.Intent)
+                return existing.Position;
+
+            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, ReplicaSourceHandoffCodec.Encode(command with { Position = stamp }));
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
+            return source.Read(command.Intent.Slot)?.LastPosition == stamp ? stamp : null;
+        }
+
+        internal Task<ReplicaTargetStageState?> CommitTargetStageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken) =>
+            committer.CommitHandoffStageAsync(command with { SourceImage = false }, cancellationToken);
+
+        internal Task<ReplicaTargetStageState?> CommitSourceImageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken) =>
+            committer.CommitHandoffStageAsync(command with { SourceImage = true }, cancellationToken);
 
         /// <summary>Runs the expiry of several keys under one hold of the commit gate: decides each on the leader clock and commits the tombstones of the expired entries as one run.</summary>
         /// <param name="keys">Target caches and keys, at most <see cref="MaxExpiriesPerCommit" />; a repeated key is decided once.</param>
@@ -196,7 +253,10 @@ internal static class ReplicaGroupCommitterCommits
         {
             var logger = committer.Log;
             return new ReplicaCommitCoordinator(
-                new ReplicaCommitCoordinatorOptions(slots.ReplicaCount, status.LastLogIndex, status.CommitIndex, ReplicaGroupCommitter.MaxInFlight, slots.LeaderReplicaIndex),
+                new ReplicaCommitCoordinatorOptions(slots.ReplicaCount, status.LastLogIndex, status.CommitIndex, ReplicaGroupCommitter.MaxInFlight, slots.LeaderReplicaIndex)
+                {
+                    Voting = status.VotingConfiguration?.Voting,
+                },
                 pipeline,
                 ReplicaGroupCommitter.NoOpCommitHooks.Instance,
                 log.Idempotency,
@@ -207,6 +267,7 @@ internal static class ReplicaGroupCommitterCommits
                 ShutdownBudget = committer.ShutdownBudget < ReplicaCommitCoordinator.DefaultShutdownBudget ? committer.ShutdownBudget : ReplicaCommitCoordinator.DefaultShutdownBudget,
                 BudgetTimeProvider = committer.BudgetTimeProvider,
                 ObserveTimeProvider = TimeProvider.System,
+                VotingRecord = status.VotingConfiguration,
                 ShutdownLeakReporter = budget => ReplicaCommitLog.ReplicaCoordinatorLeakedOnShutdown(logger, budget),
                 AbandonedWorkFaultReporter = error => ReplicaCommitLog.ReplicaCoordinatorAbandonedWorkFaulted(logger, error),
             };
@@ -279,6 +340,47 @@ internal static class ReplicaGroupCommitterCommits
             return ServerOpContract.CommitOutcomeUnknown();
         }
 
+        private async Task<ReplicaTargetStageState?> CommitHandoffStageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken)
+        {
+            if (committer.Applier.SourceAuthority is not { } authority || committer.Election == null ||
+                !committer.Registry.TryGetLog(committer.GroupId, out var log))
+                throw new InvalidOperationException("Handoff staging requires an elected dynamic data group.");
+
+            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            var participant = command.SourceImage ? command.Intent.Source : command.Intent.Target;
+            var batch = FindAuthorizedBatch(committer, command.ClusterId, command.Intent, participant);
+            if (!AuthorizesStage(batch, command) || (command.SourceImage && !HasSourceFence(authority.Read(command.Intent.Slot), command)))
+                return null;
+
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            var current = await ReadStageAsync(log, command.Intent.Slot, cancellationToken).ConfigureAwait(false);
+            if (command.Action == ReplicaTargetStageAction.Seal && !await ValidateStageAsync(log, current, command, cancellationToken).ConfigureAwait(false))
+                return null;
+
+            if (command.FinishesImage && current?.AcceptsActivation(command) != true)
+            {
+                var activated = AlreadyActivated(current, command);
+                if (activated != null && command.Action == ReplicaTargetStageAction.Activate)
+                    await FlushActivationAsync(committer, log, activated.LastPosition.Index, cancellationToken).ConfigureAwait(false);
+
+                return activated;
+            }
+
+            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, ReplicaTargetStageCodec.Encode(command with { Position = stamp }));
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
+            var staged = await log.ReadTargetStageAsync(command.Intent.Slot, stamp.Index, cancellationToken).ConfigureAwait(false);
+            if (staged?.LastPosition != stamp)
+                return null;
+
+            if (command.Action == ReplicaTargetStageAction.Activate)
+                await FlushActivationAsync(committer, log, stamp.Index, cancellationToken).ConfigureAwait(false);
+
+            return staged;
+        }
+
         /// <summary>Decides each distinct key of a batch under the gate and collects the tombstones of the expired entries that are new to the group.</summary>
         /// <param name="factory">The running mutation factory.</param>
         /// <param name="keys">The keys of the batch.</param>
@@ -306,6 +408,7 @@ internal static class ReplicaGroupCommitterCommits
                 NodeCacheEntry<StoredValue>? current;
                 try
                 {
+                    committer.Applier.SourceAuthority?.RequireServing(keys[i].CacheName, keys[i].Key);
                     (tombstone, current) = await factory.PrepareExpireAsync(keys[i].CacheName, keys[i].Key, firstIndex + ulong.CreateChecked(batch.Run.Count), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested)
@@ -345,6 +448,83 @@ internal static class ReplicaGroupCommitterCommits
     /// <returns><see langword="true" /> when the outcome is unknown.</returns>
     internal static bool IsPostAppendOutcome(Exception error) =>
         error is InvalidOperationException && error.Message.StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+
+    private static CatalogTransferBatch? FindAuthorizedBatch(ReplicaGroupCommitter owner, Guid cluster, HandoffInterval intent, Guid participant)
+    {
+        var catalog = owner.ReadCatalog?.Invoke();
+        if (catalog?.ClusterId != cluster || !Guid.TryParseExact(owner.GroupId, "N", out var group) || group != participant)
+            return null;
+
+        var claim = CatalogTransferLedger.Find(catalog.Transfers, intent.Slot);
+        return claim?.Names(intent) == true ? claim.Batch : null;
+    }
+
+    private static bool AuthorizesSource(CatalogTransferBatch? batch, ReplicaSourceHandoffRecord command) =>
+        command.Action switch
+        {
+            ReplicaSourceHandoffAction.Freeze => batch?.DecisionIndex == 0,
+            ReplicaSourceHandoffAction.Abort => batch?.IsAborted == true && batch.DecisionIndex == command.DecisionIndex,
+            ReplicaSourceHandoffAction.Retire => batch?.Decision is { } decision && batch.DecisionIndex == command.DecisionIndex &&
+                                                 command.Freeze == decision.Freeze && command.Ready == decision.Ready,
+            _ => false,
+        };
+
+    private static bool AuthorizesStage(CatalogTransferBatch? batch, ReplicaTargetStageRecord command) =>
+        command.Action switch
+        {
+            ReplicaTargetStageAction.Chunk or ReplicaTargetStageAction.Seal => batch?.DecisionIndex == 0,
+            ReplicaTargetStageAction.Abort => batch?.IsAborted == true && batch.DecisionIndex == command.AbortIndex,
+            ReplicaTargetStageAction.Activate when !command.SourceImage => batch?.Decision is { } decision && batch.DecisionIndex == command.ActivationDecisionIndex &&
+                                                  command.SourceFreeze == decision.Freeze && command.SealedAt == decision.Ready &&
+                                                  string.Equals(command.Digest, decision.ManifestDigest, StringComparison.Ordinal),
+            ReplicaTargetStageAction.ReleaseSource when command.SourceImage => batch?.Decision is { } chosen &&
+                batch.DecisionIndex == command.ActivationDecisionIndex && command.SourceFreeze == chosen.Freeze,
+            _ => false,
+        };
+
+    private static bool HasSourceFence(ReplicaSourceHandoffSlot? fence, ReplicaTargetStageRecord command) =>
+        command.Action switch
+        {
+            ReplicaTargetStageAction.Chunk or ReplicaTargetStageAction.Seal =>
+                fence?.Frozen is { } active && active.Intent == command.Intent && active.Position == command.SourceFreeze,
+            ReplicaTargetStageAction.Abort => true,
+            ReplicaTargetStageAction.ReleaseSource => fence is { Frozen: null } && fence.Epoch == command.Intent.Epoch &&
+                fence.AttemptIndex == command.Intent.AttemptIndex && fence.RetiredUpper == command.Intent.Upper &&
+                fence.RetiredAll == (command.Intent.Upper == null),
+            _ => false,
+        };
+
+    private static async Task<ReplicaTargetStageState?> ReadStageAsync(IFollowerLog log, int slot, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        return await log.ReadTargetStageAsync(slot, status.CommitIndex, token).ConfigureAwait(false);
+    }
+
+    private static async Task FlushActivationAsync(ReplicaGroupCommitter owner, IFollowerLog log, ulong index, CancellationToken token)
+    {
+        if (owner.Applier.AppliedIndex < index || owner.HandoffDurability is not { } durability)
+            throw new InvalidOperationException("The target has not durably applied the activation.");
+
+        await owner.Applier.FlushAsync(log, durability, token).ConfigureAwait(false);
+    }
+
+    private static ReplicaTargetStageState? AlreadyActivated(ReplicaTargetStageState? state, ReplicaTargetStageRecord command) =>
+        state is { IsTerminal: true, IsAborted: false } && state.Intent == command.Intent && state.ActivationDecisionIndex == command.ActivationDecisionIndex
+            ? state
+            : null;
+
+    private static async Task<bool> ValidateStageAsync(IFollowerLog log, ReplicaTargetStageState? staged, ReplicaTargetStageRecord seal, CancellationToken token)
+    {
+        if (staged?.IsTerminal != false)
+            return seal.Sequence == 0 && seal.Digest.AsSpan().SequenceEqual(ReplicaTargetStageDigest.Empty);
+
+        if (staged.Intent != seal.Intent || staged.SourceFreeze != seal.SourceFreeze || staged.ChunkCount != seal.Sequence ||
+            !string.Equals(staged.Digest, seal.Digest, StringComparison.Ordinal))
+            return false;
+
+        await new ReplicaHandoffImageReader(log, staged).ValidateAsync(token).ConfigureAwait(false);
+        return true;
+    }
 
     /// <summary>Maps a refusal of the coordinator that happened when the identities of a run were reserved, before anything was appended.</summary>
     /// <param name="error">The failure of the commit.</param>

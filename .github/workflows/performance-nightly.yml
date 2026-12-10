@@ -17,14 +17,34 @@ env:
     MSBuildEnableWorkloadResolver: false
 
 jobs:
+    revision:
+        name: Select performance candidate
+        runs-on: ubuntu-latest
+        outputs:
+            commit: ${{ steps.checkout.outputs.commit }}
+        steps:
+            -   id: checkout
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
+                    persist-credentials: false
+            -   name: Record candidate and baseline revisions
+                run: |
+                    echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+                    for manifest in performance-ci-baseline journal-batching-baseline pipelined-fill-baseline; do
+                        baseline=$(jq -er '.baselineCommit' "benchmarks/baselines/$manifest.json")
+                        echo "$manifest: $baseline" >> "$GITHUB_STEP_SUMMARY"
+                    done
+
     resp-pipelines:
+        needs: revision
         name: RESP pipelines (Ubuntu / Net10.0)
         runs-on: ubuntu-latest
         timeout-minutes: 30
         steps:
             -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
-                    ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                    ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
             -   uses: ./.github/actions/setup-sdk
                 with:
@@ -46,6 +66,7 @@ jobs:
                     if-no-files-found: error
 
     performance-guard:
+        needs: revision
         name: Nightly Performance Guard (Ubuntu / Net10.0)
         runs-on: ubuntu-latest
         timeout-minutes: 120
@@ -58,6 +79,7 @@ jobs:
             -   name: Checkout
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
+                    ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
                     fetch-depth: 0
 
@@ -104,6 +126,7 @@ jobs:
                     if-no-files-found: warn
 
     pinned-performance:
+        needs: revision
         name: ${{ matrix.name }}
         strategy:
             fail-fast: false
@@ -129,7 +152,7 @@ jobs:
             -   name: Checkout
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
-                    ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                    ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
                     fetch-depth: 0
 
@@ -170,13 +193,14 @@ jobs:
                     if-no-files-found: error
 
     graceful-failover:
+        needs: revision
         runs-on: ubuntu-latest
         timeout-minutes: 150
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with:
-                  ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
+                  ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
 
             - name: Setup .NET
@@ -213,4 +237,220 @@ jobs:
                   path: |
                       ${{ runner.temp }}/failover-evidence/**/*.json
                       ${{ runner.temp }}/failover-evidence/summary.md
+                  if-no-files-found: error
+
+    dynamic-routing-performance:
+        needs: revision
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        strategy:
+            fail-fast: false
+            matrix:
+                keys: [uniform, tagged]
+        env:
+            BASELINE_REF: 02ceba07182faaa815dfba652e30f57bd0528cb3
+            SQUIRIX_BENCH_KEY_FORMAT: ${{ matrix.keys }}
+            SQUIRIX_E2E_BENCHMARK_IN_PROCESS: '1'
+            SQUIRIX_BENCH_ROUTING_ONLY: '1'
+        steps:
+            - name: Checkout the measured revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.revision.outputs.commit }}
+                  persist-credentials: false
+
+            - name: Setup .NET
+              uses: ./.github/actions/setup-sdk
+              with:
+                  net10-runtime: 'true'
+
+            - name: Ensure dev HTTPS certificate
+              run: bash tools/ci/ensure-dev-https-cert.sh
+
+            - name: Prepare the released server and comparable workload
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  root="$RUNNER_TEMP/dynamic-routing-performance"
+                  old="$RUNNER_TEMP/dynamic-native-baseline"
+                  mkdir -p "$root" "$old"
+                  git cat-file -e "$BASELINE_REF^{commit}" || git fetch --no-tags origin "$BASELINE_REF"
+                  git archive "$BASELINE_REF" | tar -xf - -C "$old"
+                  overlay=benchmarks/baselines/dynamic-native-v02.patch
+                  git -C "$old" apply --unidiff-zero "$GITHUB_WORKSPACE/$overlay"
+                  benchmark=benchmarks/squirix.e2e.benchmarks
+                  cp "$benchmark/Cache/RespReplicatedRoutingBenchmarks.cs" "$benchmark/Cache/ReplicatedRoutingSamples.cs" "$old/$benchmark/Cache/"
+                  sed -i '/<PackageReference Include="BenchmarkDotNet"\//a\        <PackageReference Include="StackExchange.Redis"/>' \
+                    "$old/$benchmark/Squirix.E2EBenchmarks.csproj"
+                  sed -i '/<OutputType>Exe<\/OutputType>/a\        <DefineConstants>SQUIRIX_RESP_BASELINE</DefineConstants>' \
+                    "$old/$benchmark/Squirix.E2EBenchmarks.csproj"
+                  jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg tested "$(git rev-parse HEAD)" --arg baseline "$BASELINE_REF" \
+                    --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg patch "$(git hash-object "$overlay")" \
+                    '{workflow: $workflow, tested: $tested, baseline: $baseline, workload: $workload, baselineWorkloadPatch: $patch}' > "$root/revision.json"
+
+            - name: Measure durable RF3 native GET and SET
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  root="$RUNNER_TEMP/dynamic-routing-performance"
+                  project=benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj
+                  options=(--filter '*ReplicatedWriteThroughputBenchmarks*' --launchCount 1 --warmupCount 1 --iterationCount 3 --exporters json)
+                  (
+                    cd "$RUNNER_TEMP/dynamic-native-baseline"
+                    dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/baseline"
+                  ) | tee "$root/baseline.log"
+                  SQUIRIX_BENCH_CLUSTER_MODE=dynamic dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/candidate" |
+                    tee "$root/candidate.log"
+                  if grep -Fq "// ERROR:" "$root/baseline.log" "$root/candidate.log"; then exit 1; fi
+                  for result in "$root"/*/results/*-report-full.json; do
+                    jq -e '[.Benchmarks[] | select(.Statistics.Mean > 0 and .Memory.BytesAllocatedPerOperation > 0)] | length == 3' "$result"
+                  done
+                  awk '/^\/\/ Replicated write throughput/ {
+                    seen++
+                    delete counters
+                    for (i = 1; i <= NF; i++) {
+                      split($i, field, "=")
+                      counters[field[1]] = field[2]
+                    }
+                    if (!("forwards" in counters) || counters["forwards"] != 0 || counters["operations"] <= 0 ||
+                        counters["directRequests"] != counters["operations"]) failed = 1
+                  }
+                  END { exit(seen != 3 || failed) }' "$root/candidate.log"
+                  grep 'Replicated write throughput' "$root/candidate.log" >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Measure durable RF3 RESP GET and SET
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  root="$RUNNER_TEMP/dynamic-routing-performance"
+                  project=benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj
+                  options=(--filter '*RespReplicatedRoutingBenchmarks*' --launchCount 1 --warmupCount 1 --iterationCount 3 --exporters json)
+                  (
+                    cd "$RUNNER_TEMP/dynamic-native-baseline"
+                    dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-baseline"
+                  ) | tee "$root/resp-baseline.log"
+                  dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-candidate" |
+                    tee "$root/resp-candidate.log"
+                  if grep -Fq "// ERROR:" "$root/resp-baseline.log" "$root/resp-candidate.log"; then exit 1; fi
+                  for result in "$root"/resp-*/results/*-report-full.json; do
+                    jq -e '.Benchmarks | length == 2 and all(.[]; .Statistics.Mean > 0 and .Memory.BytesAllocatedPerOperation > 0)' "$result"
+                  done
+                  for mode in baseline candidate; do
+                    awk -v mode="$mode" '/^\/\/ Replicated RESP throughput/ {
+                      if (!match($0, /Clients=(1|48)\)/)) {
+                        failed = 1
+                        next
+                      }
+                      clients = substr($0, RSTART + 8, RLENGTH - 9)
+                      seen[clients]++
+                      delete counters
+                      for (i = 1; i <= NF; i++) {
+                        split($i, field, "=")
+                        counters[field[1]] = field[2]
+                      }
+                      if (counters["operations"] <= 0 || counters["reads"] <= 0 || counters["reads"] != counters["writes"] ||
+                          counters["operations"] != counters["reads"] + counters["writes"] || counters["operations"] % 1024 != 0) failed = 1
+                      if (mode == "candidate" && (!("forwards" in counters) || !("redirects" in counters) ||
+                          counters["forwards"] != 0 || counters["redirects"] != 0 || counters["requests"] != counters["operations"])) failed = 1
+                    }
+                    END { exit(seen[1] != 1 || seen[48] != 1 || failed) }' "$root/resp-$mode.log"
+                  done
+                  grep 'Replicated RESP throughput' "$root/resp-candidate.log" >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Upload routing measurements and provenance
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: dynamic-routing-${{ matrix.keys }}-attempt-${{ github.run_attempt }}
+                  path: ${{ runner.temp }}/dynamic-routing-performance/**
+                  if-no-files-found: error
+
+
+    slot-handoff-performance:
+        needs: revision
+        name: Slot handoff and abrupt recovery (Windows / Net10.0)
+        runs-on: windows-latest
+        timeout-minutes: 25
+        env:
+            SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/slot-handoff
+            SQUIRIX_RESP_JOIN_PACE_MS: '0'
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.revision.outputs.commit }}
+                  persist-credentials: false
+            - uses: ./.github/actions/setup-sdk
+              with:
+                  net10-runtime: "true"
+            - name: Measure live join, slot movement and abrupt leader exit
+              shell: pwsh
+              run: |
+                  New-Item -ItemType Directory -Force $env:SQUIRIX_DYNAMIC_TEST_RESULTS | Out-Null
+                  [ordered]@{
+                    tested = "$(git rev-parse HEAD)"
+                    workflow = $env:GITHUB_WORKFLOW_SHA
+                  } | ConvertTo-Json | Set-Content (Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS 'revision.json')
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release `
+                    --treenode-filter '/*/*/DynamicProcessTests/RespClientRecoversAfterSlotMove' `
+                    --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
+                    --results-directory $env:SQUIRIX_DYNAMIC_TEST_RESULTS --report-trx --report-trx-filename resp-handoff.trx
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  foreach ($replicas in @(3, 5)) {
+                    $evidence = Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS "$replicas-replicas-resp-handoff.json"
+                    $result = Get-Content -Raw $evidence | ConvertFrom-Json
+                    if ($result.replicas -ne $replicas -or $result.recovery.replacementTerm -le $result.recovery.victimTerm) {
+                      throw "Missing RESP recovery evidence for RF$replicas."
+                    }
+                    if ($result.recovery.authorityObservedMs -le 0 -or $result.recovery.firstSuccessfulReadMs -le 0) {
+                        throw "RF$replicas did not record both RESP recovery observations."
+                    }
+                    foreach ($phase in 'beforeJoin', 'afterMove', 'afterExit') {
+                      $sample = $result.$phase
+                      $expectedGroups = if ($phase -eq 'beforeJoin') { $replicas } else { $replicas + 1 }
+                      $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                      foreach ($route in $sample.groups) {
+                        if ([string]::IsNullOrWhiteSpace($route.group) -or !$ids.Add($route.group) -or
+                            $route.nativeRequests -ne 2 -or $route.respRequests -ne 2 -or $route.forwards -ne 0 -or $route.redirects -ne 0) {
+                          throw "Invalid direct GET/SET evidence for RF$replicas $phase group $($route.group)."
+                        }
+                      }
+                      if ($ids.Count -ne $expectedGroups) {
+                        throw "RF$replicas $phase recorded $($ids.Count) groups, expected $expectedGroups."
+                      }
+
+                      if ($sample.reads -ne 32 -or $sample.writes -ne 32 -or
+                          $null -eq $sample.readRefusals -or $null -eq $sample.writeRefusals -or
+                          $sample.readRefusals -lt 0 -or $sample.writeRefusals -lt 0 -or
+                          $sample.requests -ne ($sample.reads + $sample.writes + $sample.readRefusals + $sample.writeRefusals) -or
+                          $sample.redirects -ne 0 -or $sample.forwards -ne 0) {
+                        throw "Incomplete RESP request accounting for RF$replicas during $phase."
+                      }
+                    }
+                    "RF$replicas RESP completed $($result.joinObservation.movingWrites) moving-key writes during join. After leader exit, a new authority was observed at $([int]$result.recovery.authorityObservedMs) ms and the first client read succeeded at $([int]$result.recovery.firstSuccessfulReadMs) ms." >> $env:GITHUB_STEP_SUMMARY
+                  }
+            - name: Measure the independent native SDK history
+              shell: pwsh
+              run: |
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                    --treenode-filter '/*/*/DynamicProcessTests/RegisterHandoffKeepsLegalHistory' `
+                    --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
+                    --results-directory $env:SQUIRIX_DYNAMIC_TEST_RESULTS --report-trx --report-trx-filename native-handoff.trx
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  foreach ($replicas in @(3, 5)) {
+                    $evidence = Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS "$replicas-replicas-handoff.timing.json"
+                    $result = Get-Content -Raw $evidence | ConvertFrom-Json
+                    if ($result.duringJoin.moving.writes -le 0 -or $result.afterRecovery.moving.reads -le 0) {
+                      throw "Missing native handoff measurements for RF$replicas."
+                    }
+                    if ($result.authorityObservedMs -le 0 -or $result.firstSuccessfulReadMs -le 0) {
+                        throw "RF$replicas did not record both Native recovery observations."
+                    }
+                    "RF$replicas Native authority was observed at $([int]$result.authorityObservedMs) ms after leader exit. The first SDK read succeeded at $([int]$result.firstSuccessfulReadMs) ms." >> $env:GITHUB_STEP_SUMMARY
+                  }
+            - name: Upload slot handoff measurements
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: slot-handoff-performance-attempt-${{ github.run_attempt }}
+                  path: TestResults/slot-handoff/**
                   if-no-files-found: error

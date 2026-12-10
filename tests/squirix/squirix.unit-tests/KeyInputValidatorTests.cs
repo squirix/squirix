@@ -46,6 +46,18 @@ public sealed class KeyInputValidatorTests
     [Arguments("emoji:🔑")]
     public void ValidateAcceptsSeparatorsAndUnicode(string key) => KeyInputValidator.Validate(key, nameof(key));
 
+    /// <summary>Rejects an unpaired surrogate before the key can be encoded on the wire.</summary>
+    /// <param name="codeUnit">The unpaired surrogate.</param>
+    [Test]
+    [Arguments(0xD800)]
+    [Arguments(0xDC00)]
+    public async Task RejectsUnpairedSurrogate(int codeUnit)
+    {
+        var key = "key" + Convert.ToChar(codeUnit);
+        var error = ExceptionAssert.For<ArgumentException>().Throws(key, static value => KeyInputValidator.Validate(value, nameof(value)));
+        _ = await Assert.That(error.Message).StartsWith("Cache key contains invalid UTF-16.", StringComparison.Ordinal);
+    }
+
     /// <summary>Verifies invalid keys fail with deterministic messages.</summary>
     /// <param name="key">The key to validate.</param>
     /// <param name="expectedMessage">The expected canonical message.</param>

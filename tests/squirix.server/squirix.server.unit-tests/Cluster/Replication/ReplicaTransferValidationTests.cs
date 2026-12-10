@@ -84,7 +84,10 @@ public sealed class ReplicaTransferValidationTests : ServerUnitTestBase
         var image = TransferFixtures.Image();
         var header = HeaderOf(Transfer, 1UL);
         _ = await harness.Receiver.BeginAsync(header, BaselineOf(image), cancellationToken);
-        image[offset < 0 ? image.Length - 1 : offset] ^= 1;
+        if (offset == 4)
+            image[offset] = byte.MaxValue;
+        else
+            image[offset < 0 ? image.Length - 1 : offset] ^= 1;
 
         var reply = await harness.Receiver.SnapshotAsync(in header, 1, 0, image, cancellationToken);
 

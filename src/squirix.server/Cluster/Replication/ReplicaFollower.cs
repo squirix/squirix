@@ -97,7 +97,7 @@ internal sealed class ReplicaFollower
         var entries = batch.Entries as FollowerLogEntry[] ?? [.. batch.Entries];
         for (var i = 0; i < entries.Length; i++)
         {
-            if (!ReplicaLogCodec.IsWellFormed(entries[i].Payload.Span, entries[i].LogIndex, entries[i].Term))
+            if (!_groups.EntryPolicy.IsWellFormed(groupId, in entries[i]))
                 return new FollowerLogAppendResult(false, RefusalCodes.ChecksumMismatch, 0, 0);
         }
 
@@ -113,7 +113,10 @@ internal sealed class ReplicaFollower
             batch.PrevLogIndex,
             batch.PrevLogTerm,
             batch.LeaderCommitIndex,
-            new ReadOnlyMemory<FollowerLogEntry>(entries));
+            new ReadOnlyMemory<FollowerLogEntry>(entries))
+        {
+            EffectiveVoting = batch.EffectiveVoting,
+        };
         var result = await log.AppendAsync(request, fingerprint, generation, cancellationToken).ConfigureAwait(false);
         NotifyApplyWhen(result.Success, groupId);
 
@@ -171,6 +174,8 @@ internal sealed class ReplicaFollower
             return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (!MayAnswerBallot(groupId, ballot.CandidateId, in status))
+            return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
         if (status.IsTopologyMismatch(fingerprint, generation))
             return new FollowerLogVoteResult(false, FollowerLogRefusal.TopologyMismatch, 0UL);
 
@@ -213,6 +218,8 @@ internal sealed class ReplicaFollower
             return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (!MayAnswerBallot(groupId, ballot.CandidateId, in status))
+            return new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, 0UL);
         if (status.IsTopologyMismatch(fingerprint, generation))
             return new FollowerLogVoteResult(false, FollowerLogRefusal.TopologyMismatch, 0UL);
 
@@ -234,24 +241,37 @@ internal sealed class ReplicaFollower
 
     /// <summary>Gets the election role of this node in a served group, as the replica status reports it.</summary>
     /// <param name="groupId">Replica group identifier.</param>
+    /// <param name="term">The term the caller is reporting, when paired with the role.</param>
     /// <returns>
     /// <c language="text">leader</c> once the leader has authority, <c language="text">candidate</c> from the election until then, otherwise
     /// <c language="text">follower</c>.
     /// </returns>
     /// <exception cref="InvalidOperationException">The state holds an unnamed role value.</exception>
-    internal string RoleOf(string groupId)
+    internal string RoleOf(string groupId, ulong? term = null)
     {
         if (!_groups.TryGetState(groupId, out var state))
             return FollowerRole;
 
         var role = state.Role;
+        var view = state.ReadRoute();
         return role switch
         {
             ReplicaGroupRole.Follower => FollowerRole,
             ReplicaGroupRole.PreCandidate or ReplicaGroupRole.Candidate => CandidateRole,
-            ReplicaGroupRole.Leader => state.HasAuthority ? LeaderRole : CandidateRole,
+            ReplicaGroupRole.Leader => view.HasAuthority && (term == null || term == view.Term) ? LeaderRole : CandidateRole,
             _ => throw new InvalidOperationException($"Unsupported election role '{role}'."),
         };
+    }
+
+    internal async ValueTask<bool> AllowsStartupTransferAsync(string groupId, string candidate, ulong sourceTerm, CancellationToken token)
+    {
+        if (!_groups.TryGetState(groupId, out var state) || !state.RestoreStartupPreference ||
+            !string.Equals(state.PreferredInitialLeader, candidate, StringComparison.Ordinal) || !TryGetLog(groupId, out var log))
+            return false;
+
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        return status.CurrentTerm == sourceTerm && status.VotingConfiguration is { Index: 1, Term: 1, IsJoint: false } voting &&
+               voting.CanVote(candidate) && await log.GetTermAtAsync(voting.Index + 1, token).ConfigureAwait(false) == sourceTerm;
     }
 
     internal async Task<bool> AcceptTransferAsync(ReplicaRpcHeader header, CancellationToken cancellationToken)
@@ -260,8 +280,10 @@ internal sealed class ReplicaFollower
             return false;
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        return !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status.MemberState == GroupMemberState.Complete && status.Readiness == FollowerLogReadiness.Ready &&
-               _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term);
+        return ReplicaVotingRecord.Matches(status.VotingConfiguration, header.EffectiveVoting) &&
+               MayAnswerBallot(header.GroupId, header.SenderNodeId, in status) &&
+               !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status.MemberState == GroupMemberState.Complete && status.Readiness == FollowerLogReadiness.Ready &&
+               _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term, status.VotingConfiguration);
     }
 
     /// <summary>Completes a copy that holds an offer before the log serves the call of a member, and refuses the call while the copy is not complete.</summary>
@@ -297,6 +319,11 @@ internal sealed class ReplicaFollower
         return string.Equals(refusal, FollowerLogRefusal.Incomplete, StringComparison.Ordinal) ? null : refusal;
     }
 
+    private bool MayAnswerBallot(string group, string candidate, in FollowerLogStatus status) =>
+        status.VotingConfiguration is { } configuration
+            ? _groups.LocalNodeId is { } local && configuration.CanVote(local) && configuration.CanVote(candidate)
+            : !_groups.IsLearner(group);
+
     /// <summary>Wakes the apply loop of a group after a change that may let it apply more committed entries.</summary>
     /// <param name="changed">Whether the log accepted the change.</param>
     /// <param name="groupId">Replica group identifier.</param>
@@ -316,5 +343,5 @@ internal sealed class ReplicaFollower
             state.ObserveLeaderContact(leaderId, term);
     }
 
-    private bool TryGetLog(string groupId, [NotNullWhen(true)] out IFollowerLog? log) => _groups.TryGetLog(groupId, out log);
+    private bool TryGetLog(string groupId, [NotNullWhen(true)] out IFollowerLog? log) => _groups.TryGetPeerLog(groupId, _members, out log);
 }

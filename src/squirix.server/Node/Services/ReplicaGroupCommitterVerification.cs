@@ -110,6 +110,10 @@ internal static class ReplicaGroupCommitterVerification
             var coordinator = !await committer.TryApplyPendingAsync().ConfigureAwait(false) && committer.Coordinator is { } retained
                 ? retained
                 : (await committer.EnsureStartedAsync(false, cancellationToken).ConfigureAwait(false)).Coordinator;
+            var voting = committer.RunningPipeline?.VotingConfiguration;
+            if (voting != null && (snapshot.Status.VotingConfiguration is not { } probed || !voting.SameConfiguration(probed)))
+                return ReplicaVerification.Pending;
+
             var eligibility = await committer.Probe.AdmitVerifiedSlotsAsync(log, snapshot, coordinator, cancellationToken).ConfigureAwait(false);
             if (committer.RunningPipeline is { } pipeline)
                 committer.Probe.OfferCatchUp(snapshot.Answered, pipeline.CatchUpTargetFor);

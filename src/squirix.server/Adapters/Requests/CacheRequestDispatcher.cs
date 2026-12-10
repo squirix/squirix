@@ -3,11 +3,13 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Adapters.Requests;
 
@@ -17,16 +19,38 @@ internal sealed class CacheRequestDispatcher
     private readonly CacheRequestAdmission _admission;
     private readonly ServerCallCorrelation _correlation;
     private readonly BinaryCallObserver? _observer;
+    private readonly IClusterTopologyDiscovery? _topology;
+    private readonly IClusterKeyScan? _scan;
+    private readonly IAtomicSlotRemove? _atomicRemove;
 
-    internal CacheRequestDispatcher(RoutedCacheOperations<StoredValue> operations, CacheRequestAdmission admission, ServerCallCorrelation correlation, BinaryCallObserver? observer = null)
+    internal CacheRequestDispatcher(
+        RoutedCacheOperations<StoredValue> operations,
+        CacheRequestAdmission admission,
+        ServerCallCorrelation correlation,
+        BinaryCallObserver? observer = null,
+        IClusterTopologyDiscovery? topology = null,
+        IClusterKeyScan? scan = null,
+        IAtomicSlotRemove? atomicRemove = null)
     {
         _operations = operations;
         _admission = admission;
         _correlation = correlation;
         _observer = observer;
+        _topology = topology;
+        _scan = scan;
+        _atomicRemove = atomicRemove;
     }
 
     internal bool HasSoleOwner => _operations.Reads.HasSoleOwner;
+
+    internal ValueTask<BinaryResponse> AtomicRemoveAsync(AtomicRemoveRequest request, in Request context) =>
+        _atomicRemove == null
+            ? ValueTask.FromResult(new BinaryResponse(FrameStatus.Unimplemented))
+            : DispatchAsync(
+                CacheOperationNames.Remove,
+                (Remove: _atomicRemove, Request: request),
+                static (_, input, token, call) => input.Remove.RemoveAsync(input.Request, call, token),
+                context);
 
     internal ValueTask<BinaryResponse> ExecuteAsync(BinaryOperation operation, ReadOnlyMemory<byte> body, in Request context) => operation switch
     {
@@ -42,6 +66,9 @@ internal sealed class CacheRequestDispatcher
         BinaryOperation.GetOrAdd => InvokeAsync(CacheOperationNames.GetOrAdd, GetOrAddAsyncRequest.Parser, static (ops, request, token, call) => ops.Mutations.GetOrAddAsync(request, token, call.Deadline, call), body, in context),
         BinaryOperation.SetDistributed => InvokeDistributedSetAsync(body, in context),
         BinaryOperation.GetDistributed => InvokeAsync(CacheOperationNames.Get, GetDistributedAsyncRequest.Parser, static (ops, request, token, call) => ops.Reads.GetDistributedAsync(request, token, call.Deadline, call), body, in context),
+        BinaryOperation.ClusterTopology => DiscoverAsync(body, context.Call.RequestAborted),
+        BinaryOperation.ClusterScan => ScanAsync(body, in context),
+        BinaryOperation.AtomicRemove => AtomicRemoveAsync(AtomicRemoveRequest.Parser.ParseFrom(body.Span, context.Names), in context),
         BinaryOperation.RefreshDistributed => InvokeAsync(CacheOperationNames.Touch, RefreshDistributedAsyncRequest.Parser, static (ops, request, token, call) => ops.Reads.RefreshDistributedAsync(request, token, call.Deadline, call), body, in context),
         _ => ValueTask.FromResult(new BinaryResponse(FrameStatus.Unimplemented, new BinaryCallError { Detail = "Unknown binary cache operation." })),
     };
@@ -80,6 +107,14 @@ internal sealed class CacheRequestDispatcher
             call.ReportUnknownMutationOutcome = context.ReportUnknownMutationOutcome;
             response = await AdmitWithDeadlineAsync(operationName, request, method, context).ConfigureAwait(false);
         }
+        catch (ServerCallException error) when (call.ClusterDirectHint != null &&
+                                                (StaleRouteSignals.TryReadStale(error, out _) ||
+                                                 (error.StatusCode == FrameStatus.Unavailable &&
+                                                  string.Equals(error.Message, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))))
+        {
+            // This refusal precedes a local append, so the direct client can refresh and retry with the original operation ID.
+            response = new BinaryResponse(FrameStatus.Unavailable, new BinaryCallError { Detail = ClusterNativeRedirect.RouteUnavailable });
+        }
         catch (Exception error) when (error is ResourceExhaustedException or JournalCapacityExceededException or ServerOpIdMismatchException or SquirixException)
         {
             response = MapDispatchError(error);
@@ -97,6 +132,27 @@ internal sealed class CacheRequestDispatcher
         SquirixException failure => BinaryResponse.FromError(failure),
         _ => throw new ArgumentOutOfRangeException(nameof(error)),
     };
+
+    private async ValueTask<BinaryResponse> DiscoverAsync(ReadOnlyMemory<byte> body, CancellationToken token)
+    {
+        if (_topology == null)
+            return new BinaryResponse(FrameStatus.Unimplemented);
+
+        if (ClusterTopologyRequest.Parser.ParseBorrowed(body).Version != 1)
+            return new BinaryResponse(FrameStatus.FailedPrecondition);
+
+        var snapshot = await _topology.ReadAsync(token).ConfigureAwait(false);
+        return snapshot == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, snapshot);
+    }
+
+    private ValueTask<BinaryResponse> ScanAsync(ReadOnlyMemory<byte> body, in Request context) =>
+        _scan == null
+            ? ValueTask.FromResult(new BinaryResponse(FrameStatus.Unimplemented))
+            : DispatchAsync(
+                CacheOperationNames.Get,
+                (Scan: _scan, Request: ClusterScanRequest.Parser.ParseFrom(body.Span, context.Names)),
+                static (_, input, token, _) => input.Scan.ReadAsync(input.Request, token),
+                context);
 
     private ValueTask<BinaryResponse> InvokeDistributedSetAsync(ReadOnlyMemory<byte> body, in Request context) =>
         DispatchAsync(

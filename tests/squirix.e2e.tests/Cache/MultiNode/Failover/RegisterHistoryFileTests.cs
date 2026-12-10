@@ -39,7 +39,7 @@ public sealed class RegisterHistoryFileTests
                 }
                 finally
                 {
-                    await ProcessChaosTests.FinishWorkloadAsync(running, alreadyFailed, (path, history));
+                    await RegisterHistoryFile.SaveAfterAsync(running, alreadyFailed, (path, history));
                 }
             }
             catch (Exception exception) when (exception is InvalidOperationException or OperationCanceledException)

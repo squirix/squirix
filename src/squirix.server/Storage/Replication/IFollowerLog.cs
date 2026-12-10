@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Storage.Replication;
 
@@ -34,6 +36,35 @@ internal interface IFollowerLog : IAsyncDisposable
     /// caller that acts on it relies on the log, which checks its readiness again under its gate.
     /// </returns>
     FollowerLogReadiness Readiness { get; }
+
+    /// <summary>Reads the source handoff interval fences through one retained committed index.</summary>
+    /// <param name="index">The exact log boundary the reader already observed.</param>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The immutable fences at that boundary.</returns>
+    ValueTask<ImmutableArray<ReplicaSourceHandoffSlot>> ReadSourceFencesAsync(ulong index, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ImmutableArray<ReplicaSourceHandoffSlot>.Empty);
+
+    /// <summary>Reads completed source retirements after the applied boundary and through the committed recovery boundary.</summary>
+    /// <param name="appliedIndex">The start of the unapplied suffix, exclusive.</param>
+    /// <param name="commitIndex">The end of the committed suffix, inclusive.</param>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The retired ranges in log order.</returns>
+    ValueTask<ImmutableArray<ReplicaSourceHandoffRecord>> ReadSourceRetirementsAsync(ulong appliedIndex, ulong commitIndex, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ImmutableArray<ReplicaSourceHandoffRecord>.Empty);
+
+    /// <summary>Reads one invisible staging attempt at a known committed log boundary.</summary>
+    /// <param name="slot">The affected slot.</param>
+    /// <param name="index">The retained committed index that identifies the requested view.</param>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The staged prefix, manifest, or abort at that boundary when present.</returns>
+    ValueTask<ReplicaTargetStageState?> ReadTargetStageAsync(int slot, ulong index, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<ReplicaTargetStageState?>(null);
+
+    /// <summary>Reads applied activation records above the snapshot so a restart can recover their client outcomes.</summary>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The exact retained activations in descending WAL order.</returns>
+    ValueTask<ImmutableArray<(HandoffLogPosition Position, ReplicaTargetStageState Stage)>> ReadAppliedActivationsAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ImmutableArray<(HandoffLogPosition, ReplicaTargetStageState)>.Empty);
 
     /// <summary>Records that the owner of the group offered this unseeded copy a place in the first start of the group.</summary>
     /// <param name="topologyFingerprint">Owner topology fingerprint.</param>

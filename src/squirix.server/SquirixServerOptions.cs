@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
@@ -61,6 +62,19 @@ public sealed class SquirixServerOptions
     /// next host start.
     /// </remarks>
     public TimeSpan ForwardConnectTimeout { get; set; } = TopologyOptions.DefaultForwardConnectTimeout;
+
+    /// <summary>Gets or sets a value indicating whether the node uses a persisted dynamic cluster catalog.</summary>
+    public bool DynamicClusterEnabled { get; set; }
+
+    /// <summary>Gets or sets the file authorizing a fresh metadata voter. A returning voter can restore its manifest from disk.</summary>
+    public string? GenesisManifestPath { get; set; }
+
+    /// <summary>Gets or sets settings for joining an existing dynamic cluster. Fresh candidates require a cluster UUID and reachable seed.</summary>
+    public SquirixServerJoinOptions? Join { get; set; }
+
+    /// <summary>Gets or sets an optional metadata voter replacement for the elected coordinator to authorize.</summary>
+    /// <remarks>Apply the same request on eligible coordinators. A committed request resumes without this option.</remarks>
+    public SquirixServerMetadataReplacementOptions? MetadataReplacement { get; set; }
 
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
@@ -201,8 +215,15 @@ public sealed class SquirixServerOptions
         ArgumentNullException.ThrowIfNull(options);
 
         var topology = BuildTopology(options);
+        var dynamicFailure = ValidateDynamicOptions(options);
+        if (dynamicFailure != null)
+        {
+            errors = [dynamicFailure];
+            return false;
+        }
 
-        if (!TopologyValidator.TryValidate(topology, options.PersistenceEnabled, options.DataDirectory, out errors))
+        var validated = options.DynamicClusterEnabled ? LocalTopology(topology) : topology;
+        if (!TopologyValidator.TryValidate(validated, options.PersistenceEnabled, options.DataDirectory, out errors))
             return false;
 
         var groupIdFailures = new List<string>();
@@ -230,6 +251,35 @@ public sealed class SquirixServerOptions
         errors = activationFailures;
         return false;
     }
+
+    private static TopologyOptions LocalTopology(TopologyOptions topology) =>
+        new(new ServerPeer { NodeId = topology.NodeId, Uri = topology.Uri })
+        {
+            ClusterId = topology.ClusterId,
+            NodeId = topology.NodeId,
+            Uri = topology.Uri,
+            ForwardConnectTimeout = topology.ForwardConnectTimeout,
+        };
+
+    private static string? ValidateDynamicOptions(SquirixServerOptions options) => options switch
+    {
+        { DynamicClusterEnabled: false, GenesisManifestPath: not null } => "GenesisManifestPath requires DynamicClusterEnabled.",
+        { DynamicClusterEnabled: false, Join: not null } => "Join requires DynamicClusterEnabled.",
+        { DynamicClusterEnabled: false, MetadataReplacement: not null } => "MetadataReplacement requires DynamicClusterEnabled.",
+        { DynamicClusterEnabled: false } => null,
+        { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
+        { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
+            "Dynamic clustering requires replication, automatic failover and quorum reads.",
+        { ReplicaCount: < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount } => "Dynamic data replicas require ReplicaCount between 3 and 5.",
+        { Peers.Count: > 0 } or { VirtualNodes: not 128 } or { ConfigurationGeneration: not 1 } =>
+            "Dynamic clustering takes peer addresses and voting identities from the genesis manifest. Remove static Peers, VirtualNodes and ConfigurationGeneration.",
+        { GenesisManifestPath: not null, Join: not null } => "Choose explicit genesis or an existing cluster to join.",
+        { Join: not null } when !Guid.TryParse(options.ClusterId, out var clusterId) || clusterId == Guid.Empty =>
+            "Joining an existing cluster requires its nonempty ClusterId UUID.",
+        { GenesisManifestPath.Length: 0 } => "GenesisManifestPath must identify the explicit genesis file when supplied.",
+        { MetadataReplacement: { } replacement } when !replacement.IsValid() => "MetadataReplacement requires an operation ID and distinct node IDs.",
+        _ => null,
+    };
 
     private static string? ValidateSections(SquirixServerOptions options)
     {

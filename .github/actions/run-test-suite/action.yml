@@ -119,6 +119,12 @@ runs:
             fi
           fi
 
+          # Each Windows dynamic fault schedule needs the runner for its own real cluster.
+          schedule_args=()
+          if [ "$RUNNER_OS" = "Windows" ] && { [ "$name" = "dynamic-process" ] || [ "$name" = "dynamic-hosting" ]; }; then
+            schedule_args=(--maximum-parallel-tests 1)
+          fi
+
           # Server unit tests must observe failures of every task they start, including work released during teardown.
           exception_args=()
           if [ "$name" = "server-unit" ]; then
@@ -128,7 +134,7 @@ runs:
           # A test host that finishes no test for 10 minutes leaves a heap dump in the results directory before it is stopped.
           status=0
           dotnet "$host" \
-            "${filter_args[@]}" \
+            "${filter_args[@]}" "${schedule_args[@]}" \
             "${exception_args[@]}" \
             --detailed-stacktrace \
             --report-trx --report-trx-filename "$name.trx" \

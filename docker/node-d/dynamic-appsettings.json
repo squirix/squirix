@@ -1,0 +1,31 @@
+{
+  "Squirix": {
+    "Cluster": {
+      "ClusterId": "c8cb61ef-c00a-42c0-890d-abf25c8cd8b2",
+      "NodeId": "D",
+      "Uri": "https://squirix-node-d:5000/",
+      "ReplicaCount": 3,
+      "DynamicClusterEnabled": true,
+      "PersistenceEnabled": true,
+      "ReplicationEnabled": true,
+      "AutomaticFailoverEnabled": true,
+      "QuorumReadsEnabled": true,
+      "DataDirectory": "/data",
+      "Join": {
+        "Seeds": [
+          {
+            "NodeId": "A",
+            "Uri": "https://squirix-node-a:5100/"
+          },
+          {
+            "NodeId": "B",
+            "Uri": "https://squirix-node-b:5100/"
+          }
+        ],
+        "PeerAddress": "https://squirix-node-d:5100/",
+        "NativeAddress": "https://squirix-node-d:5000/",
+        "RespAddress": "rediss://squirix-node-d:6379/"
+      }
+    }
+  }
+}
