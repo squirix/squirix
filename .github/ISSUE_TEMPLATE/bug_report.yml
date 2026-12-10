@@ -1,0 +1,114 @@
+name: Bug report
+description: Report incorrect behavior, a crash, or a data integrity problem in squirix.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem.
+
+        Before you continue:
+
+        - Search [existing issues](https://github.com/squirix/squirix/issues?q=is%3Aissue) to avoid duplicates.
+        - Report security vulnerabilities privately as described in [SECURITY.md](https://github.com/squirix/squirix/blob/develop/SECURITY.md), not here.
+        - Reduce the report to the smallest configuration and sequence of operations that still reproduces the problem.
+
+  - type: input
+    id: squirix-version
+    attributes:
+      label: squirix version
+      description: Package version from your project file or `dotnet list package`, for example `0.2.0`.
+      placeholder: 0.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: dotnet-version
+    attributes:
+      label: .NET version
+      description: Output of `dotnet --version`.
+      placeholder: 10.0.100
+    validations:
+      required: true
+
+  - type: dropdown
+    id: operating-system
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - Other (describe below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment topology
+      description: How the server side was running when the problem appeared.
+      options:
+        - Single server node
+        - Multi-node cluster
+        - Client SDK only
+        - Other (describe below)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal sequence of operations that triggers the problem. Include code, configuration, and commands where relevant.
+      placeholder: |
+        1. Start the server with ...
+        2. Call `cache.SetAsync(...)` ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened, including exception type and message when applicable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and configuration
+      description: Relevant server logs, client exceptions, and the configuration that affects the scenario. Remove secrets and personal data.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Anything else that helps reproduce or diagnose the problem, such as affected cache names, workload size, or crash and recovery details.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: This report does not contain a security vulnerability.
+          required: true

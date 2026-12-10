@@ -1,0 +1,69 @@
+name: Feature request
+description: Propose a new capability, API change, or improvement for squirix.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping shape squirix.
+
+        Search [existing issues](https://github.com/squirix/squirix/issues?q=is%3Aissue) first, and keep the proposal
+        focused on one problem so it can be evaluated on its own.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what prevents you from doing it today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or API you would like. Include rough signatures or configuration keys when useful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you use now, or other designs you considered and why they fall short.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of squirix does the proposal touch most?
+      options:
+        - Client SDK and API
+        - Server runtime
+        - Durability and recovery
+        - Clustering and replication
+        - Operations, health, and observability
+        - Documentation and samples
+        - Other (describe below)
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Relevant workload details, constraints, links, or prior art.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate proposal.
+          required: true
