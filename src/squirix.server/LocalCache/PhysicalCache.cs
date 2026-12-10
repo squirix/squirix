@@ -114,27 +114,8 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         return Reader.TryRead(key, true, out var read) ? read.ToEntry() : null;
     }
 
-    async IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken, bool includeExpired)
-    {
-        const int yieldEvery = 256;
-        CacheKey[] keys;
-        lock (_lock)
-            keys = _store.CopyKeysLocked();
-
-        var produced = 0;
-        foreach (var key in keys)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (!Reader.TryRead(key, false, out var read) || (!includeExpired && IsExpired(read.ExpiresUtc)))
-                continue;
-
-            yield return key;
-            produced++;
-            if (produced % yieldEvery == 0)
-                await Task.Yield();
-        }
-    }
+    IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken, bool includeExpired) =>
+        Reader.EnumerateKeysAsync(null, includeExpired, cancellationToken);
 
     public NodeCacheValueResult<T> GetValue(CacheKey key, CancellationToken cancellationToken)
     {
@@ -411,6 +392,28 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         /// <returns>The inventory of the selected slot.</returns>
         internal IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, CancellationToken cancellationToken) =>
             EnumerateEntriesAsync(slot, cancellationToken);
+
+        internal async IAsyncEnumerable<CacheKey> EnumerateKeysAsync(int? slot, bool includeExpired, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            const int yieldEvery = 256;
+            CacheKey[] keys;
+            lock (_owner._lock)
+                keys = slot is { } selected ? _owner._store.CopySlotKeysLocked(selected) : _owner._store.CopyKeysLocked();
+
+            var produced = 0;
+            foreach (var key in keys)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!TryRead(key, false, out var read) || (!includeExpired && _owner.IsExpired(read.ExpiresUtc)))
+                    continue;
+
+                yield return key;
+                produced++;
+                if (produced % yieldEvery == 0)
+                    await Task.Yield();
+            }
+        }
 
         internal async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateEntriesAsync(
             int? slot, [EnumeratorCancellation] CancellationToken cancellationToken)

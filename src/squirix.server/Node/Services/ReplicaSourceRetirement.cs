@@ -45,9 +45,9 @@ internal sealed class ReplicaSourceRetirement
     {
         var through = new ReplicaEntryOrigin(retirement.Intent.Source, retirement.Freeze!.Value.Index);
         var interval = retirement.Intent;
-        await foreach (var key in _entries.EnumerateLiveKeysAsync(cancellationToken, true).ConfigureAwait(false))
+        await foreach (var key in HandoffSlotKeys.EnumerateAsync(_entries, interval.Slot, cancellationToken).ConfigureAwait(false))
         {
-            if (RedisHashSlot.GetSlot(key.Key) == interval.Slot && HandoffInterval.Contains(interval, key.Namespace, Encoding.UTF8.GetBytes(key.Key)))
+            if (HandoffInterval.Contains(interval, key.Namespace, Encoding.UTF8.GetBytes(key.Key)))
                 _ = await _local.RemoveAsync(string.Empty, key.Namespace, key.Key, true, cancellationToken, null, through).ConfigureAwait(false);
         }
     }

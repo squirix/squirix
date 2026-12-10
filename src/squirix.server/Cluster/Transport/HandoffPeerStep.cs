@@ -41,4 +41,7 @@ internal enum HandoffPeerStep : byte
 
     /// <summary>Reads the durable prefix of the current source export.</summary>
     InspectSource = 13,
+
+    /// <summary>Commits the source fence and attempts a zero-chunk seal after it applies.</summary>
+    FreezeAndProbeEmpty = 14,
 }

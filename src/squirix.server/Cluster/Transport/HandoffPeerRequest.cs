@@ -34,7 +34,7 @@ internal sealed class HandoffPeerRequest : WireMessage
 
     internal ReadOnlyMemory<byte> Bytes { get; init; }
 
-    internal bool ForSource => Step is HandoffPeerStep.Freeze or HandoffPeerStep.Capture or HandoffPeerStep.ReadChunk or
+    internal bool ForSource => Step is HandoffPeerStep.Freeze or HandoffPeerStep.FreezeAndProbeEmpty or HandoffPeerStep.Capture or HandoffPeerStep.ReadChunk or
         HandoffPeerStep.Retire or HandoffPeerStep.Release or HandoffPeerStep.AbortSource or HandoffPeerStep.Plan or HandoffPeerStep.InspectSource;
 
     internal override void Encode(ref WireWriter writer)
@@ -72,7 +72,7 @@ internal sealed class HandoffPeerRequest : WireMessage
     private static HandoffPeerStep WireEnum(ref WireReader reader)
     {
         var step = Unsafe.BitCast<byte, HandoffPeerStep>(reader.Byte());
-        return step is >= HandoffPeerStep.Freeze and <= HandoffPeerStep.InspectSource
+        return step is >= HandoffPeerStep.Freeze and <= HandoffPeerStep.FreezeAndProbeEmpty
             ? step
             : throw new InvalidDataException("Unknown handoff participant action.");
     }
@@ -80,7 +80,7 @@ internal sealed class HandoffPeerRequest : WireMessage
     private bool IsValid() => Cluster != Guid.Empty && ValidIntent() && Freeze?.IsValid() != false && Ready?.IsValid() != false &&
         Activation?.IsValid() != false && Bytes.Length <= Limit && (Digest is not { Length: not 0 } || HasDigest()) && Step switch
         {
-            HandoffPeerStep.Freeze or HandoffPeerStep.InspectTarget or HandoffPeerStep.Plan or HandoffPeerStep.InspectSource => WithoutContent() && Freeze == null && Ready == null && Activation == null && Decision == 0,
+            HandoffPeerStep.Freeze or HandoffPeerStep.FreezeAndProbeEmpty or HandoffPeerStep.InspectTarget or HandoffPeerStep.Plan or HandoffPeerStep.InspectSource => WithoutContent() && Freeze == null && Ready == null && Activation == null && Decision == 0,
             HandoffPeerStep.Capture => WithoutContent() && Freeze != null && Ready == null && Activation == null && Decision == 0,
             HandoffPeerStep.ReadChunk => Bytes.IsEmpty && !HasDigest() && Freeze != null && Ready != null && Activation == null && Decision == 0,
             HandoffPeerStep.StageChunk => !Bytes.IsEmpty && !HasDigest() && Freeze != null && Ready == null && Activation == null && Decision == 0,

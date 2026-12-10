@@ -118,10 +118,34 @@ internal sealed class ReplicaSourceImageCopy
         return ChooseUpper(next, remaining.Lower);
     }
 
+    internal async Task<ReplicaTargetStageState?> CaptureEmptyAsync(
+        ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze, CancellationToken token)
+    {
+        if (!HasAppliedFence(source, freeze) || !source.Registry.TryGetLog(source.GroupId, out var log))
+            return null;
+
+        var previous = await ReadStageAsync(log, freeze.Intent.Slot, token).ConfigureAwait(false);
+        if (previous?.Intent == freeze.Intent)
+        {
+            var matches = previous is { IsTerminal: false, ChunkCount: 0, Ready: not null } &&
+                previous.SourceFreeze == freeze.Position && EmptyHandoffCertificate.HasEmptyDigest(previous.Digest);
+            return matches ? previous : null;
+        }
+
+        var seal = await EmptyHandoffCertificate.ProposeAsync(_local, log, freeze, source.Applier.AppliedIndex, token).ConfigureAwait(false);
+        if (seal == null)
+            return null;
+
+        var image = await source.CommitSourceImageAsync(seal, token).ConfigureAwait(false);
+        if (image?.Ready != null)
+            _events.Observe(freeze.Intent, "image");
+
+        return image;
+    }
+
     internal async Task<ReplicaTargetStageState?> CaptureAsync(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze, CancellationToken token)
     {
-        if (source.Applier.SourceAuthority?.Read(freeze.Intent.Slot)?.Frozen is not { } active || active.Intent != freeze.Intent ||
-            active.Position != freeze.Position || !source.Registry.TryGetLog(source.GroupId, out var log))
+        if (!HasAppliedFence(source, freeze) || !source.Registry.TryGetLog(source.GroupId, out var log))
             return null;
 
         var previous = await ReadStageAsync(log, freeze.Intent.Slot, token).ConfigureAwait(false);
@@ -129,18 +153,10 @@ internal sealed class ReplicaSourceImageCopy
             return previous is { IsTerminal: false, Ready: not null } && previous.SourceFreeze == freeze.Position ? previous : null;
 
         var writer = new Writer(source, freeze);
-        if (!await CaptureEntriesAsync(freeze.Intent, writer, token).ConfigureAwait(false))
+        if (!CanCaptureOutcomes(log, freeze.Position.Index) ||
+            !await CaptureEntriesAsync(freeze.Intent, writer, token).ConfigureAwait(false) ||
+            !await CaptureOutcomesAsync(log, freeze, writer, token).ConfigureAwait(false))
             return null;
-
-        foreach (var outcome in log.Idempotency.ExportResolved(out _, freeze.Position.Index, freeze.Intent.Slot))
-        {
-            if (!outcome.RoutingKey.IsEmpty && HandoffInterval.Contains(freeze.Intent, outcome.OperationScope, outcome.RoutingKey.Span))
-            {
-                var item = new ReplicaHandoffImageItem(Outcome: outcome);
-                if (!await writer.AppendAsync(ReplicaHandoffImageCodec.Encode(in item), token).ConfigureAwait(false))
-                    return null;
-            }
-        }
 
         var image = await writer.SealAsync(token).ConfigureAwait(false);
         if (image?.Ready != null)
@@ -148,6 +164,30 @@ internal sealed class ReplicaSourceImageCopy
 
         return image;
     }
+
+    private static bool CanCaptureOutcomes(IFollowerLog log, ulong barrier) =>
+        log.Idempotency.OutcomesRebuilt && !log.Idempotency.HasUnresolvedThrough(barrier);
+
+    private static async Task<bool> CaptureOutcomesAsync(
+        IFollowerLog log, ReplicaSourceHandoffRecord freeze, Writer writer, CancellationToken token)
+    {
+        foreach (var outcome in log.Idempotency.ExportResolved(out _, freeze.Position.Index, freeze.Intent.Slot))
+        {
+            if (!outcome.RoutingKey.IsEmpty && HandoffInterval.Contains(freeze.Intent, outcome.OperationScope, outcome.RoutingKey.Span))
+            {
+                var item = new ReplicaHandoffImageItem(Outcome: outcome);
+                if (!await writer.AppendAsync(ReplicaHandoffImageCodec.Encode(in item), token).ConfigureAwait(false))
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasAppliedFence(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze) =>
+        source.Applier.AppliedIndex >= freeze.Position.Index &&
+        source.Applier.SourceAuthority?.Read(freeze.Intent.Slot)?.Frozen is { } active && active.Intent == freeze.Intent &&
+        active.Position == freeze.Position;
 
     private static void AddCandidate(SortedList<HandoffBoundary, long> next, HandoffBoundary key, long bytes)
     {

@@ -44,14 +44,30 @@ internal sealed class CatalogHandoffBatch
 
     private async Task<bool> ChooseAsync(CancellationToken token)
     {
-        var freeze = await SendAsync(HandoffPeerStep.Freeze, token).ConfigureAwait(false);
+        var freeze = await SendAsync(HandoffPeerStep.FreezeAndProbeEmpty, token).ConfigureAwait(false)
+            ?? await SendAsync(HandoffPeerStep.Freeze, token).ConfigureAwait(false);
         if (freeze?.Position is not { } barrier)
             return false;
 
-        var source = await SendAsync(HandoffPeerStep.Capture, token, (barrier, null, null)).ConfigureAwait(false);
-        if (source?.Ready == null || source.Freeze != barrier)
-            return await AbortIncompleteSourceAsync(token).ConfigureAwait(false);
+        if (EmptyHandoffCertificate.Matches(freeze, in barrier))
+        {
+            var targetSeal = await SendAsync(
+                HandoffPeerStep.SealTarget, token, (barrier, null, null), digest: ReplicaTargetStageDigest.Empty).ConfigureAwait(false);
 
+            // A conflicting target prefix still needs the ordinary inspection and durable abort handling.
+            return EmptyHandoffCertificate.TargetDecision(targetSeal, in barrier) is { } proof
+                ? await RecordAsync(CatalogTransferAction.Decide, token, proof).ConfigureAwait(false)
+                : await ChooseImageAsync(freeze, barrier, token).ConfigureAwait(false);
+        }
+
+        var source = await SendAsync(HandoffPeerStep.Capture, token, (barrier, null, null)).ConfigureAwait(false);
+        return source?.Ready == null || source.Freeze != barrier
+            ? await AbortIncompleteSourceAsync(token).ConfigureAwait(false)
+            : await ChooseImageAsync(source, barrier, token).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ChooseImageAsync(HandoffPeerReceipt source, HandoffLogPosition barrier, CancellationToken token)
+    {
         var target = await SendAsync(HandoffPeerStep.InspectTarget, token).ConfigureAwait(false);
         if (target == null)
             return false;
