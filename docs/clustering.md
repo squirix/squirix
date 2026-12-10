@@ -1,4 +1,4 @@
-# Clustering and routing
+# Clustering
 
 squirix v0.1 uses **static cluster topology** with **consistent-hash single-owner routing**. Each key maps to one
 owner node for the lifetime of a routing configuration.

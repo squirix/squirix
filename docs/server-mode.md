@@ -35,8 +35,8 @@ Create a console app and install the server and client packages:
 
 ```bash
 dotnet new console --framework net10.0 -o SquirixHost
-dotnet add SquirixHost/SquirixHost.csproj package squirix.server --prerelease
-dotnet add SquirixHost/SquirixHost.csproj package squirix --prerelease
+dotnet add SquirixHost/SquirixHost.csproj package squirix.server
+dotnet add SquirixHost/SquirixHost.csproj package squirix
 ```
 
 Replace `SquirixHost/Program.cs` with this example. It starts one node, exercises the binary client and disposes
