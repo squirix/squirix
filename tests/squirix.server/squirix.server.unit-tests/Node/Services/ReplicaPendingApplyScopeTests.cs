@@ -63,7 +63,7 @@ public sealed class ReplicaPendingApplyScopeTests : IsolatedStorageTestBase
         public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, int? encodedLength, (bool ReplicaApply, object? Scope) mutation, CancellationToken cancellationToken) =>
             ApplyAsync(key, mutation.ReplicaApply);
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, bool replicaApply, CancellationToken cancellationToken, object? scope = null) =>
+        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, bool replicaApply, CancellationToken cancellationToken, object? scope = null, ReplicaEntryOrigin retiredThrough = default) =>
             RemoveAsync(operationId, cacheName, key, cancellationToken);
 
         public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) => ValueTask.FromResult(false);

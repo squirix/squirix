@@ -1,0 +1,342 @@
+using System;
+using System.Collections.Generic;
+using System.Net.Security;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using Squirix.Internal.Cluster.Observability;
+using Squirix.Internal.Cluster.Reliability;
+using Squirix.Internal.Cluster.Transport;
+using Squirix.Internal.Threading;
+using Squirix.Networking.Scurry;
+using Squirix.Transport;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Internal;
+
+/// <summary>Discovers and routes native point calls directly to the serving data leader.</summary>
+internal sealed partial class NativeClusterClient : IAsyncDisposable
+{
+    private readonly IClientPool _seeds;
+    private readonly EndpointFailover _fallback;
+    private readonly Func<CancellationToken, ValueTask<string>>? _tokenProvider;
+    private readonly SslClientAuthenticationOptions? _tls;
+    private readonly Channel<bool> _refresh = Channel.CreateBounded<bool>(1);
+    private readonly Lock _lifetime = new();
+    private readonly Dictionary<Uri, NodeClient> _clients = [];
+    private NativeClusterTopology? _view;
+    private NativeClusterTopology? _invalidated;
+    private Task? _disposeTask;
+    private Task _retiring = Task.CompletedTask;
+    private int _disposed;
+
+    internal NativeClusterClient(IClientPool seeds, EndpointFailover fallback, Func<CancellationToken, ValueTask<string>>? tokenProvider, SslClientAuthenticationOptions? tls)
+    {
+        _seeds = seeds;
+        _fallback = fallback;
+        _tokenProvider = tokenProvider;
+        _tls = tls;
+        _ = _refresh.Writer.TryWrite(true);
+    }
+
+    public ValueTask DisposeAsync() => new(AsyncLazyInitializer.EnsureStartedAsync(ref _disposeTask, this, static client => client.DisposeCoreAsync()));
+
+    internal async ValueTask<TResult> ExecuteAsync<TState, TResult>(
+        string key, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, CancellationToken token)
+    {
+        var slot = RedisHashSlot.GetSlot(key);
+        var budget = DeadlineBudget.Start((_fallback.Clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime, _fallback.Clock);
+        try
+        {
+            return await ExecuteDirectAsync(slot, action, state, budget, token).ConfigureAwait(false);
+        }
+        catch (SquirixTransportException failure)
+        {
+            RemoteRpcErrorMapper.Map(failure);
+            throw;
+        }
+    }
+
+    internal async ValueTask<NativeClusterTopology?> GetBatchTopologyAsync(CancellationToken token)
+    {
+        var view = Volatile.Read(ref _view);
+        if (view != null)
+            return view;
+
+        var budget = DeadlineBudget.Start((_fallback.Clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime, _fallback.Clock);
+        try
+        {
+            return await RefreshAsync(null, budget, token).ConfigureAwait(false);
+        }
+        catch (SquirixTransportException)
+        {
+            // Discovery only groups work. Each point call still reports its own outcome.
+            return Volatile.Read(ref _view);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return Volatile.Read(ref _view);
+        }
+    }
+
+    private static ValueTask<ClusterTopologyResponse> DiscoverAsync(NodeClient node, in DeadlineBudget budget, CancellationToken token) =>
+        SendAsync(
+            node,
+            null,
+            static (client, request, options) => client.CallAsync(BinaryOperation.ClusterTopology, request, ClusterTopologyResponse.Parser, in options),
+            new ClusterTopologyRequest { Version = 1 },
+            in budget,
+            token);
+
+    private static ValueTask<TResult> SendAsync<TState, TResult>(
+        NodeClient node,
+        ClusterDirectHint? direct,
+        Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
+        TState state,
+        in DeadlineBudget budget,
+        CancellationToken token) =>
+        node.Policy.ExecuteTransportAsync(
+            static (call, stopping, expires) => call.Action(call.Client, call.State, new BinaryCallOptions(call.Budget.ForwardDeadlineUtc, stopping, call.Token, expires, call.Direct)),
+            (node.Client, State: state, Action: action, Budget: budget, Token: token, Direct: direct),
+            budget,
+            null,
+            token);
+
+    private static NativeClusterRoute ThrowNoRoute() => throw NoRoute();
+
+    private static SquirixTransportException NoRoute() => new(new CallStatus(CacheTransportStatusCode.Unavailable, "No current native cluster route."));
+
+    private static async Task DisposeClientAsync(NodeClient client)
+    {
+        await client.Policy.DisposeAsync().ConfigureAwait(false);
+        await client.Client.DisposeAsync().ConfigureAwait(false);
+    }
+
+    private async ValueTask<TResult> ExecuteDirectAsync<TState, TResult>(
+        int slot, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, DeadlineBudget budget, CancellationToken token)
+    {
+        var view = await GetViewAsync(slot, in budget, token).ConfigureAwait(false);
+        var source = view.RouteFor(slot) ?? ThrowNoRoute();
+        var attempt = 1;
+        while (true)
+        {
+            try
+            {
+                return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
+            }
+            catch (SquirixTransportException ex) when (ex.Status.Redirect is { } redirect)
+            {
+                var destination = await FollowAsync(slot, source, view, redirect, budget, token).ConfigureAwait(false);
+                return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
+            }
+            catch (SquirixTransportException ex) when (attempt < RpcAttemptTimeout.MaxAttempts &&
+                string.Equals(ex.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal))
+            {
+                Volatile.Write(ref _invalidated, view);
+                var delay = CallPolicyDefaults.RetryDelay(attempt++);
+                if (budget.Remaining <= delay)
+                    throw;
+
+                // A definite pre-append refusal can clear before discovery changes the route.
+                await Task.Delay(delay, budget.Clock, token).ConfigureAwait(false);
+                var updated = await RefreshAsync(view, budget, token, slot).ConfigureAwait(false);
+                if (updated.RouteFor(slot) is not { } retry)
+                    throw;
+
+                source = retry;
+                view = updated;
+            }
+            catch (SquirixTransportException ex) when (ex.StatusCode == CacheTransportStatusCode.Unavailable)
+            {
+                Volatile.Write(ref _invalidated, view);
+                throw;
+            }
+        }
+    }
+
+    private ValueTask<NativeClusterTopology> GetViewAsync(int slot, in DeadlineBudget budget, CancellationToken token)
+    {
+        var view = Volatile.Read(ref _view);
+        return view == null || view.RouteFor(slot) == null || ReferenceEquals(view, Volatile.Read(ref _invalidated))
+            ? RefreshAsync(view, budget, token, slot)
+            : ValueTask.FromResult(view);
+    }
+
+    private async ValueTask<NativeClusterRoute> FollowAsync(
+        int slot, NativeClusterRoute source, NativeClusterTopology view, ClusterNativeRedirect redirect, DeadlineBudget budget, CancellationToken token)
+    {
+        if (!view.AcceptsRedirect(slot, in source, redirect))
+            view = await RefreshAsync(view, budget, token).ConfigureAwait(false);
+
+        if (!view.AcceptsRedirect(slot, in source, redirect))
+            throw NoRoute();
+
+        var destination = new NativeClusterRoute(new Uri(redirect.Address), redirect.Hint);
+        if (!destination.Hint.Asking)
+            _ = Interlocked.CompareExchange(ref _view, view.WithLeader(in destination), view);
+
+        return destination;
+    }
+
+    private async ValueTask<NativeClusterTopology> RefreshAsync(NativeClusterTopology? observed, DeadlineBudget budget, CancellationToken token, int? failedSlot = null)
+    {
+        var remaining = budget.Remaining;
+        if (remaining <= TimeSpan.Zero)
+            throw NoRoute();
+
+        using var deadline = new TimedCancellation(remaining, _fallback.Clock, token);
+        _ = await _refresh.Reader.ReadAsync(deadline.Token).ConfigureAwait(false);
+        try
+        {
+            var current = Volatile.Read(ref _view);
+            if (current != null && !ReferenceEquals(observed, current))
+                return current;
+
+            var next = await FetchAsync(current, budget, failedSlot, deadline.Token).ConfigureAwait(false);
+            return current == null || next.CanReplace(current)
+                ? await PublishAsync(next, current).ConfigureAwait(false)
+                : Volatile.Read(ref _view)!;
+        }
+        finally
+        {
+            _ = _refresh.Writer.TryWrite(true);
+        }
+    }
+
+    private async ValueTask<NativeClusterTopology> FetchAsync(NativeClusterTopology? current, DeadlineBudget budget, int? failedSlot, CancellationToken token)
+    {
+        if (current != null && await DiscoverKnownAsync(current, budget, failedSlot, token).ConfigureAwait(false) is { } known)
+            return known;
+
+        var boot = await _fallback.ExecuteAsync(
+            static (node, execution, _, stopping) => DiscoverAsync(execution.Client._seeds.ForNode(node), in execution.Budget, stopping),
+            (Client: this, Budget: budget),
+            token).ConfigureAwait(false);
+        return NativeClusterTopology.Parse(boot);
+    }
+
+    private async ValueTask<NativeClusterTopology?> DiscoverKnownAsync(
+        NativeClusterTopology current, DeadlineBudget budget, int? failedSlot, CancellationToken token)
+    {
+        var refused = failedSlot is { } slot ? current.RouteFor(slot) : null;
+        NativeClusterTopology? retained = null;
+        foreach (var address in current.Endpoints)
+        {
+            try
+            {
+                var reply = await DiscoverAtEndpointAsync(address, in budget, token).ConfigureAwait(false);
+                var topology = NativeClusterTopology.Parse(reply);
+                if (!topology.CanReplace(current))
+                    continue;
+
+                if (failedSlot is not { } rejected || (topology.RouteFor(rejected) is { } found && found != refused))
+                    return topology;
+
+                // A reachable peer can still advertise the refused leader after becoming isolated.
+                if (retained == null || topology.CanReplace(retained))
+                    retained = topology;
+            }
+            catch (SquirixTransportException error) when (error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
+            {
+                // Another admitted endpoint may already have a usable committed map.
+            }
+        }
+
+        return retained;
+    }
+
+    private ValueTask<TResult> SendToEndpointAsync<TState, TResult>(
+        in NativeClusterRoute route,
+        Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
+        TState state,
+        in DeadlineBudget budget,
+        CancellationToken token)
+    {
+        lock (_lifetime)
+            return SendAsync(ClientFor(route.Address), route.Hint, action, state, in budget, token);
+    }
+
+    private ValueTask<ClusterTopologyResponse> DiscoverAtEndpointAsync(Uri address, in DeadlineBudget budget, CancellationToken token)
+    {
+        lock (_lifetime)
+            return DiscoverAsync(ClientFor(address), in budget, token);
+    }
+
+    private NodeClient ClientFor(Uri address)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (Volatile.Read(ref _view)?.ContainsEndpoint(address) != true)
+            throw NoRoute();
+        if (_clients.TryGetValue(address, out var existing))
+            return existing;
+
+#pragma warning disable CA2000 // The registry owns each policy and channel in the NodeClient value and drains both on disposal.
+        var policy = new CallPolicy(_fallback.Clock, RpcAttemptTimeout.PerAttempt, 1, peer: address.Authority);
+        var client = new NodeClient(new BinaryCacheClient(address, _tokenProvider, _tls), policy);
+#pragma warning restore CA2000
+        _clients.Add(address, client);
+        return client;
+    }
+
+    private async ValueTask<NativeClusterTopology> PublishAsync(NativeClusterTopology next, NativeClusterTopology? expected)
+    {
+        next = next.RetainTermBounds(expected);
+        Task retirement;
+        lock (_lifetime)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            var observed = Interlocked.CompareExchange(ref _view, next, expected);
+            if (!ReferenceEquals(observed, expected))
+                return observed!;
+
+            retirement = _retiring = RetireAbsentClientsAsync(next);
+        }
+
+        await retirement.ConfigureAwait(false);
+
+        return next;
+    }
+
+    private Task RetireAbsentClientsAsync(NativeClusterTopology next)
+    {
+        List<Uri>? absent = null;
+        foreach (var address in _clients.Keys)
+        {
+            if (!next.ContainsEndpoint(address))
+                (absent ??= []).Add(address);
+        }
+
+        if (absent == null)
+            return Task.CompletedTask;
+
+        var retiring = new Task[absent.Count];
+        for (var i = 0; i < absent.Count; i++)
+        {
+            var address = absent[i];
+            var client = _clients[address];
+            client.Policy.BeginDrain();
+            _ = _clients.Remove(address);
+            retiring[i] = DisposeClientAsync(client);
+        }
+
+        return Task.WhenAll(retiring);
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        Task retirement;
+        lock (_lifetime)
+        {
+            _ = Interlocked.Exchange(ref _disposed, 1);
+            retirement = _retiring;
+        }
+
+        foreach (var client in _clients.Values)
+            client.Policy.BeginDrain();
+
+        foreach (var client in _clients.Values)
+            await DisposeClientAsync(client).ConfigureAwait(false);
+
+        await retirement.ConfigureAwait(false);
+    }
+}

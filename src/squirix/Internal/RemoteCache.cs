@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
@@ -7,6 +9,7 @@ using Squirix.Internal.Cluster.Observability;
 using Squirix.Internal.Cluster.Transport;
 using Squirix.Networking.Scurry;
 using Squirix.Transport;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Internal;
 
@@ -17,12 +20,12 @@ internal sealed class RemoteCache<T> : ICache<T>
     private readonly CoalescingCacheRpc _rpc;
     private readonly ISquirixSerializer _serializer;
 
-    internal RemoteCache(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer)
+    internal RemoteCache(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer, NativeClusterClient? cluster = null)
     {
         _cacheName = CacheName.ParsePublic(cacheName).Canonical;
         ArgumentNullException.ThrowIfNull(serializer);
         _serializer = serializer;
-        _rpc = new CoalescingCacheRpc(_cacheName, failover, clients, serializer);
+        _rpc = new CoalescingCacheRpc(_cacheName, failover, clients, serializer, cluster);
     }
 
     public async Task AddAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
@@ -35,6 +38,7 @@ internal sealed class RemoteCache<T> : ICache<T>
     {
         KeyInputValidator.Validate(key, nameof(key));
         var response = await _rpc.ExecuteAsync(
+            key,
             static (client, state, options) => client.GetEntryAsync(new GetEntryAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
             (CacheName: _cacheName, Key: key),
             cancellationToken).ConfigureAwait(false);
@@ -45,13 +49,17 @@ internal sealed class RemoteCache<T> : ICache<T>
         // The server reports the duration remaining so the client can use its own clock for the deadline.
         DateTime? deadline = response.Remaining is { } remaining ? _rpc.RebaseDeadline(remaining) : null;
         var entry = WireMapping.MapWireEntryToCacheEntry<T>(response.Entry, _serializer, deadline);
-        return new CacheEntryResult<T>(true, entry);
+        return new CacheEntryResult<T>(true, entry)
+        {
+            VersionToken = response.EntryVersion is { } version ? EntryVersionWire.ToToken(version) : null,
+        };
     }
 
     public async Task<CacheExpirationResult> GetExpirationAsync(string key, CancellationToken cancellationToken = default)
     {
         KeyInputValidator.Validate(key, nameof(key));
         var response = await _rpc.ExecuteAsync(
+            key,
             static (client, state, options) => client.GetExpirationAsync(new GetExpirationAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
             (CacheName: _cacheName, Key: key),
             cancellationToken).ConfigureAwait(false);
@@ -89,6 +97,7 @@ internal sealed class RemoteCache<T> : ICache<T>
     {
         KeyInputValidator.Validate(key, nameof(key));
         var r = await _rpc.ExecuteAsync(
+            key,
             static (client, state, options) => client.GetValueAsync(new GetValueAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
             (CacheName: _cacheName, Key: key),
             cancellationToken).ConfigureAwait(false);
@@ -100,7 +109,11 @@ internal sealed class RemoteCache<T> : ICache<T>
     {
         KeyInputValidator.Validate(key, nameof(key));
         var request = new RemoveAsyncRequest { CacheName = _cacheName, Key = key };
-        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.RemoveAsync(state, in options), request, cancellationToken).ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(
+            key,
+            static (client, state, options) => client.RemoveAsync(state, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
 
         return response.Removed;
     }
@@ -109,8 +122,11 @@ internal sealed class RemoteCache<T> : ICache<T>
     {
         KeyInputValidator.Validate(key, nameof(key));
         var request = new RemoveExpirationAsyncRequest { CacheName = _cacheName, Key = key };
-        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.RemoveExpirationAsync(state, in options), request, cancellationToken)
-                                 .ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(
+            key,
+            static (client, state, options) => client.RemoveExpirationAsync(state, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
 
         return response.Found;
     }
@@ -121,7 +137,11 @@ internal sealed class RemoteCache<T> : ICache<T>
         var request = _rpc.ToSetEntryAsyncRequest(key, value);
         request.Entry = _rpc.WithExpiration(request.Entry, options);
 
-        _ = await _rpc.ExecuteAsync(static (client, state, options) => client.SetEntryAsync(state, in options), request, cancellationToken).ConfigureAwait(false);
+        _ = await _rpc.ExecuteAsync(
+            key,
+            static (client, state, options) => client.SetEntryAsync(state, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> TouchAsync(string key, TimeSpan expiration, CancellationToken cancellationToken = default)
@@ -129,7 +149,11 @@ internal sealed class RemoteCache<T> : ICache<T>
         KeyInputValidator.Validate(key, nameof(key));
         expiration.ThrowIfNegativeOrZero(nameof(expiration), "expiration must be greater than zero.");
         var request = new TouchAsyncRequest { CacheName = _cacheName, Key = key, Expiration = expiration };
-        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.TouchAsync(state, in options), request, cancellationToken).ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(
+            key,
+            static (client, state, options) => client.TouchAsync(state, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
 
         return response.Found;
     }
@@ -147,34 +171,59 @@ internal sealed class RemoteCache<T> : ICache<T>
         var request = _rpc.ToTryAddEntryAsyncRequest(key, value);
         request.Entry = _rpc.WithExpiration(request.Entry, options);
 
-        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.AddEntryIfMissingAsync(state, in options), request, cancellationToken)
-                                 .ConfigureAwait(false);
+        var response = await _rpc.ExecuteAsync(
+            key,
+            static (client, state, options) => client.AddEntryIfMissingAsync(state, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
 
         return response.Added;
     }
 
-    public async Task<bool> UpdateAsync(string key, T? value, CancellationToken cancellationToken = default)
-    {
-        KeyInputValidator.Validate(key, nameof(key));
-        var request = new UpdateAsyncRequest
-        {
-            CacheName = _cacheName,
-            Key = key,
-            Entry = WireMapping.CreateWireEntry(value, _serializer),
-        };
+    public Task<bool> UpdateAsync(string key, T? value, CancellationToken cancellationToken = default) =>
+        UpdateCoreAsync(key, value, null, cancellationToken);
 
-        var response = await _rpc.ExecuteAsync(static (client, state, options) => client.UpdateAsync(state, in options), request, cancellationToken).ConfigureAwait(false);
+    public Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default) =>
+        UpdateCoreAsync(key, value, EntryVersionWire.ParseToken(versionToken), cancellationToken);
 
-        return response.Updated;
-    }
+    public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+        RemoteBatch.RunAsync(keys, static key => key, _rpc.BatchTopologyAsync, this, static (cache, key, token) => cache.GetValueAsync(key, token), cancellationToken);
+
+    public Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+        _rpc.RemoveManyAtomicAsync(keys, cancellationToken);
+
+    public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default) =>
+        _rpc.ScanAsync(pageSize, cursor, cancellationToken);
+
+    public Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken = default) =>
+        _rpc.ClearAsync(cancellationToken);
+
+    public Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
+        IReadOnlyList<KeyValuePair<string, T?>> entries,
+        CacheEntryOptions? options = null,
+        CancellationToken cancellationToken = default) =>
+        RemoteBatch.RunAsync(
+            entries,
+            static item => item.Key,
+            _rpc.BatchTopologyAsync,
+            (Cache: this, Options: options),
+            static async (state, item, token) =>
+            {
+                await state.Cache.SetAsync(item.Key, item.Value, state.Options, token).ConfigureAwait(false);
+                return true;
+            },
+            cancellationToken);
 
     private static async Task<CacheValueResult<T>> SendGetOrAddAsync(GetOrAddFlightState state, T? created, CancellationToken cancellationToken)
     {
         var cache = state.Cache;
         var request = cache._rpc.ToGetOrAddAsyncRequest(state.Key, created);
         request.Entry = cache._rpc.WithExpiration(request.Entry, state.Options);
-        var r = await cache._rpc.ExecuteAsync(static (client, requestState, options) => client.GetOrAddAsync(requestState, in options), request, cancellationToken)
-                           .ConfigureAwait(false);
+        var r = await cache._rpc.ExecuteAsync(
+            state.Key,
+            static (client, requestState, options) => client.GetOrAddAsync(requestState, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
 
         // An add answers without the value: the caller already holds the instance it created.
         return (r.Added, r.Found) switch
@@ -183,6 +232,26 @@ internal sealed class RemoteCache<T> : ICache<T>
             (false, true) => new CacheValueResult<T>(true, WireMapping.Read<T>(r.Value, cache._serializer)),
             _ => new CacheValueResult<T>(false, default),
         };
+    }
+
+    private async Task<bool> UpdateCoreAsync(string key, T? value, ReadOnlyMemory<byte>? expectedVersion, CancellationToken cancellationToken)
+    {
+        KeyInputValidator.Validate(key, nameof(key));
+        var request = new UpdateAsyncRequest
+        {
+            CacheName = _cacheName,
+            Key = key,
+            Entry = WireMapping.CreateWireEntry(value, _serializer),
+            ExpectedVersion = expectedVersion,
+        };
+
+        var response = await _rpc.ExecuteAsync(
+            key,
+            static (client, state, options) => client.UpdateAsync(state, in options),
+            request,
+            cancellationToken).ConfigureAwait(false);
+
+        return response.Updated;
     }
 
     [Immutable]
@@ -194,15 +263,17 @@ internal sealed class RemoteCache<T> : ICache<T>
         private readonly string _cacheName;
         private readonly IClientPool _clients;
         private readonly EndpointFailover _failover;
+        private readonly NativeClusterClient? _cluster;
         private readonly ISquirixSerializer _serializer;
 
-        internal RemoteCacheRpc(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer)
+        internal RemoteCacheRpc(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer, NativeClusterClient? cluster = null)
         {
             _cacheName = cacheName;
             ArgumentNullException.ThrowIfNull(failover);
             ArgumentNullException.ThrowIfNull(clients);
             ArgumentNullException.ThrowIfNull(serializer);
             _failover = failover;
+            _cluster = cluster;
             _clients = clients;
             _serializer = serializer;
         }
@@ -250,11 +321,59 @@ internal sealed class RemoteCache<T> : ICache<T>
             return remaining >= DateTimeOffset.MaxValue - now ? DateTime.MaxValue : (now + remaining).UtcDateTime;
         }
 
+        internal async Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken token)
+        {
+            if (_cluster == null)
+                throw new NotSupportedException("Enable native cluster routing to perform atomic multi-key removals.");
+
+            ArgumentNullException.ThrowIfNull(keys);
+            if (keys.Count is 0 or > AtomicSlotContract.MaximumKeys)
+                throw new ArgumentOutOfRangeException(nameof(keys));
+
+            var request = new AtomicRemoveRequest { CacheName = _cacheName };
+            var slot = -1;
+            for (var i = 0; i < keys.Count; i++)
+            {
+                var key = keys[i];
+                KeyInputValidator.Validate(key, nameof(keys));
+                var next = RedisHashSlot.GetSlot(key);
+                if (slot != -1 && slot != next)
+                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, AtomicSlotContract.CrossSlotDetail));
+
+                slot = next;
+                request.Keys.Add(key);
+            }
+
+            var result = await _cluster.ExecuteAsync(
+                request.Keys[0],
+                static (client, change, options) => client.CallAsync(BinaryOperation.AtomicRemove, change, AtomicRemoveResponse.Parser, in options),
+                request,
+                token).ConfigureAwait(false);
+            return int.CreateChecked(result.Removed);
+        }
+
+        internal Task<CacheScanPage> ScanAsync(int pageSize, string? cursor, CancellationToken cancellationToken) =>
+            _cluster is { } cluster
+                ? cluster.Scans.ReadAsync(_cacheName, pageSize, cursor, cancellationToken)
+                : throw ScanNotSupported();
+
+        internal Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken) =>
+            _cluster is { } cluster
+                ? cluster.Scans.ClearAsync(_cacheName, cancellationToken)
+                : throw ScanNotSupported();
+
+        internal async ValueTask<NativeClusterTopology?> BatchTopologyAsync(CancellationToken cancellationToken) =>
+            _cluster == null ? null : await _cluster.GetBatchTopologyAsync(cancellationToken).ConfigureAwait(false);
+
         internal ValueTask<TResult> ExecuteAsync<TState, TResult>(
+            string key,
             Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
             TState state,
             CancellationToken cancellationToken)
         {
+            if (_cluster != null)
+                return _cluster.ExecuteAsync(key, action, state, cancellationToken);
+
             if (_failover.SoleEndpoint is not { } node)
                 return ExecuteWithFailoverAsync(action, state, cancellationToken);
 
@@ -292,6 +411,8 @@ internal sealed class RemoteCache<T> : ICache<T>
             Key = key,
             Entry = WireMapping.CreateWireEntry(value, _serializer),
         };
+
+        private static NotSupportedException ScanNotSupported() => new("Enable native cluster routing to scan or clear a cache.");
 
         private async ValueTask<TResult> ExecuteWithFailoverAsync<TState, TResult>(
             Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
@@ -337,8 +458,8 @@ internal sealed class RemoteCache<T> : ICache<T>
     {
         private KeyedSingleFlight<T?, CacheValueResult<T>>? _getOrAddFlights;
 
-        internal CoalescingCacheRpc(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer)
-            : base(cacheName, failover, clients, serializer)
+        internal CoalescingCacheRpc(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer, NativeClusterClient? cluster)
+            : base(cacheName, failover, clients, serializer, cluster)
         {
         }
 

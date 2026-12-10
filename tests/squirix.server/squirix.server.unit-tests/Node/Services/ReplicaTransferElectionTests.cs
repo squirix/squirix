@@ -274,13 +274,13 @@ public sealed class ReplicaTransferElectionTests : ServerUnitTestBase
         _ = await committer.VerifyReplicasAsync(true, cancellationToken);
         var target = ThrowHelper.Required(committer.RunningPipeline, "The committer must be started.").CatchUpTargetFor(1);
         using var pin = committer.TransferPin.Begin();
-        var (leading, _) = await committer.CaptureForTransferAsync(target, Durable(), pin, cancellationToken);
+        var (leading, _) = await committer.CaptureForTransferAsync((target.Pipeline, target.Term), Durable(), pin, cancellationToken);
         pin.Dispose();
 
         _ = registry.TryGetLog(GroupId, out var log);
         _ = await log!.ObserveTermAsync(3UL, cancellationToken);
         using var raised = committer.TransferPin.Begin();
-        var (logPastTerm, _) = await committer.CaptureForTransferAsync(target, Durable(), raised, cancellationToken);
+        var (logPastTerm, _) = await committer.CaptureForTransferAsync((target.Pipeline, target.Term), Durable(), raised, cancellationToken);
 
         _ = await Assert.That(leading).IsEqualTo(ReplicaTransferOutcome.Transferred);
         _ = await Assert.That(logPastTerm).IsEqualTo(ReplicaTransferOutcome.NotLeading);

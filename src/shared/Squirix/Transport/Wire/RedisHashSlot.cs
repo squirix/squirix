@@ -1,7 +1,5 @@
 using System;
 using System.Buffers;
-using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
 using System.Text.Unicode;
 
 namespace Squirix.Transport.Wire;
@@ -11,9 +9,6 @@ internal static class RedisHashSlot
 {
     internal const int Count = 16_384;
     internal const int MaxKeyLength = 1024;
-
-    private const ushort SurrogateMask = 0xF800;
-    private const ushort SurrogatePrefix = 0xD800;
 
     internal static int GetSlot(ReadOnlySpan<byte> key)
     {
@@ -51,60 +46,16 @@ internal static class RedisHashSlot
 
     internal static bool IsWellFormedUtf16(ReadOnlySpan<char> key)
     {
-        // The last block may overlap a previously checked, surrogate-free block.
-        return key.Length switch
+        while (true)
         {
-            var length when Vector256.IsHardwareAccelerated && length >= Vector256<ushort>.Count => Validate256(key),
-            var length when Vector128.IsHardwareAccelerated && length >= Vector128<ushort>.Count => Validate128(key),
-            _ => ValidatePairs(key),
-        };
-    }
+            var index = key.IndexOfAnyInRange('\ud800', '\udfff');
+            if (index < 0)
+                return true;
 
-    private static bool Validate256(ReadOnlySpan<char> key)
-    {
-        var units = MemoryMarshal.Cast<char, ushort>(key);
-        var mask = Vector256.Create(SurrogateMask);
-        var surrogate = Vector256.Create(SurrogatePrefix);
-        var last = units.Length - Vector256<ushort>.Count;
-        for (var offset = 0; offset < last; offset += Vector256<ushort>.Count)
-        {
-            if (Vector256.EqualsAny(Vector256.Create(units[offset..]) & mask, surrogate))
-                return ValidatePairs(key[offset..]);
-        }
-
-        return !Vector256.EqualsAny(Vector256.Create(units[last..]) & mask, surrogate) || ValidatePairs(key[last..]);
-    }
-
-    private static bool Validate128(ReadOnlySpan<char> key)
-    {
-        var units = MemoryMarshal.Cast<char, ushort>(key);
-        var mask = Vector128.Create(SurrogateMask);
-        var surrogate = Vector128.Create(SurrogatePrefix);
-        var last = units.Length - Vector128<ushort>.Count;
-        for (var offset = 0; offset < last; offset += Vector128<ushort>.Count)
-        {
-            if (Vector128.EqualsAny(Vector128.Create(units[offset..]) & mask, surrogate))
-                return ValidatePairs(key[offset..]);
-        }
-
-        return !Vector128.EqualsAny(Vector128.Create(units[last..]) & mask, surrogate) || ValidatePairs(key[last..]);
-    }
-
-    private static bool ValidatePairs(ReadOnlySpan<char> key)
-    {
-        var i = 0;
-        while (i < key.Length)
-        {
-            var current = key[i++];
-            if (!char.IsSurrogate(current))
-                continue;
-
-            if (i == key.Length || !char.IsSurrogatePair(current, key[i]))
+            if (index + 1 == key.Length || !char.IsSurrogatePair(key[index], key[index + 1]))
                 return false;
 
-            i++;
+            key = key[(index + 2)..];
         }
-
-        return true;
     }
 }

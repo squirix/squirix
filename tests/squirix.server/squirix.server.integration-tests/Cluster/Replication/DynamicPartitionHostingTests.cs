@@ -1,0 +1,232 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster;
+using Squirix.Server.Composition;
+using Squirix.Server.Errors;
+using Squirix.Server.IntegrationTests.Support;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Hosting;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+
+/// <summary>Exercises both client protocols while the peer sockets of live dynamic voters are partitioned.</summary>
+[NotInParallel]
+public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
+{
+    private const string Cache = "native-partition";
+    private const string Present = "{partition-live}present";
+    private const string Absent = "{partition-live}absent";
+
+    /// <summary>Fences an isolated former leader and every voter without quorum while preserving observed values.</summary>
+    /// <param name="replicas">The number of voters in the tested data group.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(120_000)]
+    public async Task LivePartitionsFenceBothProtocols(int replicas, CancellationToken token)
+    {
+        var ports = new HeldPort[replicas * 2];
+        try
+        {
+            for (var index = 0; index < ports.Length; index++)
+                ports[index] = ListenPortPool.IntegrationTests.HoldPort();
+
+            var nodes = new ClusterNode[replicas];
+            var resp = new Uri[replicas];
+            for (var i = 0; i < replicas; i++)
+            {
+                nodes[i] = new ClusterNode($"n{i.ToString(CultureInfo.InvariantCulture)}", ports[i].HttpUri);
+                resp[i] = new UriBuilder(ports[replicas + i].HttpUri) { Scheme = "rediss" }.Uri;
+                ports[replicas + i].Dispose();
+            }
+
+            using var directory = new TempDirectory("dynamic-quorum-partition");
+            await using var fabric = new PartitionFabric();
+            await using var cluster = TestCluster<ClusterStartOptions>.CreateDynamic(nodes, resp);
+            _ = await cluster.StartAllAsync(
+                node => new ClusterStartOptions
+                {
+                    ReplicaCount = replicas,
+                    AutomaticFailoverEnabled = true,
+                    QuorumReadsEnabled = true,
+                    PartitionFabric = fabric,
+                    DataDir = Path.Join(directory, node),
+                },
+                cancellationToken: token);
+            await DynamicTopologyProbe.WaitForServingGroupsAsync(nodes[0].Uri, replicas, token);
+            await ExerciseAsync(cluster, (nodes, resp), fabric, token);
+        }
+        finally
+        {
+            foreach (var port in ports)
+                port?.Return();
+        }
+    }
+
+    private static async Task ExerciseAsync(
+        TestCluster<ClusterStartOptions> cluster, (ClusterNode[] Nodes, Uri[] Resp) endpoints, PartitionFabric fabric, CancellationToken token)
+    {
+        var (nodes, _) = endpoints;
+        var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Present, 1, token);
+        var before = await LocateAsync(endpoints, (nodes[0].Uri, group, epoch), null, token);
+        await VerifyWritableAsync(before, "before", token);
+        await fabric.IsolateAsync(before.NodeId);
+        var live = string.Equals(nodes[0].NodeId, before.NodeId, StringComparison.Ordinal) ? nodes[1].Uri : nodes[0].Uri;
+        var elected = await LocateAsync(endpoints, (live, group, epoch), before.Native, token);
+        _ = await Assert.That(elected.Hint.Term).IsGreaterThan(before.Hint.Term);
+        await VerifyWritableAsync(elected, "majority", token);
+        await VerifyUnavailableAsync(before.Native, before.Resp, before.Hint, token);
+
+        fabric.HealAll();
+        await VerifyRecoveredAsync(endpoints, (live, group, epoch), token);
+        foreach (var node in nodes)
+            await fabric.IsolateAsync(node.NodeId);
+
+        await (Cluster: cluster, Nodes: nodes, Group: group).WaitUntilAsync(
+            static state =>
+            {
+                foreach (var node in state.Nodes)
+                {
+                    var leaders = state.Cluster[node.NodeId].Services.Require<IGroupLeaderTable>();
+                    if (leaders.HasLocalAuthority(state.Group, out _))
+                        return false;
+                }
+
+                return true;
+            },
+            token);
+        for (var index = 0; index < nodes.Length; index++)
+            await VerifyUnavailableAsync(nodes[index].Uri, endpoints.Resp[index], elected.Hint, token);
+
+        fabric.HealAll();
+        await VerifyRecoveredAsync(endpoints, (live, group, epoch), token);
+    }
+
+    private static Task VerifyRecoveredAsync(
+        (ClusterNode[] Nodes, Uri[] Resp) endpoints, (Uri Seed, string Group, ulong Epoch) route, CancellationToken token) =>
+        (Endpoints: endpoints, Route: route).WaitUntilValueAsync(
+            static async (state, stopping) =>
+            {
+                var actor = await LocateAsync(state.Endpoints, state.Route, null, stopping);
+                try
+                {
+                    await VerifyReadsAsync(actor, "majority", stopping);
+                    return true;
+                }
+                catch (ServerCallException error) when (error.StatusCode == FrameStatus.Unavailable &&
+                    (string.Equals(error.Message, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal) ||
+                     string.Equals(error.Message, ServerOpContract.ReadQuorumUnconfirmedDetail, StringComparison.Ordinal)))
+                {
+                    return false;
+                }
+            },
+            TimeSpan.FromSeconds(35),
+            token);
+
+    private static async Task<LeaderEndpoints> LocateAsync(
+        (ClusterNode[] Nodes, Uri[] Resp) endpoints, (Uri Seed, string Group, ulong Epoch) route, Uri? previous, CancellationToken token)
+    {
+        var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(route.Seed, Present, route.Epoch, previous, token);
+        for (var i = 0; i < endpoints.Nodes.Length; i++)
+        {
+            if (endpoints.Nodes[i].Uri == endpoint)
+                return new LeaderEndpoints(endpoints.Nodes[i].NodeId, endpoint, endpoints.Resp[i], new ClusterDirectHint(route.Group, route.Epoch, term));
+        }
+
+        throw new InvalidOperationException("The serving endpoint is not in the partition fabric.");
+    }
+
+    private static async Task VerifyWritableAsync(LeaderEndpoints actor, string value, CancellationToken token)
+    {
+        using var channel = CreateBinaryChannel(actor.Native);
+        var request = PrepareWrite(Present, value + "-native");
+        await (Channel: channel, actor.Hint, Request: request).WaitUntilValueAsync(
+            static async (call, stopping) =>
+            {
+                try
+                {
+                    _ = await SendNativeAsync(call.Channel, in call.Hint, BinaryOperation.SetEntry, call.Request, SetAsyncResponse.Parser, stopping);
+                    return true;
+                }
+                catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+                {
+                    return false;
+                }
+            },
+            token);
+        await using var resp = await RespSocketProbe.ConnectAsync(actor.Resp, token);
+        _ = await Assert.That(await resp.SendAsync(token, "SET", Present, value + "-resp")).IsEqualTo("+OK");
+        await VerifyReadsAsync(actor, value, token);
+    }
+
+    private static async Task VerifyReadsAsync(LeaderEndpoints actor, string value, CancellationToken token)
+    {
+        using var channel = CreateBinaryChannel(actor.Native);
+        var read = await SendNativeAsync(channel, actor.Hint, BinaryOperation.GetValue, ReadRequest(Present), GetValueAsyncResponse.Parser, token);
+        _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((true, value + "-native"));
+        var empty = await SendNativeAsync(channel, actor.Hint, BinaryOperation.GetValue, ReadRequest(Absent), GetValueAsyncResponse.Parser, token);
+        _ = await Assert.That(empty.Found).IsFalse();
+
+        await using var resp = await RespSocketProbe.ConnectAsync(actor.Resp, token);
+        _ = await Assert.That(await resp.SendAsync(token, "GET", Present)).IsEqualTo(value + "-resp");
+        _ = await Assert.That(await resp.SendAsync(token, "GET", Absent)).IsEqualTo("$-1");
+    }
+
+    private static async Task VerifyUnavailableAsync(Uri native, Uri resp, ClusterDirectHint hint, CancellationToken token)
+    {
+        using var channel = CreateBinaryChannel(native);
+        await using var redis = await RespSocketProbe.ConnectAsync(resp, token);
+        var get = new[] { "GET", Present };
+        var set = new[] { "SET", Present, "refused" };
+        foreach (var key in new[] { Present, Absent })
+        {
+            await ExpectNativeRefusalAsync(SendNativeAsync(channel, in hint, BinaryOperation.GetValue, ReadRequest(key), GetValueAsyncResponse.Parser, token), token);
+            await ExpectNativeRefusalAsync(SendNativeAsync(channel, in hint, BinaryOperation.SetEntry, PrepareWrite(key, "refused"), SetAsyncResponse.Parser, token), token);
+            get[1] = key;
+            set[1] = key;
+            AssertRespRefusal(await redis.SendAsync(token, get));
+            AssertRespRefusal(await redis.SendAsync(token, set));
+        }
+    }
+
+    private static async Task ExpectNativeRefusalAsync(Task attempt, CancellationToken token)
+    {
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempt, TimeSpan.FromSeconds(12), TimeProvider.System, token);
+        _ = await Assert.That(error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue().Because(error.Message);
+    }
+
+    private static void AssertRespRefusal(string? error)
+    {
+        if (error == null || (!error.StartsWith("-MOVED ", StringComparison.Ordinal) && !error.StartsWith("-TRYAGAIN", StringComparison.Ordinal) &&
+            !error.StartsWith("-CLUSTERDOWN", StringComparison.Ordinal)))
+            throw new InvalidOperationException($"The isolated RESP node returned {error ?? "<miss>"}.");
+    }
+
+    private static Task<T> SendNativeAsync<T>(
+        PublicBinaryChannel channel, in ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> response, CancellationToken token)
+        where T : WireMessage =>
+        channel.ExchangeAsync(BinaryOperation.ClusterCall, new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request }, response, null, token);
+
+    private static GetValueAsyncRequest ReadRequest(string key) => new() { CacheName = Cache, Key = key };
+
+    private static SetEntryAsyncRequest PrepareWrite(string key, string value) => new()
+    {
+        CacheName = Cache,
+        Key = key,
+        OperationId = RpcOperationIdentity.New(),
+        Entry = new CacheEntryWire { Value = new CacheValue { StringValue = value } },
+    };
+
+    private sealed record LeaderEndpoints(string NodeId, Uri Native, Uri Resp, ClusterDirectHint Hint);
+}

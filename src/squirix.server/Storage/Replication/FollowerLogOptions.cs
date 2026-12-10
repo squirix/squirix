@@ -19,6 +19,9 @@ internal sealed class FollowerLogOptions
         ShutdownBudget = DefaultShutdownBudget;
     }
 
+    /// <summary>Gets the local node identity used to authorize ballots under durable voting configurations.</summary>
+    internal string? LocalNodeId { get; init; }
+
     /// <summary>Gets the fault hooks used by failure-injection tests.</summary>
     internal IFollowerLogFaultHooks? FaultHooks { get; init; }
 

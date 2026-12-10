@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
+using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Observability;
@@ -128,6 +129,45 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
         var hostGate = host.GetRequiredService<IBackpressureGate>();
         _ = await Assert.That(call.IsAdmitted(hostGate)).IsFalse();
     }
+
+    /// <summary>The direct wire response identifies definite rejections without changing ambiguous or legacy errors.</summary>
+    /// <param name="direct">Whether the request uses a direct cluster envelope.</param>
+    /// <param name="unknown">Whether the operation reports an unconfirmed mutation.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    public async Task DirectRefusalRetainsOutcomeBoundary(bool direct, bool unknown, CancellationToken token)
+    {
+        const string node = "admission-refusal";
+        Exception rejection = unknown ? ServerOpContract.CommitOutcomeUnknown() : ServerOpContract.NoLeaderAuthority();
+        var options = new IntegrationStartOptions
+        {
+            ServicesConfigure = services => services.AddSingleton(new BinaryCallObserver(_ => throw rejection)),
+        };
+        await using var cluster = await StartClusterAsync(node, options, token);
+        using var channel = CreateBinaryChannel(cluster[node].Uri);
+        var write = new SetEntryAsyncRequest { CacheName = "default", Key = "k", Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "value" } } };
+        WireMessage payload = direct
+            ? new ClusterDirectCall
+            {
+                Operation = BinaryOperation.SetEntry,
+                Hint = new ClusterDirectHint("0123456789abcdef0123456789abcdef", 1, 2),
+                PayloadMessage = write,
+            }
+            : write;
+        var operation = direct ? BinaryOperation.ClusterCall : BinaryOperation.SetEntry;
+        var call = channel.ExchangeAsync(operation, payload, SetAsyncResponse.Parser, null, token);
+
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+        var expected = unknown ? ServerOpContract.CommitOutcomeUnknownDetail : ExpectedRefusal(direct);
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(error.Message).IsEqualTo(expected);
+    }
+
+    private static string ExpectedRefusal(bool direct) =>
+        direct ? ClusterNativeRedirect.RouteUnavailable : ServerOpContract.NoLeaderAuthorityDetail;
 
     private sealed class RejectingGate : IBackpressureGate
     {

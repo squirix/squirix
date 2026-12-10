@@ -18,6 +18,31 @@ namespace Squirix.Server.UnitTests.LocalCache;
 [Immutable]
 public sealed class EvictionTests : ServerUnitTestBase
 {
+    /// <summary>Removing the last entry from a retired allocation does not discard the receiving group's capacity tracking.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task RetiredKeyRemovalKeepsTargetCapacity(CancellationToken token)
+    {
+        var movedOwner = "source";
+        var moved = CacheKey.Default("moved");
+        var target = CacheKey.Default("existing");
+        var newcomer = CacheKey.Default("newcomer");
+        var cache = new PhysicalCache<int>(
+            TimeProvider.System,
+            null,
+            new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Fifo },
+            groupForKey: key => key == moved ? movedOwner : "target");
+        cache.Set(moved, new NodeCacheEntry<int> { Value = 1 }, token);
+        cache.Set(target, new NodeCacheEntry<int> { Value = 2 }, token);
+
+        movedOwner = "target";
+        _ = await Assert.That(cache.Remove(moved, token)).IsTrue();
+        cache.Set(newcomer, new NodeCacheEntry<int> { Value = 3 }, token);
+
+        _ = await Assert.That(cache.GetValue(target, token).Found).IsFalse();
+        _ = await Assert.That(cache.GetValue(newcomer, token).Value).IsEqualTo(3);
+    }
+
     /// <summary>
     /// Ensures that when <see cref="EvictionPolicyType.Fifo" /> is active,
     /// the oldest inserted entry is evicted once capacity is exceeded,

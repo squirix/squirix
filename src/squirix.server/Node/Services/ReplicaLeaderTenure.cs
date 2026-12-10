@@ -91,22 +91,26 @@ internal sealed class ReplicaLeaderTenure : IDisposable
     /// <summary>Tells whether the leader-term entry is committed by a coordinator of this leadership and the log still holds it in the term.</summary>
     /// <param name="coordinator">The running coordinator, started in this leadership.</param>
     /// <param name="log">The group log.</param>
+    /// <param name="pipelineVoting">The voting record used by the running coordinator.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns><see langword="true" /> when the leadership is authorized; once it is, it stays so for the rest of the leadership.</returns>
     /// <remarks>
     /// Runs under the commit gate. A coordinator of this leadership moves its commit index past the entry only once verified followers of
     /// the term hold it; a durable commit index raised by any other leader comes with a higher term, which the term checks refuse.
     /// </remarks>
-    internal async Task<bool> IsAuthorizedAsync(ReplicaCommitCoordinator? coordinator, IFollowerLog log, CancellationToken cancellationToken)
+    internal async Task<bool> IsAuthorizedAsync(
+        ReplicaCommitCoordinator? coordinator, IFollowerLog log, ReplicaVotingRecord? pipelineVoting, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(log);
-        if (Authorized)
-            return true;
         if (NoopIndex == 0 || coordinator == null || coordinator.CommitIndex < NoopIndex)
             return false;
 
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        Authorized = status.CurrentTerm == Term && await log.GetTermAtAsync(NoopIndex, cancellationToken).ConfigureAwait(false) == Term;
+        if (status.CurrentTerm != Term || (status.VotingConfiguration is { } voting &&
+            (pipelineVoting?.SameConfiguration(voting) != true || coordinator.CommitIndex < voting.Index)))
+            return false;
+
+        Authorized = Authorized || await log.GetTermAtAsync(NoopIndex, cancellationToken).ConfigureAwait(false) == Term;
         return Authorized;
     }
 

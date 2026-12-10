@@ -30,7 +30,17 @@ internal static class DataDirectoryPermissions
         UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
     private static readonly FrozenSet<string> TopLevelFileNames = FrozenSet.ToFrozenSet(
-        [DataDirectoryLock.LockFileName, Ledger.CurrentFileName, ActivatedTopologyStampStore.StampFileName, ActivatedTopologyStampStore.StampTempFileName],
+        [
+            DataDirectoryLock.LockFileName,
+            Ledger.CurrentFileName,
+            ActivatedTopologyStampStore.StampFileName,
+            ActivatedTopologyStampStore.StampTempFileName,
+            CatalogGenesisStore.GenesisName,
+            CatalogGenesisStore.TempName,
+            CatalogCheckpointStore.FirstName,
+            CatalogCheckpointStore.SecondName,
+            CatalogCheckpointStore.TempName,
+        ],
         StringComparer.Ordinal);
 
     /// <summary>Restricts the node's own entries in <paramref name="directory" /> to 0600 for files and 0700 for directories where group or other bits are set.</summary>

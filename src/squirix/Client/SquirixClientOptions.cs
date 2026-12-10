@@ -16,6 +16,13 @@ public sealed class SquirixClientOptions
     /// </summary>
     public Func<CancellationToken, ValueTask<string>>? BearerTokenProvider { get; set; }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the native client discovers serving data leaders and sends operations directly to them.
+    /// Configure HTTPS endpoints from the same trusted dynamic cluster. Newly discovered nodes in that cluster
+    /// may receive credentials from <see cref="BearerTokenProvider" /> after TLS authentication.
+    /// </summary>
+    public bool ClusterRoutingEnabled { get; set; }
+
     /// <summary>Gets bootstrap Squirix server endpoints used by remote clients.</summary>
     /// <remarks>
     ///     <para>
@@ -29,7 +36,7 @@ public sealed class SquirixClientOptions
     ///     </para>
     ///     <para>Authenticated cache transports require direct server access or TLS pass-through at layer 4.
     ///     Update the SDK and server together when the wire protocol changes.</para>
-    ///     <para>This is bootstrap/high-availability routing, not full cluster partition routing or consensus membership.</para>
+    ///     <para>When <see cref="ClusterRoutingEnabled" /> is enabled, these endpoints bootstrap the dynamic cluster topology.</para>
     /// </remarks>
     public IList<Uri> Endpoints { get; } = [];
 

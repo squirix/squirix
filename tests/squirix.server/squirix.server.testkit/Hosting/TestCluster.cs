@@ -6,6 +6,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Services;
@@ -152,10 +153,22 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
         var sharedIdentity = ClusterIdentity.ResolveForTopology(topology, identity);
         return new TestCluster<TOptions>(
             topology,
-            (self, entries, options, cancellationToken) => StartNodeCoreAsync(self, entries, options, sharedIdentity, cancellationToken),
+            (self, entries, options, cancellationToken) => StartNodeCoreAsync(self, entries, options, sharedIdentity, null, cancellationToken),
             peers,
             sharedIdentity,
             dir == null ? null : new TempDirectory(dir, string.Empty));
+    }
+
+    internal static TestCluster<TOptions> CreateDynamic(ClusterNode[] topology, Uri[] respAddresses)
+    {
+        ClusterIdentity? identity = null;
+        var peers = ClusterIdentity.CreatePeers(topology, ref identity);
+        var manifest = DynamicTestGenesis.Create(peers, respAddresses);
+        return new TestCluster<TOptions>(
+            topology,
+            (self, entries, options, token) => StartNodeCoreAsync(self, entries, options, identity, manifest, token),
+            peers,
+            identity);
     }
 
     /// <summary>Creates a cluster from the supplied topology and node starter.</summary>
@@ -421,7 +434,8 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
         PersistenceOptions? persistenceOptions,
         Func<string, PeerSocketOptions>? peerOptionsFactory,
         MtlsOptions? mtlsOptions,
-        MtlsCertificate? mtlsMaterial)
+        MtlsCertificate? mtlsMaterial,
+        GenesisManifest? genesis)
     {
         return new NodeHostStartOptions
         {
@@ -432,6 +446,7 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
             SecurityOptions = startOptions?.Security?.ToServerOptions(),
             MtlsOptions = mtlsOptions,
             Certificate = mtlsMaterial,
+            DynamicGenesis = genesis,
             TimeProvider = startOptions?.TimeProvider,
             ElectionTiming = startOptions?.ElectionTiming,
             ServicesConfigure = WithCompactionInterval(startOptions?.ServicesConfigure, startOptions?.ReplicaLogCompactionInterval),
@@ -448,6 +463,7 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
         ClusterNode[] topology,
         ClusterStartOptions? options,
         ClusterIdentity? identity,
+        GenesisManifest? genesis,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(topology);
@@ -488,7 +504,7 @@ internal sealed class TestCluster<TOptions> : IAsyncDisposable
                 ? new NodeMtlsStartup(null, null, null)
                 : await identity.ResolveNodeStartupForBindAsync(clusterConfig, mtlsProfile, options?.PartitionFabric, cancellationToken).ConfigureAwait(false);
 
-            var nodeHostStartOptions = CreateOptions(options, persistenceOptions, startup.PeerOptionsFactory, startup.Options, startup.Certificate);
+            var nodeHostStartOptions = CreateOptions(options, persistenceOptions, startup.PeerOptionsFactory, startup.Options, startup.Certificate, genesis);
             ListenPortPool.ReleaseHeldPrimary(self.Uri);
             var app = await NodeHost.StartAsync(clusterConfig, nodeHostStartOptions, cancellationToken).ConfigureAwait(false);
 
