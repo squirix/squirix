@@ -41,6 +41,26 @@ internal static class CatalogPlacement
         return result.DrainToImmutable();
     }
 
+    internal static CatalogRangeMove? PlanRange(CatalogSlotMap map, ImmutableArray<Guid> groups, int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, CatalogTransferRange.MaximumLength);
+        var moves = Plan(map, groups, [], limit);
+        if (moves.IsEmpty)
+            return null;
+
+        var first = moves[0];
+        var end = first.Slot + 1;
+        foreach (ref readonly var next in moves.AsSpan()[1..])
+        {
+            if (next.Slot != end || next.Source != first.Source || next.Target != first.Target || next.Epoch != first.Epoch)
+                break;
+
+            end++;
+        }
+
+        return new CatalogRangeMove(new CatalogTransferRange(first.Slot, end), first.Source, first.Target, first.Epoch);
+    }
+
     private static Dictionary<Guid, int> InitialBalance(CatalogSlotMap map, ImmutableArray<Guid> orderedGroups)
     {
         var loads = new Dictionary<Guid, int>(orderedGroups.Length);
