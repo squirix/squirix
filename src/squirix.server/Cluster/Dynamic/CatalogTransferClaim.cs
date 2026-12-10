@@ -14,6 +14,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="Cursor">The next lower bound, or negative infinity before the first activation.</param>
 /// <param name="CursorIndex">The committed catalog index advancing the cursor.</param>
 /// <param name="Batch">The pending or decided immutable interval.</param>
+/// <param name="Range">The immutable range reservation this slot belongs to, when claimed together.</param>
 [Immutable]
 internal sealed record CatalogTransferClaim(
     int Slot,
@@ -23,7 +24,8 @@ internal sealed record CatalogTransferClaim(
     ulong ClaimIndex,
     HandoffBoundary? Cursor = null,
     ulong CursorIndex = 0,
-    CatalogTransferBatch? Batch = null)
+    CatalogTransferBatch? Batch = null,
+    CatalogTransferRange? Range = null)
 {
     internal bool Owns(HandoffInterval intent) =>
         Slot == intent.Slot && Source == intent.Source && Target == intent.Target && Epoch == intent.Epoch &&
@@ -39,7 +41,8 @@ internal sealed record CatalogTransferClaim(
         Slot is >= 0 and < RedisHashSlot.Count && Source != Guid.Empty && Target != Guid.Empty && Source != Target &&
         Epoch is > 0 and < ulong.MaxValue && ClaimIndex != 0 && ClaimIndex <= revision &&
         (Cursor == null ? CursorIndex == 0 : CursorIndex > ClaimIndex && CursorIndex <= revision && Cursor.IsValid()) &&
-        Batch?.IsValid(Math.Max(ClaimIndex, CursorIndex), revision, Cursor) != false;
+        Batch?.IsValid(Math.Max(ClaimIndex, CursorIndex), revision, Cursor) != false &&
+        (Range == null || (Range.IsValid() && Range.Contains(Slot)));
 
     private bool Holds(CatalogSlotMap slots)
     {

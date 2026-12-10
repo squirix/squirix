@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace Squirix.ProtocolModel;
 
 /// <summary>Checks the catalog projection for a bounded contiguous reservation and its per-slot progress.</summary>
-public sealed partial class SlotRangeTrace
+public sealed class SlotRangeTrace
 {
     private readonly Dictionary<int, SlotRangeObservation> _slots = [];
     private readonly Dictionary<int, Guid> _destinations = [];
@@ -30,14 +30,6 @@ public sealed partial class SlotRangeTrace
     {
         if (start >= end || source == target || claim == 0)
             return false;
-
-        // A new range cannot use either participant of an unfinished reservation.
-        foreach (var (slot, destination) in _destinations)
-        {
-            var owner = _slots[slot].Owner;
-            if (owner == source || owner == target || destination == source || destination == target)
-                return false;
-        }
 
         for (var slot = start; slot < end; slot++)
         {
@@ -65,6 +57,12 @@ public sealed partial class SlotRangeTrace
         var current = _slots[slot];
         if (claim == 0 || current.Claim != claim || current.Cursor != cursor || current.Attempt != 0)
             return false;
+
+        foreach (var child in _slots.Values)
+        {
+            if (child.Claim == claim && child.Slot < slot)
+                return false;
+        }
 
         _slots[slot] = current with { Attempt = attempt };
         return true;
@@ -98,7 +96,6 @@ public sealed partial class SlotRangeTrace
         if (!current.Decided || current.Claim != claim || current.Attempt != attempt)
             return false;
 
-        _ = _frozen.Remove(slot);
         _slots[slot] = final
             ? new SlotRangeObservation(slot, _destinations[slot], current.Epoch + 1, 0, 0, 0, false)
             : current with { Cursor = revision, Attempt = 0, Decided = false };

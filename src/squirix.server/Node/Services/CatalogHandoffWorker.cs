@@ -16,6 +16,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Advances rebalance work only while this host has committed metadata leadership.</summary>
 internal sealed class CatalogHandoffWorker : NodeWorkerBase
 {
+    private const int RangeLimit = 64;
     private static readonly TimeSpan Idle = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan PendingRetry = TimeSpan.FromMilliseconds(25);
 
@@ -60,7 +61,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
             .ConfigureAwait(false);
     }
 
-    private static CatalogSlotMove? FindMove(CatalogCheckpoint catalog)
+    private static CatalogRangeMove? FindMove(CatalogCheckpoint catalog)
     {
         var eligible = ImmutableArray.CreateBuilder<Guid>();
         foreach (var group in catalog.Groups!.Placements)
@@ -71,11 +72,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
             eligible.Add(group.Plan.GroupId);
         }
 
-        if (eligible.Count <= 3)
-            return null;
-
-        var proposed = catalog.Slots!.PlanMoves(eligible.DrainToImmutable(), [], 1);
-        return proposed.IsEmpty ? null : proposed[0];
+        return eligible.Count <= 3 ? null : CatalogPlacement.PlanRange(catalog.Slots!, eligible.DrainToImmutable(), RangeLimit);
     }
 
     private async Task<bool> TryProgressAsync(CancellationToken stoppingToken)
@@ -103,17 +100,24 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
 
     private async Task<bool> AdvanceAsync(ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, CancellationToken token)
     {
-        if (catalog.Transfers.IsEmpty)
+        if (CatalogTransferLedger.First(catalog.Transfers) is not { } current)
         {
             if (FindMove(catalog) is not { } move)
                 return false;
 
-            var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, move.Slot, 0, 0, move.Source, move.Target, move.Epoch);
+            var claim = new CatalogTransferCommand(
+                CatalogTransferAction.Claim,
+                move.Range.Start,
+                0,
+                0,
+                move.Source,
+                move.Target,
+                move.Epoch,
+                Range: move.Range);
             await CommitAsync(metadata, catalog.ClusterId, claim, token).ConfigureAwait(false);
             return true;
         }
 
-        var current = catalog.Transfers[0];
         if (current.Batch is { } batch)
         {
             var advanced = await new CatalogHandoffBatch(catalog.ClusterId, metadata, catalog.Groups!, current, batch, _peers).AdvanceAsync(token)
