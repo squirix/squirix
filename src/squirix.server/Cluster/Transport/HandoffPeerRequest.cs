@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Runtime.Contracts;
 using static Squirix.Server.Runtime.Contracts.HandoffFields;
 
@@ -30,6 +31,8 @@ internal sealed class HandoffPeerRequest : WireMessage
 
     internal int Sequence { get; init; }
 
+    internal int PlanningBytes { get; init; }
+
     internal string? Digest { get; init; }
 
     internal ReadOnlyMemory<byte> Bytes { get; init; }
@@ -50,6 +53,8 @@ internal sealed class HandoffPeerRequest : WireMessage
         writer.Unsigned(ulong.CreateChecked(Sequence));
         writer.Text(Digest ?? string.Empty);
         writer.Bytes(Bytes);
+        if (PlanningBytes != 0)
+            writer.Unsigned(ulong.CreateChecked(PlanningBytes));
     }
 
     private static HandoffPeerRequest Read(ref WireReader reader)
@@ -66,6 +71,7 @@ internal sealed class HandoffPeerRequest : WireMessage
             Sequence = int.CreateChecked(reader.Unsigned()),
             Digest = reader.Text(),
             Bytes = reader.Bytes(out _),
+            PlanningBytes = reader.Remaining == 0 ? 0 : int.CreateChecked(reader.Unsigned()),
         };
         return request.IsValid() ? request : throw new InvalidDataException("Invalid handoff participant request.");
     }
@@ -79,7 +85,7 @@ internal sealed class HandoffPeerRequest : WireMessage
     }
 
     private bool IsValid() => Cluster != Guid.Empty && ValidIntent() && Freeze?.IsValid() != false && Ready?.IsValid() != false &&
-        Activation?.IsValid() != false && Bytes.Length <= Limit && (Digest is not { Length: not 0 } || HasDigest()) && ValidContent();
+        Activation?.IsValid() != false && (PlanningBytes == 0 || Step == HandoffPeerStep.Plan) && Bytes.Length <= Limit && (Digest is not { Length: not 0 } || HasDigest()) && ValidContent();
 
     private bool ValidContent() => Step switch
     {
@@ -107,7 +113,7 @@ internal sealed class HandoffPeerRequest : WireMessage
         Bytes.IsEmpty && HasDigest() && Freeze != null && Ready != null && Activation == null && Decision == 0;
 
     private bool IsPlanRequest() => Bytes.IsEmpty && !HasDigest() && Sequence is >= 0 and <= HandoffFields.MaximumPlannedKeys &&
-        Freeze == null && Ready == null && Activation == null && Decision == 0;
+        PlanningBytes is 0 or (>= ImageChunkBytes and <= ReplicaTransferOptions.EntryBatchTargetBytes) && Freeze == null && Ready == null && Activation == null && Decision == 0;
 
     private bool ValidIntent() => Step == HandoffPeerStep.Plan
         ? Intent.AttemptIndex == 0 && Intent.Upper == null && Intent.HasClaim()

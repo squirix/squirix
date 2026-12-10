@@ -17,12 +17,15 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
     private readonly CatalogHandoffEvents _events;
+    private readonly CatalogHandoffLoad _load;
 
-    internal CatalogHandoffParticipant(CatalogHostState catalog, ReplicaGroupCommitters committers, CatalogHandoffEvents events)
+    internal CatalogHandoffParticipant(
+        CatalogHostState catalog, ReplicaGroupCommitters committers, CatalogHandoffEvents events, CatalogHandoffLoad load)
     {
         _catalog = catalog;
         _committers = committers;
         _events = events;
+        _load = load;
     }
 
     public async Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken)
@@ -38,7 +41,9 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
         if (local == null || !local.Registry.TryGetLog(local.GroupId, out var log))
             return null;
 
-        var executing = request.ForSource ? SourceAsync(local, log, request, cancellationToken) : TargetAsync(local, log, request, cancellationToken);
+        var executing = request.ForSource
+            ? SourceAsync(local, log, request, _load, cancellationToken)
+            : TargetAsync(local, log, request, _load, cancellationToken);
         var receipt = await executing.ConfigureAwait(false);
         if (receipt is { Position: not null, IsPrecopy: false } && ObservedPhase(request.Step) is { } phase)
             _events.Observe(request.Intent, phase);
@@ -65,21 +70,19 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
     }
 
     private static async Task<HandoffPeerReceipt?> SourceAsync(
-        ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CancellationToken token)
+        ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CatalogHandoffLoad load, CancellationToken token)
     {
         switch (request.Step)
         {
             case HandoffPeerStep.Plan:
-                var maximumKeys = request.Sequence == 0 ? HandoffFields.MaximumPlannedKeys : request.Sequence;
-                var upper = await local.SourceImageCopy!.PlanUpperAsync(log, request.Intent, token, maximumKeys).ConfigureAwait(false);
-                return new HandoffPeerReceipt { Boundary = upper };
+                return await load.PlanAsync(local, log, request, token).ConfigureAwait(false);
             case HandoffPeerStep.InspectSource:
                 return Receipt(await InspectAsync(log, request.Intent, token).ConfigureAwait(false)) ?? new HandoffPeerReceipt();
             case HandoffPeerStep.Freeze:
             case HandoffPeerStep.FreezeAndProbeEmpty:
                 return await FreezeAsync(local, request, token).ConfigureAwait(false);
             case HandoffPeerStep.PrepareOrFreeze:
-                var provisional = await local.SourceImageCopy!.PrecopyAsync(local, request.Cluster, request.Intent, token).ConfigureAwait(false);
+                var provisional = await load.PrecopyAsync(local, log, request, token).ConfigureAwait(false);
                 return Receipt(provisional) ?? await FreezeAsync(local, request, token).ConfigureAwait(false);
             case HandoffPeerStep.Capture:
                 var freeze = Source(request, ReplicaSourceHandoffAction.Freeze) with { Position = request.Freeze!.Value };
@@ -116,7 +119,7 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
     }
 
     private static async Task<HandoffPeerReceipt?> TargetAsync(
-        ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CancellationToken token)
+        ReplicaGroupCommitter local, IFollowerLog log, HandoffPeerRequest request, CatalogHandoffLoad load, CancellationToken token)
     {
         switch (request.Step)
         {
@@ -127,11 +130,11 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
             case HandoffPeerStep.StageLocalChunk:
                 return await StageLocalChunkAsync(local, request, token).ConfigureAwait(false);
             case HandoffPeerStep.BeginPrecopyTarget:
-                return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.BeginPrecopy), token).ConfigureAwait(false));
+                return Receipt(await load.StagePrecopyAsync(local, Stage(request, ReplicaTargetStageAction.BeginPrecopy), token).ConfigureAwait(false));
             case HandoffPeerStep.StagePrecopyChunk:
-                return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.PrecopyChunk), token).ConfigureAwait(false));
+                return Receipt(await load.StagePrecopyAsync(local, Stage(request, ReplicaTargetStageAction.PrecopyChunk), token).ConfigureAwait(false));
             case HandoffPeerStep.SealPrecopyTarget:
-                return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.PrecopySeal), token).ConfigureAwait(false));
+                return Receipt(await load.StagePrecopyAsync(local, Stage(request, ReplicaTargetStageAction.PrecopySeal), token).ConfigureAwait(false));
             case HandoffPeerStep.StagePrecopiedChunk:
                 return await StagePrecopiedAsync(local, log, request, token).ConfigureAwait(false);
             case HandoffPeerStep.SealTarget:

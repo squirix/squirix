@@ -5,11 +5,13 @@ using Squirix.ProtocolModel;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
+using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -54,7 +56,30 @@ public sealed class CatalogRangeConformanceTests
             new(CatalogTransferAction.ObserveActivation, 0, 7, 9, Observation: Ready.Ready),
             new(CatalogTransferAction.ObserveActivation, 0, 7, 9, Observation: new(34, 7)),
         ];
-        await ReplayStepsAsync((log, store, genesis, model), steps, 1, token);
+        await ReplayStepsAsync((log, store, genesis, model), steps[..4], 1, token);
+        await AssertRetunedAttemptAsync((log, store, genesis, model), token);
+        await ReplayStepsAsync((log, store, genesis, model), steps[4..], 1, token);
+    }
+
+    private static async Task AssertRetunedAttemptAsync(
+        (FollowerLog Log, CatalogCheckpointStore Store, CatalogGenesisFile Genesis, SlotRangeTrace Model) context, CancellationToken token)
+    {
+        var checkpoint = (await context.Store.ReplayCommittedAsync(context.Log, context.Genesis, token))!;
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var throttle = new CatalogHandoffThrottle(4, clock);
+        throttle.Observe(false, HandoffPressure.Foreground | HandoffPressure.Storage | HandoffPressure.Quorum);
+        var paused = new CatalogHandoffThrottle(0, clock);
+        paused.Observe(false, HandoffPressure.None);
+
+        var recovered = CatalogCheckpointStore.Decode(CatalogCheckpointStore.Pack(checkpoint));
+        var before = CatalogTransferLedger.Find(checkpoint.Transfers, 0);
+        var decided = CatalogTransferLedger.Find(recovered.Transfers, 0);
+        var pending = CatalogTransferLedger.Find(recovered.Transfers, 1);
+        _ = await Assert.That(throttle.KeyBudget < HandoffFields.MaximumPlannedKeys && !paused.CanStart).IsTrue();
+        _ = await Assert.That(decided).IsEqualTo(before);
+        _ = await Assert.That(decided?.Batch?.Decision).IsEqualTo(Ready);
+        _ = await Assert.That((CatalogHandoffWorker.SchedulingPriority(decided!), CatalogHandoffWorker.SchedulingPriority(pending!))).IsEqualTo((0, 1));
+        _ = await Assert.That(context.Model.Accepts(Observe(recovered))).IsTrue();
     }
 
     private static async Task ReplayAfterReplacementAsync(

@@ -93,6 +93,32 @@ public sealed class EmptyIntervalConformanceTests
         _ = await Assert.That(proposed != null).IsEqualTo(expected);
     }
 
+    /// <summary>Smaller byte and key budgets cut the next interval independently while preserving its suffix.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task PlannerAppliesKeyAndByteLimits(CancellationToken token)
+    {
+        using var directory = new TempDirectory("handoff-planning-budget");
+        var cache = NewCache(TimeProvider.System);
+        await using var log = Open(directory, Source, TimeProvider.System);
+        await log.OpenSeededAsync(token);
+        var value = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[160 * 1024]), 1);
+        foreach (var key in new[] { "{123456789}a", "{123456789}b", "{123456789}c", "{123456789}d" })
+            await cache.InsertRecoveryAsync(new CacheKey(Cache, key), value, token);
+
+        var planner = new ReplicaSourceImageCopy(cache, new CatalogHandoffEvents(NullLogger<CatalogHandoffEvents>.Instance));
+        var unbegun = Intent with { AttemptIndex = 0, Upper = null };
+        var healthy = await planner.PlanUpperAsync(log, unbegun, token);
+        var constrainedKeys = await planner.PlanUpperAsync(log, unbegun, token, 1);
+        var constrainedBytes = await planner.PlanUpperAsync(log, unbegun, token, byteBudget: HandoffFields.ImageChunkBytes);
+        var tail = await planner.PlanUpperAsync(log, unbegun with { Lower = constrainedBytes }, token);
+        var next = HandoffBoundary.FromKey(Cache, "{123456789}b"u8);
+        _ = await Assert.That(healthy).IsEqualTo(HandoffBoundary.FromKey(Cache, "{123456789}c"u8));
+        _ = await Assert.That(constrainedKeys).IsEqualTo(next);
+        _ = await Assert.That(constrainedBytes).IsEqualTo(next);
+        _ = await Assert.That(tail).IsNull();
+    }
+
     /// <summary>Restores the source seal and replays the target in a higher term with the exact catalog evidence.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]

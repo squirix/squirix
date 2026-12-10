@@ -15,6 +15,7 @@ internal static class ReplicaGroupCommitterPrecopy
 {
     private const int MinimumImageBytes = 64 * 1024;
     private const int HeatSampleEntries = 16;
+    private static readonly TimeSpan CaptureBudget = TimeSpan.FromMilliseconds(20);
 
     extension(ReplicaGroupCommitter source)
     {
@@ -53,7 +54,7 @@ internal static class ReplicaGroupCommitterPrecopy
             await source.WaitForLocalRecoveryAsync(token).ConfigureAwait(false);
             using var catchUp = await source.CatchUpGate.LockAsync(token).ConfigureAwait(false);
             using var guard = await source.Gate.LockAsync(token).ConfigureAwait(false);
-            if (source.MemberPressure?.IsAnyFresh() == true)
+            if (CatalogHandoffLoad.ObserveGroup(source) != HandoffPressure.None)
                 return null;
 
             var (coordinator, factory) = await source.EnsureStartedAsync(true, token).ConfigureAwait(false);
@@ -70,7 +71,7 @@ internal static class ReplicaGroupCommitterPrecopy
                 await log.ReadPrecopyStageAsync(intent.Slot, applied, token).ConfigureAwait(false) != null)
                 return null;
 
-            var items = await CaptureItemsAsync(cache, log, marker, token).ConfigureAwait(false);
+            var items = await CaptureWithBudgetAsync(cache, log, marker, source.BudgetTimeProvider, token).ConfigureAwait(false);
             if (items == null)
                 return null;
 
@@ -108,6 +109,21 @@ internal static class ReplicaGroupCommitterPrecopy
         return Task.FromResult(matches ? before : null);
     }
 
+    private static async Task<List<byte[]>?> CaptureWithBudgetAsync(
+        PhysicalCache<StoredValue> cache, IFollowerLog log, ReplicaTargetStageRecord marker, TimeProvider clock, CancellationToken token)
+    {
+        using var deadline = new CancellationTokenSource(CaptureBudget, clock);
+        using var capture = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token);
+        try
+        {
+            return await CaptureItemsAsync(cache, log, marker, capture.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
     private static async Task<List<byte[]>?> CaptureItemsAsync(
         PhysicalCache<StoredValue> cache, IFollowerLog log, ReplicaTargetStageRecord marker, CancellationToken token)
     {
@@ -123,6 +139,7 @@ internal static class ReplicaGroupCommitterPrecopy
         var anchor = marker.SourceFreeze!.Value;
         foreach (var outcome in log.Idempotency.ExportResolved(out _, anchor.Index, marker.Intent.Slot))
         {
+            token.ThrowIfCancellationRequested();
             if (outcome.RoutingKey.IsEmpty || !HandoffInterval.Contains(marker.Intent, outcome.OperationScope, outcome.RoutingKey.Span))
                 continue;
 
