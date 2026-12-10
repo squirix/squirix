@@ -17,6 +17,9 @@ internal sealed class ReplicaTargetStageHistory
     private ulong _projectedIndex;
     private int _projectedCount;
 
+    internal static bool AcceptsSeal(ReplicaTargetStageState? previous, ReplicaTargetStageRecord seal) =>
+        Apply(previous, seal, null)?.Ready == seal.Position;
+
     internal void RestoreBaseline(SnapshotBaseline baseline)
     {
         if (_suffix is { } suffix)
