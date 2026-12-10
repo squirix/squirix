@@ -4,8 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
-using Squirix.Server.Utils;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server.LocalCache.Acorin;
 
@@ -46,10 +44,7 @@ internal sealed partial class CacheGroup<T>
     internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> page)
     {
         lock (_lock)
-        {
-            var inventory = _store.Inventory ?? ThrowHelper.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
-            return inventory.CopyScanKeysAfter(cacheName, afterKey, page);
-        }
+            return _store.CopyScanKeysAfterLocked(cacheName, afterKey, page);
     }
 
     internal bool IsIndexedKey(CacheKey key, bool includeExpired)
@@ -60,25 +55,7 @@ internal sealed partial class CacheGroup<T>
 
     private CacheKey[] CopyInventory(int? slot)
     {
-        CacheKey[] keys;
         lock (_lock)
-        {
-            if (slot is { } selected && _store.Inventory is { } inventory)
-                return inventory.CopySlotKeys(selected);
-
-            keys = _store.CopyKeysLocked();
-        }
-
-        if (slot == null)
-            return keys;
-
-        var selectedKeys = new List<CacheKey>();
-        foreach (var key in keys)
-        {
-            if (RedisHashSlot.GetSlot(key.Key) == slot)
-                selectedKeys.Add(key);
-        }
-
-        return [.. selectedKeys];
+            return slot is { } selected ? _store.CopySlotKeysLocked(selected) : _store.CopyKeysLocked();
     }
 }

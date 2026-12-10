@@ -139,13 +139,28 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     public ReplicaApplyProgress ApplyProgress(string groupId) => Created(groupId)?.ApplyProgress() ?? default;
 
     /// <inheritdoc />
-    public async Task<bool> FenceTransferAsync(string groupId, ulong term, CancellationToken cancellationToken)
+    public async Task<bool> FenceTransferAsync(
+        string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null)
     {
         if (Created(groupId) is not { } committer)
             return false;
 
         using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        return committer.FenceTransfer(term);
+        if (startup is not { } candidate)
+            return committer.FenceTransfer(term);
+
+        if (committer.Election is not { } state || !committer.Registry.TryGetLog(groupId, out var log))
+            return false;
+
+        var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        var firstTerm = await log.GetTermAtAsync(candidate.Voting.Index + 1, cancellationToken).ConfigureAwait(false);
+        var leaderSlot = candidate.Voting.Members.IndexOf(_selfId);
+        var recent = state.Options.ElectionTimeout;
+        return state.HasAuthority && state.HighestObservedTerm == term && status.CurrentTerm == term && firstTerm == term &&
+               status.CommitIndex > candidate.Voting.Index && ReplicaVotingRecord.Matches(candidate.Voting, status.VotingConfiguration) &&
+               leaderSlot >= 0 && state.HasQuorumContact(leaderSlot, recent) && state.ElectableContacts.CanStand(candidate.Slot, recent) &&
+               committer.ReadCoordinator()?.MatchIndexFor(candidate.Slot) >= status.LastLogIndex &&
+               committer.FenceTransfer(term);
     }
 
     /// <inheritdoc />

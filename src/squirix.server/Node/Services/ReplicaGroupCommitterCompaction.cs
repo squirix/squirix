@@ -96,6 +96,14 @@ internal static class ReplicaGroupCommitterCompaction
             async Task<GroupCompactionOutcome> CaptureAsync(ulong index, CancellationToken token)
             {
                 var (captured, boundary) = await log.CaptureCompactionAsync(index, token).ConfigureAwait(false);
+                if (committer.Applier.Catalog is { } catalog && boundary is { Snapshot: var snapshot } plan)
+                {
+                    if (catalog.AttachImage(in snapshot) is not { } image)
+                        return GroupCompactionOutcome.NotReady;
+
+                    boundary = plan with { Snapshot = image };
+                }
+
                 capture = boundary;
                 return captured;
             }

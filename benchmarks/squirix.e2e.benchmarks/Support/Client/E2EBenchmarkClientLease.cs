@@ -31,7 +31,7 @@ internal sealed class E2EBenchmarkClientLease : IAsyncDisposable
             await client.DisposeAsync().ConfigureAwait(false);
     }
 
-    internal static async Task<E2EBenchmarkClientLease> ConnectAsync(Uri uri, CancellationToken cancellationToken)
+    internal static async Task<E2EBenchmarkClientLease> ConnectAsync(Uri uri, CancellationToken cancellationToken, bool direct = false)
     {
         ArgumentNullException.ThrowIfNull(uri);
 
@@ -39,6 +39,7 @@ internal sealed class E2EBenchmarkClientLease : IAsyncDisposable
                                             options =>
                                             {
                                                 options.Endpoints.Add(uri);
+                                                options.ClusterRoutingEnabled = direct;
                                                 options.JsonSerializerContexts.Add(E2EBenchmarkJsonContext.Default);
                                             },
                                             cancellationToken)

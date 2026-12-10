@@ -48,7 +48,7 @@ internal sealed class ReplicaTransferTicket
     internal bool InstallBegun { get; set; }
 
     /// <summary>Gets the leader that sends the transfer, as the group log takes it: its term, its node and whether it checked the term ceiling.</summary>
-    internal StateInstallLeader Leader => new(Header.LeaderTerm, Header.LeaderNodeId, Baseline.CeilingChecked);
+    internal StateInstallLeader Leader => new(Header.LeaderTerm, Header.LeaderNodeId, Baseline.CeilingChecked) { EffectiveVoting = Baseline.EffectiveVoting };
 
     /// <summary>Gets or sets the number of entries of the batch being resent that the sink already wrote; zero when no batch is half written.</summary>
     /// <remarks>

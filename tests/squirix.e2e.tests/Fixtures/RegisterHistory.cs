@@ -156,6 +156,20 @@ internal sealed class RegisterHistory
             return _latestAcknowledgedStarts.TryGetValue(key, out var latest) && latest >= timestamp;
     }
 
+    internal bool HasSuccessfulReadSince(string key, long timestamp)
+    {
+        lock (_gate)
+        {
+            foreach (ref readonly var read in CollectionsMarshal.AsSpan(_reads))
+            {
+                if (read.Start >= timestamp && read.Observed > 0 && string.Equals(read.Key, key, StringComparison.Ordinal))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Records a successful read.</summary>
     /// <param name="read">The read.</param>
     internal void RecordRead(in RegisterRead read)

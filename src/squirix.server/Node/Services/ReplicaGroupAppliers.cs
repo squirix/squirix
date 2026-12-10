@@ -1,12 +1,17 @@
 using System;
-using System.Collections.Frozen;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;
@@ -21,8 +26,9 @@ namespace Squirix.Server.Node.Services;
 [ThreadSafe]
 internal sealed class ReplicaGroupAppliers
 {
-    private readonly FrozenDictionary<string, ReplicaGroupApplier> _appliers;
-    private readonly string[] _groupIds;
+    private readonly ConcurrentDictionary<string, ReplicaGroupApplier> _appliers = new(StringComparer.Ordinal);
+    private readonly ReplicaGroupRegistry _registry;
+    private readonly Func<string, ReplicaGroupApplier> _create;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupAppliers" /> class.</summary>
     /// <param name="registry">Replica group registry of this node; each of its groups gets an applier.</param>
@@ -31,31 +37,44 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="log">Logger of the appliers.</param>
     /// <param name="metrics">Replication metrics counting the inconsistent records.</param>
     /// <param name="owners">Validates ownership of evicted keys on every apply.</param>
+    /// <param name="snapshot">The local cache key walk used to clear absent target values.</param>
     internal ReplicaGroupAppliers(
         ReplicaGroupRegistry registry,
         ILogicalNamespacedCache<StoredValue> local,
         string nodeId,
         IServerLogger<ReplicaGroupAppliers> log,
         ReplicationMetrics metrics,
-        INodeLocator? owners = null)
+        INodeLocator? owners = null,
+        ILocalCacheSnapshotReader<StoredValue>? snapshot = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(local);
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(metrics);
+        _registry = registry;
+        _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics)
+        {
+            Owners = owners,
+            SourceAuthority = registry.EntryPolicy.IsDynamic && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
+                ? new ReplicaSourceAuthority(owners as ISlotEpochAuthority, groupId)
+                : null,
+            TargetActivation = registry.EntryPolicy.IsDynamic && snapshot != null && owners is ISlotEpochAuthority epochs
+                ? new ReplicaTargetActivation(local, snapshot, LocalApplied, epochs)
+                : null,
+            SourceRetirement = registry.EntryPolicy.IsDynamic && snapshot != null && local is IReplicaCacheMutations<StoredValue> replica
+                ? new ReplicaSourceRetirement(replica, snapshot)
+                : null,
+            ReplicaGroup = registry.EntryPolicy.IsDynamic && Guid.TryParseExact(groupId, "N", out var group) ? group : Guid.Empty,
+        };
         var served = registry.GroupIds;
-        var appliers = new Dictionary<string, ReplicaGroupApplier>(served.Count, StringComparer.Ordinal);
         for (var i = 0; i < served.Count; i++)
-            appliers.Add(served[i], new ReplicaGroupApplier(local, log, served[i], nodeId, metrics) { Owners = owners });
-
-        _groupIds = [.. served];
-        _appliers = appliers.ToFrozenDictionary(StringComparer.Ordinal);
+            _ = _appliers.GetOrAdd(served[i], _create);
         NodeId = nodeId;
     }
 
     /// <summary>Gets the identifiers of the served groups, in registry order.</summary>
-    internal IReadOnlyList<string> GroupIds => _groupIds;
+    internal IReadOnlyList<string> GroupIds => _registry.GroupIds;
 
     /// <summary>Gets the identifier of this node, the node label of the metrics.</summary>
     internal string NodeId { get; }
@@ -64,5 +83,23 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="groupId">Replica group identifier.</param>
     /// <returns>The applier.</returns>
     /// <exception cref="KeyNotFoundException">This node does not serve the group.</exception>
-    internal ReplicaGroupApplier For(string groupId) => _appliers[groupId];
+    internal ReplicaGroupApplier For(string groupId) => _registry.ExplicitMetadataGenesis && _registry.TryGetLog(groupId, out _)
+        ? _appliers.GetOrAdd(groupId, _create)
+        : _appliers[groupId];
+
+    internal async Task WaitForReplayEffectsAsync(CancellationToken token)
+    {
+        if (!_registry.EntryPolicy.IsDynamic)
+            return;
+
+        foreach (var (_, applier) in _appliers)
+        {
+            using var settled = await applier.ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
+        }
+    }
+
+    internal void AttachCatalog(CatalogReplicaState catalog) =>
+        _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;
+
+    private ulong? LocalApplied(string group) => _registry.TryGetLog(group, out _) ? For(group).AppliedIndex : null;
 }

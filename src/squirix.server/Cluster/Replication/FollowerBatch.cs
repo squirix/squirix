@@ -18,4 +18,7 @@ internal readonly record struct FollowerBatch(
     ulong LeaderTerm,
     ulong PrevLogIndex,
     ulong PrevLogTerm,
-    ulong LeaderCommitIndex);
+    ulong LeaderCommitIndex)
+{
+    internal ReplicaVotingRecord? EffectiveVoting { get; init; }
+}

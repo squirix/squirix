@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
 using Squirix.Server.Attributes;
@@ -36,6 +37,8 @@ internal sealed class SlotStore<T>
 
     private const long MaximumBuckets = 1L << 31;
     private const int TransferBudget = 8;
+    private readonly SlotInventory<CacheKey>? _inventory;
+    private readonly ScanKeyInventory? _scanKeys;
     private readonly SlotDirectory<T> _slots = new();
     private BucketTable _table = new(InitialBucketCount);
     private BucketTable? _previous;
@@ -45,7 +48,10 @@ internal sealed class SlotStore<T>
     internal SlotStore(PayloadStore? payloads, Lock writeLock, TimeProvider timeProvider, bool attachIndex = true, bool indexRedisSlots = false)
     {
         if (indexRedisSlots)
-            Inventory = new KeyInventory();
+        {
+            _inventory = new SlotInventory<CacheKey>();
+            _scanKeys = new ScanKeyInventory();
+        }
 
         if (payloads != null)
             Keyed = new KeyedSlotIndex<T>(payloads, _slots, writeLock, timeProvider, attachIndex);
@@ -55,8 +61,6 @@ internal sealed class SlotStore<T>
     internal int Count { get; private set; }
 
     internal KeyedSlotIndex<T>? Keyed { get; }
-
-    internal KeyInventory? Inventory { get; }
 
     /// <summary>Links a node whose key is not stored; call under the cache lock.</summary>
     /// <param name="key">The key.</param>
@@ -84,7 +88,7 @@ internal sealed class SlotStore<T>
         var node = _slots.Add(key, hash, in entry, policy, bytes, out var slot);
         if (head == 0)
             _table.Used++;
-        Inventory?.Add(key);
+        TrackKey(key);
         Volatile.Write(ref head, slot);
         Count++;
         return node;
@@ -105,6 +109,36 @@ internal sealed class SlotStore<T>
 
         return keys;
     }
+
+    /// <summary>Copies the keys of a Redis slot under the group's writer lock.</summary>
+    /// <param name="slot">The Redis slot to enumerate.</param>
+    /// <returns>A copy of the slot's resident keys.</returns>
+    internal CacheKey[] CopySlotKeysLocked(int slot)
+    {
+        if (_inventory != null)
+            return _inventory.TryGetKeys(slot, out var keys) ? [.. keys] : [];
+
+        var selected = new List<CacheKey>();
+        var nodes = _slots.GetEnumerator();
+        while (nodes.MoveNext())
+        {
+            var key = nodes.Current.Key;
+            if (RedisHashSlot.GetSlot(key.Key) == slot)
+                selected.Add(key);
+        }
+
+        return [.. selected];
+    }
+
+    /// <summary>Copies the next scan candidates under the group's writer lock.</summary>
+    /// <param name="cacheName">The selected cache namespace.</param>
+    /// <param name="afterKey">The exclusive cursor.</param>
+    /// <param name="destination">The destination that bounds a page.</param>
+    /// <returns>The number of candidates copied.</returns>
+    /// <exception cref="InvalidOperationException">The store has no ordered inventory.</exception>
+    internal int CopyScanKeysAfterLocked(string cacheName, string afterKey, Span<string> destination) =>
+        (_scanKeys ?? throw new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."))
+            .CopyAfter(cacheName, afterKey, destination);
 
     /// <summary>Reads the stored entry of a key without the cache lock.</summary>
     /// <param name="key">The key to read.</param>
@@ -179,14 +213,14 @@ internal sealed class SlotStore<T>
         if (Keyed != null)
         {
             Keyed.Retire(in node, in prepared);
-            Inventory?.Remove(node.Key);
+            UntrackKey(in node);
             slots.RetireIdentity(offset);
             _slots.Release(slots, offset, node.Slot);
             Count--;
             return;
         }
 
-        Inventory?.Remove(node.Key);
+        UntrackKey(in node);
         _ = Interlocked.Increment(ref _topologyVersion);
         if (link.Previous)
             Volatile.Write(ref _previous!.WritableBucket(link.Index), -1);
@@ -283,6 +317,22 @@ internal sealed class SlotStore<T>
         _slots.Release(page, offset, node.Slot);
     }
 
+    private void TrackKey(CacheKey key)
+    {
+        _inventory?.Add(RedisHashSlot.GetSlot(key.Key), key);
+        _scanKeys?.Add(key);
+    }
+
+    private void UntrackKey(in CacheSlot<T> node)
+    {
+        if (_inventory == null)
+            return;
+
+        var key = node.Key;
+        _inventory.Remove(RedisHashSlot.GetSlot(key.Key), key);
+        _scanKeys?.Remove(key);
+    }
+
     private CacheSlot<T> AddKeyed(CacheKey key, int hash, in CacheEntryRead<T> entry, EvictionNode<T>? policy, long? bytes, bool recovering, scoped in PreparedAcorinKey prepared)
     {
         var metadata = entry with { Value = default };
@@ -292,7 +342,7 @@ internal sealed class SlotStore<T>
             var value = Keyed!.PrepareValue(in node, key, entry.Value, recovering, out var retiredRevision, in prepared);
             node.WriteValue(key, value);
             Keyed.CompleteWrite(in node, key, value, retiredRevision);
-            Inventory?.Add(key);
+            TrackKey(key);
             Count++;
             return node;
         }
@@ -391,31 +441,6 @@ internal sealed class SlotStore<T>
             return CacheReadOutcome.Present;
         var stable = !unsure && (version & 1) == 0 && Volatile.Read(ref _topologyVersion) == version;
         return stable ? CacheReadOutcome.Absent : CacheReadOutcome.Unsure;
-    }
-
-    /// <summary>Tracks resident keys by Redis slot and ordinal scan position under the group lock.</summary>
-    internal sealed class KeyInventory
-    {
-        private readonly SlotInventory<CacheKey> _slots = new();
-        private readonly ScanKeyInventory _scanKeys = new();
-
-        internal void Add(CacheKey key)
-        {
-            _slots.Add(RedisHashSlot.GetSlot(key.Key), key);
-            _scanKeys.Add(key);
-        }
-
-        internal void Remove(CacheKey key)
-        {
-            _slots.Remove(RedisHashSlot.GetSlot(key.Key), key);
-            _scanKeys.Remove(key);
-        }
-
-        internal CacheKey[] CopySlotKeys(int slot) =>
-            _slots.TryGetKeys(slot, out var keys) ? [.. keys] : [];
-
-        internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> destination) =>
-            _scanKeys.CopyAfter(cacheName, afterKey, destination);
     }
 
     /// <summary>Keeps small indexes in one array and allocates pages on demand for larger indexes.</summary>

@@ -17,7 +17,6 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="Decision">The exact freeze and target readiness evidence for a commit decision.</param>
 /// <param name="Observation">The data-group position at which activation or abort was applied.</param>
 /// <param name="CursorIndex">The expected previous cursor revision when opening an interval.</param>
-/// <param name="Range">An optional contiguous set of slots claimed together, beginning at Slot.</param>
 [Immutable]
 internal sealed record CatalogTransferCommand(
     CatalogTransferAction Action,
@@ -30,16 +29,14 @@ internal sealed record CatalogTransferCommand(
     HandoffBoundary? Upper = null,
     CatalogTransferDecision? Decision = null,
     HandoffLogPosition? Observation = null,
-    ulong CursorIndex = 0,
-    CatalogTransferRange? Range = null)
+    ulong CursorIndex = 0)
 {
     internal bool HasShape() => Slot is >= 0 and < RedisHashSlot.Count && (Action == CatalogTransferAction.Claim ? IsClaim() : IsTransition());
 
     private bool IsClaim() => ClaimIndex == 0 && AttemptIndex == 0 && Source != Guid.Empty && Target != Guid.Empty &&
-        Source != Target && Epoch is > 0 and < ulong.MaxValue && CursorIndex == 0 && Upper == null && Decision == null && Observation == null &&
-        (Range == null || (Range.Start == Slot && Range.IsValid()));
+        Source != Target && Epoch is > 0 and < ulong.MaxValue && CursorIndex == 0 && Upper == null && Decision == null && Observation == null;
 
-    private bool IsTransition() => ClaimIndex != 0 && Source == Guid.Empty && Target == Guid.Empty && Epoch == 0 && Range == null && MatchesAction();
+    private bool IsTransition() => ClaimIndex != 0 && Source == Guid.Empty && Target == Guid.Empty && Epoch == 0 && MatchesAction();
 
     private bool MatchesAction() => Action switch
     {
@@ -47,8 +44,7 @@ internal sealed record CatalogTransferCommand(
         CatalogTransferAction.Cancel => CursorIndex == 0 && AttemptIndex == 0 && Upper == null && Decision == null && Observation == null,
         CatalogTransferAction.Decide => NamesAttempt() && Decision?.IsValid() == true && Observation == null,
         CatalogTransferAction.AbortBatch => NamesAttempt() && Decision == null && Observation == null,
-        CatalogTransferAction.ObserveAbort or CatalogTransferAction.ObserveActivation or CatalogTransferAction.PublishActivation =>
-            NamesAttempt() && Decision == null && Observation?.IsValid() == true,
+        CatalogTransferAction.ObserveAbort or CatalogTransferAction.ObserveActivation => NamesAttempt() && Decision == null && Observation?.IsValid() == true,
         _ => false,
     };
 

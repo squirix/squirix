@@ -188,9 +188,10 @@ internal sealed class GroupIdempotencyState
     /// <param name="operationId">The operation identifier.</param>
     /// <param name="fingerprintLength">The length of the operation fingerprint.</param>
     /// <param name="outcomeLength">The length of the outcome the operation will resolve with.</param>
+    /// <param name="routingKeyLength">The encoded routing key size, zero for operations without a transferred outcome.</param>
     /// <returns>The charged outcome bytes; zero for a record kind that answers no retry, which takes no record slot either.</returns>
-    internal static long ReservationCharge(GroupRecordKind kind, string scope, string operationId, int fingerprintLength, int outcomeLength) =>
-        GroupOutcomeTable.AnswersRetries(kind) ? GroupSnapshotStore.OutcomeEncodedLength(scope, operationId, fingerprintLength, outcomeLength) : 0L;
+    internal static long ReservationCharge(GroupRecordKind kind, string scope, string operationId, int fingerprintLength, int outcomeLength, int routingKeyLength = 0) =>
+        GroupOutcomeTable.AnswersRetries(kind) ? GroupSnapshotStore.OutcomeEncodedLength(scope, operationId, fingerprintLength, outcomeLength, routingKeyLength) : 0L;
 
     /// <summary>Records that the outcomes of the committed log entries are rebuilt, so a miss now means no outcome is retained.</summary>
     /// <remarks>Pins admitted past the capacity while the rebuild ran are made up for here: the outcomes with the oldest log indexes are evicted until the store fits.</remarks>
@@ -331,7 +332,7 @@ internal sealed class GroupIdempotencyState
         GroupRecordKind kind,
         ulong logIndex,
         ulong term,
-        GroupReserveOptions options)
+        in GroupReserveOptions options)
     {
         lock (_sync)
         {
@@ -356,13 +357,16 @@ internal sealed class GroupIdempotencyState
 
             // The capacity and the byte bound bind only a new operation that answers retries, which is charged the outcome it will resolve with.
             var answers = GroupOutcomeTable.AnswersRetries(kind);
-            var charged = answers ? GroupSnapshotStore.OutcomeEncodedLength(scope, operationId, operationFingerprint.Length, options.OutcomeLength) : 0L;
+            var charged = ReservationCharge(kind, scope, operationId, operationFingerprint.Length, options.OutcomeLength, options.RoutingKey.Length);
             var admitted = options.AlreadyLogged || !answers || TryMakeRoom(1, charged);
             if (!admitted)
                 return GroupIdempotencyReserveResult.CapacityExceeded;
 
             var memory = BufferEx.CopyToOwned(operationFingerprint);
-            var record = new GroupIdempotencyRecord(scope, operationId, memory, ReadOnlyMemory<byte>.Empty, kind, _timeProvider.GetUtcNow().UtcDateTime, null, logIndex, term);
+            var record = new GroupIdempotencyRecord(scope, operationId, memory, ReadOnlyMemory<byte>.Empty, kind, _timeProvider.GetUtcNow().UtcDateTime, null, logIndex, term)
+            {
+                RoutingKey = BufferEx.CopyToOwned(options.RoutingKey.Span),
+            };
             _records.Put(key, new GroupStoredOutcome(record, 0L, TimeSpan.Zero, 0L, charged));
             return GroupIdempotencyReserveResult.Success;
         }

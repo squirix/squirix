@@ -21,8 +21,9 @@ internal sealed class FollowerLogJournal : IDisposable
     private readonly SortedDictionary<ulong, FollowerLogEntry> _entries = [];
     private readonly SortedDictionary<ulong, (long Offset, ulong Term)> _entryOffsets = [];
 
-    internal FollowerLogJournal(FollowerLogPaths paths, GroupSnapshotStore snapshot, GroupMetadataStore metadata)
+    internal FollowerLogJournal(FollowerLogPaths paths, GroupSnapshotStore snapshot, GroupMetadataStore metadata, string? localNodeId = null)
     {
+        Voting = new ReplicaVotingHistory(localNodeId);
         Paths = paths;
         Snapshot = snapshot;
         Metadata = metadata;
@@ -58,7 +59,13 @@ internal sealed class FollowerLogJournal : IDisposable
 
     internal (ulong Generation, long Offset, long RewrittenOffset, long RewrittenBoundary, ulong RewrittenGeneration) SnapshotWalPosition { get; set; }
 
-    internal SnapshotBaseline SnapshotBaseline { get; private set; } = new(0UL, 0UL);
+    internal SnapshotBaseline SnapshotBaseline => Voting.Baseline;
+
+    internal ReplicaVotingHistory Voting { get; }
+
+    internal ReplicaSourceHandoffHistory SourceHandoff { get; } = new();
+
+    internal ReplicaTargetStageHistory TargetStages { get; } = new();
 
     public void Dispose() => WalShutdown.Dispose();
 
@@ -83,17 +90,23 @@ internal sealed class FollowerLogJournal : IDisposable
     internal void AddEntry(in FollowerLogEntry entry, long offset, ulong term)
     {
         // Callers hold _gate; the entry and its offset are written as one paired mutation.
-        _entryOffsets[entry.LogIndex] = (offset, term);
+        AddEntryOffset(entry.LogIndex, offset, term, entry.PayloadSpan);
         _entries[entry.LogIndex] = entry;
     }
 
-    internal void AddEntryOffset(ulong index, long offset, ulong term) => _entryOffsets[index] = (offset, term);
+    internal void AddEntryOffset(ulong index, long offset, ulong term, ReadOnlySpan<byte> payload = default)
+    {
+        Voting.Record(index, term, payload);
+        SourceHandoff.Record(index, term, payload);
+        TargetStages.Record(index, term, payload);
+        _entryOffsets[index] = (offset, term);
+    }
 
     internal void AdvanceBaseline(SnapshotBaseline baseline)
     {
         // Callers hold _gate; this is the single paired mutation of the baseline and both indexes.
         RemoveEntriesThroughCore(baseline.LastIncludedIndex);
-        SnapshotBaseline = baseline;
+        RestoreBaseline(baseline);
     }
 
     internal void ShiftOffsets(long removedBytes)
@@ -112,6 +125,9 @@ internal sealed class FollowerLogJournal : IDisposable
         // Caller hold _gate; both indexes reset together before a rebuild repopulates them.
         _entries.Clear();
         _entryOffsets.Clear();
+        Voting.ClearSuffix();
+        SourceHandoff.ClearSuffix();
+        TargetStages.ClearSuffix();
     }
 
     /// <summary>Collects the committed entries in the exclusive <paramref name="appliedIndex" /> to inclusive <paramref name="commitIndex" /> range.</summary>
@@ -216,7 +232,13 @@ internal sealed class FollowerLogJournal : IDisposable
         LogGeneration = generation;
     }
 
-    internal void RemoveEntriesAbove(ulong index) => RemoveEntriesAboveCore(index);
+    internal void RemoveEntriesAbove(ulong index)
+    {
+        RemoveEntriesAboveCore(index);
+        Voting.RemoveAbove(index);
+        SourceHandoff.RemoveAbove(index);
+        TargetStages.RemoveAbove(index);
+    }
 
     /// <summary>
     /// Installs the snapshot baseline without pruning the retained indexes. Reserved for paths whose index
@@ -224,7 +246,12 @@ internal sealed class FollowerLogJournal : IDisposable
     /// releases it, while recovery and installation rebuild both indexes from the retained tail afterward.
     /// </summary>
     /// <param name="baseline">The restored snapshot baseline.</param>
-    internal void RestoreBaseline(SnapshotBaseline baseline) => SnapshotBaseline = baseline;
+    internal void RestoreBaseline(SnapshotBaseline baseline)
+    {
+        Voting.RestoreBaseline(baseline);
+        SourceHandoff.RestoreBaseline(baseline);
+        TargetStages.RestoreBaseline(baseline);
+    }
 
     /// <summary>Finds the start of a retained consecutive term run, without crossing the snapshot boundary.</summary>
     /// <param name="index">The index whose run is sought.</param>

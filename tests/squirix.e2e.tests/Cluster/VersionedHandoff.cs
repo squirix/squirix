@@ -1,0 +1,122 @@
+using System;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Client;
+using Squirix.E2ETests.Fixtures;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+
+namespace Squirix.E2ETests.Cluster;
+
+/// <summary>Tracks a logical version in each of two namespaces through the same physical slot transfer.</summary>
+internal sealed class VersionedHandoff
+{
+    private readonly string _key;
+    private readonly NamespaceEntry _first;
+    private readonly NamespaceEntry _second;
+
+    private VersionedHandoff(string key, NamespaceEntry first, NamespaceEntry second)
+    {
+        _key = key;
+        _first = first;
+        _second = second;
+    }
+
+    internal static async Task<VersionedHandoff> CreateAsync(ISquirixClient client, string key, CancellationToken token)
+    {
+        var first = await SeedAsync(await client.GetCacheAsync<long>("versioned-first", token), key, 70, TimeSpan.FromMinutes(10), token);
+        var second = await SeedAsync(await client.GetCacheAsync<long>("versioned-second", token), key, 110, TimeSpan.FromMinutes(20), token);
+        _ = await Assert.That(first.Version).IsNotEqualTo(second.Version);
+        _ = await Assert.That(second.Deadline - first.Deadline).IsGreaterThan(TimeSpan.FromMinutes(9));
+        return new VersionedHandoff(key, first, second);
+    }
+
+    internal async Task VerifyUnchangedAsync(CancellationToken token)
+    {
+        await VerifyOneAsync(_first, token);
+        await VerifyOneAsync(_second, token);
+    }
+
+    internal async Task VerifyAfterRestartAsync(CancellationToken token)
+    {
+        await VerifyUnchangedAsync(token);
+        _ = await Assert.That(await _first.Cache.TryUpdateAsync(_key, -1, _second.Version, token)).IsFalse();
+
+        var first = _first.Cache.TryUpdateAsync(_key, 71, _first.Version, token);
+        var second = _first.Cache.TryUpdateAsync(_key, 72, _first.Version, token);
+        var changes = await Task.WhenAll(first, second);
+        _ = await Assert.That(changes[0] ^ changes[1]).IsTrue();
+        var (updated, elapsed) = await ReadAsync(_first.Cache, _key, token);
+        _ = await Assert.That((updated.Found, updated.Value)).IsEqualTo((true, changes[0] ? 71L : 72L));
+        _ = await Assert.That(updated.VersionToken).IsNotNull().And.IsNotEqualTo(_first.Version);
+        await VerifyDeadlineAsync(updated.ExpiresUtc, elapsed, _first);
+
+        _ = await Assert.That(await _first.Cache.RemoveAsync(_key, token)).IsTrue();
+        await _first.Cache.SetAsync(_key, updated.Value, cancellationToken: token);
+        _ = await Assert.That(await _first.Cache.TryUpdateAsync(_key, -2, updated.VersionToken!, token)).IsFalse();
+        var recreated = await _first.Cache.GetEntryAsync(_key, token);
+        _ = await Assert.That(recreated.Value).IsEqualTo(updated.Value);
+        _ = await Assert.That(recreated.VersionToken).IsNotNull().And.IsNotEqualTo(updated.VersionToken);
+        await VerifyOneAsync(_second, token);
+    }
+
+    internal async Task VerifyBatchAfterMoveAsync(string stationary, CancellationToken token)
+    {
+        var written = await _second.Cache.SetManyAsync(
+            [new(stationary, 20), new(_key, _second.Value), new(stationary, 21)],
+            cancellationToken: token);
+        _ = await Assert.That(written.Count).IsEqualTo(3);
+        _ = await Assert.That((written[0].Succeeded, written[1].Succeeded, written[2].Succeeded)).IsEqualTo((true, true, true));
+
+        var read = await _second.Cache.GetManyAsync([_key, stationary, _key], token);
+        _ = await Assert.That(read.Count).IsEqualTo(3);
+        _ = await Assert.That((read[0].Succeeded, read[0].Result.Value)).IsEqualTo((true, _second.Value));
+        _ = await Assert.That((read[1].Succeeded, read[1].Result.Value)).IsEqualTo((true, 21L));
+        _ = await Assert.That((read[2].Succeeded, read[2].Result.Value)).IsEqualTo((true, _second.Value));
+    }
+
+    private static async Task<NamespaceEntry> SeedAsync(ICache<long> cache, string key, long value, TimeSpan ttl, CancellationToken token)
+    {
+        await cache.SetAsync(key, value, new CacheEntryOptions { Expiration = ttl }, token);
+        var (entry, elapsed) = await ReadAsync(cache, key, token);
+        _ = await Assert.That((entry.Found, entry.Value)).IsEqualTo((true, value));
+        _ = await Assert.That(entry.VersionToken).IsNotNull();
+        _ = await Assert.That(entry.ExpiresUtc).IsNotNull();
+        return new NamespaceEntry(cache, value, entry.VersionToken!, entry.ExpiresUtc.GetValueOrDefault(), elapsed);
+    }
+
+    private static Task<(CacheEntryResult<long> Entry, TimeSpan Elapsed)> ReadAsync(ICache<long> cache, string key, CancellationToken token) =>
+        Eventually.SucceedsAsync(
+            (Cache: cache, Key: key),
+            static async (state, stopping) =>
+            {
+                var started = Stopwatch.GetTimestamp();
+                var entry = await state.Cache.GetEntryAsync(state.Key, stopping);
+                return (entry, Stopwatch.GetElapsedTime(started));
+            },
+            TimeSpan.FromSeconds(20),
+            [],
+            token);
+
+    private static async Task VerifyDeadlineAsync(DateTime? deadline, TimeSpan elapsed, NamespaceEntry expected)
+    {
+        _ = await Assert.That(deadline).IsNotNull();
+
+        // The SDK projects the remaining TTL onto its local clock. The read can overestimate
+        // the real deadline by at most its own round trip, plus wire rounding.
+        var rounding = TimeSpan.FromMilliseconds(20);
+        var earliest = expected.Deadline - expected.ReadDuration - rounding;
+        var latest = expected.Deadline + elapsed + rounding;
+        _ = await Assert.That(deadline.GetValueOrDefault()).IsGreaterThanOrEqualTo(earliest).And.IsLessThanOrEqualTo(latest);
+    }
+
+    private async Task VerifyOneAsync(NamespaceEntry expected, CancellationToken token)
+    {
+        var (entry, elapsed) = await ReadAsync(expected.Cache, _key, token);
+        _ = await Assert.That((entry.Found, entry.Value, entry.VersionToken)).IsEqualTo((true, expected.Value, expected.Version));
+        await VerifyDeadlineAsync(entry.ExpiresUtc, elapsed, expected);
+    }
+
+    private sealed record NamespaceEntry(ICache<long> Cache, long Value, string Version, DateTime Deadline, TimeSpan ReadDuration);
+}

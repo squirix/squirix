@@ -1,5 +1,6 @@
 using System;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -22,4 +23,7 @@ internal readonly record struct ReplicaTransferBaseline(
     uint SnapshotChecksum,
     ReadOnlyMemory<byte> Fingerprint,
     ulong Generation,
-    bool CeilingChecked = false);
+    bool CeilingChecked = false)
+{
+    internal ReplicaVotingRecord? EffectiveVoting { get; init; }
+}

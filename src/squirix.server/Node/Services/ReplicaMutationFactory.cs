@@ -1,9 +1,12 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
@@ -66,9 +69,18 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
     internal Func<bool>? HasMemberPressure { private get; init; }
 
+    internal ReplicaSourceAuthority? SourceAuthority { private get; init; }
+
+    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
+
+    internal AtomicRemovalWriter AtomicRemovals => new(this);
+
     /// <inheritdoc />
     public PreparedReplicaMutation Rebuild(FollowerLogEntry entry)
     {
+        if (ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan))
+            return RebuildControl(in entry);
+
         var record = DecodeRecord(entry.Payload, entry.LogIndex);
         if (record.LogIndex != entry.LogIndex || record.Term != entry.Term)
             throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries the record of another position.");
@@ -77,7 +89,19 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         _ = ReplicaCacheApplier.ResolveEffect(in record);
         var identity = new ReplicaOperationIdentity(_groupId, record.OperationScope, record.OperationId, record.OperationFingerprint);
         var payload = new ReplicaMutationPayload(entry.Payload, record.OutcomePayload, Crc32C.Compute(entry.PayloadSpan));
-        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload);
+        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload)
+        {
+            RoutingKey = EntryPolicy.IsDynamic ? record.KeyPayload.ToArray() : default,
+        };
+    }
+
+    internal PreparedReplicaMutation PrepareCatalog(CatalogLogCommand command)
+    {
+        if (command.Term != _term)
+            throw new InvalidOperationException("Catalog command belongs to a different leadership term.");
+
+        var entry = new FollowerLogEntry(command.Index, command.Term, CatalogLogCodec.Encode(command));
+        return RebuildControl(in entry);
     }
 
     /// <summary>Prepares an adapter access against the authoritative entry inside the group commit gate.</summary>
@@ -400,9 +424,17 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
+        if (entry.ExpectedVersion != null && !EntryPolicy.IsDynamic)
+            throw new ServerCallException(FrameStatus.Unimplemented, "Versioned updates require a dynamic replica group.");
+
         var decision = ReplicaMutationDecisions.DecideReplaceEntry(current, entry, now);
-        if (decision.Entry != null)
-            ReplacementAdmission?.Check(new CacheKey(cacheName, key), current!, entry, HasMemberPressure);
+        if (decision.Entry != null && ReplacementAdmission is { } admission)
+        {
+            var replacement = entry.ExpectedVersion != null
+                ? new NodeCacheEntry<StoredValue>(entry.Value, current!.Version, current.ExpiresUtc, tags: current.Tags)
+                : entry;
+            admission.Check(new CacheKey(cacheName, key), current!, replacement, HasMemberPressure);
+        }
 
         return BuildUpdate(operationId, cacheName, key, index, now, ReplicaOperationFingerprints.ReplaceEntry(operationId, cacheName, key, entry), in decision);
     }
@@ -417,6 +449,17 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         // Keep the same wire headroom as state transfer for the peer envelope and framing.
         if (bytes > ReplicaTransferOptions.MessageBudgetBytes)
             throw new ServerCallException(FrameStatus.ResourceExhausted, "The distributed renewal record exceeds the replication message budget.");
+    }
+
+    private PreparedReplicaMutation RebuildControl(in FollowerLogEntry entry)
+    {
+        if (!EntryPolicy.IsDynamic || !EntryPolicy.IsWellFormed(_groupId, in entry))
+            throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries an invalid control record.");
+
+        var identity = new ReplicaOperationIdentity(
+            _groupId, "squirix:control", ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), SHA256.HashData(entry.PayloadSpan));
+        var payload = new ReplicaMutationPayload(entry.Payload, ReadOnlyMemory<byte>.Empty, Crc32C.Compute(entry.PayloadSpan));
+        return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload) { IsControlRecord = true };
     }
 
     private PreparedReplicaMutation BuildUpdate(
@@ -460,9 +503,15 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <exception cref="ServerCallException">The insertion and its eviction exceed the replication message budget.</exception>
     private PreparedReplicaMutation Build(string scope, ReplicaLogRecord record, ulong index, string? key = null, PreparedJournalEntryBase? entry = null)
     {
-        if (SelectCapacityVictim != null && key != null && entry != null && (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) ||
-                                                                             string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
-            record = record with { EvictedKey = SelectCapacityVictim(new CacheKey(record.CacheName, key))?.Key };
+        if (SelectCapacityVictim != null && key != null && entry != null &&
+            (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) || string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
+        {
+            var victim = SelectCapacityVictim(new CacheKey(record.CacheName, key));
+            if (victim is { } chosen)
+                SourceAuthority?.RequireServing(chosen.Namespace, chosen.Key);
+
+            record = record with { EvictedKey = victim?.Key };
+        }
 
         byte[] canonical;
         if (entry == null)
@@ -492,6 +541,43 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var outcome = record.OutcomePayload;
         var identity = new ReplicaOperationIdentity(_groupId, scope, record.OperationId, record.OperationFingerprint);
         var payload = new ReplicaMutationPayload(canonical, outcome, Crc32C.Compute(canonical));
-        return PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload);
+        var routingKey = EntryPolicy.IsDynamic && key != null ? Encoding.UTF8.GetBytes(key) : default;
+        return PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload, routingKey);
+    }
+
+    internal sealed class AtomicRemovalWriter
+    {
+        private readonly ReplicaMutationFactory _factory;
+
+        internal AtomicRemovalWriter(ReplicaMutationFactory factory)
+        {
+            _factory = factory;
+        }
+
+        internal async ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaAtomicRemove.Request request, ulong index, CancellationToken token)
+        {
+            if (_factory.SourceAuthority is not { } source)
+                throw new ServerCallException(FrameStatus.Unimplemented, "Atomic removals require a dynamic replica group.");
+
+            ReplicaAtomicRemove.RequireOwner(request.Owners, source, _factory._groupId, request.CacheName, request.Keys);
+            var now = _factory._clock.GetUtcNow().UtcDateTime;
+            var removed = await ReplicaAtomicRemove.CountLiveAsync(_factory._local, request.CacheName, request.Keys, now, token).ConfigureAwait(false);
+            var record = new ReplicaLogRecord(
+                index,
+                _factory._term,
+                request.OperationId,
+                request.CacheName,
+                request.Fingerprint,
+                GroupRecordKinds.UserMutation,
+                request.CacheName,
+                Encoding.UTF8.GetBytes(request.Keys[0]),
+                ReplicaAtomicRemove.Kind,
+                request.Encoded,
+                ReplicaAtomicRemove.EncodeRemoved(removed),
+                0,
+                now.Ticks,
+                0);
+            return _factory.Build(request.CacheName, record, index, request.Keys[0]);
+        }
     }
 }
