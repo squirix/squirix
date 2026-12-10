@@ -49,6 +49,12 @@ internal sealed class ReplicaTargetActivation
         if (collocatedSource < command.SourceFreeze!.Value.Index)
             throw new InvalidOperationException("The collocated source has not yet applied the freeze.");
 
+        if (stage.ChunkCount == 0)
+        {
+            await RemoveAbsentAsync(command, null, retirements, token).ConfigureAwait(false);
+            return;
+        }
+
         var keys = new HashSet<(string Cache, string Key)>();
         var reader = new ReplicaHandoffImageReader(log, stage);
         while (await reader.ReadAsync(token).ConfigureAwait(false) is { } item)
@@ -90,13 +96,13 @@ internal sealed class ReplicaTargetActivation
 
     private async Task RemoveAbsentAsync(
         ReplicaTargetStageRecord command,
-        HashSet<(string Cache, string Key)> keys,
+        HashSet<(string Cache, string Key)>? keys,
         ImmutableArray<ReplicaSourceHandoffRecord> retirements,
         CancellationToken token)
     {
-        await foreach (var key in _snapshot.EnumerateLiveKeysAsync(token).ConfigureAwait(false))
+        await foreach (var key in HandoffSlotKeys.EnumerateAsync(_snapshot, command.Intent.Slot, token).ConfigureAwait(false))
         {
-            if (keys.Contains((key.Namespace, key.Key)))
+            if (keys?.Contains((key.Namespace, key.Key)) == true)
                 continue;
 
             var bytes = Encoding.UTF8.GetBytes(key.Key);
