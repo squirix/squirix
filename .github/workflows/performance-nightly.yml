@@ -447,6 +447,24 @@ jobs:
                     }
                     "RF$replicas Native authority was observed at $([int]$result.authorityObservedMs) ms after leader exit. The first SDK read succeeded at $([int]$result.firstSuccessfulReadMs) ms." >> $env:GITHUB_STEP_SUMMARY
                   }
+            - name: Validate and replay the measured histories
+              shell: pwsh
+              run: |
+                  $results = $env:SQUIRIX_DYNAMIC_TEST_RESULTS
+                  ./tools/ci/verify-dynamic-handoff.ps1 -Results $results -RevisionFile (Join-Path $results 'revision.json') `
+                    -TestedRevision (git rev-parse HEAD)
+                  foreach ($replicas in 3, 5) {
+                    $prefix = "$replicas-replicas-handoff"
+                    $histories = [ordered]@{ 'before-restart' = "$prefix.before-restart.history.json"; 'after-restart' = "$prefix.history.json" }
+                    foreach ($phase in $histories.Keys) {
+                      $env:SQUIRIX_CHAOS_HISTORY = Join-Path $results $histories[$phase]
+                      dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
+                        --treenode-filter '/*/*/ProcessChaosTests/SavedHistoryHasLegalOrder' `
+                        --minimum-expected-tests 1 --zero-tests-policy strict `
+                        --results-directory $results --report-trx --report-trx-filename "dynamic-perf-rf$replicas-$phase-replay.trx"
+                      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                    }
+                  }
             - name: Upload slot handoff measurements
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

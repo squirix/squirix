@@ -38,7 +38,10 @@ internal static class DynamicRespHandoff
         await using var sdk = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var native = await sdk.GetCacheAsync<string>("route-probes", token);
         before["groups"] = await VerifyGroupRoutesAsync((native, cache), processes, null, token);
-        using var candidate = new DynamicProcessNode("resp-candidate");
+        using var candidate = new DynamicProcessNode("resp-candidate")
+        {
+            RebalanceDiagnosticSlot = nodes[0].RebalanceDiagnosticSlot,
+        };
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var joinTraffic = await DynamicRouteMetrics.ReadRespTrafficAsync(processes, null, token);
         var joinAt = Stopwatch.GetTimestamp();

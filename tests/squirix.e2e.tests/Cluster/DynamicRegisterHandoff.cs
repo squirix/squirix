@@ -19,8 +19,8 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Records independent SDK calls while one slot moves and its target leader exits.</summary>
 internal static class DynamicRegisterHandoff
 {
+    internal const int MovingSlot = 0;
     private const string Moving = "{process4193}register";
-    private const int MovingSlot = 0;
     private const string Stationary = "{dynamic-join-stationary}register";
 
     internal static async Task RunAsync(
@@ -42,7 +42,10 @@ internal static class DynamicRegisterHandoff
         {
             await WaitForProgressAsync(workload.History, 0, token);
             var knownHealthy = Stopwatch.GetTimestamp();
-            using var candidate = new DynamicProcessNode("history-candidate", observeHandoff: true);
+            using var candidate = new DynamicProcessNode("history-candidate", observeHandoff: true)
+            {
+                RebalanceDiagnosticSlot = nodes[0].RebalanceDiagnosticSlot,
+            };
             await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
             var (initialGroup, initialEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Moving, 1, token);
             var (stationaryGroup, stationaryEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Stationary, 1, token);
@@ -158,12 +161,15 @@ internal static class DynamicRegisterHandoff
         string prefix,
         CancellationToken token)
     {
+        var stoppingAt = Stopwatch.GetTimestamp();
         var stops = new Task[cluster.Processes.Length];
         for (var i = 0; i < stops.Length; i++)
             stops[i] = cluster.Processes[i].StopAsync(token);
 
         await Task.WhenAll(stops);
+        var stoppedAt = Stopwatch.GetTimestamp();
         await DynamicHandoffProgress.SaveAsync(prefix, cluster.Processes, MovingSlot, token);
+        var startingAt = Stopwatch.GetTimestamp();
         var starting = new Task<ServerProcess>[cluster.Nodes.Length];
         for (var i = 0; i < starting.Length; i++)
             starting[i] = cluster.Nodes[i].StartAsync(cluster.Directory, cluster.ClusterId, null, starting.Length - 1, token);
@@ -171,11 +177,28 @@ internal static class DynamicRegisterHandoff
         try
         {
             var restored = await Task.WhenAll(starting);
+            var startedAt = Stopwatch.GetTimestamp();
             await VerifyRestartedKeyAsync((Moving, placements.Moving), restored[^1].Uri, registers, token);
             await VerifyRestartedKeyAsync((Stationary, placements.Stationary), restored[^1].Uri, registers, token);
             await checks.Versioned.VerifyAfterRestartAsync(token);
             await checks.Versioned.VerifyBatchAfterMoveAsync(Stationary, token);
             await checks.Atomic.VerifyAbsentAsync(token);
+            var report = new JsonObject
+            {
+                ["ticksPerSecond"] = Stopwatch.Frequency,
+                ["stoppingAt"] = stoppingAt,
+                ["stoppedAt"] = stoppedAt,
+                ["startingAt"] = startingAt,
+                ["startedAt"] = startedAt,
+                ["verifiedAt"] = Stopwatch.GetTimestamp(),
+                ["startedNodes"] = restored.Length,
+                ["seedless"] = true,
+                ["movingGroup"] = placements.Moving.Group,
+                ["movingEpoch"] = placements.Moving.Epoch,
+                ["stationaryGroup"] = placements.Stationary.Group,
+                ["stationaryEpoch"] = placements.Stationary.Epoch,
+            };
+            await File.WriteAllTextAsync(prefix + ".restart.json", report.ToJsonString(), token);
         }
         finally
         {

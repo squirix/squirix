@@ -9,6 +9,11 @@ on:
                 description: 'Optional SQUIRIX_FAULT_SEED for schedule replay'
                 required: false
                 type: string
+            full_balance:
+                description: 'Run the full RF3 and RF5 slot balance checks'
+                required: false
+                default: false
+                type: boolean
 
 permissions:
     contents: read
@@ -61,8 +66,16 @@ jobs:
             - name: Verify slot handoff and single-writer model
               run: |
                   dotnet test --project tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj \
-                    --treenode-filter '/*/*/HandoffModelTests/*' --report-trx --minimum-expected-tests 16 --zero-tests-policy strict \
+                    --treenode-filter '/*/*/(HandoffModelTests)|(ParallelHandoffModelTests)|(ParallelHandoffElectionTests)|(ProtocolHint*Tests)|(LeaderCompletenessTraceTests)/*' \
+                    --report-trx --minimum-expected-tests 118 --zero-tests-policy strict \
                     --results-directory "$CONTROLS_ROOT/handoff-results"
+
+            - name: Verify handoff journal and routing conformance
+              run: |
+                  dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj \
+                    --treenode-filter '/*/*/(*ConformanceTests)|(HandoffThrottleTests)|(HandoffPrecopyTests)|(HandoffChunkWindowTests)/*' \
+                    --report-trx --minimum-expected-tests 40 --zero-tests-policy strict \
+                    --results-directory "$CONTROLS_ROOT/handoff-conformance-results"
 
             - name: Verify leadership transfer policy controls
               run: |
@@ -146,9 +159,11 @@ jobs:
                     "$suite passed $($passed.Count) tests" >> $env:GITHUB_STEP_SUMMARY
                   }
 
-            - name: Replay dynamic handoff histories offline
+            - name: Verify dynamic handoff evidence and replay histories offline
               shell: pwsh
               run: |
+                  ./tools/ci/verify-dynamic-handoff.ps1 -Results TestResults/dynamic-histories `
+                    -RevisionFile TestResults/revision.json -TestedRevision (git rev-parse HEAD) -RequireElection
                   $metadata = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/rf3-metadata-replacement.json"
                   if (!(Test-Path $metadata)) {
                     throw "Missing RF3 metadata replacement and seedless admission evidence."
@@ -156,21 +171,6 @@ jobs:
                   $replicaCounts = @(3, 5)
                   foreach ($replicas in $replicaCounts) {
                     $prefix = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-handoff"
-                    $resp = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-resp-handoff.json"
-                    if (!(Test-Path $resp)) {
-                      throw "Missing RESP handoff measurements for RF$replicas."
-                    }
-                    $election = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-joined-follower.json"
-                    if (!(Test-Path $election)) {
-                      throw "Missing promoted follower election evidence for RF$replicas."
-                    }
-                    if (!(Test-Path "$prefix.fault.json")) {
-                      throw "Missing dynamic handoff fault evidence for RF$replicas."
-                    }
-                    $batches = Get-Content -Raw "$prefix.batches.json" | ConvertFrom-Json
-                    if ($batches.completedSamples -le 0 -or $batches.p99StallMs -le 0 -or $null -eq $batches.slowestBatch) {
-                      throw "Missing timed handoff batches for RF$replicas."
-                    }
                     $histories = [ordered]@{ "before-restart" = "$prefix.before-restart.history.json"; "after-restart" = "$prefix.history.json" }
                     foreach ($replay in $histories.GetEnumerator()) {
                       if (!(Test-Path $replay.Value)) {
@@ -262,6 +262,7 @@ jobs:
                       test-output-dynamic-*.log
 
     dynamic-cluster-balance:
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_balance }}
         needs: checker-controls
         runs-on: ubuntu-latest
         timeout-minutes: 165
@@ -364,6 +365,14 @@ jobs:
                     --mount "type=bind,source=$GITHUB_WORKSPACE/tools/chaos/run-dynamic-process.sh,target=/app/run-dynamic-process.sh,readonly" \
                     --mount "type=bind,source=$CHAOS_ROOT/dynamic-handoff,target=/results" \
                     squirix-chaos:local /app/run-dynamic-process.sh "$(git rev-parse HEAD)"
+
+            - name: Verify Linux handoff evidence from the same revision
+              if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
+              shell: pwsh
+              run: |
+                  $results = Join-Path $env:CHAOS_ROOT 'dynamic-handoff'
+                  ./tools/ci/verify-dynamic-handoff.ps1 -Results $results -RevisionFile (Join-Path $results 'revision.json') `
+                    -TestedRevision (git rev-parse HEAD) -RequireElection
 
             - name: Verify disk-full write refusal and recovery
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}

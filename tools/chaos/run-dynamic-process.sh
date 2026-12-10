@@ -63,6 +63,8 @@ for rf in 3 5; do
     prefix="$output/$rf-replicas-handoff"
     test -s "$prefix.fault.json"
     test -s "$prefix.batches.json"
+    test -s "$prefix.timing.json"
+    test -s "$prefix.restart.json"
     test -s "$output/$rf-replicas-resp-handoff.json"
     test -s "$output/$rf-replicas-joined-follower.json"
     for phase in before-restart after-restart; do
