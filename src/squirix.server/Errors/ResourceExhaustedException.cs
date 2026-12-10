@@ -34,12 +34,20 @@ public sealed class ResourceExhaustedException : Exception
     {
     }
 
+    internal ResourceExhaustedException(string message, long? backingWriteLimit)
+        : this(message)
+    {
+        BackingWriteLimit = backingWriteLimit;
+    }
+
     internal ResourceExhaustedException(bool wasCritical, bool isTryAdd)
         : this()
     {
         WasCritical = wasCritical;
         IsTryAdd = isTryAdd;
     }
+
+    internal long? BackingWriteLimit { get; }
 
     /// <summary>Gets the critical state observed by RAM-only admission, when the refusal still needs to be recorded.</summary>
     internal bool? WasCritical { get; }

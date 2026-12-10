@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.LocalCache.Acorin;
 using Squirix.Server.Storage;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
@@ -31,6 +32,7 @@ public sealed class PersistenceHostingTests : IsolatedStorageTestBase
 
         await using var app = services.BuildNode();
         _ = await Assert.That(app.Services.GetService<PersistenceOptions>()).IsNull();
+        _ = await Assert.That(app.Services.GetRequiredService<PayloadStore>().AllowsResidentFallback).IsFalse();
     }
 
     /// <summary>Ensures <see cref="SquirixServerOptions.UsePersistence" /> registers persistence options.</summary>
@@ -47,6 +49,7 @@ public sealed class PersistenceHostingTests : IsolatedStorageTestBase
         await using var app = services.BuildNode();
         var persistence = app.Services.GetRequiredService<PersistenceOptions>();
         _ = await Assert.That(persistence.DataDir).IsEqualTo(Dir);
+        _ = await Assert.That(app.Services.GetRequiredService<PayloadStore>().AllowsResidentFallback).IsTrue();
     }
 
     [Immutable]

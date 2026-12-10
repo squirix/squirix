@@ -4,13 +4,13 @@
   "bytesPerOperation": {
     "WireScalarAllocBenchmarks.GetValueAsync(DurabilityMode=Ephemeral)": 783,
     "WireScalarAllocBenchmarks.GetValueAsync(DurabilityMode=Persistence)": 1081,
-    "WireScalarAllocBenchmarks.SetAsync(DurabilityMode=Ephemeral)": 1262,
-    "WireScalarAllocBenchmarks.SetAsync(DurabilityMode=Persistence)": 3304,
+    "WireScalarAllocBenchmarks.SetAsync(DurabilityMode=Ephemeral)": 1417,
+    "WireScalarAllocBenchmarks.SetAsync(DurabilityMode=Persistence)": 3423,
     "WireStructuredAllocBenchmarks.GetValueAsync(DurabilityMode=Ephemeral)": 2162,
     "WireStructuredAllocBenchmarks.GetValueAsync(DurabilityMode=Persistence)": 2467,
-    "WireStructuredAllocBenchmarks.SetAsync(DurabilityMode=Ephemeral)": 2146,
-    "WireStructuredAllocBenchmarks.SetAsync(DurabilityMode=Persistence)": 4173
+    "WireStructuredAllocBenchmarks.SetAsync(DurabilityMode=Ephemeral)": 2319,
+    "WireStructuredAllocBenchmarks.SetAsync(DurabilityMode=Persistence)": 4261
   },
   "release": "develop",
-  "measurement": "Ubuntu / .NET 10 Allocation Guard run 46250074361 supplied five values. In Ephemeral mode, scalar GetValueAsync and SetAsync use the smallest baselines that cover 822 B/op from run 46268409804 and 1325 B/op from run 46267997465 at the existing 5% tolerance. Structured SetAsync in Persistence mode uses the mean of runs 46250074361, 46253481362, 46255437055, and 46267997465."
+  "measurement": "Ubuntu / .NET 10 Allocation Guard run 46250074361 supplied five values. In Ephemeral mode, scalar GetValueAsync and SetAsync use the smallest baselines that cover 822 B/op from run 46268409804 and 1325 B/op from run 46267997465 at the existing 5% tolerance. Structured SetAsync in Persistence mode uses the mean of runs 46250074361, 46253481362, 46255437055, and 46267997465. Acorin SET baselines use Allocation Guard run 48724640652 (both attempts) and three local .NET 10 Linux runs. Structured Ephemeral uses the local median of 2319 B/op. Both Persistence cases use the smallest baselines that cover CI peaks of 3594 and 4474 B/op. Scalar Ephemeral uses the smallest baseline that covers 1487 B/op from Allocation Guard run 48734848021. The tolerance is 5%."
 }

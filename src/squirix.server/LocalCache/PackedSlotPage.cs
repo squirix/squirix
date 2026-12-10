@@ -122,7 +122,7 @@ internal sealed class PackedSlotPage<T>
     private static int RecordSize(string key, in StoredValue original, out int keyLength)
     {
         keyLength = KeyLength(key);
-        if (keyLength < 0 || original.EstimatedPayloadBytes > LargestRecord)
+        if (keyLength < 0 || original.IsAcorinReference || original.EstimatedPayloadBytes > LargestRecord)
             return 0;
         var size = sizeof(ushort) + keyLength + CompactPageValue.EncodedLength(in original);
         return size <= LargestRecord ? size : 0;

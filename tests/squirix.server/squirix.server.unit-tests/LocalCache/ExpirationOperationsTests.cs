@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
+using Squirix.Server.LocalCache.Acorin;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using Squirix.Testing;
@@ -38,6 +39,69 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
         _ = gate.TrySetResult();
         var results = await Task.WhenAll(tasks);
         _ = await Assert.That(results).All(static result => result);
+    }
+
+    /// <summary>A same-key expiry mutation observes the replacement and preserves its value and version.</summary>
+    /// <param name="persist">Whether to remove the deadline instead of extending it.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SetAndExpiryMutationKeepOneRevision(bool persist, CancellationToken cancellationToken)
+    {
+        using var payloads = PayloadStore.Create();
+        var store = payloads.BackingStore!;
+        var clock = new FakeTimeProvider();
+        var now = clock.GetUtcNow().UtcDateTime;
+        var cache = new NodeCache<StoredValue>(clock, null, payloads: payloads);
+        var key = CacheKey.Default("same-key");
+        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(10)), cancellationToken);
+
+        using var releaseWrite = new ManualResetEventSlim();
+        var writeLocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mutationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.ResidentWriteLocked = _ =>
+        {
+            if (writeLocked.TrySetResult())
+                releaseWrite.Wait(cancellationToken);
+        };
+
+        var next = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(20), 2, now.AddMinutes(1));
+        var write = Task.Factory.StartNew(
+            () => cache.Set(key, next, cancellationToken), cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task<bool>? mutate = null;
+        var applied = false;
+        var extension = TimeSpan.FromMinutes(2);
+        try
+        {
+            await writeLocked.Task.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+            mutate = Task.Factory.StartNew(
+                () =>
+                {
+                    _ = mutationStarted.TrySetResult();
+                    return persist ? cache.RemoveExpiration(key, cancellationToken) : cache.Touch(key, extension, cancellationToken);
+                },
+                cancellationToken,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+            await mutationStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        }
+        finally
+        {
+            store.ResidentWriteLocked = null;
+            releaseWrite.Set();
+            await write;
+            if (mutate != null)
+                applied = await mutate;
+        }
+
+        _ = await Assert.That(applied).IsTrue();
+        var entry = cache.GetEntry(key, cancellationToken);
+        _ = await Assert.That(entry?.Value.Integer).IsEqualTo(20L);
+        _ = await Assert.That(entry?.Version).IsEqualTo(2L);
+        _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(persist ? null : now.Add(extension));
+        clock.Advance(extension);
+        _ = await Assert.That(cache.GetValue(key, cancellationToken).Found).IsEqualTo(persist);
     }
 
     /// <summary>Verifies RemoveExpirationAsync removes expiration for an existing expiring key and the value remains after the old expiration window.</summary>

@@ -28,6 +28,7 @@ internal sealed class RequestReader : IDisposable
     private int _start;
     private int _end;
     private int _frameBytes;
+    private ValueReadBuffer? _readBuffer;
 
     internal RequestReader(ArrayPool<byte>? pool = null)
     {
@@ -37,6 +38,8 @@ internal sealed class RequestReader : IDisposable
     internal bool HasFollowingBytes => _end - _start > _frameBytes;
 
     internal int Count { get; private set; }
+
+    internal ValueReadBuffer ReadBuffer => _readBuffer ??= new ValueReadBuffer();
 
     /// <summary>Gets an argument slice valid until the next request is read.</summary>
     /// <param name="index">The zero-based argument position.</param>
