@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Transport;
@@ -14,16 +15,26 @@ internal static class LocalHandoffChunk
         if (!string.Equals(source.GroupId, request.Intent.Source.ToString("N"), StringComparison.Ordinal))
             return default;
 
-        var status = await source.GetStatusAsync(token).ConfigureAwait(false);
-        if (request.Ready is not { } ready || ready.Index > status.LastAppliedIndex || status.MemberState == GroupMemberState.Unseeded)
-            return default;
+        try
+        {
+            var status = await source.GetStatusAsync(token).ConfigureAwait(false);
+            if (request.Ready is not { } ready || ready.Index > status.LastAppliedIndex ||
+                status is not { Readiness: FollowerLogReadiness.Ready, MemberState: GroupMemberState.Complete })
+                return default;
 
-        var stage = await source.ReadTargetStageAsync(request.Intent.Slot, status.CommitIndex, token).ConfigureAwait(false);
-        if (stage?.IsTerminal != false || stage.Intent != request.Intent || stage.Ready != ready || stage.SourceFreeze != request.Freeze ||
-            request.Sequence < 0 || request.Sequence >= stage.ChunkCount)
-            return default;
+            var stage = await source.ReadTargetStageAsync(request.Intent.Slot, status.CommitIndex, token).ConfigureAwait(false);
+            if (stage?.IsTerminal != false || stage.Intent != request.Intent || stage.Ready != ready || stage.SourceFreeze != request.Freeze)
+                return default;
 
-        var bytes = await ReplicaHandoffImageReader.ReadChunkAsync(source, stage, request.Sequence, token).ConfigureAwait(false);
-        return string.Equals(ReplicaTargetStageDigest.Hash(bytes.Span), request.Digest, StringComparison.Ordinal) ? bytes : default;
+            return await ReplicaHandoffImageReader.ReadReusableChunkAsync(
+                source, stage, request.Sequence, (request.Cluster, true, request.Digest), token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or ObjectDisposedException ||
+            (error is ArgumentOutOfRangeException range && string.Equals(range.ParamName, "index", StringComparison.Ordinal)))
+        {
+            // This copy is optional. A competing snapshot installation can retire the sampled WAL boundary.
+            token.ThrowIfCancellationRequested();
+            return default;
+        }
     }
 }
