@@ -129,17 +129,20 @@ internal sealed class SlotPage<T> : SlotPageBase
         SetDeadline(offset, null);
         SetGeneration(offset, 0);
         SetTags(offset, null);
+        SetOrigin(offset, default, null);
         SetPolicy(offset, null);
     }
 
     /// <summary>Replaces what a read returns in one write; call under the cache lock.</summary>
     /// <param name="offset">The slot whose optional fields participate in this read or write.</param>
     /// <param name="key">The storage key representation for this value.</param>
-    /// <param name="value">The cached value.</param>
-    /// <param name="version">The version.</param>
-    /// <param name="expiresUtc">The deadline, or <see langword="null" /> for none.</param>
-    /// <param name="tags">The tags.</param>
-    internal void Write(int offset, CacheKey key, T? value, long version, DateTime? expiresUtc, FrozenDictionary<string, string>? tags)
+    /// <param name="value">The stored value or Acorin marker.</param>
+    /// <param name="version">The entry version.</param>
+    /// <param name="expiresUtc">The absolute deadline.</param>
+    /// <param name="tags">The entry tags.</param>
+    /// <param name="origin">The durable replica origin.</param>
+    /// <param name="inheritedVersion">The version inherited at handoff.</param>
+    internal void Write(int offset, CacheKey key, T? value, long version, DateTime? expiresUtc, FrozenDictionary<string, string>? tags, in ReplicaEntryOrigin origin, ReplicaEntryVersion? inheritedVersion)
     {
         var odd = BeginWrite();
         try
@@ -148,6 +151,7 @@ internal sealed class SlotPage<T> : SlotPageBase
             SetVersion(offset, version);
             SetDeadline(offset, expiresUtc);
             SetTags(offset, tags);
+            SetOrigin(offset, origin, inheritedVersion);
         }
         finally
         {

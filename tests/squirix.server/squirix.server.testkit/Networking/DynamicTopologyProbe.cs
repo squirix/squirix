@@ -1,0 +1,338 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.TestKit.Networking;
+
+/// <summary>Finds a key for the physical serving node by reading its public versioned native topology.</summary>
+internal static class DynamicTopologyProbe
+{
+    internal static async Task<string> DescribeAsync(Uri endpoint, string key, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var view = await new CacheWireClient(channel).ReadTopologyAsync(1, token).ConfigureAwait(false);
+        var placement = FindOwnership(view, RedisHashSlot.GetSlot(key), 0);
+        var report = new StringBuilder();
+        _ = report.AppendLine(
+            CultureInfo.InvariantCulture,
+            $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}, observed epoch {placement?.Epoch}.");
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            _ = report.Append(CultureInfo.InvariantCulture, $"Group {group.GroupId}, leader {group.LeaderNodeId}, term {group.LeaderTerm}, voters:");
+            foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
+                _ = report.Append(' ').Append(voter.NodeId);
+
+            _ = report.AppendLine();
+        }
+
+        return report.ToString();
+    }
+
+    internal static async Task<Dictionary<string, string>> ReadGroupKeysAsync(Uri endpoint, int count, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        while (true)
+        {
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view != null && AllGroupsServe(view, count))
+            {
+                var keys = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+                {
+                    if (FindKey(view, group.GroupId) is { } key)
+                        keys.Add(group.GroupId, key);
+                }
+
+                if (keys.Count == count)
+                    return keys;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task<(string Key, Uri Leader)> FindRouteAsync(Uri endpoint, int replicaCount, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var route = await ReadRouteAsync(client, replicaCount, deadline.Token).ConfigureAwait(false);
+            if (route is { } ready)
+                return ready;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task<(string GroupId, ulong Epoch, string[] Voters)> ReadOwnershipAsync(
+        Uri endpoint, string key, ulong minimumEpoch, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        var slot = RedisHashSlot.GetSlot(key);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(50), TimeProvider.System, token);
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view != null && FindOwnership(view, slot, minimumEpoch) is { } owned)
+                return owned;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task WaitForServingGroupsAsync(Uri endpoint, int expectedGroups, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(35), TimeProvider.System, token);
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view != null && AllGroupsServe(view, expectedGroups))
+                return;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task<Uri> FindServingNodeAsync(Uri endpoint, string key, ulong minimumEpoch, Uri? excluded, CancellationToken token) =>
+        (await FindLeaderAsync(endpoint, key, minimumEpoch, excluded, token).ConfigureAwait(false)).Endpoint;
+
+    internal static async Task<(Uri Endpoint, ulong Term)> FindLeaderAsync(Uri endpoint, string key, ulong minimumEpoch, Uri? excluded, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        var slot = RedisHashSlot.GetSlot(key);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(30), TimeProvider.System, token);
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view != null && FindOwnership(view, slot, minimumEpoch) is { } owned &&
+                FindLeader(view, owned.GroupId) is { } leader && leader.Endpoint != excluded)
+                return leader;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task<(ulong Revision, int SlotsPerGroup, int MovedSlots, int RangeCount, JsonObject Voters)> WaitForBalancedSlotCountsAsync(
+        Uri endpoint, int replicas, TimeSpan bound, CancellationToken token)
+    {
+        using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
+        using var deadline = new TimedCancellation(bound, TimeProvider.System, token);
+        var lastReport = Stopwatch.GetTimestamp();
+        var lastMove = lastReport;
+        var completed = 0;
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
+            if (view?.Groups.Count == replicas + 1)
+            {
+                var (smallest, largest, moved) = CountSlots(view);
+                if (largest - smallest <= 1 && moved is > 0)
+                    return (view.Revision, smallest, moved, view.Ranges.Count, VerifyVoters(view, replicas));
+
+                if (moved > completed)
+                {
+                    completed = moved;
+                    lastMove = Stopwatch.GetTimestamp();
+                }
+
+                if (Stopwatch.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(20))
+                {
+                    await Console.Out.WriteLineAsync($"Slot balance progress: revision {view.Revision}, smallest {smallest}, largest {largest}, moved {moved}.".AsMemory(), token).ConfigureAwait(false);
+                    lastReport = Stopwatch.GetTimestamp();
+                }
+            }
+
+            if (Stopwatch.GetElapsedTime(lastMove) >= TimeSpan.FromMinutes(5))
+                throw new TimeoutException($"RF{replicas} expansion stopped advancing after {completed} slot moves.");
+
+            await Task.Delay(TimeSpan.FromSeconds(1), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+        }
+    }
+
+    private static JsonObject VerifyVoters(ClusterTopologyResponse view, int replicas)
+    {
+        var membership = new JsonObject();
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            var distinct = new HashSet<string>(StringComparer.Ordinal);
+            var names = new JsonArray();
+            foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
+            {
+                if (string.IsNullOrEmpty(voter.NodeId) || FindNode(view, voter.NodeId) == null || !distinct.Add(voter.NodeId))
+                    throw new InvalidOperationException($"Group {group.GroupId} has an unknown or duplicate voter.");
+
+                JsonNode? name = JsonValue.Create(voter.NodeId);
+                names.Add(name);
+            }
+
+            if (distinct.Count != replicas)
+                throw new InvalidOperationException($"Group {group.GroupId} has {distinct.Count} voters after expansion, expected {replicas}.");
+
+            membership.Add(group.GroupId, names);
+        }
+
+        return membership;
+    }
+
+    private static (int Smallest, int Largest, int Moved) CountSlots(ClusterTopologyResponse view)
+    {
+        var totals = new Dictionary<string, int>(view.Groups.Count, StringComparer.Ordinal);
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            totals.Add(group.GroupId, 0);
+
+        var covered = 0;
+        var moved = 0;
+        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+        {
+            if (range.FirstSlot != covered || range.EndSlot <= range.FirstSlot || range.EndSlot > RedisHashSlot.Count || range.Epoch is 0 or > 2)
+                throw new InvalidOperationException("The first expansion requires complete contiguous slots and at most one move per slot.");
+
+            var count = int.CreateChecked(range.EndSlot - range.FirstSlot);
+            totals[range.GroupId] += count;
+            moved += range.Epoch == 2 ? count : 0;
+            covered = int.CreateChecked(range.EndSlot);
+        }
+
+        if (covered != RedisHashSlot.Count)
+            throw new InvalidOperationException("The published topology did not cover every slot.");
+
+        var smallest = int.MaxValue;
+        var largest = 0;
+        foreach (var slots in totals.Values)
+        {
+            smallest = Math.Min(smallest, slots);
+            largest = Math.Max(largest, slots);
+        }
+
+        return (smallest, largest, moved);
+    }
+
+    private static bool AllGroupsServe(ClusterTopologyResponse view, int expectedGroups)
+    {
+        if (view.Groups.Count != expectedGroups)
+            return false;
+
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            if (group.LeaderTerm < 2 || FindNode(view, group.LeaderNodeId) == null)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static (Uri Endpoint, ulong Term)? FindLeader(ClusterTopologyResponse view, string groupId)
+    {
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            if (group.LeaderTerm != 0 && string.Equals(group.GroupId, groupId, StringComparison.Ordinal) && FindNode(view, group.LeaderNodeId) is { } endpoint)
+                return (endpoint, group.LeaderTerm);
+        }
+
+        return null;
+    }
+
+    private static (string GroupId, ulong Epoch, string[] Voters)? FindOwnership(ClusterTopologyResponse view, int slot, ulong minimumEpoch)
+    {
+        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+        {
+            if (slot < range.FirstSlot || slot >= range.EndSlot || range.Epoch < minimumEpoch)
+                continue;
+
+            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            {
+                if (!string.Equals(group.GroupId, range.GroupId, StringComparison.Ordinal))
+                    continue;
+
+                var voters = new string[group.Voters.Count];
+                for (var i = 0; i < voters.Length; i++)
+                    voters[i] = group.Voters[i].NodeId;
+
+                return (range.GroupId, range.Epoch, voters);
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<ClusterTopologyResponse?> ReadViewAsync(CacheWireClient client, CancellationToken token)
+    {
+        try
+        {
+            return await client.ReadTopologyAsync(1, token).ConfigureAwait(false);
+        }
+        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<(string Key, Uri Leader)?> ReadRouteAsync(CacheWireClient client, int replicaCount, CancellationToken token)
+    {
+        var view = await ReadViewAsync(client, token).ConfigureAwait(false);
+        if (view == null)
+            return null;
+
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            if (group.Voters.Count != replicaCount)
+                throw new InvalidOperationException("The data group does not have the requested replication width.");
+            if (group.LeaderTerm >= 2 && FindNode(view, group.LeaderNodeId) is { } leader && FindKey(view, group.GroupId) is { } key)
+                return (key, leader);
+        }
+
+        return null;
+    }
+
+    private static Uri? FindNode(ClusterTopologyResponse view, string nodeId)
+    {
+        foreach (var node in CollectionsMarshal.AsSpan(view.Nodes))
+        {
+            if (string.Equals(node.NodeId, nodeId, StringComparison.Ordinal))
+                return new Uri(node.NativeAddress);
+        }
+
+        return null;
+    }
+
+    private static string? FindKey(ClusterTopologyResponse view, string groupId)
+    {
+        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+        {
+            if (!string.Equals(range.GroupId, groupId, StringComparison.Ordinal))
+                continue;
+
+            for (var index = 0; index < RedisHashSlot.Count; index++)
+            {
+                var key = string.Create(CultureInfo.InvariantCulture, $"process{index}");
+                var slot = RedisHashSlot.GetSlot(key);
+                if (slot >= range.FirstSlot && slot < range.EndSlot)
+                    return key;
+            }
+        }
+
+        return null;
+    }
+}

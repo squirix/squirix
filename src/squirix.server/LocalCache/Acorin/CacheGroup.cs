@@ -39,7 +39,8 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     /// </param>
     /// <param name="groupForKey">Original replication owner of a key for bounded caches.</param>
     /// <param name="synchronization">The shared admission budget and optional physical group lock.</param>
-    /// <param name="storage">Optional Acorin backing store and whether to maintain the handoff indexes.</param>
+    /// <param name="payloads">Optional Acorin backing store.</param>
+    /// <param name="indexRedisSlots">Whether to maintain the indexes used for slot handoff.</param>
     internal CacheGroup(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
@@ -47,12 +48,12 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         CacheExpiryAuthority expiry,
         Func<CacheKey, string>? groupForKey,
         (MemoryBudget? Budget, Lock? Gate) synchronization,
-        (PayloadStore? Payloads, bool IndexRedisSlots) storage)
+        PayloadStore? payloads,
+        bool indexRedisSlots = false)
     {
-        var (payloads, indexRedisSlots) = storage;
         _timeProvider = timeProvider;
         _lock = synchronization.Gate ?? new Lock();
-        _store = new SlotStore<T>(payloads, _lock, timeProvider, false, indexRedisSlots);
+        _store = new SlotStore<T>(payloads, _lock, timeProvider, attachIndex: false, indexRedisSlots: indexRedisSlots);
         if (estimator != null)
             _footprint = new Footprint(estimator, synchronization.Budget);
         _eviction = new CacheEviction<T>(eviction, expiry, groupForKey, _store);
@@ -119,7 +120,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         }
     }
 
-    async IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    async IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken, bool includeExpired)
     {
         const int yieldEvery = 256;
         CacheKey[] keys;
@@ -131,7 +132,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!Reader.IsLiveKey(key))
+            if (!IsIndexedKey(key, includeExpired))
                 continue;
 
             yield return key;
@@ -320,15 +321,20 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
 
             var previous = node.ExpiresUtc;
             var recovering = writeKind == WriteKind.Recovery;
-            node.PrepareWrite(normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            node.PrepareWrite(normalized.Version, normalized.ExpiresUtc, normalized.Tags, normalized.ReplicaOrigin, normalized.InheritedVersion);
             var keyed = _store.Keyed;
             var retiredRevision = 0L;
             var stored = keyed == null ? normalized.Value : keyed.PrepareValue(in node, key, normalized.Value, recovering, out retiredRevision, in prepared);
-            node.Write(key, stored, normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            node.Write(key, stored, normalized.Version, normalized.ExpiresUtc, normalized.Tags, normalized.ReplicaOrigin, normalized.InheritedVersion);
             keyed?.CompleteWrite(in node, key, stored, retiredRevision);
+            _eviction.ReassignLocked(in node, normalized.ReplicaOrigin);
             _footprint?.Resize(in node, bytes.GetValueOrDefault());
             _deadlines.MovedLocked(in node, previous);
-            node.RecordAccess();
+
+            // Installing a transferred value does not count as a client access.
+            if (normalized.InheritedVersion == null)
+                node.RecordAccess();
+
             return writeKind == WriteKind.TryReplace;
         }
     }
@@ -761,7 +767,11 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
             if (owner._eviction.Enabled && !owner._eviction.TryPlanInsert(target.Key, kind >= WriteKind.JournaledSet, victim, out planned))
                 return;
 
-            var fields = new CacheEntryRead<T>(entry.Value, entry.Version, entry.ExpiresUtc, entry.Tags);
+            var fields = new CacheEntryRead<T>(entry.Value, entry.Version, entry.ExpiresUtc, entry.Tags)
+            {
+                ReplicaOrigin = entry.ReplicaOrigin,
+                InheritedVersion = entry.InheritedVersion,
+            };
             var displaced = default(CacheSlot<T>);
             var inserted = owner._eviction.Enabled
                 ? owner._eviction.Add(target, in fields, bytes, planned, out displaced, kind == WriteKind.Recovery, in prepared)
@@ -786,7 +796,11 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
 
             return entry is { Version: > 0, Expiration: null }
                 ? entry
-                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags);
+                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags)
+                {
+                    ReplicaOrigin = entry.ReplicaOrigin,
+                    InheritedVersion = entry.InheritedVersion,
+                };
         }
 
         private static DateTime? ResolveDeadline(NodeCacheEntry<T> entry, TimeProvider clock)

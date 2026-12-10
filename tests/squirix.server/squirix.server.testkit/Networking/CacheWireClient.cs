@@ -14,6 +14,9 @@ internal readonly struct CacheWireClient
         _channel = channel;
     }
 
+    internal Task<ClusterTopologyResponse> ReadTopologyAsync(uint version, CancellationToken token) => _channel.ExchangeAsync(
+        BinaryOperation.ClusterTopology, new ClusterTopologyRequest { Version = version }, ClusterTopologyResponse.Parser, null, token);
+
     internal Task<SetAsyncResponse> SetEntryAsync(SetEntryAsyncRequest request, DateTime? deadline = null, CancellationToken cancellationToken = default) =>
         _channel.ExchangeAsync(BinaryOperation.SetEntry, request, SetAsyncResponse.Parser, deadline, cancellationToken);
 

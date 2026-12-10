@@ -17,4 +17,7 @@ internal readonly record struct FollowerLogAppendRequest(
     ulong PrevLogIndex,
     ulong PrevLogTerm,
     ulong LeaderCommitIndex,
-    ReadOnlyMemory<FollowerLogEntry> Entries);
+    ReadOnlyMemory<FollowerLogEntry> Entries)
+{
+    internal ReplicaVotingRecord? EffectiveVoting { get; init; }
+}

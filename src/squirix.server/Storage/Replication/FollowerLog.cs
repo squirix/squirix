@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
@@ -7,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Logging;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
@@ -95,7 +97,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         GroupId = groupId;
         var paths = FollowerLogPaths.Create(persistenceRoot, groupId);
         var snapshot = new GroupSnapshotStore(persistenceRoot, groupId, options.MaxSnapshotBytes, _faults);
-        _journal = new FollowerLogJournal(paths, snapshot, new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log));
+        _journal = new FollowerLogJournal(paths, snapshot, new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log), options.LocalNodeId);
         _mirror = new FollowerLogMirror(_journal, log, groupId, options.ShutdownBudget, options.ShutdownTimeProvider);
         _idempotency = new GroupIdempotencyState(
             options.IdempotencyCapacity,
@@ -246,6 +248,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// </remarks>
     private bool RefusesBallot => !IsOpen || _meta.MemberState is not (GroupMemberState.Complete or GroupMemberState.Incomplete);
 
+    private bool LocalVoteDenied => _journal.Voting.RefusesLocalVote(_lastLogIndex);
+
     /// <inheritdoc />
     public async Task<string?> AcceptBootstrapOfferAsync(ReadOnlyMemory<byte> topologyFingerprint, ulong configurationGeneration, CancellationToken cancellationToken)
     {
@@ -303,9 +307,11 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
 
         using (lockGuard)
         {
-            return CaptureStatus().IsTopologyMismatch(topologyFingerprint, configurationGeneration)
+            var conflicts = request.EffectiveVoting is { } voting &&
+                            (voting.Term > request.CurrentTerm || !voting.CanVote(request.LeaderNodeId) || _journal.Voting.ConflictsWith(voting, _meta.CommitIndex));
+            return conflicts || CaptureStatus().IsTopologyMismatch(topologyFingerprint, configurationGeneration)
                 ? new FollowerLogAppendResult(false, FollowerLogRefusal.TopologyMismatch, _meta.CurrentTerm, _lastLogIndex)
-                : await AppendLockedAsync(request, cancellationToken).ConfigureAwait(false);
+                : await AppendLockedAsync(request, cancellationToken, enforceVoting: true).ConfigureAwait(false);
         }
     }
 
@@ -360,6 +366,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         {
             (true, _) => new FollowerLogVoteResult(false, RefusalCode, _meta.CurrentTerm),
             (false, true) => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, _meta.CurrentTerm),
+            (false, false) when LocalVoteDenied => new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm),
             (false, false) => FollowerLogElection.CheckPreVote(_journal, this, in request),
         };
     }
@@ -480,6 +487,43 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     }
 
     /// <inheritdoc />
+    async ValueTask<ImmutableArray<ReplicaSourceHandoffSlot>> IFollowerLog.ReadSourceFencesAsync(ulong index, CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        return index > _meta.CommitIndex || index < _journal.SnapshotBaseline.LastIncludedIndex
+            ? throw new ArgumentOutOfRangeException(nameof(index), "Source fences require a retained committed boundary.")
+            : _journal.SourceHandoff.At(index);
+    }
+
+    /// <inheritdoc />
+    async ValueTask<ImmutableArray<ReplicaSourceHandoffRecord>> IFollowerLog.ReadSourceRetirementsAsync(
+        ulong appliedIndex, ulong commitIndex, CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        ArgumentOutOfRangeException.ThrowIfLessThan(appliedIndex, _journal.SnapshotBaseline.LastIncludedIndex);
+        ArgumentOutOfRangeException.ThrowIfLessThan(commitIndex, appliedIndex);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(commitIndex, _meta.CommitIndex);
+        return _journal.SourceHandoff.RetiredBetween(appliedIndex, commitIndex);
+    }
+
+    /// <inheritdoc />
+    async ValueTask<ReplicaTargetStageState?> IFollowerLog.ReadTargetStageAsync(int slot, ulong index, CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        var stages = index > _meta.CommitIndex || index < _journal.SnapshotBaseline.LastIncludedIndex
+            ? throw new ArgumentOutOfRangeException(nameof(index), "Target staging requires a retained committed boundary.")
+            : _journal.TargetStages.At(index);
+        return stages.GetValueOrDefault(slot);
+    }
+
+    /// <inheritdoc />
+    async ValueTask<ImmutableArray<(HandoffLogPosition Position, ReplicaTargetStageState Stage)>> IFollowerLog.ReadAppliedActivationsAsync(CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        return _journal.TargetStages.AppliedActivations(_meta.LastAppliedIndex);
+    }
+
+    /// <inheritdoc />
     public async ValueTask<FollowerLogStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
@@ -559,6 +603,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         {
             (true, _) => new FollowerLogVoteResult(false, RefusalCode, _meta.CurrentTerm),
             (false, true) => new FollowerLogVoteResult(false, FollowerLogRefusal.StaleTerm, _meta.CurrentTerm),
+            (false, false) when LocalVoteDenied => new FollowerLogVoteResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm),
             (false, false) => await FollowerLogElection.RequestVoteAsync(_journal, this, request, cancellationToken).ConfigureAwait(false),
         };
     }
@@ -686,13 +731,18 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// <param name="request">The appending request.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="onScheduled">Optional notification after frames are handed to storage.</param>
+    /// <param name="enforceVoting">Whether the append is from an authenticated remote leader.</param>
     /// <returns>The outcome of the appending attempt.</returns>
     /// <exception cref="ReplicaShutdownRefusedException">The shutdown refused or cut the term write, so no frame was scheduled.</exception>
     /// <remarks>Callers hold <c language="csharp">_gate</c>.</remarks>
-    private async Task<FollowerLogAppendResult> AppendLockedAsync(FollowerLogAppendRequest request, CancellationToken cancellationToken, Action? onScheduled = null)
+    private async Task<FollowerLogAppendResult> AppendLockedAsync(FollowerLogAppendRequest request, CancellationToken cancellationToken, Action? onScheduled = null, bool enforceVoting = false)
     {
         if (Refuses)
             return new FollowerLogAppendResult(false, RefusalCode, _meta.CurrentTerm, _lastLogIndex);
+
+        if (enforceVoting && _journal.Voting.At(_lastLogIndex)?.CanVote(request.LeaderNodeId) == false &&
+            _journal.Voting.At(_meta.CommitIndex)?.CanVote(request.LeaderNodeId) == false)
+            return new FollowerLogAppendResult(false, FollowerLogRefusal.NotMember, _meta.CurrentTerm, _lastLogIndex);
 
         FollowerLogAppendResult? termError;
         try

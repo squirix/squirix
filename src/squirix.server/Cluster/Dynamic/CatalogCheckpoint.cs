@@ -30,13 +30,8 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
             (Membership != null && (Membership.ClusterId != ClusterId || Membership.Revision > Revision)))
             throw new InvalidDataException("Catalog checkpoint contains incoherent committed state.");
 
-        if (Groups is { } groups)
-        {
-            if (Membership is not { } members)
-                throw new InvalidDataException("Catalog group placements require durable membership.");
-
-            groups.Validate(members, Revision);
-        }
+        if (Groups != null && Membership == null)
+            throw new InvalidDataException("Catalog group placements require durable membership.");
 
         MetadataVoting?.Validate(Membership, Revision);
         CatalogMetadataLearners.Validate(this);
@@ -52,7 +47,12 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
         if (next.ClusterId != ClusterId || next.Revision <= Revision)
             throw new InvalidDataException("Catalog checkpoint rolled back or changed clusters.");
 
-        ValidateMembershipSuccessor(next.Membership);
+        if (Membership != null)
+        {
+            if (next.Membership == null)
+                throw new InvalidDataException("Catalog checkpoint lost the durable membership.");
+            Membership.ValidateSuccessor(next.Membership);
+        }
 
         CatalogMetadataVoting.ValidateSuccessor(MetadataVoting, next.MetadataVoting, Revision);
         CatalogMetadataLearners.ValidateSuccessor(this, next);
@@ -74,27 +74,6 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
                 Slots.ValidateSuccessor(next.Slots);
             else if (!next.Slots.Ranges.AsSpan().SequenceEqual(Slots.Ranges.AsSpan()))
                 throw new InvalidDataException("Catalog checkpoint changed ownership without a new routing revision.");
-        }
-    }
-
-    private void ValidateMembershipSuccessor(CatalogMembership? membership)
-    {
-        if (Membership != null)
-        {
-            if (membership == null)
-                throw new InvalidDataException("Catalog checkpoint lost the durable membership.");
-
-            Membership.ValidateSuccessor(membership, Revision);
-            return;
-        }
-
-        if (membership == null)
-            return;
-
-        foreach (var entry in membership.Admissions)
-        {
-            if (entry.Revision <= Revision)
-                throw new InvalidDataException("Catalog checkpoint introduced membership at an earlier revision.");
         }
     }
 }

@@ -12,3 +12,7 @@
 11 SetDistributed
 12 GetDistributed
 13 RefreshDistributed
+14 ClusterTopology
+15 ClusterCall
+16 ClusterScan
+17 AtomicRemove

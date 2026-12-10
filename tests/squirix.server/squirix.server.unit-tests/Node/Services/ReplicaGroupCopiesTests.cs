@@ -142,6 +142,44 @@ public sealed class ReplicaGroupCopiesTests : ServerUnitTestBase
         _ = await Assert.That((leading.Peers.Count, leading.HasAuthority)).IsEqualTo((2, true));
     }
 
+    /// <summary>Reports the in-flight union and both ready majorities even while the catalog still names the old voters.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task JointLeaderReportsItsDurableReplicaTable(CancellationToken token)
+    {
+        using var dir = new TempDirectory("squirix-copies-joint");
+        await SeededLogs.SeedGroupsAsync(dir, ["node-a"], token);
+        var topology = CreateTopology(3);
+        await using var registry = CreateRegistry(dir, topology);
+        await registry.OpenAsync(token);
+        var voting = new ReplicaVotingConfiguration(4, 0b0111, 0b1011);
+        var record = new ReplicaVotingRecord(1, 1, ["node-a", "node-b", "node-c", "node-d"], in voting);
+        var eligibility = registry.ConfigureEligibility("node-a", record);
+        var progress = new ReplicaProgress(1, 0, 0, 0, registry.TopologyFingerprint, topology.ConfigurationGeneration);
+        _ = eligibility.TryMarkReady(0, in progress);
+        _ = eligibility.TryMarkReady(1, in progress);
+        var idempotency = new GroupIdempotencyState(4, TimeSpan.MaxValue, TimeProvider.System);
+        await using var coordinator = new ReplicaCommitCoordinator(
+            new ReplicaCommitCoordinatorOptions(4, 0, 0, 2) { Voting = voting },
+            new FirstFollowerPipeline(),
+            ReplicaFaultHooks.CreateNoOp(),
+            idempotency,
+            eligibility)
+        {
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+            VotingRecord = record,
+        };
+        var source = new ReplicaGroupStatusSource(registry, topology, new MtlsOptions(), new ThreeNodeGroupLocator(), _ => coordinator, "node-a");
+
+        var snapshot = (await source.GetSnapshotsAsync(token))[0];
+
+        await SequenceAssert.EqualAsync(
+            [new ReplicaPeerStatus("node-b", "ready", 0), new ReplicaPeerStatus("node-c", "recovering", 0), new ReplicaPeerStatus("node-d", "recovering", 0)],
+            snapshot.Peers);
+        _ = await Assert.That(snapshot.WriteQuorumAvailable).IsTrue();
+    }
+
     private static PreparedReplicaMutation Mutation() => new(
         new ReplicaOperationIdentity("node-a", "client", "123456789abcdef0123456789abcdef0", new byte[] { 1 }),
         1,

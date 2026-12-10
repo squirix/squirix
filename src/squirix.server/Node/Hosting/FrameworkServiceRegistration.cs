@@ -7,6 +7,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Hosting;
 
@@ -21,7 +22,10 @@ internal static class FrameworkServiceRegistration
             sp.Require<RoutedCacheOperations<StoredValue>>(),
             sp.Require<CacheRequestAdmission>(),
             sp.Require<ServerCallCorrelation>(),
-            sp.Find<BinaryCallObserver>()));
+            sp.Find<BinaryCallObserver>(),
+            sp.Find<IClusterTopologyDiscovery>(),
+            sp.Find<IClusterKeyScan>(),
+            sp.Find<IAtomicSlotRemove>()));
 
         _ = services.Own(static sp => new ReadinessMonitor(
             sp.All<ReadinessCheck>(),
@@ -29,11 +33,16 @@ internal static class FrameworkServiceRegistration
             sp.Require<IServerLoggerFactory>().CreateLogger<ReadinessMonitor>()));
 
         // One verifier is shared by every inbound consumer so an expiry on an open connection is logged once; it resolves to null (GetService) when mTLS is disabled.
-        _ = services.Own(static sp => VerifiedPeerCertificates.CreateIfEnabled(
-            sp.Require<TopologyOptions>(),
-            sp.Require<MtlsCertificate>(),
-            TimeProvider.System,
-            sp.Require<IServerLoggerFactory>().CreateLogger<VerifiedPeerCertificates>())!);
+        _ = services.Own(static sp =>
+        {
+            var catalog = sp.Find<CatalogHostState>();
+            return VerifiedPeerCertificates.CreateIfEnabled(
+                sp.Require<TopologyOptions>(),
+                sp.Require<MtlsCertificate>(),
+                TimeProvider.System,
+                sp.Require<IServerLoggerFactory>().CreateLogger<VerifiedPeerCertificates>(),
+                catalog == null ? null : catalog.AuthorizesPeer)!;
+        });
 
         return services;
     }

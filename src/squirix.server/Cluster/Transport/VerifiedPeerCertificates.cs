@@ -25,6 +25,7 @@ internal sealed class VerifiedPeerCertificates
     private readonly TimeProvider _clock;
     private readonly IServerLogger _logger;
     private readonly string[] _nodeIds;
+    private readonly Func<string, bool?>? _isAdmitted;
     private readonly ConditionalWeakTable<X509Certificate2, Verdict> _verdicts = [];
 
     /// <summary>Initializes a new instance of the <see cref="VerifiedPeerCertificates" /> class.</summary>
@@ -32,8 +33,9 @@ internal sealed class VerifiedPeerCertificates
     /// <param name="nodeIds">Configured remote peer node identifiers.</param>
     /// <param name="clock">The clock that decides whether a certificate is valid; the host passes the system clock, as the TLS handshake uses real time.</param>
     /// <param name="logger">The logger a certificate that expired on an open connection is reported to.</param>
+    /// <param name="isAdmitted">Consults committed catalog membership for an authenticated dynamic peer.</param>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
-    internal VerifiedPeerCertificates(PeerChainCache chains, string[] nodeIds, TimeProvider clock, IServerLogger logger)
+    internal VerifiedPeerCertificates(PeerChainCache chains, string[] nodeIds, TimeProvider clock, IServerLogger logger, Func<string, bool?>? isAdmitted = null)
     {
         ArgumentNullException.ThrowIfNull(chains);
         ArgumentNullException.ThrowIfNull(nodeIds);
@@ -43,6 +45,7 @@ internal sealed class VerifiedPeerCertificates
         _nodeIds = nodeIds;
         _clock = clock;
         _logger = logger;
+        _isAdmitted = isAdmitted;
     }
 
     /// <summary>Creates the verifier for a node, or none when internode mTLS is disabled.</summary>
@@ -50,13 +53,14 @@ internal sealed class VerifiedPeerCertificates
     /// <param name="mtls">The mTLS material of the node.</param>
     /// <param name="clock">The clock that decides whether a certificate is valid.</param>
     /// <param name="logger">The logger a certificate that expired on an open connection is reported to.</param>
+    /// <param name="isAdmitted">Consults committed catalog membership for an authenticated dynamic peer.</param>
     /// <returns>The verifier, or <see langword="null" /> when <paramref name="mtls" /> is not enabled.</returns>
     /// <exception cref="ArgumentNullException">An argument is <see langword="null" />.</exception>
-    internal static VerifiedPeerCertificates? CreateIfEnabled(TopologyOptions cluster, MtlsCertificate mtls, TimeProvider clock, IServerLogger logger)
+    internal static VerifiedPeerCertificates? CreateIfEnabled(TopologyOptions cluster, MtlsCertificate mtls, TimeProvider clock, IServerLogger logger, Func<string, bool?>? isAdmitted = null)
     {
         ArgumentNullException.ThrowIfNull(cluster);
         ArgumentNullException.ThrowIfNull(mtls);
-        return mtls is { Enabled: true, PeerChains: { } peerChains } ? new VerifiedPeerCertificates(peerChains, MtlsTopology.GetRemotePeerNodeIds(cluster), clock, logger) : null;
+        return mtls is { Enabled: true, PeerChains: { } peerChains } ? new VerifiedPeerCertificates(peerChains, MtlsTopology.GetRemotePeerNodeIds(cluster), clock, logger, isAdmitted) : null;
     }
 
     /// <summary>Checks a peer certificate against the cluster trust root and the configured peers, consulting the chain cache only the first time.</summary>
@@ -66,11 +70,20 @@ internal sealed class VerifiedPeerCertificates
     /// <exception cref="ArgumentNullException"><paramref name="certificate" /> is <see langword="null" />.</exception>
     internal bool TryVerify(X509Certificate2 certificate, out string nodeId)
     {
+        if (TryVerifyCandidate(certificate, out nodeId) && (_isAdmitted?.Invoke(nodeId) ?? MtlsTopology.IsRemotePeer(_nodeIds, nodeId)))
+            return true;
+
+        nodeId = string.Empty;
+        return false;
+    }
+
+    internal bool TryVerifyCandidate(X509Certificate2 certificate, out string nodeId)
+    {
         ArgumentNullException.ThrowIfNull(certificate);
         var now = _clock.GetUtcNow();
         if (!_verdicts.TryGetValue(certificate, out var verdict))
         {
-            if (!_chains.TryVerify(certificate, now, out var chainVerdict) || !MtlsTopology.IsRemotePeer(_nodeIds, chainVerdict.NodeId))
+            if (!_chains.TryVerify(certificate, now, out var chainVerdict))
             {
                 nodeId = string.Empty;
                 return false;

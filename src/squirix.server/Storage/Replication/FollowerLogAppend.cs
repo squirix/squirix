@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -359,6 +360,34 @@ internal static class FollowerLogAppend
 
             toAppend ??= [];
             toAppend.Add(entry);
+        }
+
+        return ValidateConfigurations(journal, owner, in request, toAppend);
+    }
+
+    private static FollowerLogAppendResult? ValidateConfigurations(
+        FollowerLogJournal journal,
+        IFollowerLogContext owner,
+        in FollowerLogAppendRequest request,
+        List<FollowerLogEntry>? append)
+    {
+        if (append == null)
+            return null;
+
+        ReplicaVotingRecord? previous = null;
+        var observedCommit = Math.Max(EffectiveCommitIndex(owner), request.LeaderCommitIndex);
+        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(append))
+        {
+            if (!ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan))
+                continue;
+
+            previous ??= journal.Voting.At(append[0].LogIndex - 1);
+            if (!ReplicaVotingRecordCodec.TryDecode(entry.PayloadSpan, out var record) || record.Term != entry.Term || record.Index != entry.LogIndex)
+                return new FollowerLogAppendResult(false, FollowerLogRefusal.ChecksumMismatch, owner.Meta.CurrentTerm, owner.LastLogIndex);
+            if (!record.Follows(previous, observedCommit))
+                return new FollowerLogAppendResult(false, FollowerLogRefusal.LogMismatch, owner.Meta.CurrentTerm, owner.LastLogIndex);
+
+            previous = record;
         }
 
         return null;

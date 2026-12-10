@@ -1,3 +1,5 @@
+using Squirix.Server.Cluster.Replication;
+
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Canonical kebab-case mutation kinds for the replica log.</summary>
@@ -17,7 +19,7 @@ internal static class ReplicaMutationKinds
     internal const string Expire = "expire";
 
     /// <summary>Changes no cache state: the entry a leader commits at the start of its term.</summary>
-    internal const string LeaderNoop = "leader-noop";
+    internal const string LeaderNoop = ReplicaLeaderOperationId.MutationKind;
 
     /// <summary>Removes a key.</summary>
     internal const string Remove = "remove";

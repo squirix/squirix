@@ -83,10 +83,12 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
     {
         await using var registry = await OpenRegistryAsync(OwnerDir, cancellationToken);
         var election = registry.StateFor(GroupId);
+        election.SetElectionDriven(true);
+        _ = election.BecomeLeader(1UL);
 
-        ReplicaStateTransfers.Post(election, 1, ReplicaTransferReply.Refused(1UL, RefusalCodes.TransferBusy));
+        ReplicaStateTransfers.Post(election, 1, ReplicaTransferReply.Refused(1UL, RefusalCodes.TransferBusy), (1UL, null));
         var afterOtherRefusal = election.TransferProgress.IsRecent(HangGuard);
-        ReplicaStateTransfers.Post(election, 1, ReplicaTransferReply.Refused(1UL, RefusalCodes.JournalBusy));
+        ReplicaStateTransfers.Post(election, 1, ReplicaTransferReply.Refused(1UL, RefusalCodes.JournalBusy), (1UL, null));
 
         _ = await Assert.That((afterOtherRefusal, election.TransferProgress.IsRecent(HangGuard))).IsEqualTo((false, true));
     }
@@ -103,18 +105,18 @@ public sealed class ReplicaStateTransfersTests : IsolatedStorageTestBase
 
         var target = ThrowHelper.Required(leader.Committer.RunningPipeline, "The committer must be started.").CatchUpTargetFor(1);
         using var empty = leader.Committer.TransferPin.Begin();
-        var (nothing, _) = await leader.Committer.CaptureForTransferAsync(target, Durable(), empty, cancellationToken);
+        var (nothing, _) = await leader.Committer.CaptureForTransferAsync((target.Pipeline, target.Term), Durable(), empty, cancellationToken);
 
         await leader.CommitAsync("k9", cancellationToken);
         leader.Committer.DropStartedState();
         await leader.CommitAsync("k10", cancellationToken);
         using var stale = leader.Committer.TransferPin.Begin();
-        var (replaced, _) = await leader.Committer.CaptureForTransferAsync(target, Durable(), stale, cancellationToken);
+        var (replaced, _) = await leader.Committer.CaptureForTransferAsync((target.Pipeline, target.Term), Durable(), stale, cancellationToken);
         _ = leader.Registry.TryGetLog(GroupId, out var log);
         _ = log!.Idempotency.Reserve("client", "pending", [1], GroupRecordKind.UserMutation, 2UL, 1UL, GroupReserveKit.Unlogged);
         var fresh = ThrowHelper.Required(leader.Committer.RunningPipeline, "The committer must be started.").CatchUpTargetFor(1);
         using var unresolved = leader.Committer.TransferPin.Begin();
-        var (outcome, _) = await leader.Committer.CaptureForTransferAsync(fresh, Durable(), unresolved, cancellationToken);
+        var (outcome, _) = await leader.Committer.CaptureForTransferAsync((fresh.Pipeline, fresh.Term), Durable(), unresolved, cancellationToken);
 
         _ = await Assert.That(nothing).IsEqualTo(ReplicaTransferOutcome.NothingApplied);
         _ = await Assert.That(replaced).IsEqualTo(ReplicaTransferOutcome.NotLeading);

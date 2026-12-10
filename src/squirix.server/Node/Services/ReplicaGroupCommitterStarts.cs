@@ -83,6 +83,7 @@ internal static class ReplicaGroupCommitterStarts
                 status = read.Status;
             }
 
+            var (eligibility, voting) = ConfigureMembership(committer, status.VotingConfiguration);
             var (members, header) = committer.Probe.BuildMembership(term);
             var leaderIndex = committer.Probe.LeaderReplicaIndex;
 
@@ -91,14 +92,13 @@ internal static class ReplicaGroupCommitterStarts
             // coordinator is verified again: it may hold less than the commit index the new coordinator starts it at. An uncommitted tail is
             // recovered by the coordinator and commits once verified slots hold it; followers lacking it are caught up through their senders,
             // outside this gate.
-            var eligibility = committer.Registry.EligibilityFor(committer.GroupId);
             if (replacing || tenure != null)
                 ReplicaReadinessProbe.UnverifyFollowers(eligibility, leaderIndex);
 
             ReplicaReadinessProbe.MarkLeaderReady(eligibility, leaderIndex, in status, committer.Topology.Fingerprint, committer.Topology.Generation);
-            var answersNeeded = tenure is { Authorized: false } ? eligibility.AnswersForMajority(leaderIndex) : int.MaxValue;
+            var probeBudget = LaunchProbeBudget(tenure, eligibility, status.VotingConfiguration != null, in voting, leaderIndex);
             var results = eligibility.CanCountInWriteQuorum(leaderIndex)
-                ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members), header, status, new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded), committer.Election, cancellationToken).ConfigureAwait(false)
+                ? await ReplicaReadinessProbe.ProbeAllAsync(committer.Gateway, (ReplicaReadinessProbe.NonReadyFollowers(eligibility, leaderIndex), members), header, status, probeBudget, committer.Election, cancellationToken).ConfigureAwait(false)
                 : [];
 
             // The coordinator pins the tail in the log's idempotency state, which durable truncation releases pins from.
@@ -106,11 +106,11 @@ internal static class ReplicaGroupCommitterStarts
 
             // An elected leader under quorum reads confirms the read index of a leader read with the replies its senders get in the led term;
             // otherwise the senders use the follower transport as it is.
-            var rounds = committer is { Election: not null, Registry.QuorumReads: true } ? new ReplicaReadIndexRound(term, members.Length, leaderIndex) : null;
-            var senders = committer.CreateSenders(members, leaderIndex, in status, in header, rounds);
-            var pipeline = new ReplicaGroupCommitPipeline(committer.Applier, log, senders, (header.LeaderNodeId, leaderIndex), lagging, in status, term)
+            var rounds = committer is { Election: not null, Registry.QuorumReads: true } ? new ReplicaReadIndexRound(term, in voting, leaderIndex) : null;
+            var pipeline = new ReplicaGroupCommitPipeline(committer.Applier, log, committer.CreateSenders(members, leaderIndex, in status, in header, rounds), (header.LeaderNodeId, leaderIndex), lagging, in status, term)
             {
                 ReadIndex = rounds,
+                EntryPolicy = committer.Registry.EntryPolicy,
                 LocalAppends = committer.LocalAppends,
                 AllowEarlyReplication = tenure is { Term: > 1 },
                 Tenure = tenure,
@@ -131,7 +131,13 @@ internal static class ReplicaGroupCommitterStarts
         {
             try
             {
-                var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, committer.Clock, cancellationToken).ConfigureAwait(false);
+                if (committer.Applier.Catalog != null)
+                {
+                    log.Idempotency.MarkOutcomesRebuilt();
+                    return;
+                }
+
+                var restored = await ReplicaOutcomeRecovery.RestoreAsync(log, committer.Clock, cancellationToken, committer.Registry.EntryPolicy.IsDynamic).ConfigureAwait(false);
                 ReplicaCommitLog.ReplicaOutcomesRestored(committer.Log, committer.GroupId, restored);
             }
             catch
@@ -143,6 +149,27 @@ internal static class ReplicaGroupCommitterStarts
                     await coordinator.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
+        }
+
+        private static ReplicaProbeBudget LaunchProbeBudget(ReplicaLeaderTenure? tenure, ReplicaEligibility eligibility, bool dynamic, in ReplicaVotingConfiguration configuration, int self)
+        {
+            var answersNeeded = tenure is { Authorized: false } ? eligibility.AnswersForMajority(self) : int.MaxValue;
+            return dynamic
+                ? new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, int.MaxValue, configuration, 1UL << self)
+                : new ReplicaProbeBudget(ReplicaVerificationProbe.ProbeTimeout, answersNeeded);
+        }
+
+        private static (ReplicaEligibility Eligibility, ReplicaVotingConfiguration Voting) ConfigureMembership(ReplicaGroupCommitter owner, ReplicaVotingRecord? configuration)
+        {
+            if (configuration == null)
+            {
+                var stable = owner.Registry.EligibilityFor(owner.GroupId);
+                return (stable, ReplicaVotingConfiguration.Stable(stable.ReplicaCount));
+            }
+
+            owner.Probe.ConfigureVoting(configuration);
+            owner.Election?.Voting.UpdateVoting(configuration, owner.Probe.LeaderReplicaIndex);
+            return (owner.Registry.ConfigureEligibility(owner.GroupId, configuration), configuration.Voting);
         }
 
         /// <summary>Makes the commit index this node learned as a follower durable, so the tail of a start is only what no majority is known to hold.</summary>
@@ -171,7 +198,7 @@ internal static class ReplicaGroupCommitterStarts
         /// </remarks>
         private ReplicaFollowerSender[] CreateSenders(string[] members, int leaderIndex, in FollowerLogStatus status, in ReplicaRpcHeader header, ReplicaReadIndexRound? rounds)
         {
-            var replies = committer.CreateReplyObserver(committer.MemberPressure);
+            var replies = committer.CreateReplyObserver(committer.MemberPressure, (header.Term, status.VotingConfiguration));
             var log = committer.Log;
             return ReplicaFollowerSenders.Create(
                 rounds?.Observing(committer.Gateway, members) ?? committer.Gateway,
@@ -187,28 +214,30 @@ internal static class ReplicaGroupCommitterStarts
             new(committer.Local, committer.GroupId, term, committer.Clock, committer.Log, committer.SelectCapacityVictim)
             {
                 ReplacementAdmission = committer.ReplacementAdmission,
+                EntryPolicy = committer.Registry.EntryPolicy,
+                SourceAuthority = committer.Applier.SourceAuthority,
                 HasMemberPressure = committer.ReplacementAdmission == null ? null : committer.HasMemberPressure,
             };
 
-        private Action<int, FollowerLogAppendResult>? CreateReplyObserver(ReplicaMemberPressure? pressure)
+        private Action<int, FollowerLogAppendResult>? CreateReplyObserver(ReplicaMemberPressure? pressure, (ulong Term, ReplicaVotingRecord? Voting) sent)
         {
             if (committer.Election is not { } election)
                 return pressure == null ? null : ObservePressure(pressure);
 
             var answering = new ReplicaAnsweringFollowers(committer.Registry.EligibilityFor(committer.GroupId), committer.Probe.Repairs, election.Clock, election.Options.ElectionTimeout);
-            return ObserveElection(election, answering, pressure);
+            return ObserveElection(election, answering, pressure, sent);
 
             static Action<int, FollowerLogAppendResult> ObservePressure(ReplicaMemberPressure tracker)
             {
                 return (slot, reply) => tracker.Observe(slot, reply.MemoryPressure);
             }
 
-            static Action<int, FollowerLogAppendResult> ObserveElection(ReplicaGroupState state, ReplicaAnsweringFollowers answeringFollowers, ReplicaMemberPressure? tracker)
+            static Action<int, FollowerLogAppendResult> ObserveElection(ReplicaGroupState state, ReplicaAnsweringFollowers answeringFollowers, ReplicaMemberPressure? tracker, (ulong Term, ReplicaVotingRecord? Voting) sent)
             {
                 return (slot, reply) =>
                 {
                     tracker?.Observe(slot, reply.MemoryPressure);
-                    state.RecordFollowerReply(slot, in reply);
+                    state.RecordFollowerReply(slot, in reply, sent.Voting, sent.Term);
                     answeringFollowers.Observe(slot, in reply);
                 };
             }

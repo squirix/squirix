@@ -99,7 +99,7 @@ internal sealed class CatalogMembership
 
     internal bool Contains(string nodeId) => _byNode.ContainsKey(nodeId);
 
-    internal void ValidateSuccessor(CatalogMembership next, ulong previousCheckpointRevision)
+    internal void ValidateSuccessor(CatalogMembership next)
     {
         if (next.ClusterId != ClusterId || next.Revision < Revision)
             throw new InvalidDataException("Catalog membership rolled back or changed clusters.");
@@ -111,9 +111,9 @@ internal sealed class CatalogMembership
                 if (entry != previous)
                     throw new InvalidDataException("Catalog membership replaced an admitted identity.");
             }
-            else if (entry.OperationId == Guid.Empty || entry.Revision <= previousCheckpointRevision)
+            else if (entry.Revision <= Revision)
             {
-                throw new InvalidDataException("Catalog membership introduced an identity without a new committed admission.");
+                throw new InvalidDataException("Catalog membership introduced an identity at an earlier revision.");
             }
         }
 
