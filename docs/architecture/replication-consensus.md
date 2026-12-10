@@ -477,11 +477,11 @@ places, recorded here as known deviations.
 
 | Model concept | Implementation |
 | --- | --- |
-| Elections and durable term/vote state | [ReplicaGroupElection](../../src/squirix.server/Cluster/Replication/ReplicaGroupElection.cs), [FollowerLog](../../src/squirix.server/Storage/Replication/FollowerLog.cs) |
+| Elections and durable term/vote state | [ReplicaGroupElection](https://github.com/squirix/squirix/blob/4d354f443730/src/squirix.server/Cluster/Replication/ReplicaGroupElection.cs), [FollowerLog](https://github.com/squirix/squirix/blob/4d354f443730/src/squirix.server/Storage/Replication/FollowerLog.cs) |
 | Append, vote, and state transfer RPCs | Server-only native binary messages over [the internal peer protocol](../security/internode-mtls.md) |
-| Log matching, catch-up, and majority commit | [ReplicaGroupCommitter](../../src/squirix.server/Node/Services/ReplicaGroupCommitter.cs), [FollowerLog](../../src/squirix.server/Storage/Replication/FollowerLog.cs) |
-| ReadIndex confirmation and wait for apply | [ReplicaGroupCommitPipeline](../../src/squirix.server/Node/Services/ReplicaGroupCommitPipeline.cs), [ReplicaGroupCommitterReads](../../src/squirix.server/Node/Services/ReplicaGroupCommitterReads.cs) |
-| Topology fingerprint and generation | [TopologyFingerprint](../../src/squirix.server/Cluster/Replication/TopologyFingerprint.cs), replication RPC headers |
+| Log matching, catch-up, and majority commit | [ReplicaGroupCommitter](https://github.com/squirix/squirix/blob/4d354f443730/src/squirix.server/Node/Services/ReplicaGroupCommitter.cs), [FollowerLog](https://github.com/squirix/squirix/blob/4d354f443730/src/squirix.server/Storage/Replication/FollowerLog.cs) |
+| ReadIndex confirmation and wait for apply | [ReplicaGroupCommitPipeline](https://github.com/squirix/squirix/blob/4d354f443730/src/squirix.server/Node/Services/ReplicaGroupCommitPipeline.cs), [ReplicaGroupCommitterReads](https://github.com/squirix/squirix/blob/4d354f443730/src/squirix.server/Node/Services/ReplicaGroupCommitterReads.cs) |
+| Topology fingerprint and generation | [TopologyFingerprint](https://github.com/squirix/squirix/blob/4d354f443730/src/squirix.server/Cluster/Replication/TopologyFingerprint.cs), replication RPC headers |
 
 `ProtocolModelConformanceTests` compares product traces with the model. It counts votes, copies, and read
 confirmations from replies supplied to the product. Minority commit, election, and read traces must be rejected.

@@ -4,7 +4,7 @@ Build and test Squirix. Review operational limits and planned work.
 
 ## Build and test
 
-Install the .NET 11 SDK selected by [`global.json`](../global.json) and the .NET runtime for the target you
+Install the .NET 11 SDK selected by [`global.json`](https://github.com/squirix/squirix/blob/4d354f443730/global.json) and the .NET runtime for the target you
 want to run. Run the commands below from the repository root. The solution builds for `net10.0` by default.
 
 ```bash
@@ -81,7 +81,7 @@ Upgrade, backup, restore, and recovery workflows: [operational-runbook.md](opera
 Early feedback is especially valuable:
 
 - [Open an issue](https://github.com/squirix/squirix/issues) for bugs, API ideas, or durability questions
-- [contributing.md](../contributing.md) for pull request guidelines
+- [contributing.md](https://github.com/squirix/squirix/blob/4d354f443730/contributing.md) for pull request guidelines
 - Email: [admin@squirix.io](mailto:admin@squirix.io)
 - Slack: [Squirix workspace](https://squirix.slack.com)
 

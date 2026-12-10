@@ -9,7 +9,7 @@
         <Authors>Squirix Team</Authors>
         <Description>Use Squirix as the distributed cache for your .NET application. Register it with AddSquirixCache to store IDistributedCache entries on a Squirix server.</Description>
         <PackageTags>dotnet;distributed-cache;hybridcache;squirix</PackageTags>
-        <PackageReleaseNotes>Squirix 0.2.0 adds a RESP cache endpoint and batches pipelined responses. Client connections use plain TCP by default. For TLS configuration and upgrade guidance, see https://github.com/squirix/squirix/blob/main/docs/release-notes/v0.2.0.md</PackageReleaseNotes>
+        <PackageReleaseNotes>Squirix 0.2.0 adds a RESP cache endpoint and batches pipelined responses. Client connections use plain TCP by default. For TLS configuration and upgrade guidance, see https://github.com/squirix/squirix/blob/v0.2.0/docs/release-notes/v0.2.0.md</PackageReleaseNotes>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
         <PackageReadmeFile>README.md</PackageReadmeFile>

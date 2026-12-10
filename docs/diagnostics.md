@@ -278,7 +278,7 @@ environment where local processes are trusted.
 - Leave `PrometheusMetrics.enabled` set to `false` to disable HTTP scraping. With collection enabled, use
   OpenTelemetry or `MeterListener` exporters with your platform's auth model.
 - Keep the primary listener on loopback only when the node must not accept remote clients (see
-  [server-mode.md](server-mode.md#loopback-development-default-not-production-posture)).
+  [Loopback trust model](configuration.md#loopback-trust-model)).
 - Run one squirix node per dedicated VM or container with network policies that limit who can reach the listener.
 
 Implementation: `ConnectionSecurity` in `src/squirix.server/Node/Observability/Metrics/`.

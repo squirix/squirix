@@ -88,7 +88,8 @@ resuming under load, but does not prescribe the exact instruction or lease-bound
 
 ## Running and reproducing
 
-Use a disposable Linux runner with Docker, the .NET SDK pinned in [global.json](../../global.json), OpenSSL, e2fsprogs and passwordless `sudo`
+Use a disposable Linux runner with Docker, the .NET SDK pinned in [global.json](https://github.com/squirix/squirix/blob/4d354f443730/global.json) , OpenSSL,
+e2fsprogs and passwordless `sudo`
 for mounting the test filesystems.
 The node containers need `NET_ADMIN` only for their own network namespaces. The normal CI runner does not use nested Docker.
 

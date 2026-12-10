@@ -37,7 +37,7 @@ docker build -f docker/Dockerfile.release -t squirix-server:release .
 ```
 
 Verify a not-yet-published tool package locally. Packing from source requires the SDK selected by
-[`global.json`](../global.json). Read the package version from the project and pass it to Docker:
+[`global.json`](https://github.com/squirix/squirix/blob/4d354f443730/global.json). Read the package version from the project and pass it to Docker:
 
 ```bash
 dotnet clean src/squirix.server.host/Squirix.Server.Host.csproj -c Release
@@ -181,7 +181,7 @@ An unauthenticated remote request receives `401`; disabling JWT does not make re
 
 Cache clients must supply JWT via `options.BearerTokenProvider` for connection authentication and trust the server's
 HTTPS certificate. The public client does not expose a certificate-validation override.
-For a complete local example, use the [Docker client](../samples/docker-client/README.md): it generates a short-lived JWT
+For a complete local example, use the [Docker client](https://github.com/squirix/squirix/blob/4d354f443730/samples/docker-client/README.md): it generates a short-lived JWT
 and trusts the exact server certificate inside an isolated client container, without changing the host trust store.
 `curl -k` above is only for local diagnostic probes, not the client trust setup.
 
@@ -221,7 +221,7 @@ Trust only the PEM cluster CA configured at `SQUIRIX_CLUSTER_MTLS_CA_PATH` and e
 
 - Non-loopback listen URLs require JWT settings at startup. The compose examples use a fixed dev signing key for local
   testing only — see [security/jwt-signing-keys.md](security/jwt-signing-keys.md).
-- For local verification with `docker-compose.release.yml`, copy [docker/.env.example](../docker/.env.example) to
+- For local verification with `docker-compose.release.yml`, copy [docker/.env.example](https://github.com/squirix/squirix/blob/4d354f443730/docker/.env.example) to
   `docker/.env` and keep it out of version control. The supplied PFX password matches the development certificates
   bundled in the release image. To use your own certificates, mount the matching CA and node PFX files and set
   `SQUIRIX_CLUSTER_MTLS_CERT_PFX_PASSWORD` to the password for those files.

@@ -101,7 +101,7 @@ A started record (`state = 1`) continues with:
 
 A completed response can contain zero bytes. The record state, identity and fingerprint distinguish such an outcome from a started intent.
 The current reader rejects state-less older record layouts and accepts only file version 3. The implementation is
-[`IdempotencyCodec`](../src/squirix.server/Storage/Snapshot/Binary/IdempotencyCodec.cs).
+[`IdempotencyCodec`](https://github.com/squirix/squirix/blob/4d354f443730/src/squirix.server/Storage/Snapshot/Binary/IdempotencyCodec.cs).
 
 ## Publish semantics
 
