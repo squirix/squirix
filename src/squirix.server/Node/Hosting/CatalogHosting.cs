@@ -55,6 +55,8 @@ internal static class CatalogHosting
             ReplicationEnabled = true,
             AutomaticFailoverEnabled = true,
             QuorumReadsEnabled = true,
+            RebalanceConcurrency = cluster.RebalanceConcurrency,
+            RebalanceDiagnosticSlot = cluster.RebalanceDiagnosticSlot,
         };
     }
 
@@ -170,7 +172,8 @@ internal static class CatalogHosting
             new CatalogHandoffPeerClient(
                 localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
             sp.Require<TimeProvider>(),
-            sp.Require<CatalogHandoffEvents>()));
+            sp.Require<CatalogHandoffEvents>(),
+            sp.Require<TopologyOptions>()));
 
         _ = services.RunService(static sp => new CatalogLearnerSyncService(
             sp.Require<CatalogHostState>(),
