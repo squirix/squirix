@@ -17,6 +17,15 @@ public static class EmptyIntervalTrace
     /// <returns>Whether the catalog can commit the decision.</returns>
     public static bool CanDecide(bool sourceCertified, bool matchingTargetReady) => sourceCertified && matchingTargetReady;
 
+    /// <summary>Determines whether the caller can receive the seal for its original item.</summary>
+    /// <param name="proposed">The item's index and term in its original proposal.</param>
+    /// <param name="committed">The recovered position of the same item, if committed.</param>
+    /// <param name="applied">The position through which the group has applied committed entries.</param>
+    /// <returns>The item's durable receipt, or null until there is exact committed and applied evidence.</returns>
+    public static (ulong Index, ulong Term)? SealReceipt(
+        (ulong Index, ulong Term) proposed, (ulong Index, ulong Term)? committed, ulong applied) =>
+        committed == proposed && applied >= proposed.Index ? proposed : null;
+
     /// <summary>Determines whether a group may serve a key in the interval.</summary>
     /// <param name="frozen">Whether the source has applied the fence.</param>
     /// <param name="published">Whether the catalog has published the applied activation.</param>

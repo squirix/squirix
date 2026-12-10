@@ -177,6 +177,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the writes that wait for a commit batch, and the leadership of the batch former.</summary>
     internal ReplicaCommitQueue Combiner { get; } = new();
 
+    internal HandoffSealQueue HandoffSeals { get; } = new();
+
     /// <summary>Gets the gate serializing write batches with entry catch-up and transfer capture; snapshot streams run outside it.</summary>
     /// <remarks>Writers and catch-up sessions take this gate before <see cref="Gate" />; admission, retirement and shutdown take only <see cref="Gate" />.</remarks>
     internal AsyncLock CatchUpGate { get; } = new();
