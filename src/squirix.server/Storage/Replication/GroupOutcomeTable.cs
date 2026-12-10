@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Squirix.Server.Attributes;
+using Squirix.Server.Utils;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Storage.Replication;
 
@@ -16,6 +18,7 @@ namespace Squirix.Server.Storage.Replication;
 internal sealed class GroupOutcomeTable
 {
     private readonly Dictionary<GroupOperationKey, GroupStoredOutcome> _records = [];
+    private SlotInventory<GroupOperationKey>? _inventory;
 
     /// <summary>Gets the number of records, unresolved ones included.</summary>
     internal int Count => _records.Count;
@@ -60,6 +63,29 @@ internal sealed class GroupOutcomeTable
         return result;
     }
 
+    /// <summary>Exports the resolved records associated with one slot, including outcomes without a live value.</summary>
+    /// <param name="clock">Clock used for retained ages.</param>
+    /// <param name="capturedUtc">Snapshot capture time.</param>
+    /// <param name="lastIncludedIndex">Last log index included in the export.</param>
+    /// <param name="slot">The Redis slot to export.</param>
+    /// <returns>The resolved records of this slot within the boundary.</returns>
+    internal List<GroupIdempotencyRecord> ExportSlotOutcomes(TimeProvider clock, DateTime capturedUtc, ulong lastIncludedIndex, int slot)
+    {
+        var index = _inventory ??= BuildInventory();
+        if (!index.TryGetKeys(slot, out var keys))
+            return [];
+
+        var result = new List<GroupIdempotencyRecord>();
+        foreach (var key in keys)
+        {
+            var stored = _records[key];
+            if (stored.Record.IsResolved && stored.Record.LogIndex <= lastIncludedIndex)
+                result.Add(stored.Export(clock, capturedUtc));
+        }
+
+        return result;
+    }
+
     /// <summary>Determines whether some record carried by a journal index at or below <paramref name="index" /> is not yet resolved.</summary>
     /// <param name="index">The highest journal index to consider.</param>
     /// <returns><see langword="true" /> when an unresolved record is carried at or below <paramref name="index" />.</returns>
@@ -84,9 +110,13 @@ internal sealed class GroupOutcomeTable
     {
         ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_records, key, out var replaced);
         if (replaced)
+        {
+            DropFromInventory(key, in slot);
             Charge(in slot, -1);
+        }
 
         slot = stored;
+        AddToInventory(_inventory, key, in stored);
         Charge(in stored, 1);
     }
 
@@ -162,6 +192,7 @@ internal sealed class GroupOutcomeTable
         if (!_records.Remove(key, out stored))
             return false;
 
+        DropFromInventory(key, in stored);
         Charge(in stored, -1);
         return true;
     }
@@ -171,6 +202,27 @@ internal sealed class GroupOutcomeTable
     /// <param name="stored">The record when one is held.</param>
     /// <returns><see langword="true" /> when a record is held.</returns>
     internal bool TryGetValue(GroupOperationKey key, out GroupStoredOutcome stored) => _records.TryGetValue(key, out stored);
+
+    private static void AddToInventory(SlotInventory<GroupOperationKey>? inventory, GroupOperationKey key, in GroupStoredOutcome stored)
+    {
+        if (inventory != null && !stored.Record.RoutingKey.IsEmpty)
+            inventory.Add(RedisHashSlot.GetSlot(stored.Record.RoutingKey.Span), key);
+    }
+
+    private SlotInventory<GroupOperationKey> BuildInventory()
+    {
+        var inventory = new SlotInventory<GroupOperationKey>();
+        foreach (var (key, stored) in _records)
+            AddToInventory(inventory, key, in stored);
+
+        return inventory;
+    }
+
+    private void DropFromInventory(GroupOperationKey key, in GroupStoredOutcome stored)
+    {
+        if (_inventory != null && !stored.Record.RoutingKey.IsEmpty)
+            _inventory.Remove(RedisHashSlot.GetSlot(stored.Record.RoutingKey.Span), key);
+    }
 
     private IEnumerable<(GroupOperationKey Key, long Sequence, long Anchor, TimeSpan Age)> ResolvedAnchors()
     {
@@ -185,6 +237,7 @@ internal sealed class GroupOutcomeTable
     private void Clear()
     {
         _records.Clear();
+        _inventory?.Clear();
         Bytes = 0L;
         PendingBytes = 0L;
         ExemptPins = 0;
