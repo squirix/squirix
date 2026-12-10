@@ -120,10 +120,10 @@ internal static class ReplicaGroupCommitterCommits
         }
 
         internal Task<ReplicaTargetStageState?> CommitTargetStageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken) =>
-            committer.CommitHandoffStageAsync(command with { SourceImage = false }, cancellationToken);
+            committer.CommitHandoffStageOrSealAsync(command with { SourceImage = false }, cancellationToken);
 
         internal Task<ReplicaTargetStageState?> CommitSourceImageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken) =>
-            committer.CommitHandoffStageAsync(command with { SourceImage = true }, cancellationToken);
+            committer.CommitHandoffStageOrSealAsync(command with { SourceImage = true }, cancellationToken);
 
         /// <summary>Runs the expiry of several keys under one hold of the commit gate: decides each on the leader clock and commits the tombstones of the expired entries as one run.</summary>
         /// <param name="keys">Target caches and keys, at most <see cref="MaxExpiriesPerCommit" />; a repeated key is decided once.</param>
@@ -340,6 +340,12 @@ internal static class ReplicaGroupCommitterCommits
             return ServerOpContract.CommitOutcomeUnknown();
         }
 
+        private Task<ReplicaTargetStageState?> CommitHandoffStageOrSealAsync(ReplicaTargetStageRecord command, CancellationToken token) =>
+            command.Action == ReplicaTargetStageAction.Seal && command.Sequence == 0 && EmptyHandoffCertificate.HasEmptyDigest(command.Digest) &&
+            HandoffSealQueue.Charge(command) <= HandoffSealQueue.MaximumBytes
+                ? committer.CommitEmptySealAsync(command, token)
+                : committer.CommitHandoffStageAsync(command, token);
+
         private async Task<ReplicaTargetStageState?> CommitHandoffStageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken)
         {
             if (committer.Applier.SourceAuthority is not { } authority || committer.Election == null ||
@@ -448,6 +454,14 @@ internal static class ReplicaGroupCommitterCommits
     /// <returns><see langword="true" /> when the outcome is unknown.</returns>
     internal static bool IsPostAppendOutcome(Exception error) =>
         error is InvalidOperationException && error.Message.StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+
+    internal static bool AuthorizesEmptySeal(
+        ReplicaGroupCommitter owner, ReplicaTargetStageRecord command, ReplicaSourceAuthority authority)
+    {
+        var participant = command.SourceImage ? command.Intent.Source : command.Intent.Target;
+        var batch = FindAuthorizedBatch(owner, command.ClusterId, command.Intent, participant);
+        return AuthorizesStage(batch, command) && (!command.SourceImage || HasSourceFence(authority.Read(command.Intent.Slot), command));
+    }
 
     private static CatalogTransferBatch? FindAuthorizedBatch(ReplicaGroupCommitter owner, Guid cluster, HandoffInterval intent, Guid participant)
     {
