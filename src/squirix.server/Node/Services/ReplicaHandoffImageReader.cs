@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Services;
 
@@ -28,17 +29,19 @@ internal sealed class ReplicaHandoffImageReader
     internal static async ValueTask<ReadOnlyMemory<byte>> ReadChunkAsync(
         IFollowerLog log, ReplicaTargetStageState stage, int sequence, CancellationToken token)
     {
-        var index = stage.ChunkIndexes[sequence];
-        var read = await log.ReadEntriesAsync(index, 1, token).ConfigureAwait(false);
-        if (!read.Retained || read.CommitIndex < index || read.Entries.Count != 1)
-            throw new InvalidDataException("A committed stage is missing its WAL chunk.");
+        var part = await FindChunkAsync(log, stage, sequence, token).ConfigureAwait(false);
+        return part != null
+            ? part.Payload
+            : ThrowHelper.Throw<ReadOnlyMemory<byte>>(new InvalidDataException("The stage's exact committed WAL chunk is unavailable."));
+    }
 
-        var entry = read.Entries[0];
-        var action = stage.IsPrecopy ? ReplicaTargetStageAction.PrecopyChunk : ReplicaTargetStageAction.Chunk;
-        var matches = ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var part) &&
-                      part.Action == action && part.Intent == stage.Intent && part.SourceFreeze == stage.SourceFreeze &&
-                      part.Sequence == sequence && entry.LogIndex == index;
-        return matches ? part!.Payload : throw new InvalidDataException("A WAL chunk does not match the staged interval.");
+    internal static async ValueTask<ReadOnlyMemory<byte>> ReadReusableChunkAsync(
+        IFollowerLog log, ReplicaTargetStageState stage, int sequence, (Guid Cluster, bool SourceImage, string? Digest) proof, CancellationToken token)
+    {
+        var part = await FindChunkAsync(log, stage, sequence, token).ConfigureAwait(false);
+        var matches = part?.ClusterId == proof.Cluster && part.SourceImage == proof.SourceImage &&
+            string.Equals(ReplicaTargetStageDigest.Hash(part.Payload.Span), proof.Digest, StringComparison.Ordinal);
+        return matches ? part!.Payload : default;
     }
 
     internal async Task ValidateAsync(CancellationToken token)
@@ -72,6 +75,26 @@ internal sealed class ReplicaHandoffImageReader
         var body = GC.AllocateUninitializedArray<byte>(length);
         _ = await ReadExactlyAsync(body, false, token).ConfigureAwait(false);
         return ReplicaHandoffImageCodec.Decode(body);
+    }
+
+    private static async ValueTask<ReplicaTargetStageRecord?> FindChunkAsync(
+        IFollowerLog log, ReplicaTargetStageState stage, int sequence, CancellationToken token)
+    {
+        if (sequence < 0 || sequence >= stage.ChunkIndexes.Count)
+            return null;
+
+        var index = stage.ChunkIndexes[sequence];
+        var read = await log.ReadEntriesAsync(index, 1, token).ConfigureAwait(false);
+        if (!read.Retained || read.CommitIndex < index || read.Entries.Count != 1)
+            return null;
+
+        var entry = read.Entries[0];
+        var action = stage.IsPrecopy ? ReplicaTargetStageAction.PrecopyChunk : ReplicaTargetStageAction.Chunk;
+        if (entry.LogIndex != index || !ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var part))
+            return null;
+
+        var matches = part.Action == action && part.Intent == stage.Intent && part.SourceFreeze == stage.SourceFreeze && part.Sequence == sequence;
+        return matches ? part : null;
     }
 
     private async ValueTask<bool> ReadExactlyAsync(Memory<byte> destination, bool atBoundary, CancellationToken token)

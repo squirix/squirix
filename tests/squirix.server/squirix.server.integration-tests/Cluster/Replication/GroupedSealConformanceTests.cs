@@ -145,10 +145,113 @@ public sealed class GroupedSealConformanceTests
         _ = await Assert.That((await LocalHandoffChunk.ReadAsync(log, stale, token)).IsEmpty).IsTrue();
         var different = LocalReadRequest(seal, seal.Position, ReplicaTargetStageDigest.Hash([8]));
         _ = await Assert.That((await LocalHandoffChunk.ReadAsync(log, different, token)).IsEmpty).IsTrue();
+        var foreign = LocalReadRequest(seal with { ClusterId = Target }, seal.Position, digest);
+        _ = await Assert.That((await LocalHandoffChunk.ReadAsync(log, foreign, token)).IsEmpty).IsTrue();
+
+        IFollowerLog sourceLog = log;
+        var image = (await sourceLog.ReadTargetStageAsync(seal.Intent.Slot, 2, token))!;
+        var unavailablePage = image with { ChunkIndexes = [3UL] };
+        var missing = await ReplicaHandoffImageReader.ReadReusableChunkAsync(log, unavailablePage, 0, (Cluster, true, digest), token);
+        _ = await Assert.That(missing.IsEmpty).IsTrue();
+        var wrongRole = await ReplicaHandoffImageReader.ReadReusableChunkAsync(log, image, 0, (Cluster, false, digest), token);
+        _ = await Assert.That(wrongRole.IsEmpty).IsTrue();
+    }
+
+    /// <summary>The target must commit local bytes in its own WAL before they count after source deletion and a term change.</summary>
+    /// <param name="committed">Whether the target successfully committed the chunk before the term changed.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReusedBytesRecoverFromTargetWal(bool committed, CancellationToken token)
+    {
+        using var destination = new TempDirectory("local-handoff-destination");
+        byte[] expected = [4, 2, 1];
+        var digest = ReplicaTargetStageDigest.Hash(expected);
+        var seal = First with { Position = new(2, 1), Sequence = 1, Digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, digest) };
+        using (var origin = new TempDirectory("local-handoff-origin"))
+        {
+            await using var source = Open(origin, Source);
+            await source.OpenSeededAsync(token);
+            var chunk = seal with { Action = ReplicaTargetStageAction.Chunk, Position = new(1, 1), Payload = expected, Digest = null, Sequence = 0 };
+            await AppendAsync(source, [Entry(chunk with { SourceImage = true }), Entry(seal with { SourceImage = true })], 0, 0, 0, token);
+            await CommitAsync(source, 2, token);
+            _ = await Assert.That((await source.AdvanceAppliedAsync(2, token)).Success).IsTrue();
+
+            await using var target = Open(destination);
+            await target.OpenSeededAsync(token);
+            var local = await LocalHandoffChunk.ReadAsync(source, LocalReadRequest(seal, seal.Position, digest), token);
+            _ = await Assert.That(local.Span.SequenceEqual(expected)).IsTrue();
+            await AppendAsync(target, [Entry(chunk with { Payload = local })], 0, 0, 0, token);
+            if (committed)
+                await CommitAsync(target, 1, token);
+        }
+
+        await using var recovered = Open(destination);
+        await recovered.OpenAsync(token);
+        IFollowerLog log = recovered;
+        var status = await log.GetStatusAsync(token);
+        var stage = await log.ReadTargetStageAsync(seal.Intent.Slot, status.CommitIndex, token);
+        _ = await Assert.That(HandoffStageRun.MatchingStage(stage, seal)).IsNull();
+        var run = new HandoffStageRun(1, new(2, 2));
+        var proposal = run.Prepare(0, seal, stage);
+        _ = await Assert.That(proposal != null).IsEqualTo(committed);
+        if (!committed)
+            return;
+
+        await AppendAsync(recovered, [proposal!.Value], 1, 1, 1, token);
+        await CommitAsync(recovered, 2, token);
+        _ = await Assert.That((await run.ReadResultsAsync(log, 1, token))[0]).IsNull();
+        var receipt = (await run.ReadResultsAsync(log, 2, token))[0]!;
+        var actual = await ReplicaHandoffImageReader.ReadChunkAsync(log, receipt, 0, token);
+        _ = await Assert.That(receipt.Ready).IsEqualTo(new HandoffLogPosition(2, 2));
+        _ = await Assert.That(actual.Span.SequenceEqual(expected)).IsTrue();
+    }
+
+    /// <summary>Delayed controls from the first transfer never retire the newer same-host return image.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task OldControlsKeepReturnedGeneration(CancellationToken token)
+    {
+        using var directory = new TempDirectory("local-handoff-return");
+        var old = First with { Position = new(1, 1), SourceImage = true };
+        var cleanup = Activation(old, 20) with { Position = new(2, 1), Action = ReplicaTargetStageAction.ReleaseSource };
+        var returned = old.Intent with { Source = Target, Target = Source, Epoch = 2, ClaimIndex = 21, AttemptIndex = 22 };
+        byte[] fresh = [42];
+        var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, ReplicaTargetStageDigest.Hash(fresh));
+        var chunk = new ReplicaTargetStageRecord(1, Cluster, new(3, 2), ReplicaTargetStageAction.Chunk, returned, new(14, 2), Payload: fresh);
+        var seal = chunk with { Position = new(4, 2), Action = ReplicaTargetStageAction.Seal, Sequence = 1, Digest = digest, Payload = default };
+        await PersistReturnAsync(directory, old, cleanup, chunk, seal, token);
+
+        await using var recovered = Open(directory, Source);
+        await recovered.OpenAsync(token);
+        var abort = old with { Position = new(5, 3), Action = ReplicaTargetStageAction.Abort, Digest = null, SourceFreeze = null, AbortIndex = 23 };
+        var replay = cleanup with { Position = new(6, 3) };
+        var activation = Activation(old, 20) with { Position = new(7, 3), SourceImage = false };
+        await AppendAsync(recovered, [Entry(abort), Entry(replay), Entry(activation)], 4, 2, 4, token);
+        await CommitAsync(recovered, 7, token);
+
+        IFollowerLog log = recovered;
+        var stage = (await log.ReadTargetStageAsync(returned.Slot, 7, token))!;
+        var bytes = await ReplicaHandoffImageReader.ReadChunkAsync(log, stage, 0, token);
+        _ = await Assert.That((stage.Intent, stage.IsTerminal)).IsEqualTo((returned, false));
+        _ = await Assert.That(stage.Ready).IsEqualTo(seal.Position);
+        _ = await Assert.That(bytes.Span.SequenceEqual(fresh)).IsTrue();
+    }
+
+    private static async Task PersistReturnAsync(
+        string directory, ReplicaTargetStageRecord old, ReplicaTargetStageRecord cleanup, ReplicaTargetStageRecord chunk, ReplicaTargetStageRecord seal, CancellationToken token)
+    {
+        await using var log = Open(directory, Source);
+        await log.OpenSeededAsync(token);
+        await AppendAsync(log, [Entry(old), Entry(cleanup)], 0, 0, 0, token);
+        await CommitAsync(log, 2, token);
+        await AppendAsync(log, [Entry(chunk), Entry(seal)], 2, 1, 2, token);
+        await CommitAsync(log, 4, token);
     }
 
     private static HandoffPeerRequest LocalReadRequest(ReplicaTargetStageRecord seal, HandoffLogPosition ready, string digest) =>
-        new() { Cluster = Cluster, Intent = seal.Intent, Step = HandoffPeerStep.StageLocalChunk, Freeze = seal.SourceFreeze, Ready = ready, Digest = digest };
+        new() { Cluster = seal.ClusterId, Intent = seal.Intent, Step = HandoffPeerStep.StageLocalChunk, Freeze = seal.SourceFreeze, Ready = ready, Digest = digest };
 
     private static ReplicaTargetStageRecord Activation(ReplicaTargetStageRecord seal, ulong decision) =>
         seal with { Action = ReplicaTargetStageAction.Activate, SealedAt = seal.Position, ActivationDecisionIndex = decision };
