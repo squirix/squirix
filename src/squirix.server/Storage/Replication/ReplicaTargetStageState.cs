@@ -28,6 +28,12 @@ internal sealed record ReplicaTargetStageState(
 {
     internal ImmutableList<ulong> ChunkIndexes { get; init; } = [];
 
+    internal ImmutableList<string> PrecopyDigests { get; init; } = [];
+
+    internal bool IsPrecopy { get; init; }
+
+    internal int PrecopyBytes { get; init; }
+
     internal bool IsAborted => AbortIndex != 0;
 
     internal bool IsTerminal => IsAborted || ActivationDecisionIndex != 0;

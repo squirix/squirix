@@ -50,4 +50,22 @@ internal enum HandoffPeerStep : byte
 
     /// <summary>Stages verified bytes from an independently retained local source log.</summary>
     StageLocalChunk = 16,
+
+    /// <summary>Produces an invisible source image, or uses the ordinary freeze when pre-copy is unavailable.</summary>
+    PrepareOrFreeze = 17,
+
+    /// <summary>Opens the same applied source generation on the target.</summary>
+    BeginPrecopyTarget = 18,
+
+    /// <summary>Reads one chunk of the exact source pre-copy.</summary>
+    ReadPrecopyChunk = 19,
+
+    /// <summary>Stores an invisible provisional chunk on the target quorum.</summary>
+    StagePrecopyChunk = 20,
+
+    /// <summary>Checks the complete provisional image without authorizing cutover.</summary>
+    SealPrecopyTarget = 21,
+
+    /// <summary>Copies an exact matching provisional chunk into the final target WAL.</summary>
+    StagePrecopiedChunk = 22,
 }

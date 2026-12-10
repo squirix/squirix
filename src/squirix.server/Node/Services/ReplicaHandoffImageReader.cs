@@ -34,8 +34,9 @@ internal sealed class ReplicaHandoffImageReader
             throw new InvalidDataException("A committed stage is missing its WAL chunk.");
 
         var entry = read.Entries[0];
+        var action = stage.IsPrecopy ? ReplicaTargetStageAction.PrecopyChunk : ReplicaTargetStageAction.Chunk;
         var matches = ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var part) &&
-                      part.Action == ReplicaTargetStageAction.Chunk && part.Intent == stage.Intent && part.SourceFreeze == stage.SourceFreeze &&
+                      part.Action == action && part.Intent == stage.Intent && part.SourceFreeze == stage.SourceFreeze &&
                       part.Sequence == sequence && entry.LogIndex == index;
         return matches ? part!.Payload : throw new InvalidDataException("A WAL chunk does not match the staged interval.");
     }

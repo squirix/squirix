@@ -60,6 +60,14 @@ internal interface IFollowerLog : IAsyncDisposable
     ValueTask<ReplicaTargetStageState?> ReadTargetStageAsync(int slot, ulong index, CancellationToken cancellationToken) =>
         ValueTask.FromResult<ReplicaTargetStageState?>(null);
 
+    /// <summary>Reads the invisible pre-copy rooted at a retained committed boundary.</summary>
+    /// <param name="slot">The slot being migrated.</param>
+    /// <param name="index">The committed boundary to project.</param>
+    /// <param name="cancellationToken">The caller's cancellation token.</param>
+    /// <returns>The provisional stage, if it still pins the log.</returns>
+    ValueTask<ReplicaTargetStageState?> ReadPrecopyStageAsync(int slot, ulong index, CancellationToken cancellationToken) =>
+        ValueTask.FromResult<ReplicaTargetStageState?>(null);
+
     /// <summary>Reads applied activation records above the snapshot so a restart can recover their client outcomes.</summary>
     /// <param name="cancellationToken">The caller's cancellation token.</param>
     /// <returns>The exact retained activations in descending WAL order.</returns>

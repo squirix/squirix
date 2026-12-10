@@ -40,7 +40,7 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
 
         var executing = request.ForSource ? SourceAsync(local, log, request, cancellationToken) : TargetAsync(local, log, request, cancellationToken);
         var receipt = await executing.ConfigureAwait(false);
-        if (receipt?.Position != null && ObservedPhase(request.Step) is { } phase)
+        if (receipt is { Position: not null, IsPrecopy: false } && ObservedPhase(request.Step) is { } phase)
             _events.Observe(request.Intent, phase);
 
         return receipt;
@@ -48,7 +48,7 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
 
     private static string? ObservedPhase(HandoffPeerStep step) => step switch
     {
-        HandoffPeerStep.Freeze or HandoffPeerStep.FreezeAndProbeEmpty => "frozen",
+        HandoffPeerStep.Freeze or HandoffPeerStep.FreezeAndProbeEmpty or HandoffPeerStep.PrepareOrFreeze => "frozen",
         HandoffPeerStep.SealTarget => "target-ready",
         HandoffPeerStep.Activate => "target-applied",
         HandoffPeerStep.Retire => "source-retired",
@@ -78,11 +78,16 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
             case HandoffPeerStep.Freeze:
             case HandoffPeerStep.FreezeAndProbeEmpty:
                 return await FreezeAsync(local, request, token).ConfigureAwait(false);
+            case HandoffPeerStep.PrepareOrFreeze:
+                var provisional = await local.SourceImageCopy!.PrecopyAsync(local, request.Cluster, request.Intent, token).ConfigureAwait(false);
+                return Receipt(provisional) ?? await FreezeAsync(local, request, token).ConfigureAwait(false);
             case HandoffPeerStep.Capture:
                 var freeze = Source(request, ReplicaSourceHandoffAction.Freeze) with { Position = request.Freeze!.Value };
-                return Receipt(await local.SourceImageCopy!.CaptureAsync(local, freeze, token).ConfigureAwait(false));
+                var replay = await ReplicaSourceImageCopy.LoadPrecopyAsync(local, freeze, token).ConfigureAwait(false);
+                return Receipt(await local.SourceImageCopy!.CaptureAsync(local, freeze, token, replay).ConfigureAwait(false), reuse: replay != null);
             case HandoffPeerStep.ReadChunk:
             case HandoffPeerStep.ReadChunkDigest:
+            case HandoffPeerStep.ReadPrecopyChunk:
                 return await ReadChunkAsync(log, request, token).ConfigureAwait(false);
             case HandoffPeerStep.Retire:
                 return await FinishSourceAsync(local, request, ReplicaSourceHandoffAction.Retire, token).ConfigureAwait(false);
@@ -96,6 +101,10 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
                     : null;
             case HandoffPeerStep.StageChunk:
             case HandoffPeerStep.StageLocalChunk:
+            case HandoffPeerStep.BeginPrecopyTarget:
+            case HandoffPeerStep.StagePrecopyChunk:
+            case HandoffPeerStep.SealPrecopyTarget:
+            case HandoffPeerStep.StagePrecopiedChunk:
             case HandoffPeerStep.SealTarget:
             case HandoffPeerStep.Activate:
             case HandoffPeerStep.AbortTarget:
@@ -117,6 +126,14 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
                 return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.Chunk), token).ConfigureAwait(false));
             case HandoffPeerStep.StageLocalChunk:
                 return await StageLocalChunkAsync(local, request, token).ConfigureAwait(false);
+            case HandoffPeerStep.BeginPrecopyTarget:
+                return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.BeginPrecopy), token).ConfigureAwait(false));
+            case HandoffPeerStep.StagePrecopyChunk:
+                return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.PrecopyChunk), token).ConfigureAwait(false));
+            case HandoffPeerStep.SealPrecopyTarget:
+                return Receipt(await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.PrecopySeal), token).ConfigureAwait(false));
+            case HandoffPeerStep.StagePrecopiedChunk:
+                return await StagePrecopiedAsync(local, log, request, token).ConfigureAwait(false);
             case HandoffPeerStep.SealTarget:
                 var sealedStage = await local.CommitTargetStageAsync(Stage(request, ReplicaTargetStageAction.Seal), token).ConfigureAwait(false);
                 sealedStage ??= await InspectAsync(log, request.Intent, token).ConfigureAwait(false);
@@ -136,6 +153,8 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
             case HandoffPeerStep.Capture:
             case HandoffPeerStep.ReadChunk:
             case HandoffPeerStep.ReadChunkDigest:
+            case HandoffPeerStep.ReadPrecopyChunk:
+            case HandoffPeerStep.PrepareOrFreeze:
             case HandoffPeerStep.Retire:
             case HandoffPeerStep.Release:
             case HandoffPeerStep.AbortSource:
@@ -173,7 +192,9 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
 
     private static async Task<HandoffPeerReceipt?> ReadChunkAsync(IFollowerLog log, HandoffPeerRequest request, CancellationToken token)
     {
-        var stage = await InspectAsync(log, request.Intent, token).ConfigureAwait(false);
+        var stage = request.Step == HandoffPeerStep.ReadPrecopyChunk
+            ? await InspectPrecopyAsync(log, request.Intent, token).ConfigureAwait(false)
+            : await InspectAsync(log, request.Intent, token).ConfigureAwait(false);
         if (stage?.IsTerminal != false || stage.Ready != request.Ready || stage.SourceFreeze != request.Freeze || request.Sequence >= stage.ChunkCount)
             return null;
 
@@ -195,6 +216,24 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
 
         var command = Stage(request, ReplicaTargetStageAction.Chunk) with { Payload = bytes, Digest = null, SealedAt = null };
         return Receipt(await target.CommitTargetStageAsync(command, token).ConfigureAwait(false));
+    }
+
+    private static async Task<HandoffPeerReceipt?> StagePrecopiedAsync(
+        ReplicaGroupCommitter target, IFollowerLog log, HandoffPeerRequest request, CancellationToken token)
+    {
+        var bytes = await PrecopiedHandoffChunk.ReadAsync(log, request, token).ConfigureAwait(false);
+        if (bytes.IsEmpty)
+            return null;
+
+        var chunk = Stage(request, ReplicaTargetStageAction.Chunk) with { Payload = bytes, Digest = null };
+        return Receipt(await target.CommitTargetStageAsync(chunk, token).ConfigureAwait(false));
+    }
+
+    private static async Task<ReplicaTargetStageState?> InspectPrecopyAsync(IFollowerLog log, HandoffInterval intent, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        var stage = await log.ReadPrecopyStageAsync(intent.Slot, status.CommitIndex, token).ConfigureAwait(false);
+        return stage?.Intent == intent ? stage : null;
     }
 
     private static async Task<ReplicaTargetStageState?> InspectAsync(IFollowerLog log, HandoffInterval intent, CancellationToken token)
@@ -234,7 +273,7 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
     private static HandoffPeerReceipt? Receipt(HandoffLogPosition? position) =>
         position is { } value ? new HandoffPeerReceipt { Position = value } : null;
 
-    private static HandoffPeerReceipt? Receipt(ReplicaTargetStageState? staged, HandoffLogPosition? position = null) =>
+    private static HandoffPeerReceipt? Receipt(ReplicaTargetStageState? staged, HandoffLogPosition? position = null, bool reuse = false) =>
         staged == null
             ? null
             : new HandoffPeerReceipt
@@ -244,6 +283,8 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
                 Freeze = staged.SourceFreeze,
                 Chunks = staged.ChunkCount,
                 Digest = staged.Digest,
+                IsPrecopy = staged.IsPrecopy,
+                CanReusePrecopy = reuse,
             };
 
     private async ValueTask<bool> HasCurrentClaimAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken)

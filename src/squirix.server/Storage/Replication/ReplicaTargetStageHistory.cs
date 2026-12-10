@@ -11,9 +11,10 @@ namespace Squirix.Server.Storage.Replication;
 internal sealed class ReplicaTargetStageHistory
 {
     private ImmutableSortedDictionary<int, ReplicaTargetStageState> _baseline = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
-    private SortedList<ulong, (ReplicaTargetStageRecord Record, string? ChunkDigest)>? _suffix;
+    private SortedList<ulong, (ReplicaTargetStageRecord Record, string? ChunkDigest, int Bytes)>? _suffix;
     private ulong _baselineIndex;
     private ImmutableSortedDictionary<int, ReplicaTargetStageState> _projected = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
+    private ImmutableSortedDictionary<int, ReplicaTargetStageState> _projectedPrecopies = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
     private ulong _projectedIndex;
     private int _projectedCount;
 
@@ -60,38 +61,15 @@ internal sealed class ReplicaTargetStageHistory
             throw new InvalidDataException("Invalid target staging record in the follower WAL.");
 
         _suffix ??= [];
-        var digest = record.Action == ReplicaTargetStageAction.Chunk ? ReplicaTargetStageDigest.Hash(record.Payload.Span) : null;
-        _suffix[index] = (record with { Payload = default }, digest);
+        var digest = record.CarriesChunk ? ReplicaTargetStageDigest.Hash(record.Payload.Span) : null;
+        _suffix[index] = (record with { Payload = default }, digest, record.Payload.Length);
         if (index <= _projectedIndex)
             ResetProjection();
     }
 
-    internal ImmutableSortedDictionary<int, ReplicaTargetStageState> At(ulong index)
-    {
-        var advances = index >= _projectedIndex;
-        var state = advances ? _projected : _baseline;
-        var offset = advances ? _projectedCount : 0;
-        if (_suffix is { } suffix)
-        {
-            for (; offset < suffix.Count && suffix.Keys[offset] <= index; offset++)
-            {
-                var (record, digest) = suffix.Values[offset];
-                var slot = record.Intent.Slot;
-                _ = state.TryGetValue(slot, out var previous);
-                if (Apply(previous, record, digest) is { } next && next != previous)
-                    state = state.SetItem(slot, next);
-            }
-        }
+    internal ImmutableSortedDictionary<int, ReplicaTargetStageState> At(ulong index) => Project(index).Final;
 
-        if (advances)
-        {
-            _projected = state;
-            _projectedIndex = index;
-            _projectedCount = offset;
-        }
-
-        return state;
-    }
+    internal ImmutableSortedDictionary<int, ReplicaTargetStageState> PrecopiesAt(ulong index) => Project(index).Precopies;
 
     internal ImmutableArray<(HandoffLogPosition Position, ReplicaTargetStageState Stage)> AppliedActivations(ulong appliedIndex)
     {
@@ -115,13 +93,89 @@ internal sealed class ReplicaTargetStageHistory
 
     internal bool Pins(ulong index)
     {
-        foreach (var stage in At(index).Values)
+        var (final, precopies) = Project(index);
+        return HasPin(final, index) || HasPin(precopies, index);
+    }
+
+    private static (ImmutableSortedDictionary<int, ReplicaTargetStageState> Final, ImmutableSortedDictionary<int, ReplicaTargetStageState> Precopies)
+        ApplyRecord(
+            ImmutableSortedDictionary<int, ReplicaTargetStageState> state,
+            ImmutableSortedDictionary<int, ReplicaTargetStageState> precopies,
+            ReplicaTargetStageRecord record,
+            string? digest,
+            int bytes)
+    {
+        if (record.IsPrecopy)
+            return (state, ApplyPrecopy(state, precopies, record, digest, bytes));
+
+        var slot = record.Intent.Slot;
+        _ = state.TryGetValue(slot, out var previous);
+        if (Apply(previous, record, digest) is not { } next || next == previous)
+            return (state, precopies);
+
+        state = state.SetItem(slot, next);
+        if (next.IsTerminal && precopies.TryGetValue(slot, out var precopy) && precopy.Intent == record.Intent)
+            precopies = precopies.Remove(slot);
+
+        return (state, precopies);
+    }
+
+    private static bool HasPin(ImmutableSortedDictionary<int, ReplicaTargetStageState> stages, ulong index)
+    {
+        foreach (var stage in stages.Values)
         {
             if (stage.Pins(index))
                 return true;
         }
 
         return false;
+    }
+
+    private static ImmutableSortedDictionary<int, ReplicaTargetStageState> ApplyPrecopy(
+        ImmutableSortedDictionary<int, ReplicaTargetStageState> final,
+        ImmutableSortedDictionary<int, ReplicaTargetStageState> precopies,
+        ReplicaTargetStageRecord record,
+        string? digest,
+        int bytes)
+    {
+        var slot = record.Intent.Slot;
+        _ = precopies.TryGetValue(slot, out var current);
+        if (current != null && !HandoffPrecopy.WithinRetention(current.FirstIndex, record.Position.Index))
+        {
+            precopies = precopies.Remove(slot);
+            current = null;
+        }
+
+        if (record.Action == ReplicaTargetStageAction.BeginPrecopy)
+        {
+            // The provisional generation cannot replace a live or newer generation.
+            if (current != null || (final.TryGetValue(slot, out var terminal) && (!terminal.IsTerminal || Rejects(terminal, record))))
+                return precopies;
+
+            var initial = new ReplicaTargetStageState(record.Intent, record.SourceFreeze, record.Position.Index, record.Position, 0, ReplicaTargetStageDigest.Empty);
+            return precopies.Add(slot, initial with { IsPrecopy = true });
+        }
+
+        if (current == null || bytes > HandoffPrecopy.MaximumBytes - current.PrecopyBytes ||
+            (record.CarriesChunk && current.ChunkCount >= HandoffPrecopy.MaximumChunks))
+            return precopies;
+
+        var action = record.Action == ReplicaTargetStageAction.PrecopyChunk ? ReplicaTargetStageAction.Chunk : ReplicaTargetStageAction.Seal;
+        var next = Apply(current, record with { Action = action }, digest);
+        return next == null || next == current ? precopies : precopies.SetItem(slot, next with { PrecopyBytes = current.PrecopyBytes + bytes });
+    }
+
+    private static ImmutableSortedDictionary<int, ReplicaTargetStageState> LivePrecopies(
+        ImmutableSortedDictionary<int, ReplicaTargetStageState> precopies, ulong index)
+    {
+        var live = precopies;
+        foreach (var pair in precopies)
+        {
+            if (!HandoffPrecopy.WithinRetention(pair.Value.FirstIndex, index))
+                live = live.Remove(pair.Key);
+        }
+
+        return live;
     }
 
     private static ReplicaTargetStageState? Apply(ReplicaTargetStageState? previous, ReplicaTargetStageRecord record, string? chunkDigest)
@@ -147,6 +201,7 @@ internal sealed class ReplicaTargetStageHistory
             {
                 ChunkCount = current.ChunkCount + 1,
                 ChunkIndexes = current.ChunkIndexes.Add(record.Position.Index),
+                PrecopyDigests = current.IsPrecopy ? current.PrecopyDigests.Add(chunkDigest) : current.PrecopyDigests,
                 Digest = ReplicaTargetStageDigest.Extend(current.Digest, chunkDigest),
                 LastPosition = record.Position,
             },
@@ -171,9 +226,38 @@ internal sealed class ReplicaTargetStageHistory
     private static ReplicaTargetStageState Aborted(ReplicaTargetStageRecord record) =>
         new(record.Intent, null, 0, record.Position, 0, ReplicaTargetStageDigest.Empty, null, record.AbortIndex);
 
+    private (ImmutableSortedDictionary<int, ReplicaTargetStageState> Final, ImmutableSortedDictionary<int, ReplicaTargetStageState> Precopies)
+        Project(ulong index)
+    {
+        var advances = index >= _projectedIndex;
+        var state = advances ? _projected : _baseline;
+        var precopies = advances ? _projectedPrecopies : ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
+        var offset = advances ? _projectedCount : 0;
+        if (_suffix is { } suffix)
+        {
+            for (; offset < suffix.Count && suffix.Keys[offset] <= index; offset++)
+            {
+                var (record, digest, bytes) = suffix.Values[offset];
+                (state, precopies) = ApplyRecord(state, precopies, record, digest, bytes);
+            }
+        }
+
+        precopies = LivePrecopies(precopies, index);
+        if (advances)
+        {
+            _projected = state;
+            _projectedPrecopies = precopies;
+            _projectedIndex = index;
+            _projectedCount = offset;
+        }
+
+        return (state, precopies);
+    }
+
     private void ResetProjection()
     {
         _projected = _baseline;
+        _projectedPrecopies = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
         _projectedIndex = _baselineIndex;
         _projectedCount = 0;
     }

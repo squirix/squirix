@@ -17,4 +17,13 @@ internal enum ReplicaTargetStageAction
 
     /// <summary>Releases the frozen source image after that source retired the exact activated interval.</summary>
     ReleaseSource = 5,
+
+    /// <summary>Pins the applied source generation and launches an invisible pre-copy.</summary>
+    BeginPrecopy = 6,
+
+    /// <summary>Persists bytes from the pinned pre-copy generation.</summary>
+    PrecopyChunk = 7,
+
+    /// <summary>Seals the reusable bytes without granting serving authority.</summary>
+    PrecopySeal = 8,
 }

@@ -35,6 +35,9 @@ internal static class ReplicaTargetStageCodec
             ReplicaTargetStageAction.Abort => 3,
             ReplicaTargetStageAction.Activate => 4,
             ReplicaTargetStageAction.ReleaseSource => 5,
+            ReplicaTargetStageAction.BeginPrecopy => 6,
+            ReplicaTargetStageAction.PrecopyChunk => 7,
+            ReplicaTargetStageAction.PrecopySeal => 8,
             _ => throw new InvalidDataException("Unknown target stage action."),
         });
         WriteIntent(ref writer, record.Intent);
@@ -113,6 +116,9 @@ internal static class ReplicaTargetStageCodec
         3 => ReplicaTargetStageAction.Abort,
         4 => ReplicaTargetStageAction.Activate,
         5 => ReplicaTargetStageAction.ReleaseSource,
+        6 => ReplicaTargetStageAction.BeginPrecopy,
+        7 => ReplicaTargetStageAction.PrecopyChunk,
+        8 => ReplicaTargetStageAction.PrecopySeal,
         _ => throw new InvalidDataException("Unknown target stage action."),
     };
 }

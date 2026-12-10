@@ -349,6 +349,9 @@ internal static class ReplicaGroupCommitterCommits
 
         private Task<ReplicaTargetStageState?> CommitHandoffStageOrSealAsync(ReplicaTargetStageRecord command, CancellationToken token)
         {
+            if (command.IsPrecopy)
+                return committer.CommitPrecopyStageAsync(command, token);
+
             var grouped = (command.Action is ReplicaTargetStageAction.Seal or ReplicaTargetStageAction.Activate) &&
                 HandoffCommitBounds.Charge(command.Intent.Lower, command.Intent.Upper) <= HandoffCommitBounds.MaximumBytes;
             return grouped ? committer.CommitStageRunItemAsync(command, token) : committer.CommitHandoffStageAsync(command, token);
@@ -478,6 +481,10 @@ internal static class ReplicaGroupCommitterCommits
     internal static Task<bool> ValidateHandoffSealAsync(IFollowerLog log, ReplicaTargetStageState? previous, ReplicaTargetStageRecord seal, CancellationToken token) =>
         ValidateStageAsync(log, previous, seal, token);
 
+    internal static Task<ReplicaTargetStageState?> ReplayHandoffChunkAsync(
+        IFollowerLog log, ReplicaTargetStageState? state, ReplicaTargetStageRecord chunk, CancellationToken token) =>
+        ReplayChunkAsync(log, state, chunk, token);
+
     internal static Task FlushHandoffActivationsAsync(ReplicaGroupCommitter owner, IFollowerLog log, ulong index, CancellationToken token) =>
         FlushActivationAsync(owner, log, index, token);
 
@@ -504,7 +511,8 @@ internal static class ReplicaGroupCommitterCommits
     private static bool AuthorizesStage(CatalogTransferBatch? batch, ReplicaTargetStageRecord command) =>
         command.Action switch
         {
-            ReplicaTargetStageAction.Chunk or ReplicaTargetStageAction.Seal => batch?.DecisionIndex == 0,
+            ReplicaTargetStageAction.Chunk or ReplicaTargetStageAction.Seal or ReplicaTargetStageAction.BeginPrecopy or
+                ReplicaTargetStageAction.PrecopyChunk or ReplicaTargetStageAction.PrecopySeal => batch?.DecisionIndex == 0,
             ReplicaTargetStageAction.Abort => batch?.IsAborted == true && batch.DecisionIndex == command.AbortIndex,
             ReplicaTargetStageAction.Activate when !command.SourceImage => batch?.Decision is { } decision && batch.DecisionIndex == command.ActivationDecisionIndex &&
                                                   command.SourceFreeze == decision.Freeze && command.SealedAt == decision.Ready &&
@@ -519,6 +527,8 @@ internal static class ReplicaGroupCommitterCommits
         {
             ReplicaTargetStageAction.Chunk or ReplicaTargetStageAction.Seal =>
                 fence?.Frozen is { } active && active.Intent == command.Intent && active.Position == command.SourceFreeze,
+            ReplicaTargetStageAction.BeginPrecopy or ReplicaTargetStageAction.PrecopyChunk or ReplicaTargetStageAction.PrecopySeal =>
+                fence?.Frozen == null && (fence == null || fence.Epoch < command.Intent.Epoch || fence.AttemptIndex < command.Intent.AttemptIndex),
             ReplicaTargetStageAction.Abort => true,
             ReplicaTargetStageAction.ReleaseSource => fence is { Frozen: null } && fence.Epoch == command.Intent.Epoch &&
                 fence.AttemptIndex == command.Intent.AttemptIndex && fence.RetiredUpper == command.Intent.Upper &&
