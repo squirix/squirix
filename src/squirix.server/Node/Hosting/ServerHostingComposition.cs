@@ -601,7 +601,7 @@ internal static class ServerHostingComposition
                 HandoffDurability = catalog == null ? null : sp.Require<IJournalCoordinator>(),
                 SourceImageCopy = catalog == null
                     ? null
-                    : new ReplicaSourceImageCopy(sp.Require<ILocalCacheSnapshotReader<StoredValue>>(), sp.Require<CatalogHandoffEvents>()),
+                    : new ReplicaSourceImageCopy(physical, sp.Require<CatalogHandoffEvents>()),
                 TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
                 SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),

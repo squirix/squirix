@@ -27,7 +27,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     private readonly CacheExpiryAuthority _expiry;
     private readonly Footprint? _footprint;
     private readonly Lock _lock = new();
-    private readonly SlotStore<T> _store = new();
+    private readonly SlotStore<T> _store;
     private readonly TimeProvider _timeProvider;
 
     /// <summary>Initializes a new instance of the <see cref="PhysicalCache{T}" /> class.</summary>
@@ -40,15 +40,18 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     /// </param>
     /// <param name="groupForKey">Original replication owner of a key for bounded caches.</param>
     /// <param name="criticalMemoryThresholdBytes">The first critical byte count for RAM-only write admission, or <see langword="null" /> when an outer layer decides admission.</param>
+    /// <param name="indexRedisSlots">Whether to maintain a resident-key inventory for Redis slot traversal.</param>
     internal PhysicalCache(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
         EvictionOptions? eviction = null,
         CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock,
         Func<CacheKey, string>? groupForKey = null,
-        long? criticalMemoryThresholdBytes = null)
+        long? criticalMemoryThresholdBytes = null,
+        bool indexRedisSlots = false)
     {
         _timeProvider = timeProvider;
+        _store = new SlotStore<T>(indexRedisSlots);
         var options = eviction ?? new EvictionOptions { Policy = EvictionPolicyType.Lru };
         if (estimator != null)
             _footprint = new Footprint(CacheEntrySizeEstimator<T>.ForEviction(estimator, options), criticalMemoryThresholdBytes);
@@ -102,32 +105,8 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
-    public async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateLiveAsync([EnumeratorCancellation] CancellationToken cancellationToken)
-    {
-        const int yieldEvery = 256;
-
-        // Snapshot the key set under the lock, then look up one key at a time, without the lock unless
-        // a writer gets in the way. This never holds _lock across a `yield return` or an `await`, and the
-        // lookup deliberately does not touch eviction order or frequency, nor remove an expired entry: a
-        // snapshot read must not reorder LRU, inflate LFU counts or change the store for entries it merely enumerates.
-        CacheKey[] keys;
-        lock (_lock)
-            keys = _store.CopyKeysLocked();
-
-        var produced = 0;
-        foreach (var key in keys)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
-                continue;
-
-            yield return (key, read.ToEntry());
-            produced++;
-            if (produced % yieldEvery == 0)
-                await Task.Yield();
-        }
-    }
+    public IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateLiveAsync(CancellationToken cancellationToken) =>
+        Reader.EnumerateEntriesAsync(null, cancellationToken);
 
     public NodeCacheEntry<T>? GetEntry(CacheKey key, CancellationToken cancellationToken)
     {
@@ -424,6 +403,41 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         {
             cancellationToken.ThrowIfCancellationRequested();
             return TryRead(key, false, out var read) ? read.ToEntry() : null;
+        }
+
+        /// <summary>Enumerates the stored entries of one Redis slot under the configured expiry policy.</summary>
+        /// <param name="slot">The selected Redis slot.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>The inventory of the selected slot.</returns>
+        internal IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, CancellationToken cancellationToken) =>
+            EnumerateEntriesAsync(slot, cancellationToken);
+
+        internal async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateEntriesAsync(
+            int? slot, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            const int yieldEvery = 256;
+
+            // Snapshot the key set under the lock, then look up one key at a time, without the lock unless
+            // a writer gets in the way. This never holds _lock across a `yield return` or an `await`, and the
+            // lookup deliberately does not touch eviction order or frequency, nor remove an expired entry: a
+            // snapshot read must not reorder LRU, inflate LFU counts or change the store for entries it merely enumerates.
+            CacheKey[] keys;
+            lock (_owner._lock)
+                keys = slot is { } selected ? _owner._store.CopySlotKeysLocked(selected) : _owner._store.CopyKeysLocked();
+
+            var produced = 0;
+            foreach (var key in keys)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!TryRead(key, false, out var read) || _owner.IsExpired(read.ExpiresUtc))
+                    continue;
+
+                yield return (key, read.ToEntry());
+                produced++;
+                if (produced % yieldEvery == 0)
+                    await Task.Yield();
+            }
         }
 
         /// <summary>Reads the entry of a key, without the cache lock unless a writer gets in the way or the read must change the cache.</summary>
