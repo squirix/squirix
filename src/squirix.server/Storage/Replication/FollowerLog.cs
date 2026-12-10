@@ -517,6 +517,15 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     }
 
     /// <inheritdoc />
+    async ValueTask<ReplicaTargetStageState?> IFollowerLog.ReadPrecopyStageAsync(int slot, ulong index, CancellationToken cancellationToken)
+    {
+        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
+        return index > _meta.CommitIndex || index < _journal.SnapshotBaseline.LastIncludedIndex
+            ? throw new ArgumentOutOfRangeException(nameof(index), "Pre-copy staging requires a retained committed boundary.")
+            : _journal.TargetStages.PrecopiesAt(index).GetValueOrDefault(slot);
+    }
+
+    /// <inheritdoc />
     async ValueTask<ImmutableArray<(HandoffLogPosition Position, ReplicaTargetStageState Stage)>> IFollowerLog.ReadAppliedActivationsAsync(CancellationToken cancellationToken)
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
