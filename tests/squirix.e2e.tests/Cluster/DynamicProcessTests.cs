@@ -135,10 +135,14 @@ public sealed class DynamicProcessTests
         var nodes = new DynamicProcessNode[replicaCount];
         try
         {
+            int? diagnosticSlot = scenario is Scenario.RegisterHandoff or Scenario.RespHandoff ? DynamicRegisterHandoff.MovingSlot : null;
             for (var index = 0; index < nodes.Length; index++)
             {
                 var node = new DynamicProcessNode(
-                    string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario == Scenario.RegisterHandoff);
+                    string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario == Scenario.RegisterHandoff)
+                {
+                    RebalanceDiagnosticSlot = diagnosticSlot,
+                };
                 nodes[index] = node;
                 relays?.Attach(node, token);
             }
