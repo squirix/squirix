@@ -41,6 +41,11 @@ internal readonly record struct Response
 
     internal static Response Integer(long value) => new(ResponseKind.Integer, number: value);
 
+    internal static void WriteArray(IBufferWriter<byte> buffer, int items) => AppendNumber(buffer, "*"u8[0], items);
+
+    internal static void WriteMap(IBufferWriter<byte> buffer, int pairs, bool resp3) =>
+        AppendNumber(buffer, resp3 ? "%"u8[0] : "*"u8[0], resp3 ? pairs : checked(pairs * 2));
+
     internal void AppendTo(IBufferWriter<byte> buffer, bool resp3)
     {
         switch (_kind)

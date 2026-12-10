@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IdentityModel.Tokens.Jwt;
 using System.IO;
 using System.Net.Http;
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,7 +24,7 @@ internal sealed class ServerProcess : IAsyncDisposable
     private readonly ProcessPortReservation _port;
     private readonly ProcessPortReservation _management;
 
-    private ServerProcess(Process process, DirectoryInfo directory, ProcessPortReservation port, ProcessPortReservation management, string? bearerToken)
+    private ServerProcess(Process process, DirectoryInfo directory, ProcessPortReservation port, ProcessPortReservation management, string? bearerToken, SslClientAuthenticationOptions? tls)
     {
         _process = process;
         _directory = directory;
@@ -32,10 +33,14 @@ internal sealed class ServerProcess : IAsyncDisposable
         Uri = port.Uri;
         BearerToken = bearerToken;
         _handler = new SocketsHttpHandler { UseProxy = false };
+        if (tls != null)
+            _handler.SslOptions = tls;
         HttpClient = new HttpClient(_handler, false) { BaseAddress = management.Uri };
         _output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         _errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
     }
+
+    internal int Id => _process.Id;
 
     /// <summary>Gets the node's external HTTPS endpoint.</summary>
     internal Uri Uri { get; }
@@ -82,11 +87,23 @@ internal sealed class ServerProcess : IAsyncDisposable
     /// <param name="authenticated">Whether JWT authentication is enabled for this node.</param>
     /// <param name="cancellationToken">Cancellation token for startup.</param>
     /// <param name="configure">Optional child-process configuration applied before startup.</param>
+    /// <param name="clientPort">Optional preassigned client port transferred to the running process.</param>
+    /// <param name="tls">TLS trust settings for the management endpoint, when the fixture assigns its own certificate.</param>
+    /// <param name="waitForReady">Whether to wait for readiness rather than process liveness.</param>
+    /// <param name="hostPath">Optional released host assembly for a cross-version check.</param>
     /// <returns>The running process, owned by the caller.</returns>
-    internal static async Task<ServerProcess> StartAsync(bool authenticated, CancellationToken cancellationToken, Func<ProcessStartInfo, CancellationToken, Task>? configure = null)
+    /// <exception cref="TimeoutException">The process did not become ready within the startup budget.</exception>
+    internal static async Task<ServerProcess> StartAsync(
+        bool authenticated,
+        CancellationToken cancellationToken,
+        Func<ProcessStartInfo, CancellationToken, Task>? configure = null,
+        ProcessPortReservation? clientPort = null,
+        SslClientAuthenticationOptions? tls = null,
+        bool waitForReady = true,
+        string? hostPath = null)
     {
-        var hostPath = FindHostPath();
-        var port = ProcessPortReservation.Reserve();
+        hostPath ??= FindHostPath();
+        var port = clientPort ?? ProcessPortReservation.Reserve();
         DirectoryInfo directory;
         try
         {
@@ -112,19 +129,22 @@ internal sealed class ServerProcess : IAsyncDisposable
             start.Environment["SQUIRIX_MANAGEMENT_URI"] = management.Uri.AbsoluteUri;
             if (configure != null)
                 await configure(start, cancellationToken).ConfigureAwait(false);
+            var clustered = ServerStartupProbe.ConfigureDiagnostics(start);
             var bearerToken = authenticated ? ConfigureAuthentication(start) : null;
             port.ReleaseForStart();
             management.ReleaseForStart();
             process = Process.Start(start) ?? ThrowStartFailed();
-            server = new ServerProcess(process, directory, port, management, bearerToken);
-            await server.WaitUntilReadyAsync(cancellationToken).ConfigureAwait(false);
+            server = new ServerProcess(process, directory, port, management, bearerToken, tls);
+            await server.WaitForHealthAsync(waitForReady, clustered, cancellationToken).ConfigureAwait(false);
             return server;
         }
-        catch
+        catch (Exception error)
         {
             if (server != null)
             {
                 await server.DisposeAsync().ConfigureAwait(false);
+                if (error is TimeoutException)
+                    throw new TimeoutException(error.Message + await server.ReadStartupOutputAsync().ConfigureAwait(false), error);
             }
             else
             {
@@ -201,6 +221,9 @@ internal sealed class ServerProcess : IAsyncDisposable
 
     private static string FindHostPath()
     {
+        if (Environment.GetEnvironmentVariable("SQUIRIX_TEST_SERVER_HOST") is { } published)
+            return File.Exists(published) ? published : throw new FileNotFoundException("The published server host was not found.", published);
+
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory != null && !File.Exists(Path.Join(directory.FullName, "squirix.slnx")))
             directory = directory.Parent;
@@ -213,11 +236,21 @@ internal sealed class ServerProcess : IAsyncDisposable
         return File.Exists(path) ? path : throw new FileNotFoundException("Build the server host before running process tests.", path);
     }
 
-    private async Task WaitUntilReadyAsync(CancellationToken cancellationToken)
+    private static string Tail(string output)
     {
+        const int retainedCharacters = 6000;
+        return output.Length <= retainedCharacters ? output : output[^retainedCharacters..];
+    }
+
+    private async Task WaitForHealthAsync(bool waitForReady, bool clustered, CancellationToken cancellationToken)
+    {
+        // The management listener closes every response. Pace fresh TLS handshakes while all macOS voters are booting.
+        var interval = TimeSpan.FromMilliseconds(clustered && OperatingSystem.IsMacOS() ? 250 : 50);
+        var budget = TimeSpan.FromSeconds(clustered && waitForReady ? 60 : 30);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        var probe = new ServerStartupProbe(HttpClient, new Uri(ManagementUri, "/health/ready"), _process, TimeSpan.FromMilliseconds(50));
+        timeout.CancelAfter(budget);
+        var endpoint = new Uri(ManagementUri, waitForReady ? "/health/ready" : "/health/live");
+        var probe = new ServerStartupProbe(HttpClient, endpoint, _process, interval);
         try
         {
             await probe.WaitAsync(timeout.Token).ConfigureAwait(false);
@@ -225,11 +258,18 @@ internal sealed class ServerProcess : IAsyncDisposable
         catch (OperationCanceledException error) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             var details = await probe.DescribeAsync(BearerToken, cancellationToken).ConfigureAwait(false);
-            throw new TimeoutException($"Server did not become ready within 30 seconds. {details}", error);
+            throw new TimeoutException($"Server process {_process.Id} did not pass {endpoint} within {budget}. {details}", error);
         }
         catch (InvalidOperationException error) when (_process.HasExited)
         {
-            throw new InvalidOperationException($"{error.Message} {await _output.ConfigureAwait(false)} {await _errors.ConfigureAwait(false)}", error);
+            throw new InvalidOperationException(error.Message + await ReadStartupOutputAsync().ConfigureAwait(false), error);
         }
+    }
+
+    private async Task<string> ReadStartupOutputAsync()
+    {
+        var stdout = await _output.ConfigureAwait(false);
+        var stderr = await _errors.ConfigureAwait(false);
+        return $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
     }
 }

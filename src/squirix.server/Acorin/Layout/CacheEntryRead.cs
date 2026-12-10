@@ -12,7 +12,11 @@ namespace Squirix.Server.Acorin.Layout;
 /// <param name="Tags">The tags.</param>
 internal readonly record struct CacheEntryRead<T>(T? Value, long Version, DateTime? ExpiresUtc, FrozenDictionary<string, string>? Tags)
 {
+    internal EntryOrigin ReplicaOrigin { get; init; }
+
+    internal EntryInheritedVersion? InheritedVersion { get; init; }
+
     /// <summary>Builds the entry a read returns.</summary>
     /// <returns>A new entry with these fields.</returns>
-    internal SlotEntry<T> ToSlotEntry() => new(Value, Version, ExpiresUtc, tags: Tags);
+    internal SlotEntry<T> ToSlotEntry() => new(Value, Version, ExpiresUtc, tags: Tags) { ReplicaOrigin = ReplicaOrigin, InheritedVersion = InheritedVersion };
 }

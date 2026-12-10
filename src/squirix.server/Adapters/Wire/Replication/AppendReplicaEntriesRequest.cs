@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using Squirix.Networking.Scurry;
@@ -12,6 +13,7 @@ internal sealed class AppendReplicaEntriesRequest : WireMessage
     private const byte PreviousTermFromHeader = 4;
     private const byte CommitAtPreviousIndex = 8;
     private const byte BatchTermFromHeader = 16;
+    private const byte VotingPresent = 32;
 
     internal static WireParser<AppendReplicaEntriesRequest> Parser { get; } = new(Read);
 
@@ -22,6 +24,7 @@ internal sealed class AppendReplicaEntriesRequest : WireMessage
     internal ulong PrevLogTerm { get; set; }
 
     internal ulong LeaderCommitIndex { get; set; }
+    internal ReadOnlyMemory<byte> EffectiveVoting { get; set; }
 
     internal IReadOnlyList<FollowerLogEntry> Entries { get; set; } = [];
 
@@ -30,6 +33,8 @@ internal sealed class AppendReplicaEntriesRequest : WireMessage
         var flags = GetFlags();
         writer.Byte(flags);
         Header?.Encode(ref writer);
+        if ((flags & VotingPresent) != 0)
+            writer.Bytes(EffectiveVoting);
         writer.Unsigned(PrevLogIndex);
         if ((flags & PreviousTermFromHeader) == 0)
             writer.Unsigned(PrevLogTerm);
@@ -54,18 +59,20 @@ internal sealed class AppendReplicaEntriesRequest : WireMessage
 
     private static AppendReplicaEntriesRequest Read(ref WireReader reader)
     {
-        var flags = reader.Flags(HeaderPresent | Sequential | PreviousTermFromHeader | CommitAtPreviousIndex | BatchTermFromHeader);
+        var flags = reader.Flags(HeaderPresent | Sequential | PreviousTermFromHeader | CommitAtPreviousIndex | BatchTermFromHeader | VotingPresent);
         var header = (flags & HeaderPresent) != 0 ? EnvelopeHeader.Read(ref reader) : null;
         var sequential = (flags & Sequential) != 0;
         if ((header == null && (flags & (PreviousTermFromHeader | BatchTermFromHeader)) != 0) || (!sequential && (flags & BatchTermFromHeader) != 0))
             throw new InvalidDataException("Invalid replica append term flags.");
 
+        var voting = (flags & VotingPresent) != 0 ? reader.Bytes(out _) : default;
         var previous = reader.Unsigned();
         var previousTerm = (flags & PreviousTermFromHeader) != 0 ? header!.Term : reader.Unsigned();
         var commit = (flags & CommitAtPreviousIndex) != 0 ? previous : reader.Unsigned();
         return new AppendReplicaEntriesRequest
         {
             Header = header,
+            EffectiveVoting = voting,
             PrevLogIndex = previous,
             PrevLogTerm = previousTerm,
             LeaderCommitIndex = commit,
@@ -96,6 +103,8 @@ internal sealed class AppendReplicaEntriesRequest : WireMessage
     private byte GetFlags()
     {
         var flags = Header == null ? byte.MinValue : HeaderPresent;
+        if (!EffectiveVoting.IsEmpty)
+            flags |= VotingPresent;
         if (Header?.Term == PrevLogTerm)
             flags |= PreviousTermFromHeader;
         if (LeaderCommitIndex == PrevLogIndex)

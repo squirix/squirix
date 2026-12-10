@@ -127,7 +127,7 @@ internal static class CatalogPlacement
         for (var i = 0; i < orderedGroups.Length; i++)
         {
             var group = orderedGroups[i];
-            if (group == Guid.Empty || !loads.TryAdd(group, -DesiredSlots(i, orderedGroups.Length)))
+            if (group == Guid.Empty || !loads.TryAdd(group, -SlotPartition.RangeSize(i, orderedGroups.Length)))
                 throw new ArgumentException("Placement group IDs must be nonempty and distinct.", nameof(orderedGroups));
         }
 
@@ -142,13 +142,10 @@ internal static class CatalogPlacement
         return loads;
     }
 
-    private static int DesiredSlots(int position, int groups)
-    {
-        var (equalShare, extra) = Math.DivRem(RedisHashSlot.Count, groups);
-        return equalShare + (position < extra ? 1 : 0);
-    }
-
-    private static HashSet<int> ProjectPending(CatalogSlotMap map, Dictionary<Guid, int> loads, ReadOnlySpan<CatalogSlotMove> pending)
+    private static HashSet<int> ProjectPending(
+        CatalogSlotMap map,
+        Dictionary<Guid, int> loads,
+        ReadOnlySpan<CatalogSlotMove> pending)
     {
         var slots = new HashSet<int>(pending.Length);
         foreach (ref readonly var move in pending)

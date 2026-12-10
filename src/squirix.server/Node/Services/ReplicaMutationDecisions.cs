@@ -71,6 +71,8 @@ internal static class ReplicaMutationDecisions
     {
         null => Unchanged(),
         _ when IsExpired(current, now) => Expired(current),
+        _ when entry.ExpectedVersion is { } version && current.CurrentVersion != version.Origin => Unchanged(),
+        _ when entry.ExpectedVersion != null => Upsert(entry.Value, current.Version, current.Tags, PinnedTicks(current.ExpiresUtc)),
         _ => DecideSet(entry, now),
     };
 

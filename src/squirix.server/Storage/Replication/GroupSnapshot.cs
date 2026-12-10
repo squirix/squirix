@@ -27,6 +27,15 @@ internal readonly record struct GroupSnapshot(
     IReadOnlyList<GroupIdempotencyRecord> CommittedOutcomes,
     DateTime CapturedUtc)
 {
+    /// <summary>Gets the latest voting configuration at or below the snapshot boundary, when present.</summary>
+    internal ReplicaVotingRecord? VotingConfiguration { get; init; }
+
+    internal ReadOnlyMemory<byte> SourceFenceImage { get; init; }
+
+    internal ReadOnlyMemory<byte> TargetStageImage { get; init; }
+
+    internal ReadOnlyMemory<byte> CatalogImage { get; init; }
+
     /// <summary>Gets or initializes local WAL positions stored in the snapshot pointer, outside the transferable image.</summary>
     internal (ulong Generation, long Offset, long RewrittenOffset, long RewrittenBoundary, ulong RewrittenGeneration) WalPosition { get; init; }
 }

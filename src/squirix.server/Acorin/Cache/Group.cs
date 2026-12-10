@@ -126,7 +126,7 @@ internal sealed partial class Group<T>
         }
     }
 
-    internal async IAsyncEnumerable<SlotKey> EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    internal async IAsyncEnumerable<SlotKey> EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken, bool includeExpired = false)
     {
         const int yieldEvery = 256;
         SlotKey[] keys;
@@ -138,7 +138,7 @@ internal sealed partial class Group<T>
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!Reader.IsLiveKey(key))
+            if (!IsIndexedKey(key, includeExpired))
                 continue;
 
             yield return key;
@@ -336,15 +336,20 @@ internal sealed partial class Group<T>
 
             var previous = node.ExpiresUtc;
             var recovering = writeKind == WriteKind.Recovery;
-            node.PrepareWrite(normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            node.PrepareWrite(normalized.Version, normalized.ExpiresUtc, normalized.Tags, normalized.ReplicaOrigin, normalized.InheritedVersion);
             var keyed = _store.Keyed;
             var retiredRevision = 0L;
             var stored = keyed == null ? normalized.Value : keyed.PrepareValue(in node, key, normalized.Value, recovering, out retiredRevision, in prepared);
-            node.Write(key, stored, normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            node.Write(key, stored, normalized.Version, normalized.ExpiresUtc, normalized.Tags, normalized.ReplicaOrigin, normalized.InheritedVersion);
             keyed?.CompleteWrite(in node, key, stored, retiredRevision);
+            _eviction.ReassignLocked(in node, normalized.ReplicaOrigin);
             _footprint?.Resize(in node, bytes.GetValueOrDefault());
             _deadlines.MovedLocked(in node, previous);
-            node.RecordAccess();
+
+            // Installing a transferred value does not count as a client access.
+            if (normalized.InheritedVersion == null)
+                node.RecordAccess();
+
             return writeKind == WriteKind.TryReplace;
         }
     }
@@ -377,7 +382,7 @@ internal sealed partial class Group<T>
         _footprint?.Release(in node);
 
         if (node.Policy is { } bounded)
-            _eviction.Remove(in node, bounded);
+            _eviction.Remove(bounded);
 
         node.MarkRemoved();
         _deadlines.CompactLocked();
@@ -785,7 +790,11 @@ internal sealed partial class Group<T>
             if (owner._eviction.Enabled && !owner._eviction.TryPlanInsert(target.Key, kind >= WriteKind.JournaledSet, victim, out planned))
                 return;
 
-            var fields = new CacheEntryRead<T>(entry.Value, entry.Version, entry.ExpiresUtc, entry.Tags);
+            var fields = new CacheEntryRead<T>(entry.Value, entry.Version, entry.ExpiresUtc, entry.Tags)
+            {
+                ReplicaOrigin = entry.ReplicaOrigin,
+                InheritedVersion = entry.InheritedVersion,
+            };
             var displaced = default(CacheSlot<T>);
             var inserted = owner._eviction.Enabled
                 ? owner._eviction.Add(target, in fields, bytes, planned, out displaced, kind == WriteKind.Recovery, in prepared)

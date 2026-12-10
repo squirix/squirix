@@ -29,6 +29,18 @@ internal sealed class ServerStartupProbe
         _interval = interval;
     }
 
+    internal static bool ConfigureDiagnostics(ProcessStartInfo start)
+    {
+        var clustered = start.Environment.ContainsKey("SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT");
+        if (clustered && OperatingSystem.IsMacOS())
+        {
+            start.Environment["Logging__LogLevel__Squirix.Server.Node.Services.ReplicaElectionService"] = "Information";
+            start.Environment["Logging__LogLevel__Squirix.Server.Node.Services.CatalogBootstrapService"] = "Information";
+        }
+
+        return clustered;
+    }
+
     internal async Task WaitAsync(CancellationToken token)
     {
         while (true)

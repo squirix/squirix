@@ -32,6 +32,8 @@ internal static class ServerOpContract
 
     internal const string RingMismatchDetail = "Cluster ring mismatch: the forwarding node and the key owner disagree on the peer list, ring settings or server version; nothing was executed.";
 
+    internal const string SlotTransferInProgressDetail = ClusterNativeRedirect.Retry;
+
     private const string EntryTagCountExceededDetail = "Entry tag count exceeds the maximum of 32.";
 
     private const string EntryTagKeyTooLargeDetail = "Entry tag key exceeds the maximum UTF-8 size of 256 bytes.";
@@ -64,6 +66,8 @@ internal static class ServerOpContract
     /// <summary>Creates the refusal of a leader read whose confirmed read index memory did not apply in time.</summary>
     /// <returns><see cref="FrameStatus.Unavailable" /> with <see cref="ReadIndexUnappliedDetail" />: nothing was read, so a retry may succeed later.</returns>
     internal static ServerCallException ReadIndexUnapplied() => new(FrameStatus.Unavailable, ReadIndexUnappliedDetail);
+
+    internal static ServerCallException SlotTransferInProgress() => new(FrameStatus.Unavailable, SlotTransferInProgressDetail);
 
     internal static SquirixException CommitOutcomeUnknown() => new(SquirixErrorCode.CommitOutcomeUnknown, "CommitOutcomeUnknown", CommitOutcomeUnknownDetail);
 

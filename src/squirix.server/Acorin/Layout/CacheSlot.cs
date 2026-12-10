@@ -57,7 +57,11 @@ internal readonly record struct CacheSlot<T>
 
     private int Offset => SlotPageBase.OffsetOf(Slot);
 
-    internal CacheEntryRead<T> ReadLocked() => new(Value, Version, ExpiresUtc, Tags);
+    internal CacheEntryRead<T> ReadLocked() => new(Value, Version, ExpiresUtc, Tags)
+    {
+        ReplicaOrigin = _cells.Origin(Offset),
+        InheritedVersion = _cells.InheritedVersion(Offset),
+    };
 
     internal bool MatchesPublished(in CacheLookupKey key, ref bool unsure)
     {
@@ -83,6 +87,8 @@ internal readonly record struct CacheSlot<T>
                 var version = Version;
                 var expires = ExpiresUtc;
                 var tags = Tags;
+                var origin = _cells.Origin(Offset);
+                var inheritedVersion = _cells.InheritedVersion(Offset);
                 Interlocked.MemoryBarrier();
 
                 if (_cells.Sequence == sequence)
@@ -90,7 +96,11 @@ internal readonly record struct CacheSlot<T>
                     if (!IsStored)
                         break;
 
-                    read = new CacheEntryRead<T>(SlotPayload<T>.Unpack(value), version, expires, tags);
+                    read = new CacheEntryRead<T>(SlotPayload<T>.Unpack(value), version, expires, tags)
+                    {
+                        ReplicaOrigin = origin,
+                        InheritedVersion = inheritedVersion,
+                    };
                     return CacheReadOutcome.Present;
                 }
             }
@@ -105,18 +115,22 @@ internal readonly record struct CacheSlot<T>
         return CacheReadOutcome.Unsure;
     }
 
-    internal void PrepareWrite(long version, DateTime? expires, FrozenDictionary<string, string>? tags)
+    internal void PrepareWrite(long version, DateTime? expires, FrozenDictionary<string, string>? tags, in EntryOrigin origin = default, EntryInheritedVersion? inheritedVersion = null)
     {
         _cells.PrepareVersion(version);
+        _cells.PrepareOrigin(origin.IsKnown, inheritedVersion != null);
         if (expires != null || tags != null)
             _cells.PrepareMetadata(expires, tags);
     }
 
-    internal void Write(SlotKey key, T? value, long version, DateTime? expires, FrozenDictionary<string, string>? tags)
+    internal void Write(SlotKey key, T? value, long version, DateTime? expires, FrozenDictionary<string, string>? tags, in EntryOrigin origin = default, EntryInheritedVersion? inheritedVersion = null)
     {
-        PrepareWrite(version, expires, tags);
-        _cells.Write(Offset, key, value, version, expires, tags);
+        PrepareWrite(version, expires, tags, in origin, inheritedVersion);
+        var entry = new CacheEntryRead<T>(value, version, expires, tags) { ReplicaOrigin = origin, InheritedVersion = inheritedVersion };
+        _cells.Write(Offset, key, in entry);
     }
+
+    internal void SetPolicy(EvictionNode<T> policy) => _cells.SetPolicy(Offset, policy);
 
     internal void WriteValue(SlotKey key, T? value) => _cells.WriteValue(Offset, key, value);
 

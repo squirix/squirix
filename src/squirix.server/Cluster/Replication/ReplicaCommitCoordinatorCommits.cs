@@ -117,7 +117,7 @@ internal static class ReplicaCommitCoordinatorCommits
                 recordKind,
                 mutation.LogIndex,
                 mutation.Term,
-                new GroupReserveOptions(false, mutation.OutcomePayload.Length));
+                new GroupReserveOptions(false, mutation.OutcomePayload.Length, mutation.RoutingKey));
 
             if (reserved == GroupIdempotencyReserveResult.CapacityExceeded)
                 throw new InvalidOperationException($"{IdempotencyCapacityCode}: group idempotency capacity is exhausted.");
@@ -276,7 +276,7 @@ internal static class ReplicaCommitCoordinatorCommits
                     GroupRecordKinds.FromScope(mutation.OperationScope),
                     mutation.LogIndex,
                     mutation.Term,
-                    new GroupReserveOptions(false, mutation.OutcomePayload.Length));
+                    new GroupReserveOptions(false, mutation.OutcomePayload.Length, mutation.RoutingKey));
                 if (reserved == GroupIdempotencyReserveResult.Success)
                     continue;
 

@@ -16,11 +16,17 @@ internal sealed class EvictionScope<T>
     private EvictionNode<T>? _oldest;
     private EvictionNode<T>? _newest;
 
-    internal EvictionScope(ReplacementPolicy policy)
+    internal EvictionScope(ReplacementPolicy policy, (string Namespace, string Group) key)
     {
         _policy = policy;
+        Key = key;
+        ReplicaGroup = Guid.TryParseExact(key.Group, "N", out var group) ? group : Guid.Empty;
         _sample = policy == ReplacementPolicy.Lru ? [] : null;
     }
+
+    internal (string Namespace, string Group) Key { get; }
+
+    internal Guid ReplicaGroup { get; }
 
     internal int Count { get; private set; }
 

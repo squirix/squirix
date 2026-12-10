@@ -32,8 +32,8 @@ internal sealed class JournalPayloadPrepareCacheDecorator<T> : IRequestCache<T>,
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         _journal.RemoveAsync(operationId, cacheKey, cancellationToken, request);
 
-    public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, bool replicaApply, CancellationToken cancellationToken, object? scope = null) =>
-        _journal.RemoveAsync(operationId, cacheKey, replicaApply, cancellationToken, scope);
+    public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, bool replicaApply, CancellationToken cancellationToken, object? scope = null, ReplicaEntryOrigin retiredThrough = default) =>
+        _journal.RemoveAsync(operationId, cacheKey, replicaApply, cancellationToken, scope, retiredThrough);
 
     public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
         _journal.RemoveExpirationAsync(operationId, cacheKey, cancellationToken, request);

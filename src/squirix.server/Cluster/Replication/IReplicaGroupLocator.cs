@@ -12,4 +12,14 @@ internal interface IReplicaGroupLocator
     /// <param name="originalOwnerNodeId">Original owner selected by the vnode ring.</param>
     /// <param name="destination">Caller-owned destination whose length must equal <see cref="ReplicaCount" />.</param>
     void GetReplicaGroup(string originalOwnerNodeId, Span<string> destination);
+
+    /// <summary>Captures the ordered member table for one group at the current placement.</summary>
+    /// <param name="groupId">The group whose member table to capture.</param>
+    /// <returns>The members in replica slot order.</returns>
+    string[] GetReplicaMembers(string groupId)
+    {
+        var members = new string[ReplicaCount];
+        GetReplicaGroup(groupId, members);
+        return members;
+    }
 }

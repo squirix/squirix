@@ -281,7 +281,7 @@ internal sealed class ReplicaTransferStream
 
             return ended ??
                    await WipeAsync(transferId, linked.Token).ConfigureAwait(false) ??
-                   await EntriesAsync(transferId, walk, linked.Token).ConfigureAwait(false) ??
+                   (snapshot.CatalogImage.IsEmpty ? await EntriesAsync(transferId, walk, linked.Token).ConfigureAwait(false) : null) ??
                    await FinishAsync(transferId, linked.Token).ConfigureAwait(false) ??
                    new Result(ReplicaTransferOutcome.Transferred, string.Empty);
         }

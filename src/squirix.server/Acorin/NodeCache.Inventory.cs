@@ -29,6 +29,13 @@ internal sealed partial class NodeCache<T>
                     yield return entry;
         }
 
+        internal async IAsyncEnumerable<SlotKey> EnumerateKeysAsync(int slot, bool includeExpired, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            foreach (var group in _groups)
+                await foreach (var key in group.EnumerateKeysAsync(slot, includeExpired, cancellationToken).ConfigureAwait(false))
+                    yield return key;
+        }
+
         internal async IAsyncEnumerable<string> EnumerateScanKeysAsync(string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             var scratch = new string[ScanPageSize];
