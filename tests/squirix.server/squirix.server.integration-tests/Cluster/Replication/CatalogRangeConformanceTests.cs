@@ -25,7 +25,7 @@ public sealed class CatalogRangeConformanceTests
     private static readonly CatalogTransferDecision Ready = new(new(29, 4), new(33, 7), new string('a', 64));
     private static readonly CatalogTransferRange Span = new(0, 2);
 
-    /// <summary>A replacement leader continues the first unfinished child before advancing its neighbor.</summary>
+    /// <summary>A replacement leader recovers both children and advances each slot through its own cursor.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task ReplayedRangeTraceMatchesModel(CancellationToken token)
@@ -67,6 +67,7 @@ public sealed class CatalogRangeConformanceTests
         var resumed = CatalogCheckpointStore.Decode(CatalogCheckpointStore.Pack(checkpoint!));
         _ = await Assert.That(model.Accepts(Observe(resumed))).IsTrue();
         _ = await Assert.That(CatalogTransferLedger.First(resumed.Transfers)?.CursorIndex).IsEqualTo(12UL);
+        _ = await Assert.That(CatalogTransferLedger.Find(resumed.Transfers, 1)?.Batch?.AttemptIndex).IsEqualTo(8UL);
 
         CatalogTransferCommand[] steps =
         [
@@ -79,9 +80,9 @@ public sealed class CatalogRangeConformanceTests
             new(CatalogTransferAction.ObserveActivation, 0, 7, 15, Observation: new(36, 7)),
             new(CatalogTransferAction.BeginBatch, 1, 7, 0),
             new(CatalogTransferAction.Decide, 1, 7, 15, Decision: Ready),
-            new(CatalogTransferAction.Decide, 1, 7, 20, Decision: Ready),
+            new(CatalogTransferAction.Decide, 1, 7, 8, Decision: Ready),
             new(CatalogTransferAction.ObserveActivation, 1, 7, 15, Observation: new(37, 7)),
-            new(CatalogTransferAction.ObserveActivation, 1, 7, 20, Observation: new(37, 7)),
+            new(CatalogTransferAction.ObserveActivation, 1, 7, 8, Observation: new(37, 7)),
             new(CatalogTransferAction.Claim, 1, 0, 0, Target.GroupId, Source.GroupId, 2, Range: new CatalogTransferRange(1, 3)),
         ];
         await ReplayStepsAsync((log, store, genesis, model), steps, 2, token);

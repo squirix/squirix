@@ -17,6 +17,7 @@ internal sealed class CatalogHandoffBatch
     private readonly ReplicaGroupCommitter _metadata;
     private readonly CatalogGroupDirectory _groups;
     private readonly CatalogHandoffPeerClient _peers;
+    private readonly int _readAhead;
 
     internal CatalogHandoffBatch(
         Guid cluster,
@@ -24,7 +25,8 @@ internal sealed class CatalogHandoffBatch
         CatalogGroupDirectory groups,
         CatalogTransferClaim claim,
         CatalogTransferBatch batch,
-        CatalogHandoffPeerClient peers)
+        CatalogHandoffPeerClient peers,
+        int readAhead = CatalogHandoffChunkWindow.ReadAhead)
     {
         _cluster = cluster;
         _intent = new HandoffInterval(claim.Slot, claim.Source, claim.Target, claim.Epoch, claim.ClaimIndex, batch.AttemptIndex, claim.Cursor, batch.Upper);
@@ -32,6 +34,7 @@ internal sealed class CatalogHandoffBatch
         _metadata = metadata;
         _groups = groups;
         _peers = peers;
+        _readAhead = readAhead;
     }
 
     internal Task<bool> AdvanceAsync(CancellationToken token) =>
@@ -119,15 +122,45 @@ internal sealed class CatalogHandoffBatch
 
     private async Task<HandoffPeerReceipt?> CopyAsync(HandoffPeerReceipt source, HandoffPeerReceipt prefix, CancellationToken token)
     {
+        var reuse = _peers.TargetMayReuseSource(_groups, _intent);
         var copied = await CatalogHandoffChunkWindow.CopyAsync(
             source,
             prefix,
-            (sequence, copyToken) => SendAsync(HandoffPeerStep.ReadChunk, copyToken, (source.Freeze, source.Ready, null), sequence),
-            (sequence, bytes, copyToken) => SendAsync(HandoffPeerStep.StageChunk, copyToken, (source.Freeze, null, null), sequence, bytes: bytes),
-            token).ConfigureAwait(false);
+            (sequence, copyToken) => ReadForCopyAsync(source, sequence, reuse, copyToken),
+            (sequence, chunk, copyToken) => StageForCopyAsync(source, sequence, chunk, copyToken),
+            token,
+            _readAhead).ConfigureAwait(false);
         return copied
             ? await SendAsync(HandoffPeerStep.SealTarget, token, (source.Freeze, null, null), source.Chunks, source.Digest).ConfigureAwait(false)
             : null;
+    }
+
+    private async Task<HandoffPeerReceipt?> ReadForCopyAsync(HandoffPeerReceipt source, int sequence, bool reuse, CancellationToken token)
+    {
+        (HandoffLogPosition? Freeze, HandoffLogPosition? Ready, HandoffLogPosition? Activation) origin = (source.Freeze, source.Ready, null);
+        var digest = reuse ? await SendAsync(HandoffPeerStep.ReadChunkDigest, token, origin, sequence).ConfigureAwait(false) : null;
+        return digest ?? await SendAsync(HandoffPeerStep.ReadChunk, token, origin, sequence).ConfigureAwait(false);
+    }
+
+    private async Task<HandoffPeerReceipt?> StageForCopyAsync(
+        HandoffPeerReceipt source, int sequence, HandoffPeerReceipt chunk, CancellationToken token)
+    {
+        var bytes = chunk.Bytes;
+        if (bytes.IsEmpty)
+        {
+            (HandoffLogPosition? Freeze, HandoffLogPosition? Ready, HandoffLogPosition? Activation) origin = (source.Freeze, source.Ready, null);
+            var local = await SendAsync(HandoffPeerStep.StageLocalChunk, token, origin, sequence, chunk.Digest).ConfigureAwait(false);
+            if (local != null)
+                return local;
+
+            var remote = await ReadForCopyAsync(source, sequence, false, token).ConfigureAwait(false);
+            if (!string.Equals(CatalogHandoffChunkWindow.VerifiedDigest(remote, source), chunk.Digest, StringComparison.Ordinal))
+                return null;
+
+            bytes = remote!.Bytes;
+        }
+
+        return await SendAsync(HandoffPeerStep.StageChunk, token, (source.Freeze, null, null), sequence, bytes: bytes).ConfigureAwait(false);
     }
 
     private async Task<bool> FinishCommitAsync(CatalogTransferDecision decision, CancellationToken token)
@@ -159,13 +192,11 @@ internal sealed class CatalogHandoffBatch
         return cleared?.Position is { } applied && await RecordAsync(CatalogTransferAction.ObserveAbort, token, observation: applied).ConfigureAwait(false);
     }
 
-    private async Task<bool> RecordAsync(
+    private Task<bool> RecordAsync(
         CatalogTransferAction action, CancellationToken token, CatalogTransferDecision? decision = null, HandoffLogPosition? observation = null)
     {
         var command = new CatalogTransferCommand(action, _intent.Slot, _intent.ClaimIndex, _intent.AttemptIndex, Decision: decision, Observation: observation);
-        _ = await _metadata.CommitCatalogAsync(new CatalogLogCommand(1, _cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: command), token)
-            .ConfigureAwait(false);
-        return true;
+        return _metadata.CommitTransferAsync(_cluster, command, token);
     }
 
     private Task<HandoffPeerReceipt?> SendAsync(

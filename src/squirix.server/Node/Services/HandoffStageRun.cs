@@ -7,31 +7,31 @@ using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
 
-/// <summary>Assigns separate log positions to eligible seals and reconstructs acknowledgements at the applied boundary.</summary>
-internal sealed class HandoffSealRun
+/// <summary>Assigns separate log positions to eligible staging records and checks acknowledgement at the applied boundary.</summary>
+internal sealed class HandoffStageRun
 {
     private readonly List<(int Offset, ReplicaTargetStageRecord Seal)> _positions = [];
     private readonly Dictionary<int, ReplicaTargetStageRecord> _bySlot = [];
     private readonly int _requested;
     private readonly HandoffLogPosition _first;
 
-    internal HandoffSealRun(int requested, HandoffLogPosition first)
+    internal HandoffStageRun(int requested, HandoffLogPosition first)
     {
         _requested = requested;
         _first = first;
     }
 
-    internal static ReplicaTargetStageState? MatchingSeal(ReplicaTargetStageState? state, ReplicaTargetStageRecord seal) =>
-        state is { IsTerminal: false, Ready: not null, ChunkCount: 0 } &&
-        state.Intent == seal.Intent && state.SourceFreeze == seal.SourceFreeze && EmptyHandoffCertificate.HasEmptyDigest(state.Digest)
-            ? state
+    internal static ReplicaTargetStageState? MatchingStage(ReplicaTargetStageState? state, ReplicaTargetStageRecord command) =>
+        state?.Intent == command.Intent && state.SourceFreeze == command.SourceFreeze && state.ChunkCount == command.Sequence &&
+        string.Equals(state.Digest, command.Digest, StringComparison.Ordinal)
+            ? ReplayedStage(state, command)
             : null;
 
     internal FollowerLogEntry? Prepare(int offset, ReplicaTargetStageRecord command, ReplicaTargetStageState? previous)
     {
-        if (MatchingSeal(previous, command)?.Ready is { } retained)
+        if (MatchingStage(previous, command) is { } retained)
         {
-            _positions.Add((offset, command with { Position = retained }));
+            _positions.Add((offset, command with { Position = retained.LastPosition }));
             return null;
         }
 
@@ -45,7 +45,7 @@ internal sealed class HandoffSealRun
         }
 
         var stamped = command with { Position = new HandoffLogPosition(_first.Index + ulong.CreateChecked(_bySlot.Count), _first.Term) };
-        if (!stamped.HasShape() || !ReplicaTargetStageHistory.AcceptsSeal(previous, stamped))
+        if (!stamped.HasShape() || !CanApply(previous, stamped))
             return null;
 
         var entry = new FollowerLogEntry(stamped.Position.Index, stamped.Position.Term, ReplicaTargetStageCodec.Encode(stamped));
@@ -64,6 +64,22 @@ internal sealed class HandoffSealRun
         return results;
     }
 
+    private static ReplicaTargetStageState? ReplayedStage(ReplicaTargetStageState state, ReplicaTargetStageRecord command) =>
+        command.Action switch
+        {
+            ReplicaTargetStageAction.Seal when state is { IsTerminal: false, Ready: not null } => state,
+            ReplicaTargetStageAction.Activate when state.Ready == command.SealedAt && state.ActivationDecisionIndex == command.ActivationDecisionIndex => state,
+            _ => null,
+        };
+
+    private static bool CanApply(ReplicaTargetStageState? previous, ReplicaTargetStageRecord command) =>
+        command.Action switch
+        {
+            ReplicaTargetStageAction.Seal => ReplicaTargetStageHistory.AcceptsSeal(previous, command),
+            ReplicaTargetStageAction.Activate => previous?.AcceptsActivation(command) == true,
+            _ => false,
+        };
+
     private static async ValueTask<ReplicaTargetStageState?> ReadExactAsync(
         IFollowerLog log, ReplicaTargetStageRecord seal, ulong within, CancellationToken token)
     {
@@ -71,6 +87,6 @@ internal sealed class HandoffSealRun
             return null;
 
         var state = await log.ReadTargetStageAsync(seal.Intent.Slot, within, token).ConfigureAwait(false);
-        return state?.Ready == seal.Position ? MatchingSeal(state, seal) : null;
+        return state?.LastPosition == seal.Position ? MatchingStage(state, seal) : null;
     }
 }

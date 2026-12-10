@@ -76,6 +76,49 @@ public sealed class CatalogRangePlacementTests
         _ = await Assert.That(CatalogPlacement.PlanRange(map, [A, B, C, D], 0)).IsNull();
     }
 
+    /// <summary>A one-slot diagnostic stops at the first committed ownership change.</summary>
+    [Test]
+    public async Task DiagnosticStopsAfterOneOwnershipChange()
+    {
+        const int selected = 10;
+        var map = InitialMap(3);
+        var expected = map.Find(selected);
+        var move = CatalogPlacement.PlanAvailableRange(map, [A, B, C, D], [], 64, selected);
+        _ = await Assert.That(move).IsEqualTo(new CatalogRangeMove(new CatalogTransferRange(selected, selected + 1), A, D, 1));
+        var moved = map.Move(selected, in expected, D, 6);
+        _ = await Assert.That(CatalogPlacement.PlanAvailableRange(moved, [A, B, C, D], [], 64, selected)).IsNull();
+        var initialNeighbor = map.Find(selected + 1);
+        var finalNeighbor = moved.Find(selected + 1);
+        _ = await Assert.That((finalNeighbor.GroupId, finalNeighbor.Epoch)).IsEqualTo((initialNeighbor.GroupId, initialNeighbor.Epoch));
+    }
+
+    /// <summary>A reservation cannot block a separate source and destination pair.</summary>
+    [Test]
+    public async Task PlacementUsesIndependentGroupPair()
+    {
+        var map = InitialMap(3);
+        var e = Id(5);
+        CatalogTransferClaim pending = new(0, A, D, 1, 6);
+        var move = CatalogPlacement.PlanAvailableRange(map, [A, B, C, D, e], [pending], 4, null);
+        (Guid? Source, Guid? Target) expected = (B, e);
+        _ = await Assert.That((move?.Source, move?.Target)).IsEqualTo(expected);
+    }
+
+    /// <summary>Durable attempts of one group leave capacity for an independent pair.</summary>
+    [Test]
+    public async Task DurableAttemptLimitIsPerGroup()
+    {
+        var range = new CatalogTransferRange(0, 5);
+        var candidate = new CatalogTransferClaim(4, A, D, 1, 6, Range: range);
+        var active = ImmutableArray.CreateBuilder<CatalogTransferClaim>(CatalogTransferLedger.MaximumAttemptsPerGroup);
+        for (var slot = 0; slot < CatalogTransferLedger.MaximumAttemptsPerGroup; slot++)
+            active.Add(candidate with { Slot = slot, Batch = new CatalogTransferBatch(10UL + ulong.CreateChecked(slot), null) });
+
+        var attempts = active.MoveToImmutable();
+        _ = await Assert.That(CatalogTransferLedger.CanBegin(attempts, candidate)).IsFalse();
+        _ = await Assert.That(CatalogTransferLedger.CanBegin(attempts, new CatalogTransferClaim(5, B, C, 1, 7))).IsTrue();
+    }
+
     private static CatalogSlotMap InitialMap(int count)
     {
         var ranges = ImmutableArray.CreateBuilder<CatalogSlotRange>(count);

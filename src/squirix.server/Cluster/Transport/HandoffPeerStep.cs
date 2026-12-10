@@ -44,4 +44,10 @@ internal enum HandoffPeerStep : byte
 
     /// <summary>Commits the source fence and attempts a zero-chunk seal after it applies.</summary>
     FreezeAndProbeEmpty = 14,
+
+    /// <summary>Returns an exact source chunk digest for verified local staging.</summary>
+    ReadChunkDigest = 15,
+
+    /// <summary>Stages verified bytes from an independently retained local source log.</summary>
+    StageLocalChunk = 16,
 }

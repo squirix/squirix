@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability.Metrics;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server;
 
@@ -121,6 +122,12 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public bool QuorumReadsEnabled { get; set; }
 
+    /// <summary>Gets or sets the maximum number of simultaneous dynamic slot transfers. Zero drains active intervals and pauses new work.</summary>
+    public int RebalanceConcurrency { get; set; } = 1;
+
+    /// <summary>Gets or sets the only Redis slot eligible for a diagnostic rebalance on its initial ownership epoch.</summary>
+    public int? RebalanceDiagnosticSlot { get; set; }
+
     /// <summary>
     /// Gets or sets the replica factor including the original owner.
     /// Default is <c language="csharp">1</c>; must be between 1 and 5 and cannot exceed the number of configured peers.
@@ -206,6 +213,8 @@ public sealed class SquirixServerOptions
             ConfigurationGeneration = options.ConfigurationGeneration,
             AutomaticFailoverEnabled = options.AutomaticFailoverEnabled,
             QuorumReadsEnabled = options.QuorumReadsEnabled,
+            RebalanceConcurrency = options.RebalanceConcurrency,
+            RebalanceDiagnosticSlot = options.RebalanceDiagnosticSlot,
             ForwardConnectTimeout = options.ForwardConnectTimeout,
         };
     }
@@ -215,6 +224,13 @@ public sealed class SquirixServerOptions
         ArgumentNullException.ThrowIfNull(options);
 
         var topology = BuildTopology(options);
+        if (options.RebalanceConcurrency is < 0 or > CatalogTransferLedger.MaximumAttempts ||
+            options.RebalanceDiagnosticSlot is < 0 or >= RedisHashSlot.Count)
+        {
+            errors = ["RebalanceConcurrency must be between 0 and 16 and RebalanceDiagnosticSlot must be between 0 and 16383."];
+            return false;
+        }
+
         var dynamicFailure = ValidateDynamicOptions(options);
         if (dynamicFailure != null)
         {

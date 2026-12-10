@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ProtocolModel;
+using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -36,7 +37,7 @@ public sealed class GroupedSealConformanceTests
     public async Task RecoveredRunReturnsExactAppliedReceipts(int committedCount, CancellationToken token)
     {
         using var directory = new TempDirectory("grouped-empty-seals");
-        HandoffSealRun batch;
+        HandoffStageRun batch;
         await using (var original = Open(directory))
         {
             await original.OpenSeededAsync(token);
@@ -59,31 +60,103 @@ public sealed class GroupedSealConformanceTests
     [Test]
     public async Task QueueBoundsAndGroupIsolation()
     {
-        var queue = new HandoffSealQueue();
-        var (batch, firstOffset, leads) = queue.Join(First, HandoffSealQueue.Charge(First));
+        var queue = new HandoffCommitQueue<ReplicaTargetStageRecord, ReplicaTargetStageState?>();
+        var (batch, firstOffset, leads) = queue.Join(First, Charge(First));
         _ = await Assert.That((batch != null, firstOffset, leads)).IsEqualTo((true, 0, true));
-        for (var i = 1; i < HandoffSealQueue.MaximumItems; i++)
+        for (var i = 1; i < HandoffCommitBounds.MaximumItems; i++)
         {
-            var (sameBatch, offset, leadsNext) = queue.Join(Second, HandoffSealQueue.Charge(Second));
+            var (sameBatch, offset, leadsNext) = queue.Join(Second, Charge(Second));
             _ = await Assert.That((ReferenceEquals(batch, sameBatch), offset, leadsNext)).IsEqualTo((true, i, false));
         }
 
-        _ = await Assert.That(queue.Join(Second, HandoffSealQueue.Charge(Second)).Batch).IsNull();
-        _ = await Assert.That(new HandoffSealQueue().Join(Second, HandoffSealQueue.Charge(Second)).Leads).IsTrue();
+        _ = await Assert.That(queue.Join(Second, Charge(Second)).Batch).IsNull();
+        _ = await Assert.That(new HandoffCommitQueue<ReplicaTargetStageRecord, ReplicaTargetStageState?>().Join(Second, Charge(Second)).Leads).IsTrue();
 
         queue.Detach(batch!);
-        var large = First with { Intent = First.Intent with { Upper = new HandoffBoundary("00", new string('a', HandoffSealQueue.MaximumBytes - 512)) } };
-        var bytes = HandoffSealQueue.Charge(large);
+        var large = First with { Intent = First.Intent with { Upper = new HandoffBoundary("00", new string('a', HandoffCommitBounds.MaximumBytes - 512)) } };
+        var bytes = Charge(large);
         _ = await Assert.That(queue.Join(large, bytes).Leads).IsTrue();
         _ = await Assert.That(queue.Join(large, bytes).Batch).IsNull();
         queue.Detach(batch!);
         _ = await Assert.That(queue.Join(large, bytes).Batch).IsNull();
     }
 
-    private static async Task<HandoffSealRun> AppendRunAsync(FollowerLog log, CancellationToken token)
+    /// <summary>Independent activations preserve their decision identity and applied boundary.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ActivationRunKeepsSeparateDecisions(CancellationToken token)
+    {
+        using var directory = new TempDirectory("grouped-activations");
+        await using var log = Open(directory);
+        await log.OpenSeededAsync(token);
+        var first = First with { Position = new(1, 1) };
+        var second = Second with { Position = new(2, 1) };
+        await AppendAsync(log, [Entry(first), Entry(second)], 0, 0, 0, token);
+        await CommitAsync(log, 2, token);
+
+        IFollowerLog durable = log;
+        var a = await durable.ReadTargetStageAsync(first.Intent.Slot, 2, token);
+        var b = await durable.ReadTargetStageAsync(second.Intent.Slot, 2, token);
+        var activateA = Activation(first, 24);
+        var activateB = Activation(second, 25);
+        var run = new HandoffStageRun(3, new HandoffLogPosition(3, 2));
+        var left = run.Prepare(0, activateA, a);
+        _ = await Assert.That(run.Prepare(1, activateB with { SealedAt = new HandoffLogPosition(2, 2) }, b)).IsNull();
+        var right = run.Prepare(2, activateB, b);
+        await AppendAsync(log, [left!.Value, right!.Value], 2, 1, 2, token);
+        await CommitAsync(log, 4, token);
+
+        var appliedFirst = await run.ReadResultsAsync(log, 3, token);
+        _ = await Assert.That(appliedFirst[0]?.ActivationDecisionIndex).IsEqualTo(24UL);
+        _ = await Assert.That(appliedFirst[1]).IsNull();
+        _ = await Assert.That(appliedFirst[2]).IsNull();
+        var appliedAll = await run.ReadResultsAsync(log, 4, token);
+        _ = await Assert.That(appliedAll[2]?.ActivationDecisionIndex).IsEqualTo(25UL);
+        _ = await Assert.That(appliedAll[2]?.LastPosition).IsEqualTo(new HandoffLogPosition(4, 2));
+    }
+
+    /// <summary>The local path requires the source's exact applied generation and payload digest.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task LocalReadChecksGenerationAndDigest(CancellationToken token)
+    {
+        using var directory = new TempDirectory("local-handoff-copy");
+        await using var log = Open(directory, Source);
+        await log.OpenSeededAsync(token);
+        byte[] bytes = [1, 5, 7];
+        var chunk = First with { Action = ReplicaTargetStageAction.Chunk, Position = new(1, 1), Payload = bytes, Digest = null, SourceImage = true };
+        var digest = ReplicaTargetStageDigest.Hash(bytes);
+        var seal = First with
+        {
+            Position = new(2, 1),
+            Sequence = 1,
+            Digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, digest),
+            SourceImage = true,
+        };
+        await AppendAsync(log, [Entry(chunk), Entry(seal)], 0, 0, 0, token);
+        await CommitAsync(log, 2, token);
+
+        var expected = LocalReadRequest(seal, seal.Position, digest);
+        _ = await Assert.That((await LocalHandoffChunk.ReadAsync(log, expected, token)).IsEmpty).IsTrue();
+        _ = await Assert.That((await log.AdvanceAppliedAsync(2, token)).Success).IsTrue();
+        var verified = await LocalHandoffChunk.ReadAsync(log, expected, token);
+        _ = await Assert.That(verified.Span.SequenceEqual(bytes)).IsTrue();
+        var stale = LocalReadRequest(seal, new HandoffLogPosition(2, 2), digest);
+        _ = await Assert.That((await LocalHandoffChunk.ReadAsync(log, stale, token)).IsEmpty).IsTrue();
+        var different = LocalReadRequest(seal, seal.Position, ReplicaTargetStageDigest.Hash([8]));
+        _ = await Assert.That((await LocalHandoffChunk.ReadAsync(log, different, token)).IsEmpty).IsTrue();
+    }
+
+    private static HandoffPeerRequest LocalReadRequest(ReplicaTargetStageRecord seal, HandoffLogPosition ready, string digest) =>
+        new() { Cluster = Cluster, Intent = seal.Intent, Step = HandoffPeerStep.StageLocalChunk, Freeze = seal.SourceFreeze, Ready = ready, Digest = digest };
+
+    private static ReplicaTargetStageRecord Activation(ReplicaTargetStageRecord seal, ulong decision) =>
+        seal with { Action = ReplicaTargetStageAction.Activate, SealedAt = seal.Position, ActivationDecisionIndex = decision };
+
+    private static async Task<HandoffStageRun> AppendRunAsync(FollowerLog log, CancellationToken token)
     {
         IFollowerLog committed = log;
-        var batch = new HandoffSealRun(4, new HandoffLogPosition(2, 1));
+        var batch = new HandoffStageRun(4, new HandoffLogPosition(2, 1));
         var first = batch.Prepare(0, First, null);
         var current = await committed.ReadTargetStageAsync(Stale.Intent.Slot, 1, token);
         _ = await Assert.That(batch.Prepare(1, Stale, current)).IsNull();
@@ -109,7 +182,7 @@ public sealed class GroupedSealConformanceTests
         await CommitAsync(log, 3, token);
     }
 
-    private static async Task AssertReceiptsAsync(FollowerLog log, HandoffSealRun batch, int committedCount, ulong applied, CancellationToken token)
+    private static async Task AssertReceiptsAsync(FollowerLog log, HandoffStageRun batch, int committedCount, ulong applied, CancellationToken token)
     {
         var actual = await batch.ReadResultsAsync(log, applied, token);
         var first = EmptyIntervalTrace.SealReceipt((2, 1), committedCount > 0 ? (2UL, 1UL) : (2UL, 2UL), applied);
@@ -122,7 +195,7 @@ public sealed class GroupedSealConformanceTests
 
     private static async Task AssertRetriesAsync(IFollowerLog log, int committedCount, CancellationToken token)
     {
-        var retry = new HandoffSealRun(2, new HandoffLogPosition(4, 2));
+        var retry = new HandoffStageRun(2, new HandoffLogPosition(4, 2));
         var first = await log.ReadTargetStageAsync(First.Intent.Slot, 3, token);
         var second = await log.ReadTargetStageAsync(Second.Intent.Slot, 3, token);
         _ = await Assert.That(retry.Prepare(0, First, first)).IsNull();
@@ -155,9 +228,12 @@ public sealed class GroupedSealConformanceTests
     private static ReplicaTargetStageRecord Seal(int slot, ulong attempt) =>
         new(1, Cluster, default, ReplicaTargetStageAction.Seal, new HandoffInterval(slot, Source, Target, 1, 3, attempt, null, null), new HandoffLogPosition(1, 1), Digest: ReplicaTargetStageDigest.Empty);
 
-    private static FollowerLog Open(string directory)
+    private static int Charge(ReplicaTargetStageRecord command) =>
+        HandoffCommitBounds.Charge(command.Intent.Lower, command.Intent.Upper);
+
+    private static FollowerLog Open(string directory, Guid? participant = null)
     {
-        var group = Target.ToString("N");
+        var group = (participant ?? Target).ToString("N");
         return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
     }
 }

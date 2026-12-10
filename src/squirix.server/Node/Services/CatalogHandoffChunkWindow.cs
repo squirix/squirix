@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
@@ -16,16 +17,19 @@ internal static class CatalogHandoffChunkWindow
         HandoffPeerReceipt source,
         HandoffPeerReceipt prefix,
         Func<int, CancellationToken, Task<HandoffPeerReceipt?>> read,
-        Func<int, ReadOnlyMemory<byte>, CancellationToken, Task<HandoffPeerReceipt?>> stage,
-        CancellationToken token)
+        Func<int, HandoffPeerReceipt, CancellationToken, Task<HandoffPeerReceipt?>> stage,
+        CancellationToken token,
+        int readAhead = ReadAhead)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(readAhead, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(readAhead, ReadAhead);
         var remaining = source.Chunks - prefix.Chunks;
         var digest = prefix.Chunks == 0 ? ReplicaTargetStageDigest.Empty : prefix.Digest!;
         if (remaining <= 0)
             return remaining == 0 && string.Equals(digest, source.Digest, StringComparison.Ordinal);
 
         using var copy = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var reads = new Task<HandoffPeerReceipt?>[Math.Min(ReadAhead, remaining)];
+        var reads = new Task<HandoffPeerReceipt?>[Math.Min(readAhead, remaining)];
         var started = 0;
         try
         {
@@ -36,15 +40,16 @@ internal static class CatalogHandoffChunkWindow
             {
                 var cell = offset % reads.Length;
                 var chunk = await reads[cell].ConfigureAwait(false);
-                if (chunk?.Bytes.IsEmpty != false || chunk.Freeze != source.Freeze || chunk.Position != source.Ready)
+                var hash = VerifiedDigest(chunk, source);
+                if (hash == null)
                     return false;
 
                 if (offset < remaining - reads.Length)
                     reads[cell] = read(prefix.Chunks + offset + reads.Length, copy.Token);
 
                 var sequence = prefix.Chunks + offset;
-                digest = ReplicaTargetStageDigest.Extend(digest, ReplicaTargetStageDigest.Hash(chunk.Bytes.Span));
-                var durable = await stage(sequence, chunk.Bytes, copy.Token).ConfigureAwait(false);
+                digest = ReplicaTargetStageDigest.Extend(digest, hash);
+                var durable = await stage(sequence, chunk!, copy.Token).ConfigureAwait(false);
                 if (!Acknowledges(durable, source, sequence, digest))
                     return false;
             }
@@ -57,6 +62,15 @@ internal static class CatalogHandoffChunkWindow
             Task drain = Task.WhenAll(reads.AsSpan(0, started));
             await drain.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
+    }
+
+    internal static string? VerifiedDigest(HandoffPeerReceipt? chunk, HandoffPeerReceipt source)
+    {
+        if (chunk == null || chunk.Freeze != source.Freeze || chunk.Position != source.Ready)
+            return null;
+
+        var digest = chunk.Digest is { Length: 64 } hash && HandoffBoundary.IsHex(hash) ? hash : null;
+        return chunk.Bytes.IsEmpty ? digest : ReplicaTargetStageDigest.Hash(chunk.Bytes.Span);
     }
 
     private static bool Acknowledges(HandoffPeerReceipt? stage, HandoffPeerReceipt source, int sequence, string digest) =>

@@ -7,6 +7,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;
 
@@ -30,6 +31,10 @@ internal sealed class CatalogHandoffPeerClient
         _local = local;
         _clock = clock;
     }
+
+    internal bool TargetMayReuseSource(CatalogGroupDirectory groups, HandoffInterval intent) =>
+        groups.FindPlacement(intent.Source) is { } source && groups.FindPlacement(intent.Target) is { } target &&
+        _leaders.TryGetLeader(target.StorageId, out var leader) && source.EffectiveVoters.AsSpan().Contains(leader.NodeId);
 
     internal async Task<HandoffPeerReceipt?> SendAsync(CatalogGroupDirectory groups, HandoffPeerRequest request, CancellationToken token)
     {

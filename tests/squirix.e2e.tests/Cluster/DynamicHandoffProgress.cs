@@ -93,6 +93,12 @@ internal static class DynamicHandoffProgress
 
     private sealed class Batch
     {
+        private long _begun;
+        private long _targetReady;
+        private long _decision;
+        private long _targetApplied;
+        private long _sourceRetired;
+        private long _sourceReleased;
         private long _frozen;
         private long _sealed;
         private long _aborted;
@@ -132,6 +138,24 @@ internal static class DynamicHandoffProgress
                 case "aborted":
                     _aborted = Earliest(_aborted, timestamp);
                     break;
+                case "begun":
+                    _begun = Earliest(_begun, timestamp);
+                    break;
+                case "target-ready":
+                    _targetReady = Earliest(_targetReady, timestamp);
+                    break;
+                case "decision":
+                    _decision = Earliest(_decision, timestamp);
+                    break;
+                case "target-applied":
+                    _targetApplied = Earliest(_targetApplied, timestamp);
+                    break;
+                case "source-retired":
+                    _sourceRetired = Earliest(_sourceRetired, timestamp);
+                    break;
+                case "source-released":
+                    _sourceReleased = Earliest(_sourceReleased, timestamp);
+                    break;
                 default:
                     throw new InvalidDataException("A handoff sample has an unknown phase.");
             }
@@ -149,6 +173,15 @@ internal static class DynamicHandoffProgress
             ["keys"] = _sealed > 0 ? Keys : null,
             ["bytes"] = _sealed > 0 ? Bytes : null,
             ["stallMs"] = duration,
+            ["boundaries"] = new JsonObject
+            {
+                ["begun"] = _begun > 0 ? _begun : null,
+                ["target-ready"] = _targetReady > 0 ? _targetReady : null,
+                ["decision"] = _decision > 0 ? _decision : null,
+                ["target-applied"] = _targetApplied > 0 ? _targetApplied : null,
+                ["source-retired"] = _sourceRetired > 0 ? _sourceRetired : null,
+                ["source-released"] = _sourceReleased > 0 ? _sourceReleased : null,
+            },
         };
 
         private static long Earliest(long current, long timestamp) => current > 0 ? Math.Min(current, timestamp) : timestamp;
