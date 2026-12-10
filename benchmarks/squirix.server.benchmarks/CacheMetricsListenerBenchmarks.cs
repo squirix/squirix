@@ -32,7 +32,7 @@ public class CacheMetricsListenerBenchmarks
     public async Task SetupAsync()
     {
         _meter = new Meter("Squirix.Benchmarks.CacheMetrics");
-        var physical = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var local = new ClientCache<StoredValue>(physical, physical);
         await local.SetEntryAsync("setup", "cache", "key", _entry, CancellationToken.None).ConfigureAwait(false);
         _cache = new MetricsCacheDecorator<StoredValue>(local, new CacheMetrics(_meter));

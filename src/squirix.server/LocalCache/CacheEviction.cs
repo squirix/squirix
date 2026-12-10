@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.LocalCache.Acorin;
 
 namespace Squirix.Server.LocalCache;
 
@@ -45,40 +46,47 @@ internal sealed class CacheEviction<T>
         return scope.Victim()?.Occupant.Key ?? key;
     }
 
-    internal CacheKey? SelectPressureVictimLocked(string group) =>
-        _eviction.EvictOnMemoryPressure && _scopes!.TryGetValue((string.Empty, group), out var scope)
-            ? scope.Victim()?.Occupant.Key
-            : null;
+    internal (CacheKey Key, long Stamp)? SelectPressureVictimLocked(string group)
+    {
+        if (!_eviction.EvictOnMemoryPressure || !_scopes!.TryGetValue((string.Empty, group), out var scope))
+            return null;
 
-    internal CacheSlot<T> Add(CacheKey key, int hash, NodeCacheEntry<T> entry, long? bytes, out CacheSlot<T> removed, bool capacityDecided, CacheKey? plannedVictim)
+        var victim = scope.Victim();
+        return victim == null ? null : (victim.Occupant.Key, victim.Stamp);
+    }
+
+    internal bool TryPlanInsert(CacheKey key, bool capacityDecided, CacheKey? plannedVictim, out EvictionNode<T>? victim)
+    {
+        victim = null;
+        if (plannedVictim is { } victimKey)
+        {
+            // LFU can decline an insertion if all current entries have been read.
+            if (victimKey == key)
+                return false;
+
+            if (_store.TryGetLocked(victimKey, out var existing))
+                victim = existing.Policy;
+        }
+
+        if (capacityDecided || _expiry != CacheExpiryAuthority.LocalClock || !HasCapacity ||
+            !_scopes!.TryGetValue(ScopeOf(key), out var scope) || scope.Count < _eviction.Capacity)
+            return true;
+
+        victim = scope.Victim();
+        return victim != null;
+    }
+
+    internal CacheSlot<T> Add((CacheKey Key, int Hash) target, in CacheEntryRead<T> entry, long? bytes, EvictionNode<T>? victim, out CacheSlot<T> removed, bool recovering, scoped in PreparedAcorinKey prepared)
     {
         removed = default;
-        var scopeKey = ScopeOf(key);
+        var scopeKey = ScopeOf(target.Key);
         if (!_scopes!.TryGetValue(scopeKey, out var scope))
         {
             scope = new EvictionScope<T>(_eviction.Policy);
             _scopes.Add(scopeKey, scope);
         }
 
-        EvictionNode<T>? victim = null;
-        if (plannedVictim is { } victimKey)
-        {
-            // LFU can decline an insertion if all current entries have been read.
-            if (victimKey == key)
-                return default;
-
-            if (_store.TryGetLocked(victimKey, out var existing))
-                victim = existing.Policy;
-        }
-
-        if (!capacityDecided && _expiry == CacheExpiryAuthority.LocalClock && scope.Count >= _eviction.Capacity)
-        {
-            victim = scope.Victim();
-            if (victim == null)
-                return default;
-        }
-
-        var added = Insert(scopeKey, scope, key, hash, entry, bytes);
+        var added = Insert(scopeKey, scope, target, in entry, bytes, recovering, in prepared);
         if (victim == null)
             return added;
 
@@ -98,16 +106,17 @@ internal sealed class CacheEviction<T>
     private CacheSlot<T> Insert(
         (string Namespace, string Group) scopeKey,
         EvictionScope<T> scope,
-        CacheKey key,
-        int hash,
-        NodeCacheEntry<T> entry,
-        long? bytes)
+        (CacheKey Key, int Hash) target,
+        in CacheEntryRead<T> entry,
+        long? bytes,
+        bool recovering,
+        scoped in PreparedAcorinKey prepared)
     {
         var node = new EvictionNode<T>(scope);
         scope.Add(node);
         try
         {
-            node.Occupant = _store.AddLocked(key, hash, entry, node, bytes);
+            node.Occupant = _store.AddLocked(target.Key, target.Hash, in entry, node, bytes, recovering, in prepared);
         }
         catch
         {

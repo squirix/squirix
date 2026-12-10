@@ -117,8 +117,7 @@ internal sealed class RecoveryService<T> : INodeService
         switch (record.Operation)
         {
             case JournalOperationKind.Put:
-            {
-                var key = record.Key with { Namespace = PersistedCacheNamespace.Normalize(record.Key.Namespace) };
+                var key = record.Key;
                 var putEntryBytes = record.PutEntryBytes;
                 if (!JournalEntryPayload.TryDecode<T>(putEntryBytes.Span, out var entry, out var bytesRead))
                     throw CreateJournalDecodeFailure();
@@ -146,14 +145,10 @@ internal sealed class RecoveryService<T> : INodeService
                 int? frameLength = ReferenceEquals(recovered, entry) && bytesRead == putEntryBytes.Length ? bytesRead : null;
                 await _localCache.InsertRecoveryAsync(key, recovered, cancellationToken, frameLength).ConfigureAwait(false);
                 break;
-            }
 
             case JournalOperationKind.Remove:
-            {
-                var key = record.Key with { Namespace = PersistedCacheNamespace.Normalize(record.Key.Namespace) };
-                _ = await _localCache.RemoveRecoveryAsync(key, cancellationToken).ConfigureAwait(false);
+                _ = await _localCache.RemoveRecoveryAsync(record.Key, cancellationToken).ConfigureAwait(false);
                 break;
-            }
 
             case JournalOperationKind.IdempotencyOutcome:
             case JournalOperationKind.IdempotencyStarted:

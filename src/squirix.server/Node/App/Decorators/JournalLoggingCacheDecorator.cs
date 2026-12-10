@@ -21,7 +21,7 @@ namespace Squirix.Server.Node.App.Decorators;
 [Immutable]
 internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>, IReplicaCacheMutations<T>
 {
-    private readonly PhysicalCache<T>? _capacityCache;
+    private readonly ILocalCacheOwner<T>? _capacityCache;
     private readonly DurableMutationExecutor _executor;
     private readonly ILogicalNamespacedCache<T> _inner;
     private readonly IJournalCoordinator _journal;
@@ -36,7 +36,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         TimeProvider timeProvider,
         ILocalCacheRawReader<T> rawReader,
         string? orderedReadCacheName = null,
-        PhysicalCache<T>? capacityCache = null)
+        ILocalCacheOwner<T>? capacityCache = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(journal);
@@ -266,7 +266,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
                             s.Args.CacheKey,
                             s.Args.Entry,
                             s.Args.Prepared.EncodedLength,
-                            PhysicalCache<T>.WriteKind.JournaledTryAdd,
+                            WriteKind.JournaledTryAdd,
                             ct,
                             capacity.Victim))
                     : s.Self._inner.TryAddEntryAsync(s.Args.OperationId, s.Args.CacheName, s.Args.Key, s.Args.Entry, s.Args.Prepared.EncodedLength, ct),
@@ -301,7 +301,7 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
                 new CacheKey(args.CacheName, args.Key),
                 args.Entry,
                 args.EncodedLength,
-                PhysicalCache<T>.WriteKind.JournaledSet,
+                WriteKind.JournaledSet,
                 cancellationToken,
                 capacity.Victim);
         }

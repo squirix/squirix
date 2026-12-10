@@ -36,7 +36,7 @@ public sealed class MemoryAccountingWiringTests : NodeIntegrationTestBase
         await using var cluster = await StartClusterAsync(nodeId, options, cancellationToken);
         var host = cluster[nodeId];
         var accounting = host.GetRequiredService<IMemoryUsageAccounting>();
-        var physical = host.GetRequiredService<PhysicalCache<StoredValue>>();
+        var physical = host.GetRequiredService<NodeCache<StoredValue>>();
         var before = accounting.ReadEstimatedBytes();
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("wired"), Version = 1 };
 

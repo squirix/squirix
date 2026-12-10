@@ -340,12 +340,12 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     /// <summary>A cache on its own clock with the factory that prepares against it.</summary>
     private sealed class Harness
     {
-        private readonly PhysicalCache<StoredValue> _physical;
+        private readonly NodeCache<StoredValue> _physical;
 
         internal Harness(FakeTimeProvider clock, CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock)
         {
             Clock = clock;
-            _physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: expiry);
+            _physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: expiry);
             Cache = new ClientCache<StoredValue>(_physical, _physical);
             Factory = new ReplicaMutationFactory(Cache, "g1", 1UL, clock, NullLogger.Instance);
         }

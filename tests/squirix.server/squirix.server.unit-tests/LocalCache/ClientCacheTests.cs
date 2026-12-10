@@ -23,7 +23,7 @@ public sealed class ClientCacheTests : ServerUnitTestBase
     [Test]
     public async Task ValueHitReturnsStoredValue(CancellationToken cancellationToken)
     {
-        var physical = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var cache = new ClientCache<string>(physical, physical);
         await cache.SetEntryAsync("op", CacheName, Key, new NodeCacheEntry<string>("v"), cancellationToken);
 

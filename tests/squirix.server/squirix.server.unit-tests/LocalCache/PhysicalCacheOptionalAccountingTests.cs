@@ -30,7 +30,7 @@ public sealed class PhysicalCacheOptionalAccountingTests : ServerUnitTestBase
     {
         var clock = new FakeTimeProvider(Start);
         var expiry = committedExpiry ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock;
-        var cache = new PhysicalCache<string>(clock, null, expiry: expiry);
+        var cache = new NodeCache<string>(clock, null, expiry: expiry);
         ILocalCacheStats stats = cache;
         var key = new CacheKey("ns", "key");
         var ttl = TimeSpan.FromMinutes(2);
@@ -75,7 +75,7 @@ public sealed class PhysicalCacheOptionalAccountingTests : ServerUnitTestBase
         var clock = new FakeTimeProvider(Start);
         var estimator = new CacheEntrySizeEstimator<string>();
         var eviction = new EvictionOptions { Capacity = capacity, Policy = EvictionPolicyType.Fifo };
-        var cache = new PhysicalCache<string>(clock, enabled ? estimator : null, eviction);
+        var cache = new NodeCache<string>(clock, enabled ? estimator : null, eviction);
         ILocalCacheStats stats = cache;
         var keys = new CacheKey[48];
         for (var i = 0; i < keys.Length; i++)
@@ -120,7 +120,7 @@ public sealed class PhysicalCacheOptionalAccountingTests : ServerUnitTestBase
         var estimator = new CacheEntrySizeEstimator<string>();
         var entry = new NodeCacheEntry<string>("value");
         var entryBytes = estimator.EstimateBytes(new CacheKey("ns", "key-0"), entry, false);
-        var cache = new PhysicalCache<string>(new FakeTimeProvider(Start), estimator, criticalMemoryThresholdBytes: entryBytes * 3);
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator, criticalMemoryThresholdBytes: entryBytes * 3);
         ILocalCacheStats stats = cache;
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writes = new Task<bool>[8];
@@ -146,7 +146,7 @@ public sealed class PhysicalCacheOptionalAccountingTests : ServerUnitTestBase
         var initial = new NodeCacheEntry<string>("small");
         var initialBytes = estimator.EstimateBytes(key, initial, false);
         var threshold = initialBytes + CacheEntryDeadlineSize.IndexBytes;
-        var cache = new PhysicalCache<string>(new FakeTimeProvider(Start), estimator, criticalMemoryThresholdBytes: threshold);
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator, criticalMemoryThresholdBytes: threshold);
         ILocalCacheStats stats = cache;
         cache.Set(key, initial, cancellationToken);
 
@@ -189,7 +189,7 @@ public sealed class PhysicalCacheOptionalAccountingTests : ServerUnitTestBase
         var key = new CacheKey("ns", "key");
         var old = new NodeCacheEntry<string>(new string('o', 128), 1, Start.UtcDateTime.AddMinutes(1));
         var residentBytes = estimator.EstimateBytes(key, old, false);
-        var cache = new PhysicalCache<string>(clock, estimator, criticalMemoryThresholdBytes: residentBytes + 1);
+        var cache = new NodeCache<string>(clock, estimator, criticalMemoryThresholdBytes: residentBytes + 1);
         ILocalCacheStats stats = cache;
         cache.Set(key, old, cancellationToken);
         clock.Advance(TimeSpan.FromMinutes(2));
@@ -209,7 +209,7 @@ public sealed class PhysicalCacheOptionalAccountingTests : ServerUnitTestBase
 
     private static async Task<bool> TryInsertAsync(
         Task start,
-        PhysicalCache<string> cache,
+        NodeCache<string> cache,
         CacheKey key,
         NodeCacheEntry<string> entry,
         bool tryAdd,
@@ -230,7 +230,7 @@ public sealed class PhysicalCacheOptionalAccountingTests : ServerUnitTestBase
         }
     }
 
-    private static async Task MutateAsync(Task start, PhysicalCache<string> cache, CacheKey[] keys, int worker, CancellationToken cancellationToken)
+    private static async Task MutateAsync(Task start, NodeCache<string> cache, CacheKey[] keys, int worker, CancellationToken cancellationToken)
     {
         await start;
         for (var i = 0; i < 641; i++)

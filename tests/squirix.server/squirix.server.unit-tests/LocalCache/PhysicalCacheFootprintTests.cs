@@ -16,7 +16,7 @@ using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.LocalCache;
 
-/// <summary>Every <see cref="PhysicalCache{T}" /> operation that stores, resizes or drops an entry moves its estimated bytes by the estimate of that entry.</summary>
+/// <summary>Every <see cref="NodeCache{T}" /> operation that stores, resizes or drops an entry moves its estimated bytes by the estimate of that entry.</summary>
 [Immutable]
 public sealed class PhysicalCacheFootprintTests : ServerUnitTestBase
 {
@@ -214,7 +214,7 @@ public sealed class PhysicalCacheFootprintTests : ServerUnitTestBase
         var estimator = ICacheEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
         _ = estimator.EstimateBytes(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<bool>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
-        var cache = new PhysicalCache<string>(new FakeTimeProvider(Start), estimator.Object);
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object);
         cache.Set(KeyA, Entry("stored"), cancellationToken);
         armed = true;
 
@@ -238,7 +238,7 @@ public sealed class PhysicalCacheFootprintTests : ServerUnitTestBase
         _ = estimator.MeasureValue(Arg.Any<string?>()).Returns(0L);
         _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<long>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
-        var cache = new PhysicalCache<string>(new FakeTimeProvider(Start), estimator.Object);
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object);
         cache.Set(KeyA, Entry("stored"), cancellationToken);
         armed = true;
 
@@ -263,7 +263,7 @@ public sealed class PhysicalCacheFootprintTests : ServerUnitTestBase
         _ = estimator.MeasureValue(Arg.Any<string?>()).Returns(0L);
         _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<long>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
-        var cache = new PhysicalCache<string>(new FakeTimeProvider(Start), estimator.Object, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lru });
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lru });
         cache.Set(KeyA, Entry("oldest"), cancellationToken);
         cache.Set(KeyB, Entry("newest"), cancellationToken);
         armed = true;
@@ -288,7 +288,7 @@ public sealed class PhysicalCacheFootprintTests : ServerUnitTestBase
         var estimator = ICacheEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
         _ = estimator.EstimateBytes(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<bool>())
                      .Returns(static (_, entry, _) => string.Equals(entry.Value, "large", StringComparison.Ordinal) ? large : 7L);
-        var cache = new PhysicalCache<string>(TimeProvider.System, estimator.Object);
+        var cache = new NodeCache<string>(TimeProvider.System, estimator.Object);
         cache.Set(KeyA, Entry("first"), cancellationToken);
         cache.Set(KeyB, Entry("second"), cancellationToken);
         cache.Set(KeyB, new NodeCacheEntry<string>("large", long.MaxValue), cancellationToken);
@@ -308,7 +308,7 @@ public sealed class PhysicalCacheFootprintTests : ServerUnitTestBase
 
     private static long Cost(CacheKey key, NodeCacheEntry<string> entry) => Estimator.EstimateBytes(key, entry, false);
 
-    private static PhysicalCache<string> Create(TimeProvider clock, EvictionOptions? eviction = null, CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock) =>
+    private static NodeCache<string> Create(TimeProvider clock, EvictionOptions? eviction = null, CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock) =>
         new(clock, Estimator, eviction, expiry);
 
     private static NodeCacheEntry<string> Entry(string value, DateTime? expiresUtc = null) => new(value, 1, expiresUtc);

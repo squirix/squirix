@@ -1,0 +1,7 @@
+[CacheBypassCopy.cs]
+# The non-temporal x86 copy avoids write-allocate traffic for large working sets. Span.CopyTo took roughly 3x longer for 64 KiB writes over a 256 MiB destination ring.
+dotnet_diagnostic.S6640.severity = none
+
+[ValueAllocator.cs]
+# Native medium blocks keep value bytes off the GC heap. The managed equivalent allocated 4180 bytes per value during block churn, versus 20 to 23 managed bytes for native blocks.
+dotnet_diagnostic.S6640.severity = none

@@ -33,7 +33,7 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     public async Task GroupWalkYieldsOnlyItsEntries(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         Seed(physical, cancellationToken);
         var entries = new ReplicaGroupEntries(physical, Locator());
 
@@ -52,7 +52,7 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     public async Task PastDeadlineEntryHiddenWithLocalExpiry(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         Seed(physical, cancellationToken);
         clock.Advance(Ttl + Ttl);
 
@@ -72,7 +72,7 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     public async Task PastDeadlineEntryKeptWithCommittedExpiry(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         Seed(physical, cancellationToken);
         clock.Advance(Ttl + Ttl);
 
@@ -89,7 +89,7 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     public async Task WalkOfAllGroupsNamesOwners(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         Seed(physical, cancellationToken);
 
         var all = await CollectAsync(new ReplicaGroupEntries(physical, Locator()).EnumerateAsync(null, cancellationToken), cancellationToken);
@@ -128,7 +128,7 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
         return locator.Object;
     }
 
-    private static void Seed(PhysicalCache<StoredValue> physical, CancellationToken cancellationToken)
+    private static void Seed(NodeCache<StoredValue> physical, CancellationToken cancellationToken)
     {
         physical.Set(new CacheKey(CacheName, "n1-a"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         physical.Set(new CacheKey(CacheName, "n1-b"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);

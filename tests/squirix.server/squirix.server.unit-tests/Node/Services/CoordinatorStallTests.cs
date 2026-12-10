@@ -77,7 +77,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     public async Task SnapshotPublishesWhileMemoryIsCritical(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         cache.Set(CacheKey.Default("k"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);
         var pressure = new CriticalMemoryPressureReader(new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1 }), new MemoryUsageAccounting(cache));
         var snapshots = CreateCoordinator(journal, cache);
@@ -162,11 +162,11 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         journal.Writer.Flush.Arm();
     }
 
-    private static Coordinator CreateCoordinator(StallableJournal journal, PhysicalCache<StoredValue>? existingCache = null)
+    private static Coordinator CreateCoordinator(StallableJournal journal, NodeCache<StoredValue>? existingCache = null)
     {
         var persistence = journal.Journal.Options;
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
-        var cache = existingCache ?? new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = existingCache ?? new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var deps = new CoordinatorDependencies(
             new LocalCacheSnapshotCapture(cache),
             StoreFactory.CreateWriter(persistence),

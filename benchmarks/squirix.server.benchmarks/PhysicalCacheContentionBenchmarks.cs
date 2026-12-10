@@ -13,7 +13,7 @@ using Squirix.Server.Utils;
 namespace Squirix.Server.Benchmarks;
 
 /// <summary>
-/// Scaling of <see cref="PhysicalCache{T}" /> reads and writes with concurrent workers over keys that already exist. The same worker harness
+/// Scaling of <see cref="NodeCache{T}" /> reads and writes with concurrent workers over keys that already exist. The same worker harness
 /// over a <see cref="ConcurrentDictionary{TKey, TValue}" /> shows the ceiling without the cache, so the cost of its single gate can be told
 /// from the cost of the harness. Each invocation runs the operations of every worker, so the mean per operation is the wall time of one
 /// worker operation: flat across worker counts means perfect scaling. The product cache is unbounded; one bounded LRU case shows the cost
@@ -31,8 +31,8 @@ public class PhysicalCacheContentionBenchmarks
     private static readonly TimeSpan EntryTtl = TimeSpan.FromDays(1);
     private static readonly NodeCacheEntry<StoredValue> Template = new(SmallText, 1, null, EntryTtl);
     private ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>> _baseline = new();
-    private PhysicalCache<StoredValue>? _bounded;
-    private PhysicalCache<StoredValue>? _cache;
+    private NodeCache<StoredValue>? _bounded;
+    private NodeCache<StoredValue>? _cache;
     private CacheKey[] _keys = [];
 
     private enum WorkerMode
@@ -92,8 +92,8 @@ public class PhysicalCacheContentionBenchmarks
 
         var expiry = CommittedRecords ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock;
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, estimator, expiry: expiry);
-        var bounded = new PhysicalCache<StoredValue>(TimeProvider.System, estimator, new EvictionOptions { Capacity = KeyCount * 2, Policy = EvictionPolicyType.Lru }, expiry);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, estimator, expiry: expiry);
+        var bounded = new NodeCache<StoredValue>(TimeProvider.System, estimator, new EvictionOptions { Capacity = KeyCount * 2, Policy = EvictionPolicyType.Lru }, expiry);
         _cache = cache;
         _bounded = bounded;
         _baseline = new ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>>();
@@ -132,7 +132,7 @@ public class PhysicalCacheContentionBenchmarks
         return done;
     }
 
-    private int CacheWorker(PhysicalCache<StoredValue> cache, int worker)
+    private int CacheWorker(NodeCache<StoredValue> cache, int worker)
     {
         var offset = worker * WorkerStride;
         var done = 0;

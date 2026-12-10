@@ -16,7 +16,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.LocalCache;
 
-/// <summary>Unit tests for <see cref="PhysicalCache{T}" /> update/expiration races.</summary>
+/// <summary>Unit tests for <see cref="NodeCache{T}" /> update/expiration races.</summary>
 [Immutable]
 public sealed class PhysicalCacheTests : ServerUnitTestBase
 {
@@ -60,7 +60,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task AddPreservesTags(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         _ = cache.TryAdd(new CacheKey("ns", "added"), new NodeCacheEntry<string>("v", tags: TestTags), cancellationToken);
 
         var entry = cache.GetEntry(new CacheKey("ns", "added"), cancellationToken);
@@ -73,7 +73,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task DurableRecoveryInsertPreservesTags(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         await cache.InsertRecoveryAsync(new CacheKey("ns", "recovered"), new NodeCacheEntry<string>("v", tags: TestTags), cancellationToken);
 
         var entry = cache.GetEntry(new CacheKey("ns", "recovered"), cancellationToken);
@@ -86,7 +86,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task EmptySnapshotMoveNextAllocatesNothing(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var keys = new CacheKey[32];
         var entry = new NodeCacheEntry<string>("value");
         for (var i = 0; i < keys.Length; i++)
@@ -115,7 +115,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     public async Task EnumerateLiveKeepsExpiredEntry(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(time, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(time, new CacheEntrySizeEstimator<string>());
         cache.Set(new CacheKey("ns", "expired"), new NodeCacheEntry<string>("old", expiration: TimeSpan.FromMinutes(1)), cancellationToken);
         time.Advance(TimeSpan.FromMinutes(2));
 
@@ -133,7 +133,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task EnumerateLiveYieldsTags(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         cache.Set(new CacheKey("ns", "a"), new NodeCacheEntry<string>("1", tags: TestTags), cancellationToken);
 
         var entries = new List<(CacheKey Key, NodeCacheEntry<string> Entry)>();
@@ -149,7 +149,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task RemoveExpirationReturnsTrueWhenLive(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "rm_exp_live");
         cache.Set(key, new NodeCacheEntry<string> { Value = "v", ExpiresUtc = DateTime.UtcNow.AddMinutes(5) }, cancellationToken);
 
@@ -170,7 +170,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     {
         for (var i = 0; i < 50; i++)
         {
-            var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+            var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
             var key = new CacheKey("ns", "rm_exp");
             cache.Set(key, new NodeCacheEntry<string>("v", expiration: TimeSpan.FromMinutes(5), tags: TestTags), cancellationToken);
 
@@ -186,7 +186,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task SetAsyncPreservesTags(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "tagged");
         cache.Set(key, new NodeCacheEntry<string>("v", tags: TestTags), cancellationToken);
 
@@ -200,7 +200,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task TouchReturnsTrueWhenLive(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "touch_live");
         cache.Set(key, new NodeCacheEntry<string>("v"), cancellationToken);
 
@@ -218,7 +218,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     {
         for (var i = 0; i < 50; i++)
         {
-            var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+            var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
             var key = new CacheKey("ns", "touch");
             cache.Set(key, new NodeCacheEntry<string>("v", tags: TestTags), cancellationToken);
 
@@ -234,7 +234,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task UpdateAsyncMissingKeyReturnsFalse(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         _ = await Assert.That(cache.Update(new CacheKey("ns", "missing"), "v", cancellationToken)).IsFalse();
     }
 
@@ -243,7 +243,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task UpdateAsyncReplacesLiveValue(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "live");
         cache.Set(key, new NodeCacheEntry<string> { Value = "a", Version = 1 }, cancellationToken);
 
@@ -257,7 +257,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task UpdateAsyncSameValueIsNoOpSuccess(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "same");
         cache.Set(key, new NodeCacheEntry<string> { Value = "same", Version = 1 }, cancellationToken);
 
@@ -269,7 +269,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Test]
     public async Task UpdateKeepsOriginalTags(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "updated");
         cache.Set(key, new NodeCacheEntry<string>("old", tags: TestTags), cancellationToken);
 
@@ -286,7 +286,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     [Property(StressTrait.TraitName, StressTrait.TraitValue)]
     public async Task UpdateNoFalseSuccessWhenReclaimed(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "race438");
         var st = new RaceState(cache, key, cancellationToken);
 
@@ -311,7 +311,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     public async Task UpdateRemovesExpiredEntryReturnsFalse(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(time, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(time, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "expired");
         cache.Set(
             key,
@@ -341,7 +341,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     /// <param name="cache">The cache under test.</param>
     /// <param name="key">The raced key.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    private static Task RaceRemoveExpAsync(PhysicalCache<string> cache, CacheKey key, CancellationToken cancellationToken)
+    private static Task RaceRemoveExpAsync(NodeCache<string> cache, CacheKey key, CancellationToken cancellationToken)
     {
         var st = new RaceState(cache, key, cancellationToken);
         var op = Task.Factory.StartNew(RemoveExpOp, st, cancellationToken, TaskCreationOptions.None, TaskScheduler.Default);
@@ -353,7 +353,7 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
     /// <param name="cache">The cache under test.</param>
     /// <param name="key">The raced key.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    private static Task RaceTouchAsync(PhysicalCache<string> cache, CacheKey key, CancellationToken cancellationToken)
+    private static Task RaceTouchAsync(NodeCache<string> cache, CacheKey key, CancellationToken cancellationToken)
     {
         var st = new RaceState(cache, key, cancellationToken);
         var op = Task.Factory.StartNew(TouchOp, st, cancellationToken, TaskCreationOptions.None, TaskScheduler.Default);
@@ -363,14 +363,14 @@ public sealed class PhysicalCacheTests : ServerUnitTestBase
 
     private sealed class RaceState
     {
-        internal RaceState(PhysicalCache<string> cache, CacheKey key, CancellationToken ct)
+        internal RaceState(NodeCache<string> cache, CacheKey key, CancellationToken ct)
         {
             Cache = cache;
             Key = key;
             Ct = ct;
         }
 
-        internal PhysicalCache<string> Cache { get; }
+        internal NodeCache<string> Cache { get; }
 
         internal CancellationToken Ct { get; }
 

@@ -150,7 +150,7 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
     /// <exception cref="TimeoutException">Some keys did not hold their value within the bound.</exception>
     private static async Task AssertValuesAsync(ITestNodeHost host, Dictionary<string, string> expected, CancellationToken cancellationToken)
     {
-        var local = host.GetRequiredService<PhysicalCache<StoredValue>>();
+        var local = host.GetRequiredService<NodeCache<StoredValue>>();
         try
         {
             await (Local: local, Expected: expected).WaitUntilValueAsync(
@@ -230,7 +230,7 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
     /// <param name="expected">The expected value of every key.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The keys that are missing or hold another value.</returns>
-    private static List<string> FindMismatches(PhysicalCache<StoredValue> local, Dictionary<string, string> expected, CancellationToken cancellationToken)
+    private static List<string> FindMismatches(NodeCache<StoredValue> local, Dictionary<string, string> expected, CancellationToken cancellationToken)
     {
         var mismatches = new List<string>();
         foreach (var (key, value) in expected)

@@ -153,7 +153,7 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
         _ = await Assert.That(sink.HasEvent(RejectionsInstrument, ("reason", PressureGate.ReplicaPressureReason))).IsFalse();
     }
 
-    private static MemoryUsageAccounting CreateAccounting() => new(new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
+    private static MemoryUsageAccounting CreateAccounting() => new(new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
 
     private MemoryAdmissionCacheDecorator<string> Create(
         ILogicalNamespacedCache<string> inner,

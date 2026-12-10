@@ -16,7 +16,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.LocalCache;
 
-/// <summary>Reads of a <see cref="PhysicalCache{T}" /> without a capacity take no lock; these tests race them against the writers.</summary>
+/// <summary>Reads of a <see cref="NodeCache{T}" /> without a capacity take no lock; these tests race them against the writers.</summary>
 [Immutable]
 public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
 {
@@ -41,7 +41,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     [Test]
     public async Task ReaderKeepsValueIdentityDuringSlotReuse(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var keys = new[] { CacheKey.Default("left"), CacheKey.Default("right") };
         var values = new[] { new NodeCacheEntry<string>("left"), new NodeCacheEntry<string>("right") };
         var mismatches = 0;
@@ -90,7 +90,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
         const int writers = 6;
         const int iterations = 10_000;
         var estimator = new CacheEntrySizeEstimator<string>();
-        var cache = new PhysicalCache<string>(TimeProvider.System, estimator);
+        var cache = new NodeCache<string>(TimeProvider.System, estimator);
         var keys = new CacheKey[keyCount];
         for (var i = 0; i < keyCount; i++)
             keys[i] = CacheKey.Default("k" + i.ToString(CultureInfo.InvariantCulture));
@@ -138,7 +138,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     [Test]
     public async Task ReadAfterRemovalNeverFindsRemovedEntry(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var removedThrough = -1;
         var stale = 0;
         var done = false;
@@ -189,7 +189,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     [Test]
     public async Task ReadKeepsDeadlineKind(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var local = new DateTime(2100, 3, 4, 5, 6, 7, DateTimeKind.Local);
         var unspecified = new DateTime(2100, 3, 4, 5, 6, 7, DateTimeKind.Unspecified);
         var localKey = CacheKey.Default("local");
@@ -212,7 +212,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     public async Task ReusedSlotsKeepKeysAndValuesDistinct(CancellationToken cancellationToken)
     {
         const int count = 4_096;
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var keys = CreateKeys("original", count);
         var replacements = CreateKeys("replacement", count);
         foreach (var key in keys)
@@ -241,7 +241,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     public async Task ReadersFindKeysDuringGrowthWithRemovals(CancellationToken cancellationToken)
     {
         const int steps = 100_000;
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var stable = StoreStableKeys(cache, cancellationToken);
         var absent = CreateKeys("absent", StableKeyCount);
         var wrong = 0;
@@ -298,7 +298,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     public async Task ReadersFindStoredKeysWhileStoreGrows(CancellationToken cancellationToken)
     {
         const int addedCount = 200_000;
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var stable = StoreStableKeys(cache, cancellationToken);
         var absent = CreateKeys("absent", StableKeyCount);
         var wrong = 0;
@@ -347,7 +347,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     [Test]
     public async Task ReadersNeverSeeTornEntries(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         cache.Set(SharedKey, new NodeCacheEntry<string>("A", 1, DeadlineA, null, TagsA), cancellationToken);
         var torn = 0;
         var done = false;
@@ -398,7 +398,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     {
         const int writes = 200_000;
         const int setEvery = 8;
-        var cache = new PhysicalCache<Quad>(TimeProvider.System, new CacheEntrySizeEstimator<Quad>());
+        var cache = new NodeCache<Quad>(TimeProvider.System, new CacheEntrySizeEstimator<Quad>());
         cache.Set(SharedKey, new NodeCacheEntry<Quad>(new Quad(0, 0, 0, 0)), cancellationToken);
         var torn = 0;
         var done = false;
@@ -452,7 +452,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     [Test]
     public async Task ReadersRacingRemovalFindValueOrNothing(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var broken = 0;
         var done = false;
 
@@ -505,7 +505,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
         return keys;
     }
 
-    private static Func<Task> CreateLoadWorker(PhysicalCache<string> cache, CacheKey[] keys, int seed, int iterations, CancellationToken cancellationToken) =>
+    private static Func<Task> CreateLoadWorker(NodeCache<string> cache, CacheKey[] keys, int seed, int iterations, CancellationToken cancellationToken) =>
         () =>
         {
             var state = seed;
@@ -565,7 +565,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
     /// <param name="absentKey">A key never stored.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns><see langword="true" /> when a read missed the stored key or found the never-stored one.</returns>
-    private static bool ReadsWrong(PhysicalCache<string> cache, CacheKey stableKey, CacheKey absentKey, CancellationToken cancellationToken)
+    private static bool ReadsWrong(NodeCache<string> cache, CacheKey stableKey, CacheKey absentKey, CancellationToken cancellationToken)
     {
         var stable = cache.GetValue(stableKey, cancellationToken);
         var stableRaw = cache.RawReader.GetEntryRaw(stableKey, cancellationToken);
@@ -581,7 +581,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
         CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var cache = new PhysicalCache<string>(clock, estimator);
+        var cache = new NodeCache<string>(clock, estimator);
         cache.Set(SharedKey, new NodeCacheEntry<string>("stale", 1, null, TimeSpan.FromSeconds(5)), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
 
@@ -607,7 +607,7 @@ public sealed class PhysicalCacheLockFreeReadTests : ServerUnitTestBase
         return current != null && string.Equals(current.Value, "fresh", StringComparison.Ordinal) && stats.EntryCount == 1 && stats.EstimatedBytes == freshBytes;
     }
 
-    private static CacheKey[] StoreStableKeys(PhysicalCache<string> cache, CancellationToken cancellationToken)
+    private static CacheKey[] StoreStableKeys(NodeCache<string> cache, CancellationToken cancellationToken)
     {
         var stable = CreateKeys("stable", StableKeyCount);
         foreach (var key in stable)

@@ -115,7 +115,7 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
     private static Task SetLedKeyAsync(MemoryAdmissionCacheDecorator<StoredValue> admission, CancellationToken cancellationToken) =>
         admission.SetEntryAsync(NewOperationId(), CacheName, "led", Entry("led"), null, cancellationToken).AsTask();
 
-    private static async Task<long> SumOfLiveEntriesAsync(PhysicalCache<StoredValue> cache, CacheEntrySizeEstimator<StoredValue> estimator, CancellationToken cancellationToken)
+    private static async Task<long> SumOfLiveEntriesAsync(NodeCache<StoredValue> cache, CacheEntrySizeEstimator<StoredValue> estimator, CancellationToken cancellationToken)
     {
         long sum = 0;
         await foreach (var (key, entry) in cache.EnumerateLiveAsync(cancellationToken))
@@ -162,14 +162,14 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
     {
         internal FollowerCopy(string node, CacheEntrySizeEstimator<StoredValue> estimator)
         {
-            Cache = new PhysicalCache<StoredValue>(TimeProvider.System, estimator);
+            Cache = new NodeCache<StoredValue>(TimeProvider.System, estimator);
             Local = new ClientCache<StoredValue>(Cache, Cache);
             Applier = new ReplicaGroupApplier(Local, NullLogger.Instance, GroupId, node);
         }
 
         internal ReplicaGroupApplier Applier { get; }
 
-        internal PhysicalCache<StoredValue> Cache { get; }
+        internal NodeCache<StoredValue> Cache { get; }
 
         internal ClientCache<StoredValue> Local { get; }
 

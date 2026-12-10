@@ -354,7 +354,7 @@ internal static class CompactPageMeasurement
 
     private sealed class Subject
     {
-        private readonly PhysicalCache<StoredValue>? _current;
+        private readonly NodeCache<StoredValue>? _current;
         private readonly CompactPageCache? _compact;
 
         internal Subject(bool compact, bool binary)
@@ -363,7 +363,7 @@ internal static class CompactPageMeasurement
             if (compact)
                 _compact = new CompactPageCache();
             else
-                _current = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+                _current = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         }
 
         internal StoredValueKind Kind { get; }

@@ -99,9 +99,9 @@ public sealed class AdmissionDeadlineAgreementTests : DisposableServerUnitTestBa
     private static ValueTask<bool> UpdateAsync(MemoryAdmissionCacheDecorator<string> cache, string? value, CancellationToken cancellationToken) =>
         cache.UpdateAsync(UnitMutationOpIds.Default, CacheName, Key, value, null, cancellationToken);
 
-    private (MemoryAdmissionCacheDecorator<T> Decorator, PhysicalCache<T> Cache) Create<T>(long maxEstimatedCacheBytes, ICacheEntrySizeEstimator<T> estimator)
+    private (MemoryAdmissionCacheDecorator<T> Decorator, NodeCache<T> Cache) Create<T>(long maxEstimatedCacheBytes, ICacheEntrySizeEstimator<T> estimator)
     {
-        var physical = new PhysicalCache<T>(TimeProvider.System, estimator);
+        var physical = new NodeCache<T>(TimeProvider.System, estimator);
         var options = new PressureOptions { MaxEstimatedCacheBytes = maxEstimatedCacheBytes, HighPressureThresholdPercent = 99, CriticalPressureThresholdPercent = 100 };
         var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), "node-a", _testMeter);
         return (new MemoryAdmissionCacheDecorator<T>(new ClientCache<T>(physical, physical), gate, estimator), physical);

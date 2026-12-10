@@ -15,7 +15,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.LocalCache;
 
 /// <summary>
-/// Multi-threaded load tests for the invariants of a single-lock <see cref="PhysicalCache{T}" />.
+/// Multi-threaded load tests for the invariants of a single-lock <see cref="NodeCache{T}" />.
 /// The former design (a lock-free store plus a separately locked eviction index) could diverge
 /// under contention - a key present in one structure but not the other - which showed up as ghost
 /// entries that eviction could never reclaim and as single-shot CAS
@@ -46,7 +46,7 @@ public sealed class PhysicalCacheStressTests : ServerUnitTestBase
         const int iterations = 25_000;
         var policy = Unsafe.As<int, EvictionPolicyType>(ref policyInt);
         var estimator = new CacheEntrySizeEstimator<string>();
-        var cache = new PhysicalCache<string>(TimeProvider.System, estimator, new EvictionOptions { Capacity = capacity, Policy = policy });
+        var cache = new NodeCache<string>(TimeProvider.System, estimator, new EvictionOptions { Capacity = capacity, Policy = policy });
         var keys = CreateKeys(keyCount);
 
         var jobs = new Task[workers];
@@ -95,7 +95,7 @@ public sealed class PhysicalCacheStressTests : ServerUnitTestBase
         const int iterations = 10_000;
         var time = new FakeTimeProvider();
         var estimator = new CacheEntrySizeEstimator<string>();
-        var cache = new PhysicalCache<string>(time, estimator);
+        var cache = new NodeCache<string>(time, estimator);
         var keys = CreateKeys(keyCount);
         for (var i = 0; i < keys.Length; i++)
             cache.Set(keys[i], new NodeCacheEntry<string>(new string('v', 1 + (i * 13)), expiration: TimeSpan.FromHours(1)), cancellationToken);
@@ -145,7 +145,7 @@ public sealed class PhysicalCacheStressTests : ServerUnitTestBase
 
     private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
 
-    private static async Task<int> CountLiveEntriesAsync(PhysicalCache<string> cache, CancellationToken cancellationToken)
+    private static async Task<int> CountLiveEntriesAsync(NodeCache<string> cache, CancellationToken cancellationToken)
     {
         var count = 0;
         await foreach (var (_, _) in cache.EnumerateLiveAsync(cancellationToken))
@@ -219,7 +219,7 @@ public sealed class PhysicalCacheStressTests : ServerUnitTestBase
         }
     }
 
-    private static async Task<long> SumOfLiveEntriesAsync(PhysicalCache<string> cache, CacheEntrySizeEstimator<string> estimator, CancellationToken cancellationToken)
+    private static async Task<long> SumOfLiveEntriesAsync(NodeCache<string> cache, CacheEntrySizeEstimator<string> estimator, CancellationToken cancellationToken)
     {
         long sum = 0;
         await foreach (var (key, entry) in cache.EnumerateLiveAsync(cancellationToken))
@@ -231,7 +231,7 @@ public sealed class PhysicalCacheStressTests : ServerUnitTestBase
     private sealed class PhysicalCacheStressState
     {
         internal PhysicalCacheStressState(
-            PhysicalCache<string> cache,
+            NodeCache<string> cache,
             CacheKey[] keys,
             int offset,
             int iterations,
@@ -248,7 +248,7 @@ public sealed class PhysicalCacheStressTests : ServerUnitTestBase
             Ct = cancellationToken;
         }
 
-        internal PhysicalCache<string> Cache { get; }
+        internal NodeCache<string> Cache { get; }
 
         internal CancellationToken Ct { get; }
 

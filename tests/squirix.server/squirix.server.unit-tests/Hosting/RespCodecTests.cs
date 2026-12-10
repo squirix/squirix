@@ -142,6 +142,37 @@ public sealed class RespCodecTests
         _ = await Assert.That(after.Window).IsEqualTo(workingBytes);
     }
 
+    /// <summary>Repeated large frames skip intermediate windows and restore the previous receive buffer.</summary>
+    /// <param name="warm">Whether to first grow the working window to 64 KiB.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReusesWindowAcrossLargeFrames(bool warm, CancellationToken cancellationToken)
+    {
+        var reader = new RequestReader();
+        if (warm)
+        {
+            await using var first = new MemoryStream([.. "*2\r\n$4\r\nECHO\r\n$65512\r\n"u8, .. new byte[65512], .. "\r\n"u8]);
+            _ = await Assert.That(await reader.ReadAsync(first, cancellationToken)).IsEqualTo(ParseStatus.Done);
+        }
+
+        await using var stream = new LargeFrameStream();
+        for (var i = 0; i < 4; i++)
+        {
+            stream.Position = 0;
+            stream.GetBuffer()[65534] = byte.CreateChecked(i);
+            _ = await Assert.That(await reader.ReadAsync(stream, cancellationToken)).IsEqualTo(ParseStatus.Done);
+            _ = await Assert.That(reader[1].Length).IsEqualTo(65513);
+            _ = await Assert.That(reader[1].Span[^1]).IsEqualTo(byte.CreateChecked(i));
+            _ = await Assert.That(stream.Reads).IsEqualTo((i + 1) * 2);
+            _ = await Assert.That(stream.Window.Length).IsEqualTo(warm ? 65536 : 4096);
+            _ = await Assert.That(stream.Reused).IsTrue();
+        }
+
+        reader.ReleaseOverflow();
+    }
+
     /// <summary>Closes the input on invalid or oversized framing before consuming the declared payload.</summary>
     /// <param name="wire">Malformed request bytes as ASCII.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -225,6 +256,37 @@ public sealed class RespCodecTests
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             Window = buffer.Length;
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
+    private sealed class LargeFrameStream : MemoryStream
+    {
+        internal LargeFrameStream()
+        {
+            Write("*2\r\n$4\r\nECHO\r\n$65513\r\n"u8);
+            SetLength(65535);
+            Position = Length;
+            Write("\r\n"u8);
+        }
+
+        internal int Reads { get; private set; }
+
+        internal Memory<byte> Window { get; private set; }
+
+        internal bool Reused { get; private set; } = true;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position == 0)
+            {
+                if (Reads == 0)
+                    Window = buffer;
+                else
+                    Reused &= Window.Equals(buffer);
+            }
+
+            Reads++;
             return base.ReadAsync(buffer, cancellationToken);
         }
     }

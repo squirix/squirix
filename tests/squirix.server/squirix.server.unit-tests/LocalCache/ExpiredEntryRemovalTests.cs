@@ -26,7 +26,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     public async Task RemovalCanRetryAfterClockFailure(CancellationToken cancellationToken)
     {
         var clock = new FaultingClock();
-        var cache = new PhysicalCache<string>(clock, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var key = CacheKey.Default("retry");
         cache.Set(key, new NodeCacheEntry<string>("original", 1, Start.AddMinutes(1).UtcDateTime), cancellationToken);
         ILocalCacheStats stats = cache;
@@ -292,13 +292,13 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
         _ = await Assert.That(cache.ExpiredKeys.RemoveExpired()).IsEqualTo(1);
     }
 
-    private static (PhysicalCache<object?> Cache, FakeTimeProvider Clock) Create(CacheExpiryAuthority expiry, CacheEntrySizeEstimator<object?>? estimator = null)
+    private static (NodeCache<object?> Cache, FakeTimeProvider Clock) Create(CacheExpiryAuthority expiry, CacheEntrySizeEstimator<object?>? estimator = null)
     {
         var clock = new FakeTimeProvider(Start);
-        return (new PhysicalCache<object?>(clock, estimator ?? new CacheEntrySizeEstimator<object?>(), expiry: expiry), clock);
+        return (new NodeCache<object?>(clock, estimator ?? new CacheEntrySizeEstimator<object?>(), expiry: expiry), clock);
     }
 
-    private static void Set(PhysicalCache<object?> cache, string key, TimeSpan ttl, CancellationToken cancellationToken) =>
+    private static void Set(NodeCache<object?> cache, string key, TimeSpan ttl, CancellationToken cancellationToken) =>
         cache.Set(CacheKey.Default(key), new NodeCacheEntry<object?>("v", 1, null, ttl), cancellationToken);
 
     private sealed class FaultingClock : TimeProvider

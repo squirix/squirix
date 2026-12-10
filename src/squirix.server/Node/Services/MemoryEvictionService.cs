@@ -13,7 +13,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Frees cache entries while the estimated resident size exceeds the node's high threshold.</summary>
 internal sealed class MemoryEvictionService : NodeWorkerBase
 {
-    private readonly PhysicalCache<StoredValue> _cache;
+    private readonly ILocalCacheOwner<StoredValue> _cache;
     private readonly IMemoryPressureStateEvaluator _evaluator;
     private readonly ILogicalNamespacedCache<StoredValue> _local;
     private readonly ReplicaGroupCommitters? _groups;
@@ -22,7 +22,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
     private int _nextGroup;
 
     internal MemoryEvictionService(
-        PhysicalCache<StoredValue> cache,
+        ILocalCacheOwner<StoredValue> cache,
         IMemoryPressureStateEvaluator evaluator,
         ILogicalNamespacedCache<StoredValue> local,
         ReplicaGroupCommitters? groups,

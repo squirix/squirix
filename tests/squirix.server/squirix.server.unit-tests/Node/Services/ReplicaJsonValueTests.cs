@@ -95,7 +95,7 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
             NullLoggerFactory.Instance,
             clock,
             out _);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var cache = new JournalLoggingCacheDecorator<StoredValue>(
             new ClientCache<StoredValue>(physical, physical),
             journal,
@@ -105,10 +105,10 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
         await ReplicaCacheApplier.ApplyAsync(cache, in record, cancellationToken);
     }
 
-    private static async Task<PhysicalCache<StoredValue>> RecoverAsync(PersistenceOptions persistence, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<NodeCache<StoredValue>> RecoverAsync(PersistenceOptions persistence, TimeProvider clock, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var cache = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var dependencies = new RecoveryDependencies<StoredValue>(
             persistence,
             manifestStore,
@@ -127,14 +127,14 @@ public sealed class ReplicaJsonValueTests : IsolatedStorageTestBase
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var key = new CacheKey(CacheName, Key);
-        var leader = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var leaderCache = new ClientCache<StoredValue>(leader, leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var prepared = factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromJson(value.Bytes)), 1UL);
         var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
         await ReplicaCacheApplier.ApplyAsync(leaderCache, in record, cancellationToken);
 
-        var follower = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var follower = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         await ReplicaCacheApplier.ApplyAsync(new ClientCache<StoredValue>(follower, follower), in record, cancellationToken);
 
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 8 };

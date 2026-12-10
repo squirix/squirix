@@ -89,10 +89,15 @@ internal readonly record struct CacheSlot<T>
         return CacheReadOutcome.Present;
     }
 
-    internal void Write(CacheKey key, T? value, long version, DateTime? expires, FrozenDictionary<string, string>? tags)
+    internal void PrepareWrite(long version, DateTime? expires, FrozenDictionary<string, string>? tags)
     {
         _cells.PrepareVersion(version);
         _cells.PrepareMetadata(expires, tags);
+    }
+
+    internal void Write(CacheKey key, T? value, long version, DateTime? expires, FrozenDictionary<string, string>? tags)
+    {
+        PrepareWrite(version, expires, tags);
         _cells.Write(Offset, key, value, version, expires, tags);
     }
 
@@ -112,7 +117,8 @@ internal readonly record struct CacheSlot<T>
 
     internal void MarkRemoved()
     {
-        _cells.RetireIdentity(Offset);
+        if (IsStored)
+            _cells.RetireIdentity(Offset);
         _cells.Clear(Offset);
     }
 
