@@ -35,6 +35,7 @@ internal sealed class HandoffPeerRequest : WireMessage
     internal ReadOnlyMemory<byte> Bytes { get; init; }
 
     internal bool ForSource => Step is HandoffPeerStep.Freeze or HandoffPeerStep.FreezeAndProbeEmpty or HandoffPeerStep.Capture or HandoffPeerStep.ReadChunk or HandoffPeerStep.ReadChunkDigest or
+        HandoffPeerStep.PrepareOrFreeze or HandoffPeerStep.ReadPrecopyChunk or
         HandoffPeerStep.Retire or HandoffPeerStep.Release or HandoffPeerStep.AbortSource or HandoffPeerStep.Plan or HandoffPeerStep.InspectSource;
 
     internal override void Encode(ref WireWriter writer)
@@ -72,7 +73,7 @@ internal sealed class HandoffPeerRequest : WireMessage
     private static HandoffPeerStep WireEnum(ref WireReader reader)
     {
         var step = Unsafe.BitCast<byte, HandoffPeerStep>(reader.Byte());
-        return step is >= HandoffPeerStep.Freeze and <= HandoffPeerStep.StageLocalChunk
+        return step is >= HandoffPeerStep.Freeze and <= HandoffPeerStep.StagePrecopiedChunk
             ? step
             : throw new InvalidDataException("Unknown handoff participant action.");
     }
@@ -82,20 +83,25 @@ internal sealed class HandoffPeerRequest : WireMessage
 
     private bool ValidContent() => Step switch
     {
-        HandoffPeerStep.Freeze or HandoffPeerStep.FreezeAndProbeEmpty or HandoffPeerStep.InspectTarget or HandoffPeerStep.InspectSource => WithoutContent() && Freeze == null && Ready == null && Activation == null && Decision == 0,
+        HandoffPeerStep.Freeze or HandoffPeerStep.FreezeAndProbeEmpty or HandoffPeerStep.InspectTarget or HandoffPeerStep.InspectSource or HandoffPeerStep.PrepareOrFreeze => WithoutContent() && Freeze == null && Ready == null && Activation == null && Decision == 0,
         HandoffPeerStep.Plan => IsPlanRequest(),
-        HandoffPeerStep.Capture => WithoutContent() && Freeze != null && Ready == null && Activation == null && Decision == 0,
-        HandoffPeerStep.ReadChunk or HandoffPeerStep.ReadChunkDigest => Bytes.IsEmpty && !HasDigest() && Freeze != null && Ready != null && Activation == null && Decision == 0,
-        HandoffPeerStep.StageLocalChunk => IsLocalChunkRequest(),
-        HandoffPeerStep.StageChunk => !Bytes.IsEmpty && !HasDigest() && Freeze != null && Ready == null && Activation == null && Decision == 0,
-        HandoffPeerStep.SealTarget => Bytes.IsEmpty && HasDigest() && Freeze != null && Ready == null && Activation == null && Decision == 0,
-        HandoffPeerStep.Activate or HandoffPeerStep.Release => Bytes.IsEmpty && HasDigest() && Freeze != null && Ready != null &&
-            Activation == null && Decision > Intent.AttemptIndex,
+        HandoffPeerStep.Capture or HandoffPeerStep.BeginPrecopyTarget => WithoutContent() && Freeze != null && Ready == null && Activation == null && Decision == 0,
+        HandoffPeerStep.ReadChunk or HandoffPeerStep.ReadChunkDigest or HandoffPeerStep.ReadPrecopyChunk => IsChunkRead(),
+        HandoffPeerStep.StageLocalChunk or HandoffPeerStep.StagePrecopiedChunk => IsLocalChunkRequest(),
+        HandoffPeerStep.StageChunk or HandoffPeerStep.StagePrecopyChunk => !Bytes.IsEmpty && !HasDigest() && Freeze != null && Ready == null && Activation == null && Decision == 0,
+        HandoffPeerStep.SealTarget or HandoffPeerStep.SealPrecopyTarget => Bytes.IsEmpty && HasDigest() && Freeze != null && Ready == null && Activation == null && Decision == 0,
+        HandoffPeerStep.Activate or HandoffPeerStep.Release => IsImageCompletion(),
         HandoffPeerStep.Retire => WithoutContent() && Freeze != null && Ready != null && Activation != null && Decision > Intent.AttemptIndex,
         HandoffPeerStep.AbortSource or HandoffPeerStep.AbortTarget => WithoutContent() && Freeze == null && Ready == null && Activation == null &&
             Decision > Intent.AttemptIndex,
         _ => false,
     };
+
+    private bool IsImageCompletion() =>
+        Bytes.IsEmpty && HasDigest() && Freeze != null && Ready != null && Activation == null && Decision > Intent.AttemptIndex;
+
+    private bool IsChunkRead() =>
+        Bytes.IsEmpty && !HasDigest() && Freeze != null && Ready != null && Activation == null && Decision == 0;
 
     private bool IsLocalChunkRequest() =>
         Bytes.IsEmpty && HasDigest() && Freeze != null && Ready != null && Activation == null && Decision == 0;
