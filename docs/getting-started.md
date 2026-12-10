@@ -1,4 +1,4 @@
-# Getting started
+# Getting Started
 
 This guide walks through running a squirix server and connecting a .NET client.
 
@@ -22,7 +22,7 @@ handles its development JWT and certificate setup.
 ### NuGet global tool
 
 ```bash
-dotnet tool install --global squirix.server.tool --prerelease
+dotnet tool install --global squirix.server.tool
 squirix-server run
 ```
 
@@ -82,7 +82,7 @@ dotnet new console --framework net10.0 -o SquirixDemo
 For the server tool, install the matching SDK package:
 
 ```bash
-dotnet add SquirixDemo/SquirixDemo.csproj package squirix --prerelease
+dotnet add SquirixDemo/SquirixDemo.csproj package squirix
 ```
 
 If you started the server from this checkout, run the following command from the repository root to reference the SDK from the same checkout:

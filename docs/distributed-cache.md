@@ -1,4 +1,4 @@
-# Microsoft distributed caching with Squirix
+# Distributed Caching
 
 `squirix.extensions.caching` is the official Squirix provider for `IDistributedCache`.
 ASP.NET Core and Microsoft HybridCache can use it to store byte payloads on a Squirix server. Use matching versions of the adapter, client, and server.
@@ -8,7 +8,7 @@ ASP.NET Core and Microsoft HybridCache can use it to store byte payloads on a Sq
 If your HybridCache app uses Redis or Garnet through `AddStackExchangeRedisCache`, install the Squirix provider:
 
 ```shell
-dotnet add package squirix.extensions.caching --prerelease
+dotnet add package squirix.extensions.caching
 ```
 
 Replace the `AddStackExchangeRedisCache(...)` registration with `AddSquirixCache`. Keep the existing `AddHybridCache()` registration.

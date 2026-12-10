@@ -1,4 +1,4 @@
-# Client and server model
+# Client/Server
 
 squirix separates application clients from server runtime. Applications never embed durability or routing logic.
 
@@ -40,19 +40,19 @@ Choose packages by process role. For Microsoft caching APIs, follow the [adapter
 For the native typed cache API, install the client SDK:
 
 ```bash
-dotnet add package squirix --prerelease
+dotnet add package squirix
 ```
 
 Run the server separately with the global tool:
 
 ```bash
-dotnet tool install --global squirix.server.tool --prerelease
+dotnet tool install --global squirix.server.tool
 ```
 
 Applications that embed a node use the server library:
 
 ```bash
-dotnet add package squirix.server --prerelease
+dotnet add package squirix.server
 ```
 
 Run package commands in the corresponding existing project directory. Use matching client and server versions.

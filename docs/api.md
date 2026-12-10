@@ -1,4 +1,4 @@
-# API reference
+# API Reference
 
 The Squirix client SDK uses a binary protocol over TCP with optional TLS for cache operations. HTTP endpoints serve health and metrics.
 
