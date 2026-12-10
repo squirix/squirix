@@ -80,9 +80,10 @@ internal sealed class CatalogHandoffBatch
             return await RecordAsync(CatalogTransferAction.AbortBatch, token).ConfigureAwait(false);
 
         if (target.Ready == null)
-            target = await CopyAsync(source, target.Chunks, token).ConfigureAwait(false);
+            target = await CopyAsync(source, target, token).ConfigureAwait(false);
 
-        if (target?.Ready is not { } ready || !string.Equals(target.Digest, source.Digest, StringComparison.Ordinal))
+        if (target?.Ready is not { } ready || target.Freeze != barrier || target.Chunks != source.Chunks ||
+            !string.Equals(target.Digest, source.Digest, StringComparison.Ordinal))
             return false;
 
         var proof = new CatalogTransferDecision(barrier, ready, target.Digest!);
@@ -116,20 +117,17 @@ internal sealed class CatalogHandoffBatch
         return target.Chunks == 0 || string.Equals(digest, target.Digest, StringComparison.Ordinal);
     }
 
-    private async Task<HandoffPeerReceipt?> CopyAsync(HandoffPeerReceipt source, int copied, CancellationToken token)
+    private async Task<HandoffPeerReceipt?> CopyAsync(HandoffPeerReceipt source, HandoffPeerReceipt prefix, CancellationToken token)
     {
-        for (; copied < source.Chunks; copied++)
-        {
-            var chunk = await SendAsync(HandoffPeerStep.ReadChunk, token, (source.Freeze, source.Ready, null), copied).ConfigureAwait(false);
-            if (chunk?.Bytes.IsEmpty != false)
-                return null;
-
-            var staged = await SendAsync(HandoffPeerStep.StageChunk, token, (source.Freeze, null, null), copied, bytes: chunk.Bytes).ConfigureAwait(false);
-            if (staged?.Chunks != copied + 1)
-                return null;
-        }
-
-        return await SendAsync(HandoffPeerStep.SealTarget, token, (source.Freeze, null, null), source.Chunks, source.Digest).ConfigureAwait(false);
+        var copied = await CatalogHandoffChunkWindow.CopyAsync(
+            source,
+            prefix,
+            (sequence, copyToken) => SendAsync(HandoffPeerStep.ReadChunk, copyToken, (source.Freeze, source.Ready, null), sequence),
+            (sequence, bytes, copyToken) => SendAsync(HandoffPeerStep.StageChunk, copyToken, (source.Freeze, null, null), sequence, bytes: bytes),
+            token).ConfigureAwait(false);
+        return copied
+            ? await SendAsync(HandoffPeerStep.SealTarget, token, (source.Freeze, null, null), source.Chunks, source.Digest).ConfigureAwait(false)
+            : null;
     }
 
     private async Task<bool> FinishCommitAsync(CatalogTransferDecision decision, CancellationToken token)
