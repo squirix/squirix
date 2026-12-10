@@ -86,7 +86,7 @@ internal static class ReplicaGroupCommitterSeals
             for (var i = 0; i < batch.Commands.Count; i++)
             {
                 var command = batch.Commands[i];
-                if (!ReplicaGroupCommitterCommits.AuthorizesEmptySeal(committer, command, authority))
+                if (!ReplicaGroupCommitterCommits.AuthorizesHandoffStage(committer, command, authority))
                     continue;
 
                 var previous = await log.ReadTargetStageAsync(command.Intent.Slot, status.CommitIndex, token).ConfigureAwait(false);

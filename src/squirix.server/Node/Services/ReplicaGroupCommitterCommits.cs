@@ -355,13 +355,14 @@ internal static class ReplicaGroupCommitterCommits
             await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
             using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
             using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
-            var participant = command.SourceImage ? command.Intent.Source : command.Intent.Target;
-            var batch = FindAuthorizedBatch(committer, command.ClusterId, command.Intent, participant);
-            if (!AuthorizesStage(batch, command) || (command.SourceImage && !HasSourceFence(authority.Read(command.Intent.Slot), command)))
+            if (!AuthorizesHandoffStage(committer, command, authority))
                 return null;
 
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
             var current = await ReadStageAsync(log, command.Intent.Slot, cancellationToken).ConfigureAwait(false);
+            if (command.Action == ReplicaTargetStageAction.Chunk && !CanStageNextChunk(current, command))
+                return await ReplayChunkAsync(log, current, command, cancellationToken).ConfigureAwait(false);
+
             if (command.Action == ReplicaTargetStageAction.Seal && !await ValidateStageAsync(log, current, command, cancellationToken).ConfigureAwait(false))
                 return null;
 
@@ -455,7 +456,7 @@ internal static class ReplicaGroupCommitterCommits
     internal static bool IsPostAppendOutcome(Exception error) =>
         error is InvalidOperationException && error.Message.StartsWith(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
 
-    internal static bool AuthorizesEmptySeal(
+    internal static bool AuthorizesHandoffStage(
         ReplicaGroupCommitter owner, ReplicaTargetStageRecord command, ReplicaSourceAuthority authority)
     {
         var participant = command.SourceImage ? command.Intent.Source : command.Intent.Target;
@@ -526,6 +527,27 @@ internal static class ReplicaGroupCommitterCommits
         state is { IsTerminal: true, IsAborted: false } && state.Intent == command.Intent && state.ActivationDecisionIndex == command.ActivationDecisionIndex
             ? state
             : null;
+
+    private static bool CanStageNextChunk(ReplicaTargetStageState? state, ReplicaTargetStageRecord chunk) =>
+        state switch
+        {
+            null => chunk.Sequence == 0,
+            { IsTerminal: true } => chunk.Sequence == 0 && chunk.Intent.Epoch >= state.Intent.Epoch &&
+                chunk.Intent.AttemptIndex > state.Intent.AttemptIndex,
+            _ => state.Intent == chunk.Intent && state.SourceFreeze == chunk.SourceFreeze &&
+                state.Ready == null && state.ChunkCount == chunk.Sequence,
+        };
+
+    private static async Task<ReplicaTargetStageState?> ReplayChunkAsync(
+        IFollowerLog log, ReplicaTargetStageState? state, ReplicaTargetStageRecord chunk, CancellationToken token)
+    {
+        if (state?.IsTerminal != false || state.Intent != chunk.Intent || state.SourceFreeze != chunk.SourceFreeze ||
+            chunk.Sequence < 0 || chunk.Sequence >= state.ChunkCount)
+            return null;
+
+        var retained = await ReplicaHandoffImageReader.ReadChunkAsync(log, state, chunk.Sequence, token).ConfigureAwait(false);
+        return retained.Span.SequenceEqual(chunk.Payload.Span) ? state : null;
+    }
 
     private static async Task<bool> ValidateStageAsync(IFollowerLog log, ReplicaTargetStageState? staged, ReplicaTargetStageRecord seal, CancellationToken token)
     {
