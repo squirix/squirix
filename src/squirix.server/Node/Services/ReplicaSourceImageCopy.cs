@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,10 +21,10 @@ internal sealed class ReplicaSourceImageCopy
 
     private static readonly HandoffBoundary EmptySlotSplit = HandoffBoundary.FromKey(ServerCacheNames.DefaultNamespace, "m"u8);
 
-    private readonly ILocalCacheSnapshotReader<StoredValue> _local;
+    private readonly PhysicalCache<StoredValue> _local;
     private readonly CatalogHandoffEvents _events;
 
-    internal ReplicaSourceImageCopy(ILocalCacheSnapshotReader<StoredValue> local, CatalogHandoffEvents events)
+    internal ReplicaSourceImageCopy(PhysicalCache<StoredValue> local, CatalogHandoffEvents events)
     {
         _local = local;
         _events = events;
@@ -79,10 +80,21 @@ internal sealed class ReplicaSourceImageCopy
         return source.CommitSourceImageAsync(release, token);
     }
 
+    internal static async IAsyncEnumerable<ReplicaStateEntry> EnumerateImageEntriesAsync(
+        PhysicalCache<StoredValue> cache, HandoffInterval interval, [EnumeratorCancellation] CancellationToken token)
+    {
+        await foreach (var (key, entry) in cache.Reader.EnumerateSlotAsync(interval.Slot, token).ConfigureAwait(false))
+        {
+            var keyBytes = Encoding.UTF8.GetBytes(key.Key);
+            if (HandoffInterval.Contains(interval, key.Namespace, keyBytes))
+                yield return new ReplicaStateEntry(key.Namespace, keyBytes, ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0);
+        }
+    }
+
     internal async Task<HandoffBoundary?> PlanUpperAsync(IFollowerLog log, HandoffInterval remaining, CancellationToken token)
     {
         var next = new SortedList<HandoffBoundary, long>(Comparer<HandoffBoundary>.Create(HandoffBoundary.Compare));
-        await foreach (var (key, entry) in _local.EnumerateLiveAsync(token).ConfigureAwait(false))
+        await foreach (var (key, entry) in _local.Reader.EnumerateSlotAsync(remaining.Slot, token).ConfigureAwait(false))
         {
             var keyBytes = Encoding.UTF8.GetBytes(key.Key);
             if (!HandoffInterval.Contains(remaining, key.Namespace, keyBytes))
@@ -93,7 +105,7 @@ internal sealed class ReplicaSourceImageCopy
             AddCandidate(next, HandoffBoundary.FromKey(key.Namespace, keyBytes), bytes);
         }
 
-        foreach (var outcome in log.Idempotency.ExportResolved(out _))
+        foreach (var outcome in log.Idempotency.ExportResolved(out _, slot: remaining.Slot))
         {
             if (outcome.RoutingKey.IsEmpty || !HandoffInterval.Contains(remaining, outcome.OperationScope, outcome.RoutingKey.Span))
                 continue;
@@ -120,7 +132,7 @@ internal sealed class ReplicaSourceImageCopy
         if (!await CaptureEntriesAsync(freeze.Intent, writer, token).ConfigureAwait(false))
             return null;
 
-        foreach (var outcome in log.Idempotency.ExportResolved(out _, freeze.Position.Index))
+        foreach (var outcome in log.Idempotency.ExportResolved(out _, freeze.Position.Index, freeze.Intent.Slot))
         {
             if (!outcome.RoutingKey.IsEmpty && HandoffInterval.Contains(freeze.Intent, outcome.OperationScope, outcome.RoutingKey.Span))
             {
@@ -186,13 +198,8 @@ internal sealed class ReplicaSourceImageCopy
 
     private async Task<bool> CaptureEntriesAsync(HandoffInterval interval, Writer writer, CancellationToken token)
     {
-        await foreach (var (key, entry) in _local.EnumerateLiveAsync(token).ConfigureAwait(false))
+        await foreach (var state in EnumerateImageEntriesAsync(_local, interval, token).ConfigureAwait(false))
         {
-            var keyBytes = Encoding.UTF8.GetBytes(key.Key);
-            if (!HandoffInterval.Contains(interval, key.Namespace, keyBytes))
-                continue;
-
-            var state = new ReplicaStateEntry(key.Namespace, keyBytes, ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0);
             var item = new ReplicaHandoffImageItem(state);
             if (!await writer.AppendAsync(ReplicaHandoffImageCodec.Encode(in item), token).ConfigureAwait(false))
                 return false;
