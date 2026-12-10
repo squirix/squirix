@@ -29,6 +29,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
     private readonly CatalogHandoffPeerClient _peers;
     private readonly TimeProvider _clock;
     private readonly CatalogHandoffEvents _events;
+    private readonly CatalogHandoffLoad _load;
     private readonly int _concurrency;
     private readonly int? _diagnosticSlot;
 
@@ -38,6 +39,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         CatalogHandoffPeerClient peers,
         TimeProvider clock,
         CatalogHandoffEvents events,
+        CatalogHandoffLoad load,
         TopologyOptions options)
     {
         _catalog = catalog;
@@ -45,9 +47,17 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         _peers = peers;
         _clock = clock;
         _events = events;
+        _load = load;
         _concurrency = options.RebalanceConcurrency;
         _diagnosticSlot = options.RebalanceDiagnosticSlot;
     }
+
+    internal static int SchedulingPriority(CatalogTransferClaim claim) => claim.Batch switch
+    {
+        { DecisionIndex: > 0 } => 0,
+        not null => 1,
+        _ => claim.Cursor != null ? 2 : 3,
+    };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -159,10 +169,6 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         return attempts;
     }
 
-    private static bool IsEligible(CatalogCheckpoint catalog, CatalogTransferClaim claim, bool continuing, int attempts, int limit) =>
-        continuing == (claim.Batch != null || claim.Cursor != null) &&
-        (claim.Batch != null || (attempts < limit && CatalogTransferLedger.CanBegin(catalog.Transfers, claim)));
-
     private async Task RunLeaderAsync(ReplicaGroupCommitter metadata, CancellationTokenSource lifetime)
     {
         var token = lifetime.Token;
@@ -174,12 +180,16 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
             while (!token.IsCancellationRequested)
             {
                 var (progress, retrying) = await RemoveCompletedAsync(active).ConfigureAwait(false);
-                throttle.Observe(progress, retrying || metadata.MemberPressure?.IsAnyFresh() == true);
+                var pressure = CatalogHandoffLoad.ObserveGroup(metadata) | _load.ObserveProcess();
+                if (retrying)
+                    pressure |= HandoffPressure.Quorum;
+
+                throttle.Observe(progress, pressure);
                 if (_catalog.Current is { Groups.Placements.Length: > 3, Slots: not null } catalog)
                 {
-                    nextSlot = Schedule(metadata, catalog, active, (nextSlot, true), throttle, token);
-                    nextSlot = Schedule(metadata, catalog, active, (nextSlot, false), throttle, token);
-                    if (active.Count < throttle.Limit && await TryReserveAsync(metadata, catalog, token).ConfigureAwait(false))
+                    nextSlot = ScheduleByPriority(metadata, catalog, active, nextSlot, throttle, token);
+
+                    if (throttle.CanStart && active.Count < throttle.Limit && await TryReserveAsync(metadata, catalog, token).ConfigureAwait(false))
                         continue;
                 }
 
@@ -202,10 +212,20 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         }
     }
 
-    private int Schedule(
-        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, List<ActiveTransfer> active, (int Next, bool Continuing) scan, CatalogHandoffThrottle throttle, CancellationToken token)
+    private int ScheduleByPriority(
+        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, List<ActiveTransfer> active, int nextSlot, CatalogHandoffThrottle throttle, CancellationToken token)
     {
-        var limit = throttle.Limit == 0 ? CatalogTransferLedger.MaximumAttempts : throttle.Limit;
+        var lastPriority = throttle.CanStart ? 3 : 1;
+        for (var priority = 0; priority <= lastPriority; priority++)
+            nextSlot = Schedule(metadata, catalog, active, (nextSlot, priority), throttle, token);
+
+        return nextSlot;
+    }
+
+    private int Schedule(
+        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, List<ActiveTransfer> active, (int Next, int Priority) scan, CatalogHandoffThrottle throttle, CancellationToken token)
+    {
+        var limit = throttle.DrainLimit;
         var nextSlot = scan.Next;
         var transfers = catalog.Transfers;
         var attempts = CountAttempts(transfers, active);
@@ -216,10 +236,12 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         for (var offset = 0; offset < transfers.Length && active.Count < limit; offset++)
         {
             var claim = transfers[(first + offset) % transfers.Length];
-            if (!IsEligible(catalog, claim, scan.Continuing, attempts, throttle.Limit) || !CanSchedule(catalog, active, claim))
+            if (SchedulingPriority(claim) != scan.Priority ||
+                (claim.Batch == null && (attempts >= throttle.Limit || !CatalogTransferLedger.CanBegin(transfers, claim))) ||
+                !CanSchedule(catalog, active, claim))
                 continue;
 
-            active.Add(new ActiveTransfer(claim, TryAdvanceAsync(metadata, catalog, claim, (throttle.KeyBudget, throttle.ReadAhead), token)));
+            active.Add(new ActiveTransfer(claim, TryAdvanceAsync(metadata, catalog, claim, new TransferBudget(throttle.KeyBudget, throttle.ByteBudget, throttle.ReadAhead, throttle.CanPrecopy), token)));
             attempts += claim.Batch == null ? 1 : 0;
             nextSlot = claim.Slot + 1;
         }
@@ -272,7 +294,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
     }
 
     private async Task<bool> TryAdvanceAsync(
-        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, CatalogTransferClaim current, (int Keys, int ReadAhead) budget, CancellationToken token)
+        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, CatalogTransferClaim current, TransferBudget budget, CancellationToken token)
     {
         try
         {
@@ -285,12 +307,15 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
     }
 
     private async Task<bool> AdvanceAsync(
-        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, CatalogTransferClaim current, (int Keys, int ReadAhead) budget, CancellationToken token)
+        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, CatalogTransferClaim current, TransferBudget budget, CancellationToken token)
     {
         if (current.Batch is { } batch)
         {
-            var advanced = await new CatalogHandoffBatch(catalog.ClusterId, metadata, catalog.Groups!, current, batch, _peers, budget.ReadAhead)
-                .AdvanceAsync(token).ConfigureAwait(false);
+            var pending = new CatalogHandoffBatch(catalog.ClusterId, metadata, catalog.Groups!, current, batch, _peers, budget.ReadAhead)
+            {
+                AllowPrecopy = budget.AllowPrecopy,
+            };
+            var advanced = await pending.AdvanceAsync(token).ConfigureAwait(false);
             if (advanced)
                 ObserveBatch(catalog.ClusterId, current, batch);
 
@@ -300,7 +325,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         var interval = new HandoffInterval(current.Slot, current.Source, current.Target, current.Epoch, current.ClaimIndex, 0, current.Cursor, null);
         var bounds = await _peers.SendAsync(
             catalog.Groups!,
-            new HandoffPeerRequest { Cluster = catalog.ClusterId, Intent = interval, Step = HandoffPeerStep.Plan, Sequence = budget.Keys },
+            new HandoffPeerRequest { Cluster = catalog.ClusterId, Intent = interval, Step = HandoffPeerStep.Plan, Sequence = budget.Keys, PlanningBytes = budget.Bytes },
             token)
             .ConfigureAwait(false);
         if (bounds == null)
@@ -324,6 +349,8 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
                  committed.AttemptIndex == batch.AttemptIndex)
             _events.Observe(interval, "decision");
     }
+
+    private readonly record struct TransferBudget(int Keys, int Bytes, int ReadAhead, bool AllowPrecopy);
 
     private sealed record ActiveTransfer(CatalogTransferClaim Claim, Task<bool> Work);
 }

@@ -104,10 +104,12 @@ internal sealed class ReplicaSourceImageCopy
     }
 
     internal async Task<HandoffBoundary?> PlanUpperAsync(
-        IFollowerLog log, HandoffInterval remaining, CancellationToken token, int maximumKeys = HandoffFields.MaximumPlannedKeys)
+        IFollowerLog log, HandoffInterval remaining, CancellationToken token, int maximumKeys = HandoffFields.MaximumPlannedKeys, int byteBudget = ReplicaTransferOptions.EntryBatchTargetBytes)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumKeys, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumKeys, HandoffFields.MaximumPlannedKeys);
+        ArgumentOutOfRangeException.ThrowIfLessThan(byteBudget, HandoffFields.ImageChunkBytes);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(byteBudget, ReplicaTransferOptions.EntryBatchTargetBytes);
         var next = new SortedList<HandoffBoundary, long>(Comparer<HandoffBoundary>.Create(HandoffBoundary.Compare));
         await foreach (var (key, entry) in _local.Reader.EnumerateSlotAsync(remaining.Slot, token).ConfigureAwait(false))
         {
@@ -130,7 +132,7 @@ internal sealed class ReplicaSourceImageCopy
             AddCandidate(next, key, ReplicaHandoffImageCodec.MeasureBytes(in item), maximumKeys);
         }
 
-        return ChooseUpper(next, remaining.Lower, maximumKeys);
+        return ChooseUpper(next, remaining.Lower, maximumKeys, byteBudget);
     }
 
     internal async Task<ReplicaTargetStageState?> CaptureEmptyAsync(
@@ -242,10 +244,9 @@ internal sealed class ReplicaSourceImageCopy
             next.RemoveAt(next.Count - 1);
     }
 
-    private static HandoffBoundary? ChooseUpper(SortedList<HandoffBoundary, long> next, HandoffBoundary? lower, int maximumKeys)
+    private static HandoffBoundary? ChooseUpper(SortedList<HandoffBoundary, long> next, HandoffBoundary? lower, int maximumKeys, int byteBudget)
     {
         var bytes = 0L;
-        var byteBudget = long.CreateChecked(ReplicaTransferOptions.EntryBatchTargetBytes) * maximumKeys / HandoffFields.MaximumPlannedKeys;
         for (var i = 0; i < next.Count; i++)
         {
             bytes += next.Values[i];
