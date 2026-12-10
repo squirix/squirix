@@ -74,11 +74,11 @@ public sealed class HandoffChunkWindowTests
             return Task.FromResult<HandoffPeerReceipt?>(new() { Position = Ready, Freeze = Freeze, Bytes = Chunks[sequence] });
         }
 
-        internal async Task<HandoffPeerReceipt?> StageAsync(int sequence, ReadOnlyMemory<byte> bytes, CancellationToken token)
+        internal async Task<HandoffPeerReceipt?> StageAsync(int sequence, HandoffPeerReceipt chunk, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             _ = await Assert.That(sequence).IsEqualTo(Staged + 1);
-            _ = await Assert.That(bytes.Span.SequenceEqual(Chunks[sequence].Span)).IsTrue();
+            _ = await Assert.That(chunk.Bytes.Span.SequenceEqual(Chunks[sequence].Span)).IsTrue();
             Staged++;
             return new HandoffPeerReceipt
             {

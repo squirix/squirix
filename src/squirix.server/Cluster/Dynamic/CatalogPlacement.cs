@@ -61,6 +61,66 @@ internal static class CatalogPlacement
         return new CatalogRangeMove(new CatalogTransferRange(first.Slot, end), first.Source, first.Target, first.Epoch);
     }
 
+    internal static CatalogRangeMove? PlanAvailableRange(
+        CatalogSlotMap map, ImmutableArray<Guid> groups, ImmutableArray<CatalogTransferClaim> pending, int limit, int? diagnosticSlot)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(limit);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, CatalogTransferRange.MaximumLength);
+        if (limit == 0)
+            return null;
+
+        if (pending.IsEmpty && diagnosticSlot == null)
+            return PlanRange(map, groups, limit);
+
+        var ordered = groups.Sort();
+        var loads = InitialBalance(map, ordered);
+        var busy = new HashSet<Guid>();
+        foreach (var claim in pending)
+        {
+            _ = busy.Add(claim.Source);
+            _ = busy.Add(claim.Target);
+            loads[claim.Source]--;
+            loads[claim.Target]++;
+        }
+
+        var target = IdleDestination(ordered, loads, busy);
+        if (target == Guid.Empty)
+            return null;
+
+        foreach (var range in map.Ranges)
+        {
+            if (busy.Contains(range.GroupId) || loads[range.GroupId] <= 0)
+                continue;
+
+            var start = range.Start;
+            var available = range.End - range.Start;
+            if (diagnosticSlot is { } selected)
+            {
+                if (selected < range.Start || selected >= range.End || range.Epoch != 1)
+                    continue;
+
+                start = selected;
+                available = 1;
+            }
+
+            var count = Math.Min(Math.Min(limit, available), Math.Min(loads[range.GroupId], -loads[target]));
+            return new CatalogRangeMove(new CatalogTransferRange(start, start + count), range.GroupId, target, range.Epoch);
+        }
+
+        return null;
+    }
+
+    private static Guid IdleDestination(ImmutableArray<Guid> ordered, Dictionary<Guid, int> loads, HashSet<Guid> busy)
+    {
+        foreach (var group in ordered)
+        {
+            if (!busy.Contains(group) && loads[group] < 0)
+                return group;
+        }
+
+        return Guid.Empty;
+    }
+
     private static Dictionary<Guid, int> InitialBalance(CatalogSlotMap map, ImmutableArray<Guid> orderedGroups)
     {
         var loads = new Dictionary<Guid, int>(orderedGroups.Length);

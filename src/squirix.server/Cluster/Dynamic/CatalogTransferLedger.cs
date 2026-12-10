@@ -8,6 +8,9 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Orders slot and range reservations, per-slot intervals and mutually exclusive outcomes in the catalog log.</summary>
 internal static class CatalogTransferLedger
 {
+    internal const int MaximumAttempts = 16;
+    internal const int MaximumAttemptsPerGroup = 4;
+
     internal static CatalogCheckpoint Apply(CatalogCheckpoint state, CatalogTransferCommand command, ulong revision)
     {
         if (!command.HasShape() || state.Slots is not { } slots || state.Groups is not { } groups)
@@ -44,12 +47,14 @@ internal static class CatalogTransferLedger
 
         var previousSlot = -1;
         var groups = new Dictionary<Guid, CatalogTransferClaim>();
+        var active = new Dictionary<Guid, int>();
+        var attempts = 0;
         foreach (var claim in transfers)
         {
             if (claim?.IsValid(state.Slots, state.Groups, state.Revision) != true || claim.Slot <= previousSlot ||
                 !ReserveGroup(groups, claim.Source, claim) || !ReserveGroup(groups, claim.Target, claim) ||
                 HasVoterChange(state.Groups, claim.Source) || HasVoterChange(state.Groups, claim.Target) ||
-                (claim.Batch != null && !CanBegin(transfers, claim)))
+                (claim.Batch != null && !ReserveAttempt(active, claim, ++attempts)))
                 throw new InvalidDataException("Catalog checkpoint contains invalid, unordered or conflicting transfers.");
 
             previousSlot = claim.Slot;
@@ -99,6 +104,24 @@ internal static class CatalogTransferLedger
         return first;
     }
 
+    internal static bool CanBegin(ImmutableArray<CatalogTransferClaim> transfers, CatalogTransferClaim claim)
+    {
+        var attempts = 0;
+        var shared = 0;
+        foreach (var current in transfers)
+        {
+            if (current.Batch == null)
+                continue;
+
+            attempts++;
+            if (UsesGroup(current, claim.Source) || UsesGroup(current, claim.Target))
+                shared++;
+        }
+
+        // A durable range already excludes any other range using either group.
+        return attempts < MaximumAttempts && shared < MaximumAttemptsPerGroup;
+    }
+
     private static CatalogCheckpoint Claim(CatalogCheckpoint state, CatalogGroupDirectory groups, CatalogSlotMap slots, CatalogTransferCommand command, ulong revision)
     {
         if (!groups.HasProof(command.Source) || !groups.HasProof(command.Target) ||
@@ -131,19 +154,17 @@ internal static class CatalogTransferLedger
             previous.Source == next.Source && previous.Target == next.Target && previous.Epoch == next.Epoch;
     }
 
-    private static bool CanBegin(ImmutableArray<CatalogTransferClaim> transfers, CatalogTransferClaim claim)
+    private static bool ReserveAttempt(Dictionary<Guid, int> active, CatalogTransferClaim claim, int attempts) =>
+        attempts <= MaximumAttempts && Count(active, claim.Source) && Count(active, claim.Target);
+
+    private static bool Count(Dictionary<Guid, int> active, Guid group)
     {
-        if (claim.Range == null)
-            return true;
-
-        foreach (var sibling in transfers)
-        {
-            if (sibling.ClaimIndex == claim.ClaimIndex && sibling.Range == claim.Range && sibling.Slot < claim.Slot)
-                return false;
-        }
-
-        return true;
+        var count = active.GetValueOrDefault(group) + 1;
+        active[group] = count;
+        return count <= MaximumAttemptsPerGroup;
     }
+
+    private static bool UsesGroup(CatalogTransferClaim claim, Guid group) => claim.Source == group || claim.Target == group;
 
     private static CatalogCheckpoint Transition(CatalogCheckpoint state, CatalogSlotMap slots, CatalogTransferClaim claim, CatalogTransferCommand command, ulong revision)
     {
