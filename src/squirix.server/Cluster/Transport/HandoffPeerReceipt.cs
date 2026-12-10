@@ -25,6 +25,10 @@ internal sealed class HandoffPeerReceipt : WireMessage
 
     internal HandoffBoundary? Boundary { get; init; }
 
+    internal bool IsPrecopy { get; init; }
+
+    internal bool CanReusePrecopy { get; init; }
+
     internal override void Encode(ref WireWriter writer)
     {
         WriteOptionalPosition(ref writer, Position);
@@ -34,20 +38,34 @@ internal sealed class HandoffPeerReceipt : WireMessage
         writer.Text(Digest ?? string.Empty);
         writer.Bytes(Bytes);
         WriteBoundary(ref writer, Boundary);
+        if (IsPrecopy || CanReusePrecopy)
+            writer.Byte(byte.CreateChecked((IsPrecopy ? 1 : 0) | (CanReusePrecopy ? 2 : 0)));
     }
 
     private static HandoffPeerReceipt Read(ref WireReader reader)
     {
+        var position = ReadOptionalPosition(ref reader);
+        var freeze = ReadOptionalPosition(ref reader);
+        var ready = ReadOptionalPosition(ref reader);
+        var chunks = int.CreateChecked(reader.Unsigned());
+        var digestText = reader.Text();
+        var bytes = reader.Bytes(out _);
+        var boundary = ReadBoundary(ref reader);
+        var flags = reader.Remaining == 0 ? byte.MinValue : reader.Byte();
         var response = new HandoffPeerReceipt
         {
-            Position = ReadOptionalPosition(ref reader),
-            Freeze = ReadOptionalPosition(ref reader),
-            Ready = ReadOptionalPosition(ref reader),
-            Chunks = int.CreateChecked(reader.Unsigned()),
-            Digest = reader.Text(),
-            Bytes = reader.Bytes(out _),
-            Boundary = ReadBoundary(ref reader),
+            Position = position,
+            Freeze = freeze,
+            Ready = ready,
+            Chunks = chunks,
+            Digest = digestText,
+            Bytes = bytes,
+            Boundary = boundary,
+            IsPrecopy = (flags & 1) != 0,
+            CanReusePrecopy = (flags & 2) != 0,
         };
+        if (flags > 2 || reader.Remaining != 0)
+            throw new InvalidDataException("Invalid pre-copy receipt flags.");
         var invalidDigest = response.Digest is { Length: not 0 } digest && (digest.Length != 64 || !HandoffBoundary.IsHex(digest));
         var valid = response.Position?.IsValid() != false && response.Freeze?.IsValid() != false && response.Ready?.IsValid() != false &&
                     response.Bytes.Length <= HandoffPeerRequest.Limit && !invalidDigest && response.Boundary?.IsValid() != false;

@@ -47,8 +47,7 @@ internal sealed class CatalogHandoffBatch
 
     private async Task<bool> ChooseAsync(CancellationToken token)
     {
-        var freeze = await SendAsync(HandoffPeerStep.FreezeAndProbeEmpty, token).ConfigureAwait(false)
-            ?? await SendAsync(HandoffPeerStep.Freeze, token).ConfigureAwait(false);
+        var freeze = await PrepareAndFreezeAsync(token).ConfigureAwait(false);
         if (freeze?.Position is not { } barrier)
             return false;
 
@@ -67,6 +66,54 @@ internal sealed class CatalogHandoffBatch
         return source?.Ready == null || source.Freeze != barrier
             ? await AbortIncompleteSourceAsync(token).ConfigureAwait(false)
             : await ChooseImageAsync(source, barrier, token).ConfigureAwait(false);
+    }
+
+    private async Task<HandoffPeerReceipt?> PrepareAndFreezeAsync(CancellationToken token)
+    {
+        var first = await SendAsync(HandoffPeerStep.PrepareOrFreeze, token).ConfigureAwait(false);
+        if (first is { IsPrecopy: false, Position: not null })
+            return first;
+
+        if (first?.IsPrecopy == true)
+            await PrecopyTargetAsync(first, token).ConfigureAwait(false);
+
+        return await SendAsync(HandoffPeerStep.FreezeAndProbeEmpty, token).ConfigureAwait(false)
+            ?? await SendAsync(HandoffPeerStep.Freeze, token).ConfigureAwait(false);
+    }
+
+    private async Task PrecopyTargetAsync(HandoffPeerReceipt source, CancellationToken token)
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token, budget.Token);
+        try
+        {
+            await CopyPrecopyAsync(source, attempt.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            // Provisional bytes never authorize a decision. The ordinary capture can finish this attempt.
+        }
+    }
+
+    private async Task CopyPrecopyAsync(HandoffPeerReceipt source, CancellationToken token)
+    {
+        if (source.Freeze == null || source.Ready == null || source.Chunks is <= 0 or > HandoffPrecopy.MaximumChunks)
+            return;
+
+        var target = await SendAsync(HandoffPeerStep.BeginPrecopyTarget, token, (source.Freeze, null, null)).ConfigureAwait(false);
+        if (target?.IsPrecopy != true || target.Freeze != source.Freeze || target.Ready != null ||
+            await MatchesPrefixAsync(source, target, token).ConfigureAwait(false) != true)
+            return;
+
+        var copied = await CatalogHandoffChunkWindow.CopyAsync(
+            source,
+            target,
+            (sequence, copyToken) => SendAsync(HandoffPeerStep.ReadPrecopyChunk, copyToken, (source.Freeze, source.Ready, null), sequence),
+            (sequence, chunk, copyToken) => SendAsync(HandoffPeerStep.StagePrecopyChunk, copyToken, (source.Freeze, null, null), sequence, bytes: chunk.Bytes),
+            token,
+            _readAhead).ConfigureAwait(false);
+        if (copied)
+            _ = await SendAsync(HandoffPeerStep.SealPrecopyTarget, token, (source.Freeze, null, null), source.Chunks, source.Digest).ConfigureAwait(false);
     }
 
     private async Task<bool> ChooseImageAsync(HandoffPeerReceipt source, HandoffLogPosition barrier, CancellationToken token)
@@ -108,13 +155,15 @@ internal sealed class CatalogHandoffBatch
             return target.Chunks == source.Chunks && string.Equals(target.Digest, source.Digest, StringComparison.Ordinal);
 
         var digest = ReplicaTargetStageDigest.Empty;
+        var read = source.IsPrecopy ? HandoffPeerStep.ReadPrecopyChunk : HandoffPeerStep.ReadChunk;
         for (var i = 0; i < target.Chunks; i++)
         {
-            var chunk = await SendAsync(HandoffPeerStep.ReadChunk, token, (source.Freeze, source.Ready, null), i).ConfigureAwait(false);
-            if (chunk == null)
+            var chunk = await SendAsync(read, token, (source.Freeze, source.Ready, null), i).ConfigureAwait(false);
+            var hash = CatalogHandoffChunkWindow.VerifiedDigest(chunk, source);
+            if (hash == null)
                 return null;
 
-            digest = ReplicaTargetStageDigest.Extend(digest, ReplicaTargetStageDigest.Hash(chunk.Bytes.Span));
+            digest = ReplicaTargetStageDigest.Extend(digest, hash);
         }
 
         return target.Chunks == 0 || string.Equals(digest, target.Digest, StringComparison.Ordinal);
@@ -122,7 +171,7 @@ internal sealed class CatalogHandoffBatch
 
     private async Task<HandoffPeerReceipt?> CopyAsync(HandoffPeerReceipt source, HandoffPeerReceipt prefix, CancellationToken token)
     {
-        var reuse = _peers.TargetMayReuseSource(_groups, _intent);
+        var reuse = source.CanReusePrecopy || _peers.TargetMayReuseSource(_groups, _intent);
         var copied = await CatalogHandoffChunkWindow.CopyAsync(
             source,
             prefix,
@@ -149,7 +198,10 @@ internal sealed class CatalogHandoffBatch
         if (bytes.IsEmpty)
         {
             (HandoffLogPosition? Freeze, HandoffLogPosition? Ready, HandoffLogPosition? Activation) origin = (source.Freeze, source.Ready, null);
-            var local = await SendAsync(HandoffPeerStep.StageLocalChunk, token, origin, sequence, chunk.Digest).ConfigureAwait(false);
+            var precopied = source.CanReusePrecopy
+                ? await SendAsync(HandoffPeerStep.StagePrecopiedChunk, token, origin, sequence, chunk.Digest).ConfigureAwait(false)
+                : null;
+            var local = precopied ?? await SendAsync(HandoffPeerStep.StageLocalChunk, token, origin, sequence, chunk.Digest).ConfigureAwait(false);
             if (local != null)
                 return local;
 
