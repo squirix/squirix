@@ -2,15 +2,12 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Server.Adapters.Requests;
 

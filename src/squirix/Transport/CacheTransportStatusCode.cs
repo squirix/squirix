@@ -1,58 +1,59 @@
-using Squirix.Transport.Binary;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Transport;
 
 /// <summary>Classifies the outcome of a remote cache operation.</summary>
+/// <remarks>The numeric values mirror the binary protocol status codes transmitted on the wire.</remarks>
 public enum CacheTransportStatusCode
 {
     /// <summary>The call succeeded.</summary>
-    Ok = FrameStatus.Ok,
+    Ok = ProtocolStatusCode.Ok,
 
     /// <summary>The call was cancelled.</summary>
-    Cancelled = FrameStatus.Cancelled,
+    Cancelled = ProtocolStatusCode.Cancelled,
 
     /// <summary>The failure was not classified.</summary>
-    Unknown = FrameStatus.Unknown,
+    Unknown = ProtocolStatusCode.Unknown,
 
     /// <summary>A request argument was invalid.</summary>
-    InvalidArgument = FrameStatus.InvalidArgument,
+    InvalidArgument = ProtocolStatusCode.InvalidArgument,
 
     /// <summary>The deadline expired.</summary>
-    DeadlineExceeded = FrameStatus.DeadlineExceeded,
+    DeadlineExceeded = ProtocolStatusCode.DeadlineExceeded,
 
     /// <summary>The requested resource was absent.</summary>
-    NotFound = FrameStatus.NotFound,
+    NotFound = ProtocolStatusCode.NotFound,
 
     /// <summary>The resource already existed.</summary>
-    AlreadyExists = FrameStatus.AlreadyExists,
+    AlreadyExists = ProtocolStatusCode.AlreadyExists,
 
     /// <summary>The identity was forbidden from calling the operation.</summary>
-    PermissionDenied = FrameStatus.PermissionDenied,
+    PermissionDenied = ProtocolStatusCode.PermissionDenied,
 
     /// <summary>The server could not admit the operation.</summary>
-    ResourceExhausted = FrameStatus.ResourceExhausted,
+    ResourceExhausted = ProtocolStatusCode.ResourceExhausted,
 
     /// <summary>A required precondition did not hold.</summary>
-    FailedPrecondition = FrameStatus.FailedPrecondition,
+    FailedPrecondition = ProtocolStatusCode.FailedPrecondition,
 
     /// <summary>The operation was aborted.</summary>
-    Aborted = FrameStatus.Aborted,
+    Aborted = ProtocolStatusCode.Aborted,
 
     /// <summary>A request value exceeded its bounds.</summary>
-    OutOfRange = FrameStatus.OutOfRange,
+    OutOfRange = ProtocolStatusCode.OutOfRange,
 
     /// <summary>The operation is not supported.</summary>
-    Unimplemented = FrameStatus.Unimplemented,
+    Unimplemented = ProtocolStatusCode.Unimplemented,
 
     /// <summary>An internal error occurred.</summary>
-    Internal = FrameStatus.Internal,
+    Internal = ProtocolStatusCode.Internal,
 
     /// <summary>The service is temporarily unavailable.</summary>
-    Unavailable = FrameStatus.Unavailable,
+    Unavailable = ProtocolStatusCode.Unavailable,
 
     /// <summary>The response indicates unrecoverable data loss.</summary>
-    DataLoss = FrameStatus.DataLoss,
+    DataLoss = ProtocolStatusCode.DataLoss,
 
     /// <summary>The endpoint rejected the credentials.</summary>
-    Unauthenticated = FrameStatus.Unauthenticated,
+    Unauthenticated = ProtocolStatusCode.Unauthenticated,
 }

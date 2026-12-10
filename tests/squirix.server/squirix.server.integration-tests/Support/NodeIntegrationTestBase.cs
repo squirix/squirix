@@ -14,6 +14,7 @@ using JetBrains.Annotations;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
+using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.Storage;

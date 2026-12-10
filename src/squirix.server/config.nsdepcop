@@ -29,6 +29,7 @@
 
   <!-- All shared transport types must remain independent of server runtime types. -->
   <Disallowed From="/^Squirix\.Transport(?:\.|$)/" To="/^Squirix\.Server(?:\.|$)/" />
+  <Disallowed From="/^Squirix\.Networking(?:\.|$)/" To="/^Squirix\.Server(?:\.|$)/" />
 
   <!-- Server runtime must never reference the client SDK assembly (separate package boundary). -->
   <DisallowedAssembly From="Squirix.Server" To="Squirix" />
@@ -41,12 +42,13 @@
   <Allowed From="*" To="Squirix.Attributes" />
   <Disallowed From="*" To="/^Grpc(?:\.|$)/" />
   <Allowed From="*" To="Squirix.Transport.*" />
+  <Allowed From="*" To="Squirix.Networking.Scurry" />
   <Allowed From="*" To="Squirix.Server.*" />
 
   <!-- ═══ Process / package boundary ═══ -->
   <!-- Server product must not depend on any client SDK namespace (shared Squirix.Transport.Wire is
        the only allowed client-side namespace; root facade, Core/Internal/Serialization all banned). -->
-  <Disallowed From="Squirix.Server.*" To="/^Squirix(?:\.(?!(?:Transport\.(?:Wire|Binary)|Server)(?:\.|$)).*)?$/" />
+  <Disallowed From="Squirix.Server.*" To="/^Squirix(?:\.(?!(?:Transport\.Wire|Networking\.Scurry|Server)(?:\.|$)).*)?$/" />
 
 
   <!-- ═══ Kernel purity (inner shared types must stay free of outer layers) ═══ -->
@@ -88,7 +90,7 @@
   <!-- General helpers must not contain wire-format conversions or depend on transport serializers. -->
   <Disallowed
       From="/^Squirix\.Server\.Utils(?:\.|$)/"
-      To="/^(?:Grpc|Squirix\.Transport|Squirix\.Server\.Serialization)(?:\.|$)/" />
+      To="/^(?:Grpc|Squirix\.Transport|Squirix\.Networking|Squirix\.Server\.Serialization)(?:\.|$)/" />
 
   <!-- Shared binary serialization serves adapters and durable outcome codecs without depending on orchestration. -->
   <Disallowed
@@ -355,10 +357,11 @@
   <Disallowed From="Squirix.Server.Networking.*" To="Squirix.Server.Node.Services.*" />
 
   <!-- Hosting composes each listener. Protocols and the TCP host are independent. -->
-  <Disallowed From="Squirix.Server.Networking.Binary.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Binary(?:\.|$)))/" />
+  <Disallowed From="Squirix.Server.Networking.Binary.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Binary(?:\.|$)|Scurry(?:\.|$)))/" />
   <Disallowed From="Squirix.Server.Networking.Resp.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Resp(?:\.|$)))/" />
   <Disallowed From="Squirix.Server.Networking.Management.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Management(?:\.|$)))/" />
-  <Disallowed From="Squirix.Server.Networking.Peer.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Peer(?:\.|$)))/" />
+  <Disallowed From="Squirix.Server.Networking.Peer.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Peer(?:\.|$)|Scurry(?:\.|$)))/" />
+  <Disallowed From="Squirix.Server.Networking.Scurry.*" To="/^Squirix\.Server\.Networking(?:$|\.(?!Scurry(?:\.|$)))/" />
   <Disallowed From="/^Squirix\.Server\.Networking$/" To="/^Squirix\.Server\.Networking\./" />
   <Disallowed From="Squirix.Server.Adapters.*" To="Squirix.Server.Networking.*" />
 </NsDepCopConfig>

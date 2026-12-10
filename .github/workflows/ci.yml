@@ -150,6 +150,32 @@ jobs:
                 shell: bash
                 run: bash tools/ci/verify-line-endings.sh
 
+    # Pull requests, pushes, schedules and dispatches: fail when the checked-in wire messages no longer match the
+    # generator schema.
+    verify-generated-wire:
+        name: Verify Generated Wire Messages
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        needs: changes
+        if: needs.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        steps:
+            -   name: Checkout
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+
+            -   name: Setup .NET
+                uses: ./.github/actions/setup-sdk
+                with:
+                    net10-runtime: "true"
+
+            # The generator is the only writer of the wire contracts. Re-running it proves the checked-in messages still
+            # match the schema in the tool; a stale generated file fails the diff instead of reaching review.
+            -   name: Regenerate And Compare
+                run: |
+                    dotnet run --file ./tools/internal/generate-wire.cs
+                    git diff --exit-code -- src/shared/Squirix/Networking/Scurry/CacheMessages.g.cs src/squirix.server/Adapters/Wire/Replication/ReplicaMessages.g.cs
+
     docker-build:
         name: Docker Build
         runs-on: ubuntu-latest
@@ -1934,6 +1960,7 @@ jobs:
             - markdownlint
             - verify-coding-conventions
             - verify-line-endings
+            - verify-generated-wire
             - docker-build
             - build-ubuntu
             - package-smoke

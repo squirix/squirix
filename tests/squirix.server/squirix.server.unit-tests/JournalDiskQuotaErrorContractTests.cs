@@ -1,13 +1,11 @@
 using System;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.UnitTests.Support;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Mappers;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

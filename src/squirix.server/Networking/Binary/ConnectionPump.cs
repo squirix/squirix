@@ -9,13 +9,12 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
 using Squirix.Server.Logging;
-using Squirix.Transport.Binary;
+using Squirix.Server.Networking.Scurry;
 using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Server.Networking.Binary;
 

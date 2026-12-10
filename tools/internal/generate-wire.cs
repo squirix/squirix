@@ -61,6 +61,8 @@ string[] replication =
 ];
 string[] cacheValueMembers =
 [
+    "    private static partial object? ReadTextPayload(ref WireReader reader, bool tail);",
+    string.Empty,
     "    internal byte[]? EncodedText => KindCase == KindOneofCase.StringValue && _bits == WireByteRange.OwnedArray ? _reference as byte[] : null;",
     "    internal static CacheValue FromText(byte[] bytes) => new() { KindCase = KindOneofCase.StringValue, _reference = bytes, _bits = WireByteRange.OwnedArray };",
     string.Empty,
@@ -109,19 +111,21 @@ else if (args.Length != 0)
 
 await GenerateAsync(
     cache,
-    "Squirix.Transport.Wire.Cache",
-    Path.Join(root, "src/shared/Squirix/Transport/Wire/CacheMessages.g.cs"),
+    "Squirix.Networking.Scurry",
+    Path.Join(root, "src/shared/Squirix/Networking/Scurry/CacheMessages.g.cs"),
     true,
+    false,
     cacheValueMembers).ConfigureAwait(false);
 await GenerateAsync(
     replication,
     "Squirix.Server.Adapters.Wire.Replication",
     Path.Join(root, "src/squirix.server/Adapters/Wire/Replication/ReplicaMessages.g.cs"),
     false,
+    true,
     cacheValueMembers).ConfigureAwait(false);
 return 0;
 
-static Task GenerateAsync(string[] schema, string messageNamespace, string path, bool cache, string[] cacheValueMembers)
+static Task GenerateAsync(string[] schema, string messageNamespace, string path, bool cache, bool needsScurryImport, string[] cacheValueMembers)
 {
     var models = new Dictionary<string, (string Kind, string Name)[]>(StringComparer.Ordinal);
     var nested = new HashSet<string>(StringComparer.Ordinal);
@@ -147,11 +151,13 @@ static Task GenerateAsync(string[] schema, string messageNamespace, string path,
         "using System;",
         "using System.Collections.Generic;",
         "using System.IO;",
-        "using Squirix.Transport.Wire.Codec;",
-        string.Empty,
-        $"namespace {messageNamespace};",
-        string.Empty,
     };
+    if (needsScurryImport)
+        output.Add("using Squirix.Networking.Scurry;");
+
+    output.Add(string.Empty);
+    output.Add($"namespace {messageNamespace};");
+    output.Add(string.Empty);
     if (cache)
     {
         output.AddRange(["internal enum NullValue : byte { NullValue }", string.Empty, "internal enum BinaryOperation", "{"]);
@@ -217,9 +223,15 @@ static List<string> Render(
 
     var baseType = mutation ? "CacheMutationRequest" : "WireMessage";
     var parser = inline ? "WireBodyParser" : "WireParser";
+    var declaration = (inline, cacheValue) switch
+    {
+        (true, _) => $"internal readonly record struct {name} : IWireBody",
+        (false, true) => $"internal sealed partial class {name} : {baseType}",
+        _ => $"internal sealed class {name} : {baseType}",
+    };
     var lines = new List<string>
     {
-        inline ? $"internal readonly record struct {name} : IWireBody" : $"internal sealed class {name} : {baseType}",
+        declaration,
         "{",
         $"    internal static {parser}<{name}> Parser {{ get; }} = new(Read);",
     };
@@ -589,7 +601,7 @@ static void AddDecoder(
             else if (cacheValue && string.Equals(kind, "String", StringComparison.Ordinal))
             {
                 lines.AddRange([
-                    "                message.KindCase = kind;", "                message._reference = TextPayloadReader.Read(ref reader, tail);",
+                    "                message.KindCase = kind;", "                message._reference = ReadTextPayload(ref reader, tail);",
                     "                message._bits = WireByteRange.OwnedArray;",
                 ]);
             }

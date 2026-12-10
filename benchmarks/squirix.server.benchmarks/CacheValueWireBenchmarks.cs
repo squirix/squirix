@@ -1,9 +1,9 @@
 using System.Text;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
 using Squirix.Server.Serialization.Wire;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.Benchmarks;
 

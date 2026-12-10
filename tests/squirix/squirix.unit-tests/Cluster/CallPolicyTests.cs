@@ -10,11 +10,10 @@ using Squirix.Attributes;
 using Squirix.Internal.Cluster.Observability;
 using Squirix.Internal.Cluster.Reliability;
 using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 using Squirix.Testing;
 using Squirix.TestKit;
 using Squirix.Transport;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Cache;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -341,7 +340,7 @@ public sealed class CallPolicyTests
     {
         var error = new BinaryCallError { Detail = "Payload size limit is 33554432 bytes." };
         error.Trailers.Add(new BinaryCallError.Types.Trailer { Key = Frames.ErrorCodeTrailer, Text = Frames.PayloadTooLargeCode });
-        var rpc = BinaryClientProtocol.ParseReply(SetAsyncResponse.Parser, Unsafe.BitCast<FrameStatus, int>(FrameStatus.ResourceExhausted), error.ToByteArray());
+        var rpc = BinaryClientProtocol.ParseReply(SetAsyncResponse.Parser, Unsafe.BitCast<CacheTransportStatusCode, int>(CacheTransportStatusCode.ResourceExhausted), error.ToByteArray());
         var box = new IntBox();
         await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(1), 3, TimeSpan.Zero, TimeSpan.Zero);
         var call = policy.ExecuteAsync(

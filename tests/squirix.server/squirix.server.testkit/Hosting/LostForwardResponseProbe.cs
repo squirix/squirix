@@ -2,12 +2,10 @@ using System;
 using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Utils;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Server.TestKit.Hosting;
 

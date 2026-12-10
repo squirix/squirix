@@ -1,9 +1,8 @@
 using System;
 using System.Globalization;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Mappers;
 
 namespace Squirix.Server.Adapters.Wire;
 

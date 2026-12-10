@@ -3,11 +3,11 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Threading;
-using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster;

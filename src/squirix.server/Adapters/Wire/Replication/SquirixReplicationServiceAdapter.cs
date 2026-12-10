@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -9,8 +10,6 @@ using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Server.Adapters.Wire.Replication;
 

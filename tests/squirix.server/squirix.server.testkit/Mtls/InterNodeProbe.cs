@@ -5,7 +5,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Networking.Scurry;
 
 namespace Squirix.Server.TestKit.Mtls;
 

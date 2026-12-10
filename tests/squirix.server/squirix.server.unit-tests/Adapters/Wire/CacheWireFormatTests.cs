@@ -3,9 +3,8 @@ using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Codec;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -235,7 +234,7 @@ public sealed class CacheWireFormatTests
     [Arguments(true)]
     public async Task BorrowedValueKeepsItsRange(bool managed)
     {
-        using var owner = Squirix.Server.Networking.Binary.ReadPage.Pool.Rent(32);
+        using var owner = Squirix.Server.Networking.Scurry.ReadPage.Pool.Rent(32);
         var storage = managed ? owner.Memory : new byte[32];
         var slice = storage.Slice(13, 2);
         slice.Span[0] = 65;

@@ -547,7 +547,7 @@ internal sealed class ReplicaGroupElection
                 if (await election._leadership.FenceTransferAsync(election.GroupId, term, budget.Token).ConfigureAwait(false) && election._state.HighestObservedTerm == term)
                     await election._votes.SendTransferAsync(election._members[target.Value], election._header with { Term = term, LeaderNodeId = election._header.SenderNodeId }, budget.Token).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is OperationCanceledException or Squirix.Transport.Binary.ServerCallException or IOException or System.Net.Http.HttpRequestException or TimeoutException or InvalidOperationException)
+            catch (Exception exception) when (exception is OperationCanceledException or Squirix.Networking.Scurry.ServerCallException or IOException or System.Net.Http.HttpRequestException or TimeoutException or InvalidOperationException)
             {
                 // The retired source never names another successor. Ordinary election timers remain armed.
             }

@@ -5,8 +5,8 @@ using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Internal;
 using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Benchmarks.Support.Binary;
 

@@ -1,10 +1,9 @@
 using System;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Cluster;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Server.Networking.Peer;
 

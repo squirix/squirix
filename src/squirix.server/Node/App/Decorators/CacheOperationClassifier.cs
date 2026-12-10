@@ -1,7 +1,7 @@
 using System;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Node.App.Decorators;
 

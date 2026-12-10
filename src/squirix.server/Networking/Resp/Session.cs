@@ -5,10 +5,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Attributes;
 using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.Networking.Resp;
 

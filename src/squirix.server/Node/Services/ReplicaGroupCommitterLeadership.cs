@@ -2,10 +2,10 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Errors;
 using Squirix.Server.Utils;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Node.Services;
 

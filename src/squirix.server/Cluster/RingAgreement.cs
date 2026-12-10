@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.Utils;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Cluster;
 

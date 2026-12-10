@@ -1,4 +1,4 @@
-using Squirix.Transport.Binary;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Errors;
 

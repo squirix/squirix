@@ -12,6 +12,7 @@ using Squirix.Attributes;
 using Squirix.Internal.Cluster.Observability;
 using Squirix.Internal.Cluster.Reliability;
 using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Internal;
 

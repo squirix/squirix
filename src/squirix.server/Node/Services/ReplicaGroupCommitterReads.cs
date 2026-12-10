@@ -1,11 +1,11 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Errors;
 using Squirix.Server.Utils;
-using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;

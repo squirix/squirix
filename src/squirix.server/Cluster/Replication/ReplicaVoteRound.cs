@@ -4,9 +4,9 @@ using System.IO;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage.Replication;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Cluster.Replication;
 

@@ -9,10 +9,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Internal.Cluster.Reliability;
 using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 using Squirix.Transport;
 using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Internal;
 

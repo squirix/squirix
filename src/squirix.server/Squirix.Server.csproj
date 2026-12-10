@@ -34,36 +34,38 @@
     </ItemGroup>
 
     <ItemGroup>
-        <Compile Include="..\shared\Squirix\Transport\Wire\CacheMessages.g.cs" Link="Transport\Wire\CacheMessages.g.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\CacheWritePayload.cs" Link="Transport\Wire\CacheWritePayload.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\GetDistributedAsyncResponse.cs" Link="Transport\Wire\GetDistributedAsyncResponse.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\GetValueAsyncResponse.cs" Link="Transport\Wire\GetValueAsyncResponse.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\BinaryTracedRequest.cs" Link="Transport\Wire\BinaryTracedRequest.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireMessage.cs" Link="Transport\Wire\Codec\WireMessage.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\IWireBody.cs" Link="Transport\Wire\Codec\IWireBody.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireTraceParent.cs" Link="Transport\Wire\Codec\WireTraceParent.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireDecoder.cs" Link="Transport\Wire\Codec\WireDecoder.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\IWireParser.cs" Link="Transport\Wire\Codec\IWireParser.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireParser.cs" Link="Transport\Wire\Codec\WireParser.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireBodyParser.cs" Link="Transport\Wire\Codec\WireBodyParser.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireReader.cs" Link="Transport\Wire\Codec\WireReader.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireNameCache.cs" Link="Transport\Wire\Codec\WireNameCache.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireByteRange.cs" Link="Transport\Wire\Codec\WireByteRange.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\TextPayloadReader.cs" Link="Transport\Wire\Codec\TextPayloadReader.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireWriter.cs" Link="Transport\Wire\Codec\WireWriter.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Codec\WireSegments.cs" Link="Transport\Wire\Codec\WireSegments.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Binary\Frames.cs" Link="Transport\Binary\Frames.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Binary\FrameStatus.cs" Link="Transport\Binary\FrameStatus.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Binary\ServerCallException.cs" Link="Transport\Binary\ServerCallException.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\CacheMessages.g.cs" Link="Networking\Scurry\CacheMessages.g.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\CacheWritePayload.cs" Link="Networking\Scurry\CacheWritePayload.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\GetDistributedAsyncResponse.cs" Link="Networking\Scurry\GetDistributedAsyncResponse.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\GetValueAsyncResponse.cs" Link="Networking\Scurry\GetValueAsyncResponse.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\BinaryTracedRequest.cs" Link="Networking\Scurry\BinaryTracedRequest.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireMessage.cs" Link="Networking\Scurry\WireMessage.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\IWireBody.cs" Link="Networking\Scurry\IWireBody.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireTraceParent.cs" Link="Networking\Scurry\WireTraceParent.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireDecoder.cs" Link="Networking\Scurry\WireDecoder.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\IWireParser.cs" Link="Networking\Scurry\IWireParser.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireParser.cs" Link="Networking\Scurry\WireParser.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireBodyParser.cs" Link="Networking\Scurry\WireBodyParser.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireReader.cs" Link="Networking\Scurry\WireReader.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireNameCache.cs" Link="Networking\Scurry\WireNameCache.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireByteRange.cs" Link="Networking\Scurry\WireByteRange.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\TextPayloadReader.cs" Link="Networking\Scurry\TextPayloadReader.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireWriter.cs" Link="Networking\Scurry\WireWriter.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\WireSegments.cs" Link="Networking\Scurry\WireSegments.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\Frames.cs" Link="Networking\Scurry\Frames.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\FrameStatus.cs" Link="Networking\Scurry\FrameStatus.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\ProtocolStatusCode.cs" Link="Adapters\Wire\ProtocolStatusCode.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\ServerCallException.cs" Link="Networking\Scurry\ServerCallException.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\ConnectionAuthenticationProtocol.cs" Link="Adapters\Wire\ConnectionAuthenticationProtocol.cs"/>
     </ItemGroup>
 
     <ItemGroup>
-        <Compile Include="..\shared\Squirix\Transport\Wire\Mappers\StaleOwnerMarkers.cs" Link="Adapters\Wire\Mappers\StaleOwnerMarkers.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\StaleOwnerMarkers.cs" Link="Networking\Scurry\StaleOwnerMarkers.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\RpcAttemptTimeout.cs" Link="Adapters\Wire\RpcAttemptTimeout.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\RpcOperationIdentity.cs" Link="Adapters\Wire\RpcOperationIdentity.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\TimedCancellation.cs" Link="Adapters\Wire\TimedCancellation.cs"/>
-        <Compile Include="..\shared\Squirix\Transport\Wire\CacheValueWire.cs" Link="Adapters\Wire\CacheValueWire.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\CacheValueWire.cs" Link="Networking\Scurry\CacheValueWire.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\CacheValue.cs" Link="Networking\Scurry\CacheValue.cs"/>
         <None Include="README.md" Pack="true" PackagePath="/"/>
         <None Include="icon.png" Pack="true" PackagePath="/"/>
     </ItemGroup>

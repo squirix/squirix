@@ -1,11 +1,9 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
-using RpcEntry = Squirix.Transport.Wire.Cache.CacheEntryWire;
+using RpcEntry = Squirix.Networking.Scurry.CacheEntryWire;
 
 namespace Squirix.Server.Serialization.Wire;
 

@@ -4,7 +4,8 @@ using System.IO.Pipelines;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Transport.Binary;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Networking.Scurry;
 
 namespace Squirix.Server.Networking.Binary;
 

@@ -1,6 +1,6 @@
 using System;
 using System.Buffers.Text;
-using Squirix.Transport.Wire.Cache;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Networking.Resp;
 

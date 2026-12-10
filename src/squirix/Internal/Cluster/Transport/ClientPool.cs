@@ -10,6 +10,7 @@ using Squirix.Attributes;
 using Squirix.Internal.Cluster.Observability;
 using Squirix.Internal.Cluster.Reliability;
 using Squirix.Internal.Threading;
+using Squirix.Networking.Scurry;
 using Squirix.Transport;
 
 namespace Squirix.Internal.Cluster.Transport;

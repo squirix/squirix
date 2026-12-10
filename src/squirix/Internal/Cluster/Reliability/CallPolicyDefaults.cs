@@ -1,12 +1,13 @@
 using System;
 using System.Security.Cryptography;
+using Squirix.Networking.Scurry;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Internal.Cluster.Reliability;
 
 /// <summary>Default retry and timeout budgets for the public SDK remote cache client pool.</summary>
 /// <remarks>
-/// Bootstrap channel connect uses <see cref="Transport.BootstrapConnectOptions" /> because TLS/handshake
+/// Bootstrap channel connect uses <see cref="BootstrapConnectOptions" /> because TLS/handshake
 /// and endpoint probing need a longer budget. Cache RPCs share the same per-attempt budget as the
 /// server cluster internode call policy.
 /// </remarks>

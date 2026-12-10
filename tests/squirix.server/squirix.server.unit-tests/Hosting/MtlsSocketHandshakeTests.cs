@@ -11,6 +11,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Networking;
+using Squirix.Server.Networking.Scurry;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.UnitTests.Support;

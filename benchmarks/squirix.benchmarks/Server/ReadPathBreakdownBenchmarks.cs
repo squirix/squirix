@@ -8,10 +8,10 @@ using Squirix.Benchmarks.Support.Client;
 using Squirix.Benchmarks.Support.Cluster;
 using Squirix.Internal.Cluster.Reliability;
 using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Benchmarks;
 using Squirix.Server.TestKit.Hosting;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Benchmarks.Server;
 

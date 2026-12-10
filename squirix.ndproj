@@ -1794,20 +1794,26 @@ select new { assembly, @using }]]></Query>
 notmycode
 from t in Types
 where t.FullNameLike("Squirix.Transport.Wire*") ||
-      ((t.FullName == "Squirix.Transport.Binary.Frames" || t.FullName == "Squirix.Transport.Binary.FrameStatus") &&
+      (t.FullNameLike("Squirix.Networking.Scurry*") &&
        t.SourceFileDeclAvailable &&
-       t.SourceDecls.Any(s => s.SourceFile.FilePath.ToString().Replace('/', '\\').Contains("\\shared\\Squirix\\Transport\\Binary\\")))
+       t.SourceDecls.Any(s => s.SourceFile.FilePath.ToString().Replace('/', '\\').Contains("\\shared\\Squirix\\Networking\\Scurry\\")))
 select t]]></Query><Query Active="True" DisplayList="False" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Discard shared wire transport methods from JustMyCode</Name>
 // Method queries need their own exclusion for shared wire types.
 notmycode
 from m in Methods
 where m.ParentType != null &&
-      m.ParentType.FullNameLike("Squirix.Transport.Wire*")
+      (m.ParentType.FullNameLike("Squirix.Transport.Wire*") ||
+       (m.ParentType.FullNameLike("Squirix.Networking.Scurry*") &&
+        m.ParentType.SourceFileDeclAvailable &&
+        m.ParentType.SourceDecls.Any(s => s.SourceFile.FilePath.ToString().Replace('/', '\\').Contains("\\shared\\Squirix\\Networking\\Scurry\\"))))
 select m]]></Query><Query Active="True" DisplayList="False" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Discard shared wire transport fields from JustMyCode</Name>
 notmycode
 from f in Fields
 where f.ParentType != null &&
-      f.ParentType.FullNameLike("Squirix.Transport.Wire*")
+      (f.ParentType.FullNameLike("Squirix.Transport.Wire*") ||
+       (f.ParentType.FullNameLike("Squirix.Networking.Scurry*") &&
+        f.ParentType.SourceFileDeclAvailable &&
+        f.ParentType.SourceDecls.Any(s => s.SourceFile.FilePath.ToString().Replace('/', '\\').Contains("\\shared\\Squirix\\Networking\\Scurry\\"))))
 select f]]></Query><Query Active="True" DisplayList="False" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Discard generated source types from JustMyCode</Name>
 // Exclude generated wire messages, Roslyn outputs, and common generated folders.
 // Examples: CacheMessages.g.cs, ReplicaMessages.g.cs, **/*.g.cs, **/Generated/**.

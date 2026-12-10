@@ -1,9 +1,8 @@
 using System;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Transport;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Codec;
+using Squirix.Server.Networking.Scurry;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

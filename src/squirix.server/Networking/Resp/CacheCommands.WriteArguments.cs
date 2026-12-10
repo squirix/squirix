@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.Networking.Resp;
 

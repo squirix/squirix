@@ -6,12 +6,10 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Cluster;
-using Squirix.Server.Cluster.Transport;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Codec;
+using Squirix.Server.Networking.Scurry;
 
 namespace Squirix.Server.IntegrationTests.Support;
 

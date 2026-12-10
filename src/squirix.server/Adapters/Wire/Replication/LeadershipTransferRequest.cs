@@ -1,4 +1,4 @@
-using Squirix.Transport.Wire.Codec;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Adapters.Wire.Replication;
 

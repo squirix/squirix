@@ -20,6 +20,7 @@ using Squirix.Server.Networking.Binary;
 using Squirix.Server.Networking.Management;
 using Squirix.Server.Networking.Peer;
 using Squirix.Server.Networking.Resp;
+using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.Utils;
 
