@@ -14,7 +14,7 @@ using Squirix.Server.Utils;
 
 namespace Squirix.Server.Storage.Journaling;
 
-/// <summary>Single-writer pipelined journal coordinator with binary frames (see docs/journal-binary-format.md).</summary>
+/// <summary>Single-writer pipelined journal coordinator with binary frames (see <see href="https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/journal-binary-format.md">the journal binary format</see>).</summary>
 internal sealed class JournalCoordinator : IJournalCoordinator, IJournalCoordinatorShutdown, IJournalCoordinatorAppendState, IJournalCoordinatorState,
     IJournalCoordinatorSnapshotState
 {

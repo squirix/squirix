@@ -121,7 +121,6 @@ async Task<int> FallbackAsync(string reason)
             string.Empty,
             "## Links",
             string.Empty,
-            $"- [Release notes](https://github.com/{source}/blob/main/docs/release-notes/{newTag}.md)",
             "- [NuGet profile](https://www.nuget.org/profiles/squirix)",
         ]);
     }

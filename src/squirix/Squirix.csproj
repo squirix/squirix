@@ -11,7 +11,7 @@
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>
         <PackageTags>dotnet;cache;distributed-cache;csharp;tls;key-value-store;client</PackageTags>
-        <PackageReleaseNotes>Squirix 0.2.0 adds a RESP cache endpoint and batches pipelined responses. Client connections use plain TCP by default. For TLS configuration and upgrade guidance, see https://github.com/squirix/squirix/blob/main/docs/release-notes/v0.2.0.md</PackageReleaseNotes>
+        <PackageReleaseNotes>Squirix 0.2.0 adds a RESP cache endpoint and batches pipelined responses. Client connections use plain TCP by default. For TLS configuration and upgrade guidance, see https://github.com/squirix/squirix/blob/v0.2.0/docs/release-notes/v0.2.0.md</PackageReleaseNotes>
         <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
         <IncludeSymbols>true</IncludeSymbols>
         <SymbolPackageFormat>snupkg</SymbolPackageFormat>

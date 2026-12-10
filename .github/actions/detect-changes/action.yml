@@ -54,7 +54,6 @@ runs:
             - '!**/*.suppress.json'
           docs:
             - '**/*.md'
-            - 'docs/**'
             - 'contributing.md'
             - '.markdownlint.json'
             - '.markdownlint-cli2.jsonc'

@@ -1,6 +1,6 @@
 # LOCAL DEVELOPMENT ONLY — not a production deployment template.
 # Hard-coded JWT and mTLS secrets below are public test fixtures. Anyone who knows them can mint valid JWTs.
-# For production, use OIDC/JWKS or per-environment secrets — see docs/containerization.md#security.
+# For production, use OIDC/JWKS or per-environment secrets — see https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/containerization.md#security.
 
 services:
   node-a:

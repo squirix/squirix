@@ -80,8 +80,7 @@ Smoke scenarios and their process fixture cannot reference server or server Test
 ## Documentation
 
 Documentation-only pull requests must pass `npx markdownlint-cli2` (see `.markdownlint-cli2.jsonc` in the repository
-root). CI runs the same check automatically when a pull request changes Markdown files under `docs/`, `README.md`, or
-other `*.md` paths matched by the workflow filter.
+root). CI runs the same check automatically when a pull request changes Markdown files.
 
 Optional local hook (auto-fix on commit for staged `*.md`, then fail if issues remain):
 

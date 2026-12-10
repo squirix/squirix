@@ -19,14 +19,6 @@ using System.Threading.Tasks;
 using System.Xml;
 using static Squirix.Tools.SqrTool;
 
-var requiredDocs = new[]
-{
-    "README.md",
-    "docs/architecture.md",
-    "docs/server-mode.md",
-    "docs/operational-runbook.md",
-};
-
 var packageProjects = new[]
 {
     "src/squirix/Squirix.csproj",
@@ -78,13 +70,10 @@ try
         Directory.Delete(artifactsPath, true);
     _ = Directory.CreateDirectory(packageOutputPath);
 
-    await StepAsync("Validate required docs").ConfigureAwait(false);
-    foreach (var relativePath in requiredDocs)
-    {
-        var path = Path.Join(repoRootResolved, relativePath);
-        if (!File.Exists(path))
-            throw new FileNotFoundException($"Required file is missing: {path}");
-    }
+    await StepAsync("Validate package README").ConfigureAwait(false);
+    var packageReadmePath = Path.Join(repoRootResolved, "README.md");
+    if (!File.Exists(packageReadmePath))
+        throw new FileNotFoundException($"Package README is missing: {packageReadmePath}");
 
     await StepAsync("Restore").ConfigureAwait(false);
     await RunDotnetOrThrowAsync(repoRootResolved, ["restore", "squirix.slnx"]).ConfigureAwait(false);

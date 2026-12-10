@@ -28,6 +28,7 @@
         <PackageVersion Include="Microsoft.Extensions.Options" Version="11.0.1"/>
     </ItemGroup>
     <ItemGroup Label="Authentication">
+        <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16"/>
         <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.25.0"/>
         <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0"/>
     </ItemGroup>
