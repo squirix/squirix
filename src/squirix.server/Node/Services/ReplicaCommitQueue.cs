@@ -22,6 +22,16 @@ internal sealed class ReplicaCommitQueue
     private long _commitRounds;
     private long _committedEntries;
 
+    /// <summary>Gets a value indicating whether queued writes are waiting for the foreground commit path.</summary>
+    internal bool HasWaiters
+    {
+        get
+        {
+            lock (_sync)
+                return _queue.Count != 0;
+        }
+    }
+
     /// <summary>Adds a request: it leads when no leader exists, otherwise it queues.</summary>
     /// <param name="request">The request.</param>
     /// <returns><see langword="true" /> when the request leads and is not queued.</returns>

@@ -37,6 +37,8 @@ internal sealed class CatalogHandoffBatch
         _readAhead = readAhead;
     }
 
+    internal bool AllowPrecopy { private get; init; } = true;
+
     internal Task<bool> AdvanceAsync(CancellationToken token) =>
         _batch switch
         {
@@ -70,12 +72,15 @@ internal sealed class CatalogHandoffBatch
 
     private async Task<HandoffPeerReceipt?> PrepareAndFreezeAsync(CancellationToken token)
     {
-        var first = await SendAsync(HandoffPeerStep.PrepareOrFreeze, token).ConfigureAwait(false);
-        if (first is { IsPrecopy: false, Position: not null })
-            return first;
+        if (AllowPrecopy)
+        {
+            var first = await SendAsync(HandoffPeerStep.PrepareOrFreeze, token).ConfigureAwait(false);
+            if (first is { IsPrecopy: false, Position: not null })
+                return first;
 
-        if (first?.IsPrecopy == true)
-            await PrecopyTargetAsync(first, token).ConfigureAwait(false);
+            if (first?.IsPrecopy == true)
+                await PrecopyTargetAsync(first, token).ConfigureAwait(false);
+        }
 
         return await SendAsync(HandoffPeerStep.FreezeAndProbeEmpty, token).ConfigureAwait(false)
             ?? await SendAsync(HandoffPeerStep.Freeze, token).ConfigureAwait(false);

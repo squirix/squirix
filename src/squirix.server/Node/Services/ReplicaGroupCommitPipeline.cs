@@ -93,6 +93,24 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     /// <remarks>The pipeline closes them together with its senders.</remarks>
     internal ReplicaReadIndexRound? ReadIndex { private get; init; }
 
+    /// <summary>Gets a value indicating whether the read index is delaying a foreground read.</summary>
+    internal bool HasSlowRead => ReadIndex?.HasSlowRead == true;
+
+    /// <summary>Gets a value indicating whether a follower sender has built up a large pending queue.</summary>
+    internal bool HasFollowerBacklog
+    {
+        get
+        {
+            foreach (var sender in _senders)
+            {
+                if (sender.HasBacklogPressure)
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
     /// <summary>Initializes a value indicating whether an elected tenure prevents reuse of a lost local index in the same term after restart.</summary>
     internal bool AllowEarlyReplication { private get; init; }
 

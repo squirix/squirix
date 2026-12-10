@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -61,6 +62,16 @@ internal sealed class ReplicaReadIndexRound
         _term = term;
         _voting = voting;
         _leaderSlot = leaderSlot;
+    }
+
+    /// <summary>Gets a value indicating whether a foreground read has waited on this round for at least ten milliseconds.</summary>
+    internal bool HasSlowRead
+    {
+        get
+        {
+            lock (_sync)
+                return _current is { } round && Stopwatch.GetElapsedTime(round.Started) >= TimeSpan.FromMilliseconds(10);
+        }
     }
 
     /// <summary>Waits until a round that started after this call confirms the leader term, and returns its read index.</summary>
@@ -256,6 +267,8 @@ internal sealed class ReplicaReadIndexRound
         internal ulong ReadIndex { get; }
 
         internal long Sequence { get; }
+
+        internal long Started { get; } = Stopwatch.GetTimestamp();
     }
 
     /// <summary>Follower transport that hands every reply, with the ticket taken before its request, to the rounds.</summary>

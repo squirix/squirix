@@ -135,8 +135,13 @@ internal static class CatalogHosting
     {
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined, proposedMetadataLearner));
         _ = services.Own(static sp => new CatalogHandoffEvents(sp.Require<IServerLoggerFactory>().CreateLogger(CatalogHandoffEvents.Category)));
+        _ = services.Own(static sp => new CatalogHandoffLoad(
+            sp.Require<TimeProvider>(), ReplicaLogCompactionPolicy.From(sp.Require<PersistenceOptions>())));
         _ = services.Own<IHandoffPeerHandler>(static sp => new CatalogHandoffParticipant(
-            sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<CatalogHandoffEvents>()));
+            sp.Require<CatalogHostState>(),
+            sp.Require<ReplicaGroupCommitters>(),
+            sp.Require<CatalogHandoffEvents>(),
+            sp.Require<CatalogHandoffLoad>()));
         _ = services.Own(static sp => new CatalogJoinService(
             sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<VerifiedPeerCertificates>(), sp.Require<TimeProvider>()));
         _ = services.Own(static sp => new CatalogLearnerProofObserver(
@@ -173,6 +178,7 @@ internal static class CatalogHosting
                 localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
             sp.Require<TimeProvider>(),
             sp.Require<CatalogHandoffEvents>(),
+            sp.Require<CatalogHandoffLoad>(),
             sp.Require<TopologyOptions>()));
 
         _ = services.RunService(static sp => new CatalogLearnerSyncService(
