@@ -58,12 +58,6 @@ public sealed class SlotRangeTrace
         if (claim == 0 || current.Claim != claim || current.Cursor != cursor || current.Attempt != 0)
             return false;
 
-        foreach (var child in _slots.Values)
-        {
-            if (child.Claim == claim && child.Slot < slot)
-                return false;
-        }
-
         _slots[slot] = current with { Attempt = attempt };
         return true;
     }

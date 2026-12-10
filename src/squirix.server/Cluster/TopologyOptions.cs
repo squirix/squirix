@@ -43,6 +43,10 @@ internal sealed class TopologyOptions
 
     internal required string NodeId { get; init; } = "node";
 
+    internal int RebalanceConcurrency { get; init; } = 1;
+
+    internal int? RebalanceDiagnosticSlot { get; init; }
+
     internal IReadOnlyList<ServerPeer> Peers => _peers;
 
     /// <summary>Gets the configured replica factor including the original owner (default 1).</summary>

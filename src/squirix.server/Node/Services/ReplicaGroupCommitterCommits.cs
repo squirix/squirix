@@ -96,27 +96,12 @@ internal static class ReplicaGroupCommitterCommits
                 : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");
         }
 
-        internal async Task<HandoffLogPosition?> CommitSourceHandoffAsync(ReplicaSourceHandoffRecord command, CancellationToken cancellationToken)
+        internal Task<HandoffLogPosition?> CommitSourceHandoffAsync(ReplicaSourceHandoffRecord command, CancellationToken cancellationToken)
         {
-            if (committer.Applier.SourceAuthority is not { } source || committer.Election == null)
-                throw new InvalidOperationException("A source fence requires an elected dynamic data group.");
-
-            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
-            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
-            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
-            var batch = FindAuthorizedBatch(committer, command.ClusterId, command.Intent, command.Intent.Source);
-            if (!AuthorizesSource(batch, command))
-                return null;
-
-            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
-            if (command.Action == ReplicaSourceHandoffAction.Freeze &&
-                source.Read(command.Intent.Slot)?.Frozen is { } existing && existing.Intent == command.Intent)
-                return existing.Position;
-
-            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
-            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, ReplicaSourceHandoffCodec.Encode(command with { Position = stamp }));
-            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
-            return source.Read(command.Intent.Slot)?.LastPosition == stamp ? stamp : null;
+            var bytes = HandoffCommitBounds.Charge(command.Intent.Lower, command.Intent.Upper);
+            return bytes <= HandoffCommitBounds.MaximumBytes
+                ? committer.CommitSourceRunItemAsync(command, bytes, cancellationToken)
+                : committer.CommitLargeSourceHandoffAsync(command, cancellationToken);
         }
 
         internal Task<ReplicaTargetStageState?> CommitTargetStageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken) =>
@@ -340,11 +325,34 @@ internal static class ReplicaGroupCommitterCommits
             return ServerOpContract.CommitOutcomeUnknown();
         }
 
-        private Task<ReplicaTargetStageState?> CommitHandoffStageOrSealAsync(ReplicaTargetStageRecord command, CancellationToken token) =>
-            command.Action == ReplicaTargetStageAction.Seal && command.Sequence == 0 && EmptyHandoffCertificate.HasEmptyDigest(command.Digest) &&
-            HandoffSealQueue.Charge(command) <= HandoffSealQueue.MaximumBytes
-                ? committer.CommitEmptySealAsync(command, token)
-                : committer.CommitHandoffStageAsync(command, token);
+        private async Task<HandoffLogPosition?> CommitLargeSourceHandoffAsync(ReplicaSourceHandoffRecord command, CancellationToken cancellationToken)
+        {
+            if (committer.Applier.SourceAuthority is not { } source || committer.Election == null)
+                throw new InvalidOperationException("A source fence requires an elected dynamic data group.");
+
+            await committer.WaitForLocalRecoveryAsync(cancellationToken).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
+            if (!AuthorizesHandoffSource(committer, command))
+                return null;
+
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            if (command.Action == ReplicaSourceHandoffAction.Freeze &&
+                source.Read(command.Intent.Slot)?.Frozen is { } existing && existing.Intent == command.Intent)
+                return existing.Position;
+
+            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, ReplicaSourceHandoffCodec.Encode(command with { Position = stamp }));
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
+            return source.Read(command.Intent.Slot)?.LastPosition == stamp ? stamp : null;
+        }
+
+        private Task<ReplicaTargetStageState?> CommitHandoffStageOrSealAsync(ReplicaTargetStageRecord command, CancellationToken token)
+        {
+            var grouped = (command.Action is ReplicaTargetStageAction.Seal or ReplicaTargetStageAction.Activate) &&
+                HandoffCommitBounds.Charge(command.Intent.Lower, command.Intent.Upper) <= HandoffCommitBounds.MaximumBytes;
+            return grouped ? committer.CommitStageRunItemAsync(command, token) : committer.CommitHandoffStageAsync(command, token);
+        }
 
         private async Task<ReplicaTargetStageState?> CommitHandoffStageAsync(ReplicaTargetStageRecord command, CancellationToken cancellationToken)
         {
@@ -463,6 +471,15 @@ internal static class ReplicaGroupCommitterCommits
         var batch = FindAuthorizedBatch(owner, command.ClusterId, command.Intent, participant);
         return AuthorizesStage(batch, command) && (!command.SourceImage || HasSourceFence(authority.Read(command.Intent.Slot), command));
     }
+
+    internal static bool AuthorizesHandoffSource(ReplicaGroupCommitter owner, ReplicaSourceHandoffRecord command) =>
+        AuthorizesSource(FindAuthorizedBatch(owner, command.ClusterId, command.Intent, command.Intent.Source), command);
+
+    internal static Task<bool> ValidateHandoffSealAsync(IFollowerLog log, ReplicaTargetStageState? previous, ReplicaTargetStageRecord seal, CancellationToken token) =>
+        ValidateStageAsync(log, previous, seal, token);
+
+    internal static Task FlushHandoffActivationsAsync(ReplicaGroupCommitter owner, IFollowerLog log, ulong index, CancellationToken token) =>
+        FlushActivationAsync(owner, log, index, token);
 
     private static CatalogTransferBatch? FindAuthorizedBatch(ReplicaGroupCommitter owner, Guid cluster, HandoffInterval intent, Guid participant)
     {
