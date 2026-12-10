@@ -22,7 +22,7 @@ Or run from the repository root with the SDK selected by [global.json](../../glo
 dotnet run --project src/squirix.server.host/Squirix.Server.Host.csproj -- run
 ```
 
-Docker images: see [containerization](../../docs/containerization.md) (`docker/Dockerfile` and `docker/Dockerfile.release`).
+Docker images: see [containerization](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/containerization.md) (`docker/Dockerfile` and `docker/Dockerfile.release`).
 
 Run `squirix-server help` for operational commands and flags.
 

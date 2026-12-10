@@ -1,6 +1,6 @@
 # Release-image compose for LOCAL verification of packed squirix-server tool images.
 # Secrets are NOT baked in — set them explicitly (copy .env.example to .env for local dev only).
-# Do not deploy unchanged to production. See docs/containerization.md#security.
+# Do not deploy unchanged to production. See https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/containerization.md#security.
 
 services:
   node-a:

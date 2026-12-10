@@ -15,8 +15,9 @@ from testing, contributor feedback, and application requirements.
 - Static key routing and replicated groups, with opt-in automatic failover and quorum reads for replica counts of at least three.
 - Persistence through journals and snapshots, plus health endpoints and metrics.
 
-See the [API reference](docs/api.md), [consistency guarantees](docs/consistency.md), and
-[persistence documentation](docs/persistence.md) for behavior and limitations.
+See the [API reference](https://squirix.io/docs/api/) ,
+[consistency guarantees](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/consistency.md) , and
+[persistence documentation](https://squirix.io/docs/persistence/) for behavior and limitations.
 
 ## Near-term priorities
 
@@ -50,8 +51,10 @@ Candidate directions include changing cluster topology and moving data between n
 These require use-case feedback and a design that preserves consistency and recoverability before they can become
 scheduled work. Automatic rebalancing and transactions across owners are not currently supported.
 
-Further API additions will be considered against concrete application requirements. The [API reference](docs/api.md)
-defines the current public surface; [related projects](docs/related-projects.md) explains its differences from other systems.
+Further API additions will be considered against concrete application requirements. The [API reference](https://squirix.io/docs/api/)
+defines the current public surface;
+[related projects](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/related-projects.md) explains its differences from
+other systems.
 
 ## Contributing to the direction
 

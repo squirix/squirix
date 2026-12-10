@@ -8,13 +8,14 @@
 
 Distributed cache for **.NET 10 and .NET 11**. Apps use the `Squirix` client SDK over TCP with optional TLS; server nodes own
 cache state, routing, durability, and ops endpoints.
-Replica groups favor consistency over availability (CP in CAP, PC/EC in PACELC); see [consistency](docs/consistency.md#cap-and-pacelc).
+Replica groups favor consistency over availability (CP in CAP, PC/EC in PACELC); see
+[consistency](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/consistency.md#cap-and-pacelc) .
 
 [Website](https://squirix.io/) · [Getting started](https://squirix.io/docs/getting-started/) · [Blog](https://squirix.io/blog/)
 
 [Release notes](https://github.com/squirix/squirix/releases)
 
-[![Powered by NDepend](docs/assets/powered-by-ndepend.png)](https://www.ndepend.com/)
+[![Powered by NDepend](https://raw.githubusercontent.com/squirix/squirix/4d354f443730b35ef081735a79163cd95b010d89/docs/assets/powered-by-ndepend.png)](https://www.ndepend.com/)
 
 ## NuGet packages
 
@@ -94,28 +95,30 @@ squirix-server run --persist --data-dir data
 ```
 
 The quick start and persistence examples use plain TCP on loopback, so no certificate setup is required.
-For TLS, Docker, JWT authentication, and embedding a server node, see [Getting started](docs/getting-started.md).
+For TLS, Docker, JWT authentication, and embedding a server node, see [Getting started](https://squirix.io/docs/getting-started/).
 JWT-protected cache connections authenticate once per physical connection; update SDK and server together.
-See [cache connection authentication](docs/security/connection-authentication.md) for the breaking transport change and proxy requirements.
+See
+[cache connection authentication](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/security/connection-authentication.md)
+for the breaking transport change and proxy requirements.
 
 ## How it works
 
 Applications connect through the Squirix client SDK over TCP with optional TLS.
 The server routes each key to its owner or the current leader of its replica group.
 
-![Squirix request routing, replication, and local storage](docs/assets/squirix-architecture.svg)
+![Squirix request routing, replication, and local storage](https://raw.githubusercontent.com/squirix/squirix/4d354f443730b35ef081735a79163cd95b010d89/docs/assets/squirix-architecture.svg)
 
 Entries are stored in memory. Optional persistence uses local logs and snapshots to recover state after a restart.
 Replicated deployments require persistence and internode mTLS; writes reach a durable quorum before they are applied to memory.
 With quorum reads enabled, the leader confirms its read index with a majority before reading local memory.
 
-See [Clustering](docs/clustering.md), [Persistence](docs/persistence.md),
-and [Consistency](docs/consistency.md) for configuration and guarantees.
+See [Clustering](https://squirix.io/docs/clustering/), [Persistence](https://squirix.io/docs/persistence/),
+and [Consistency](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/consistency.md) for configuration and guarantees.
 
 ## Microsoft distributed caching
 
 The caching adapter provides `IDistributedCache` and integrates with Microsoft HybridCache as its secondary cache.
-See the [provider guide](docs/distributed-cache.md) and the [HybridCache sample](samples/hybrid-cache/README.md).
+See the [provider guide](https://squirix.io/docs/distributed-cache/) and the [HybridCache sample](samples/hybrid-cache/README.md).
 
 ## Examples
 
@@ -124,11 +127,11 @@ See the [provider guide](docs/distributed-cache.md) and the [HybridCache sample]
 
 ## Documentation
 
-- [SDK and server appsettings.json](docs/configuration.md) · [Getting started](docs/getting-started.md) · [Client & server](docs/client-server.md)
-- [Persistence](docs/persistence.md) · [Clustering](docs/clustering.md) · [Observability](docs/observability.md)
-- [API](docs/api.md) · [Architecture](docs/architecture.md) · [Operations](docs/operations.md)
-- [Operational runbook](docs/operational-runbook.md) · [Security (internode mTLS)](docs/security/internode-mtls.md)
-- [RESP cache endpoint](docs/resp.md) · [Related projects](docs/related-projects.md)
+- [SDK and server appsettings.json](https://squirix.io/docs/configuration/) · [Getting started](https://squirix.io/docs/getting-started/) · [Client & server](https://squirix.io/docs/client-server/)
+- [Persistence](https://squirix.io/docs/persistence/) · [Clustering](https://squirix.io/docs/clustering/) · [Observability](https://squirix.io/docs/observability/)
+- [API](https://squirix.io/docs/api/) · [Architecture](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/architecture.md) · [Operations](https://squirix.io/docs/operations/)
+- [Operational runbook](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/operational-runbook.md) · [Security (internode mTLS)](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/security/internode-mtls.md)
+- [RESP cache endpoint](https://squirix.io/docs/resp/) · [Related projects](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/related-projects.md)
 
 ## Contributing
 

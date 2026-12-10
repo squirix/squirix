@@ -235,7 +235,7 @@
       From="/^Squirix\.Server\.Cluster\.Replication(?:\..*)?$/"
       To="/^Squirix\.Server\.Storage(?:$|\.(?!Replication(?:\.|$)).*)$/" />
 
-  <!-- ═══ Replication DAG (mirrors docs/architecture/replication-consensus.md) ═══ -->
+  <!-- ═══ Replication DAG (mirrors https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/architecture/replication-consensus.md) ═══ -->
 
   <!-- Exact parent must not depend on any child namespace (composition root lives in Node.Hosting). -->
   <Disallowed
