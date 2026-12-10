@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
@@ -22,6 +23,8 @@ internal sealed class ReplicaLocalAppends
     private int _refused;
     private (Type Type, ulong Appended)? _reportedFault;
     private ulong _started;
+    private long _appendStarted;
+    private long _lastSlowAppend;
 
     /// <summary>How an append ended.</summary>
     internal enum Outcome
@@ -42,9 +45,22 @@ internal sealed class ReplicaLocalAppends
         Refused = 3,
     }
 
+    /// <summary>Gets a value indicating whether a recent or current local log append is waiting on durable storage.</summary>
+    internal bool HasSlowDurability
+    {
+        get
+        {
+            var started = Volatile.Read(ref _appendStarted);
+            var slow = Volatile.Read(ref _lastSlowAppend);
+            return (started != 0 && Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(10)) ||
+                   (slow != 0 && Stopwatch.GetElapsedTime(slow) < TimeSpan.FromSeconds(1));
+        }
+    }
+
     /// <summary>Records the start of an append.</summary>
     internal void Begin()
     {
+        Volatile.Write(ref _appendStarted, Stopwatch.GetTimestamp());
         _ = Interlocked.Increment(ref _started);
         _ = Interlocked.Increment(ref _inFlight);
     }
@@ -80,6 +96,10 @@ internal sealed class ReplicaLocalAppends
             default:
                 throw new ArgumentOutOfRangeException(nameof(outcome), outcome, "Unsupported append outcome.");
         }
+
+        var started = Interlocked.Exchange(ref _appendStarted, 0);
+        if (started != 0 && Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(10))
+            Volatile.Write(ref _lastSlowAppend, Stopwatch.GetTimestamp());
 
         _ = Interlocked.Decrement(ref _inFlight);
     }
