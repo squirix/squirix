@@ -105,6 +105,8 @@ public static class Configurator
         target.Resp = source.Resp;
         target.ClusterId = source.ClusterId;
         target.DynamicClusterEnabled = source.DynamicClusterEnabled;
+        target.RebalanceConcurrency = source.RebalanceConcurrency;
+        target.RebalanceDiagnosticSlot = source.RebalanceDiagnosticSlot;
         target.GenesisManifestPath = source.GenesisManifestPath;
         target.Join = source.Join?.Snapshot();
         target.MetadataReplacement = source.MetadataReplacement?.Snapshot();
