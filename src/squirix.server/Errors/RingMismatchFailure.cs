@@ -1,7 +1,5 @@
 using System;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Mappers;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Errors;
 

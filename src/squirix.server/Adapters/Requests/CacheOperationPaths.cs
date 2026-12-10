@@ -1,5 +1,5 @@
 using System.Runtime.CompilerServices;
-using Squirix.Transport.Wire.Cache;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Adapters.Requests;
 

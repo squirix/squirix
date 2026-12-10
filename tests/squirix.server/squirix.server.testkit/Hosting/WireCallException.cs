@@ -1,6 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
-using Squirix.Transport.Binary;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.TestKit.Hosting;
 

@@ -1,6 +1,6 @@
 using System;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Errors;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Cluster;
 

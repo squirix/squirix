@@ -2,9 +2,9 @@ using System;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.TestKit.Hosting;
 

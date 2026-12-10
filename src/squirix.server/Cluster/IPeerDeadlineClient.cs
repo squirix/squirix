@@ -1,7 +1,7 @@
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Node.Observability;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Server.Cluster;
 

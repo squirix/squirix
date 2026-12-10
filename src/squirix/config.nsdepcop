@@ -8,7 +8,8 @@
       → Squirix.Core (public helpers)
       → Squirix.Internal (remote cache, session factory)
         → Squirix.Internal.Cluster (gRPC client pool, call policy, bootstrap failover)
-      → Squirix.Transport.Wire.* (shared generated transport CLR)
+      Squirix.Networking.Scurry (shared scurry protocol: framing, codec, messages, client connection)
+      Squirix.Transport.Wire (shared transport primitives)
 
   Public sub-namespace Core must remain usable without importing Internal.*.
   SquirixClient in root namespace Squirix is the deliberate façade that may
@@ -43,6 +44,14 @@
   <Disallowed From="/^Squirix\.Transport(?:\.|$)/" To="/^Squirix$/" />
   <Disallowed From="/^Squirix\.Transport(?:\.|$)/" To="/^Squirix\.Core(?:\.|$)/" />
   <Disallowed From="/^Squirix\.Transport(?:\.|$)/" To="/^Squirix\.Internal(?:\.|$)/" />
+
+  <!-- Shared scurry protocol stays self-contained: it may use public transport exceptions and attributes only. -->
+  <Disallowed From="/^Squirix\.Networking(?:\.|$)/" To="/^Squirix$/" />
+  <Disallowed From="/^Squirix\.Networking(?:\.|$)/" To="/^Squirix\.Core(?:\.|$)/" />
+  <Disallowed From="/^Squirix\.Networking(?:\.|$)/" To="/^Squirix\.Client(?:\.|$)/" />
+  <Disallowed From="/^Squirix\.Networking(?:\.|$)/" To="/^Squirix\.Internal(?:\.|$)/" />
+  <Disallowed From="/^Squirix\.Networking(?:\.|$)/" To="/^Squirix\.Server(?:\.|$)/" />
+  <Disallowed From="/^Squirix\.Networking(?:\.|$)/" To="/^Squirix\.ProtocolModel(?:\.|$)/" />
 
   <!-- ═══ Public surface purity ═══ -->
 

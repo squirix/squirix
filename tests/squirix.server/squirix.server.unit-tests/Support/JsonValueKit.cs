@@ -1,9 +1,9 @@
 using System;
 using System.Buffers.Binary;
 using System.Text;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Codecs;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.UnitTests.Support;
 

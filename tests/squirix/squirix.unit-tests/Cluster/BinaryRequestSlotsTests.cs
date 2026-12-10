@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 using Squirix.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;

@@ -1,7 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Transport.Wire.Codec;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Cluster;
 

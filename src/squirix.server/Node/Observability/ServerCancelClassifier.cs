@@ -1,5 +1,5 @@
 using System.Threading;
-using Squirix.Transport.Binary;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Node.Observability;
 

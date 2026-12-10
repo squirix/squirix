@@ -1,11 +1,10 @@
 using System;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
-using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

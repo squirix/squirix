@@ -49,6 +49,13 @@ Peers send SHA-256 ring fingerprints and W3C trace identifiers as bytes. The rin
 The shared transport code defines routing signals such as stale-owner markers.
 Wire message types are internal to their assemblies.
 
+The binary protocol is named `scurry`. Shared cache messages, framing and codec types live in
+`Squirix.Networking.Scurry` and are compiled into both packages from the same sources. Client connection state
+(`Peer`, request slots, bootstrap options, call deadlines) extends the same namespace inside `Squirix`. Server-side
+scurry components (peer frames, inbound handshake, peer client, `ServerClientPool`, connection tracking) live in
+`Squirix.Server.Networking.Scurry`; the `Networking.Binary` and `Networking.Peer` adapter namespaces only translate
+transport events into dispatch calls.
+
 `Squirix.Server` owns data placement, partition ownership, static cluster topology, owner routing, server-side
 KV/expiration mutation execution, journal/snapshot/recovery, durability lifecycle, backpressure, memory pressure,
 the management HTTP listener and the binary client and peer listeners. The separate `Squirix.Server.Host` executable owns the
@@ -89,7 +96,7 @@ Within `Squirix.Server`, **Cluster** and **Node** are separate namespace roots:
 
 | Namespace | Responsibility |
 | --- | --- |
-| `Squirix.Server.Cluster` | Multi-node rules and peer communication: hash-ring ownership (`INodeLocator`), topology (`TopologyOptions`, peers), binary peer transport (`ServerClientPool`), and call reliability (`ServerCallPolicy`). The cache dispatcher resolves key ownership first (`OwnerRouter`) and forwards non-owner client calls through this transport (`OwnerRpcForwarder`). |
+| `Squirix.Server.Cluster` | Multi-node rules and peer communication: hash-ring ownership (`INodeLocator`), topology (`TopologyOptions`, peers), and call reliability (`ServerCallPolicy`). The cache dispatcher resolves key ownership first (`OwnerRouter`) and forwards non-owner client calls through the scurry peer transport in `Squirix.Server.Networking.Scurry` (`OwnerRpcForwarder`). |
 | `Squirix.Server.Node` | Single-process orchestration: node lifecycle, cache pipeline decorators, background services, observability, backpressure, and memory pressure. `Node` does not own a `Cluster/` subtree. |
 
 `Squirix.Server.Cluster` is the home for all cluster-domain types; `Squirix.Server.Node` wires them into the host via DI

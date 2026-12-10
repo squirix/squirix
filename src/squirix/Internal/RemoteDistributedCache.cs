@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Core;
 using Squirix.Internal.Cluster.Transport;
-using Squirix.Transport.Wire.Cache;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Internal;
 

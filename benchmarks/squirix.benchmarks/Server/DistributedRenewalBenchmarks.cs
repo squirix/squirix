@@ -5,12 +5,12 @@ using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Squirix.Benchmarks.Support;
 using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Testing;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Benchmarks.Server;
 

@@ -1,8 +1,8 @@
 using System;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Replication;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Cluster.Replication;
 

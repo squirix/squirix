@@ -1,7 +1,7 @@
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
-using Squirix.Transport.Binary;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

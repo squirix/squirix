@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
-using Squirix.Transport.Wire.Cache;
 using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.ApiSnapshots;

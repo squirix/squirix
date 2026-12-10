@@ -1,6 +1,6 @@
 using System;
 using System.Net.Http;
-using Squirix.Transport.Binary;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Errors;
 

@@ -3,7 +3,7 @@ using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Internal.Cluster.Transport;
-using Squirix.Transport.Wire.Cache;
+using Squirix.Networking.Scurry;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

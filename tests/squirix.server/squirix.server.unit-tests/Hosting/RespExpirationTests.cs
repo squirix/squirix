@@ -1,12 +1,12 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
-using Squirix.Transport.Binary;
 using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Hosting;

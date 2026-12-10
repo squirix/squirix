@@ -5,8 +5,8 @@ using Squirix.Attributes;
 using Squirix.Core;
 using Squirix.Internal.Cluster.Observability;
 using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 using Squirix.Transport;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Internal;
 

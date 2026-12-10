@@ -8,11 +8,9 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
+using Squirix.Networking.Scurry;
 using Squirix.Transport;
-using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Internal.Cluster.Transport;
 

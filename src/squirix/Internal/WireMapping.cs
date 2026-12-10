@@ -2,9 +2,8 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Squirix.Networking.Scurry;
 using Squirix.Transport;
-using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Internal;
 

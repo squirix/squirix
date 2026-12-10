@@ -6,14 +6,14 @@ using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
+using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Observability;
-using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.Networking.Binary;
 

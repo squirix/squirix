@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
 using Squirix.Server.TestKit.Diagnostics;

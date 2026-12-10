@@ -1,8 +1,8 @@
 using System;
 using System.Diagnostics;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Logging;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Node.Observability;
 

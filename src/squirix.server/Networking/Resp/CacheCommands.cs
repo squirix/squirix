@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
@@ -10,10 +11,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
-using Squirix.Transport.Binary;
 using Squirix.Transport.Wire;
-using Squirix.Transport.Wire.Cache;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Server.Networking.Resp;
 

@@ -3,9 +3,9 @@ using System.IO.Pipelines;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
-using Squirix.Transport.Wire.Codec;
 
 namespace Squirix.Server.Networking.Binary;
 

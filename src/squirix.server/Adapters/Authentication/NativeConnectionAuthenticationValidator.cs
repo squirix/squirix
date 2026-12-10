@@ -2,10 +2,10 @@ using System;
 using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Backpressure;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Adapters.Authentication;
 

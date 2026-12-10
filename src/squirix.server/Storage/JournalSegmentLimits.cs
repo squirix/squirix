@@ -1,5 +1,5 @@
+using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Storage;
 

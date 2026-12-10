@@ -1,8 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Replication;
-using Squirix.Transport.Binary;
 
 namespace Squirix.Server.Adapters.Wire.Replication;
 

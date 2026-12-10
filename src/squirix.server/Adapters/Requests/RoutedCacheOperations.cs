@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
@@ -10,8 +11,6 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Utils;
-using Squirix.Transport.Binary;
-using Squirix.Transport.Wire.Cache;
 
 namespace Squirix.Server.Adapters.Requests;
 

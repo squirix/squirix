@@ -9,7 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
 using Squirix.Internal.Cluster.Reliability;
-using Squirix.Internal.Cluster.Transport;
+using Squirix.Networking.Scurry;
 using Squirix.TestKit;
 using Squirix.Transport;
 using Squirix.Transport.Wire;
