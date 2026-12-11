@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
@@ -68,6 +69,12 @@ internal static class CatalogTransferLedger
             var previous = Find(current.Transfers, claim.Slot);
             if (claim.ClaimIndex <= current.Revision && (previous == null || !Advances(previous, claim, current.Revision)))
                 throw new InvalidDataException("Catalog checkpoint regressed a transfer or repeated its identity.");
+        }
+
+        foreach (var claim in current.Transfers)
+        {
+            if ((claim.Cursor != null || claim.Batch?.Decision != null) && !PreservesCommittedTransfer(claim, next, current.Revision))
+                throw new InvalidDataException("Catalog checkpoint discarded a committed transfer decision or cursor.");
         }
     }
 
@@ -209,6 +216,22 @@ internal static class CatalogTransferLedger
 
         var cursorAdvanced = old.CursorIndex == next.CursorIndex || (next.CursorIndex > previousRevision && next.Cursor?.IsAfter(old.Cursor) == true);
         return cursorAdvanced && BatchAdvances(old.Batch, next.Batch, previousRevision);
+    }
+
+    private static bool PreservesCommittedTransfer(CatalogTransferClaim previous, CatalogCheckpoint next, ulong revision)
+    {
+        // Later epochs may include additional moves. The immediate successor must be the committed target.
+        if (next.Slots?.Find(previous.Slot) is { } owner && owner.Epoch > previous.Epoch)
+            return owner.Epoch > previous.Epoch + 1 || owner.GroupId == previous.Target;
+
+        var successor = Find(next.Transfers, previous.Slot);
+        if (successor == null || successor.ClaimIndex != previous.ClaimIndex)
+            return false;
+
+        var batch = previous.Batch;
+        return batch?.Decision == null || batch == successor.Batch ||
+               (batch.Upper is { } upper && successor.Cursor is { } cursor &&
+                successor.CursorIndex > revision && HandoffBoundary.Compare(cursor, upper) >= 0);
     }
 
     private static bool BatchAdvances(CatalogTransferBatch? previous, CatalogTransferBatch? next, ulong revision) =>

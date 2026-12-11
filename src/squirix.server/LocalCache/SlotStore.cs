@@ -47,11 +47,16 @@ internal sealed class SlotStore<T>
     internal SlotStore(bool indexRedisSlots = false)
     {
         if (indexRedisSlots)
+        {
             _inventory = new SlotInventory<CacheKey>();
+            ScanKeys = new ScanKeyInventory();
+        }
     }
 
     /// <summary>Gets the number of stored nodes; read under the cache lock.</summary>
     internal int Count { get; private set; }
+
+    internal ScanKeyInventory? ScanKeys { get; }
 
     /// <summary>Links a node whose key is not stored; call under the cache lock.</summary>
     /// <param name="key">The key.</param>
@@ -76,6 +81,7 @@ internal sealed class SlotStore<T>
         if (head == 0)
             _table.Used++;
         _inventory?.Add(redisSlot, key);
+        ScanKeys?.Add(key);
         Volatile.Write(ref head, slot);
         Count++;
         return node;
@@ -168,7 +174,13 @@ internal sealed class SlotStore<T>
         var slots = _slots.PageFor(node.Slot);
         var offset = SlotPageBase.OffsetOf(node.Slot);
         slots.PrepareRemove(offset);
-        _inventory?.Remove(RedisHashSlot.GetSlot(node.Key.Key), node.Key);
+        if (_inventory != null)
+        {
+            var key = node.Key;
+            _inventory.Remove(RedisHashSlot.GetSlot(key.Key), key);
+            ScanKeys?.Remove(key);
+        }
+
         _ = Interlocked.Increment(ref _topologyVersion);
         if (link.Previous)
             Volatile.Write(ref _previous!.WritableBucket(link.Index), -1);

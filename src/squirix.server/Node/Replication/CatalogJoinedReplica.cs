@@ -93,7 +93,7 @@ internal sealed class CatalogJoinedReplica
         if (checkpoint.Revision <= previous?.Revision)
             return;
 
-        previous?.Membership?.ValidateSuccessor(checkpoint.Membership!);
+        previous?.ValidateSuccessor(checkpoint);
         await _store.WriteAsync(checkpoint, token).ConfigureAwait(false);
         Volatile.Write(ref _current, checkpoint);
     }

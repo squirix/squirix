@@ -149,7 +149,7 @@ internal sealed class CatalogSeedClient
         {
             return null;
         }
-        catch (Exception error) when (error is IOException or AuthenticationException or SocketException)
+        catch (Exception error) when (error is IOException or InvalidDataException or AuthenticationException or SocketException)
         {
             caller.ThrowIfCancellationRequested();
             return null;

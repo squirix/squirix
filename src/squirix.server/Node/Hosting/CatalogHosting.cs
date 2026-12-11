@@ -158,7 +158,7 @@ internal static class CatalogHosting
         _ = services.Own<IClusterKeyScan>(static sp => new CatalogKeyScan(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupCommitters>(),
-            sp.Require<ILocalCacheSnapshotReader<StoredValue>>(),
+            sp.Require<PhysicalCache<StoredValue>>().Reader,
             sp.Require<INodeLocator>(),
             sp.Require<OwnerLocalCache>().Value));
         _ = services.Own<IClusterTopologyDiscovery>(static sp => new CatalogTopologyDiscovery(

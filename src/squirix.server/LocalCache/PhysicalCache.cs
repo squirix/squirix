@@ -415,6 +415,35 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
             }
         }
 
+        internal async IAsyncEnumerable<CacheKey> EnumerateScanKeysAsync(
+            string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var inventory = _owner._store.ScanKeys ??
+                ThrowHelper.Throw<ScanKeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
+            var keys = new string[256];
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int count;
+                lock (_owner._lock)
+                    count = inventory.CopyAfter(cacheName, afterKey, keys);
+
+                for (var i = 0; i < count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var key = new CacheKey(cacheName, keys[i]);
+                    if (TryRead(key, false, out var read) && !_owner.IsExpired(read.ExpiresUtc))
+                        yield return key;
+                }
+
+                if (count < keys.Length)
+                    yield break;
+
+                afterKey = keys[count - 1];
+                await Task.Yield();
+            }
+        }
+
         internal async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateEntriesAsync(
             int? slot, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
