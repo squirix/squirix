@@ -51,17 +51,18 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
         using var secondDirectory = new TempDirectory("handoff-source-second");
         using var manifestDirectory = new TempDirectory("handoff-source-bootstrap");
         using var redirects = new RespAskingCounters();
+        var network = new ReplicaNetworkFaults();
         var path = Path.Join(manifestDirectory, "genesis.json");
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             ReverseRecovery recovered;
             var native = (nodes[0].Uri, nodes[1].Uri);
-            await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock(), redirects.Attach)))
-            await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock(), redirects.Attach)))
+            await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock(), network.Bind(nodes[0].NodeId, redirects.Attach))))
+            await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock(), network.Bind(nodes[1].NodeId, redirects.Attach))))
             {
                 recovered = await VerifyHandoffAsync((first, second), native, cluster, token);
-                await RespCutover.VerifyAsync((first, second), native, cluster, token);
+                await RespCutover.VerifyAsync((first, second), native, cluster, network, token);
                 _ = await Assert.That(redirects.Read()).IsEqualTo((4L, 12L));
                 await Planning.VerifyByteBudgetAsync((first, second), native, token);
                 await Reverse.VerifyPrefixCopiesAsync((first, second), recovered.Owner.GroupId, token);
@@ -937,6 +938,7 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             (ServerApplication First, ServerApplication Second) hosts,
             (Uri First, Uri Second) native,
             Guid cluster,
+            ReplicaNetworkFaults network,
             CancellationToken token)
         {
             var slot = RedisHashSlot.GetSlot(Key);
@@ -947,7 +949,7 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             var (source, sourceFirst) = await AuthorizedAsync(registries, owner.GroupId.ToString("N"), token);
             var targetFirst = !sourceFirst;
             var participants = sourceFirst ? (hosts.First, hosts.Second) : (hosts.Second, hosts.First);
-            var target = await SelectTargetAsync(catalog.Groups!, owner.GroupId, participants, token);
+            var target = await SelectTargetAsync(catalog.Groups!, owner.GroupId, participants, network, token);
             var destination = Guid.ParseExact(target.GroupId, "N");
             var sourceUri = Endpoint(hosts, sourceFirst);
             var targetUri = Endpoint(hosts, targetFirst);
@@ -1130,7 +1132,7 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
         }
 
         private static async Task<ReplicaGroupCommitter> SelectTargetAsync(
-            CatalogGroupDirectory groups, Guid owner, (ServerApplication Source, ServerApplication Target) hosts, CancellationToken token)
+            CatalogGroupDirectory groups, Guid owner, (ServerApplication Source, ServerApplication Target) hosts, ReplicaNetworkFaults network, CancellationToken token)
         {
             var opposite = hosts.Target.Services.Require<ReplicaGroupCommitters>();
             var incumbent = hosts.Source.Services.Require<ReplicaGroupCommitters>();
@@ -1143,9 +1145,17 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
                 return selected;
 
             var current = ThrowHelper.Required(FindOppositeLeader(groups, owner, incumbent), "No destination group has authority.");
-            await ElectDestinationAsync(hosts, current, token);
-            await (opposite, current.GroupId).WaitUntilAsync(static state => state.opposite.FindAuthorized(state.GroupId) != null, token);
-            return ThrowHelper.Required(opposite.FindAuthorized(current.GroupId), "The destination lost authority during test setup.");
+            network.AdmitOnlyCandidate(current.GroupId, hosts.Target.Services.Require<CatalogHostState>().LocalNodeId);
+            try
+            {
+                await ElectDestinationAsync(hosts, current, token);
+                await (opposite, current.GroupId).WaitUntilAsync(static state => state.opposite.FindAuthorized(state.GroupId) != null, token);
+                return ThrowHelper.Required(opposite.FindAuthorized(current.GroupId), "The destination lost authority during test setup.");
+            }
+            finally
+            {
+                network.RestoreCandidates();
+            }
         }
 
         private static async Task ElectDestinationAsync(
