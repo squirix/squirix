@@ -95,13 +95,17 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         var suffixKey = CatalogElectionHostingTests.KeyInRange(in data.Range, "interrupted-suffix");
         var request = CatalogElectionHostingTests.CreateWrite(suffixKey);
         using var suffix = faults.Network.HoldAppend(null, group, request.OperationId, "n4");
-        await CatalogElectionHostingTests.WriteToLeaderAsync(originals, data.Endpoints, suffixKey, token, request);
         faults.Install.Resume();
+        await faults.Install.WaitForInstalledAsync(token);
+        await CatalogElectionHostingTests.WriteToLeaderAsync(originals, data.Endpoints, suffixKey, token, request);
+        suffix.ResumeLearnerReplies();
 
         var entry = await suffix.WaitForEntryAsync(token);
         var status = await learner.GetStatusAsync(token);
         _ = await Assert.That(status.MemberState).IsEqualTo(GroupMemberState.Complete);
-        _ = await Assert.That((await learner.GetRetentionAsync(token)).SnapshotIndex).IsGreaterThan(0UL);
+        var snapshotIndex = (await learner.GetRetentionAsync(token)).SnapshotIndex;
+        _ = await Assert.That(snapshotIndex).IsGreaterThan(0UL);
+        _ = await Assert.That(snapshotIndex).IsLessThan(entry.LogIndex);
         _ = await Assert.That(status.CommitIndex).IsLessThan(entry.LogIndex);
         var local = candidate.Services.Require<OwnerLocalCache>().Value;
         _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync("default", data.SnapshotKey, token))?.Value)).IsEqualTo("catalog-ready");
@@ -162,6 +166,7 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         private readonly string _node;
         private readonly TaskCompletionSource<string> _interrupted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource<string> _retried = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _installed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private string? _group;
         private int _acceptedChunks;
@@ -182,6 +187,9 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
                 sp => new Gateway(new ReplicaTransferRpcGateway(sp.Require<IServerClientPool>()), this));
 
         internal void Resume() => _ = _resume.TrySetResult();
+
+        internal Task WaitForInstalledAsync(CancellationToken token) =>
+            _installed.Task.WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, token);
 
         internal async Task<(string First, string Retry)> WaitForRetryAsync(CancellationToken token)
         {
@@ -215,13 +223,21 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
                     if (_fault._interrupted.TrySetResult(message.TransferId))
                         throw new IOException("The learner snapshot ended before durable installation.");
 
-                    _ = _fault._retried.TrySetResult(message.TransferId);
+                    var firstRetry = _fault._retried.TrySetResult(message.TransferId);
                     await _fault._resume.Task.WaitAsync(cancellationToken);
+                    if (firstRetry)
+                        throw new IOException("The paused retry ended before durable installation.");
                 }
 
                 var reply = await _inner.SendAsync(nodeId, header, message, cancellationToken);
-                if (selected && message.Step == ReplicaTransferStep.Snapshot && reply.Success)
-                    _ = Interlocked.Increment(ref _fault._acceptedChunks);
+                if (selected && reply.Success)
+                {
+                    if (message.Step == ReplicaTransferStep.Snapshot)
+                        _ = Interlocked.Increment(ref _fault._acceptedChunks);
+
+                    if (message.Step == ReplicaTransferStep.End)
+                        _ = _fault._installed.TrySetResult();
+                }
 
                 return reply;
             }

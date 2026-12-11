@@ -103,6 +103,7 @@ internal sealed class ReplicaNetworkFaults
         private readonly string? _learner;
         private readonly TaskCompletionSource<FollowerLogEntry> _intercepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource? _learnerReplies;
         private int _isolated;
 
         internal HeldAppend(string? leader, string group, string operation, string? learner)
@@ -111,11 +112,14 @@ internal sealed class ReplicaNetworkFaults
             _group = group;
             _operation = operation;
             _learner = learner;
+            if (learner != null)
+                _learnerReplies = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         public void Dispose()
         {
             Volatile.Write(ref _isolated, 0);
+            ResumeLearnerReplies();
             Release();
         }
 
@@ -124,6 +128,16 @@ internal sealed class ReplicaNetworkFaults
         internal void Heal() => Volatile.Write(ref _isolated, 0);
 
         internal void Release() => _ = _release.TrySetResult();
+
+        internal void ResumeLearnerReplies() => _ = _learnerReplies?.TrySetResult();
+
+        /// <summary>Holds successful learner replies until the test commits the suffix, while refusals can still trigger snapshot installation.</summary>
+        /// <param name="to">The destination node.</param>
+        /// <param name="group">The replica group.</param>
+        /// <param name="token">Cancellation for the append attempt.</param>
+        /// <returns>A task completing when the reply can reach the leader.</returns>
+        internal Task WaitBeforeLearnerReplyAsync(string to, string group, CancellationToken token) =>
+            _learnerReplies is { } ready && Same(_learner, to) && Same(_group, group) ? ready.Task.WaitAsync(token) : Task.CompletedTask;
 
         internal Task<FollowerLogEntry> WaitForEntryAsync(CancellationToken token) =>
             _intercepted.Task.WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
@@ -273,6 +287,9 @@ internal sealed class ReplicaNetworkFaults
             }
 
             var reply = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken);
+            if (reply.Success && Volatile.Read(ref _limits._pendingAppend) is { } learner)
+                await learner.WaitBeforeLearnerReplyAsync(nodeId, header.GroupId, cancellationToken);
+
             if (reply.Success && _limits.HoldReply(_from, in header) is { } held)
                 await held.DeliverAsync(header.GroupId);
             else
