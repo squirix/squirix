@@ -140,15 +140,40 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
         _ = await Assert.That(CacheKeyValidator.TryPrepareUtf8("orders", key, out _)).IsFalse();
     }
 
-    /// <summary>Control detection agrees with char.IsControl for every UTF-16 code unit.</summary>
+    /// <summary>Verifies the last code unit is covered on both sides of each vector width.</summary>
+    /// <param name="length">The key length in UTF-16 code units.</param>
     [Test]
-    public async Task ControlDetectionMatchesCharIsControl()
+    [Arguments(7)]
+    [Arguments(8)]
+    [Arguments(9)]
+    [Arguments(15)]
+    [Arguments(16)]
+    [Arguments(17)]
+    [Arguments(32)]
+    [Arguments(33)]
+    public async Task RejectsControlAtVectorTail(int length)
+    {
+        var prefix = new string('k', length - 1);
+        _ = await Assert.That(CacheKeyValidator.TryValidate(prefix + '\u00A0', out _)).IsTrue();
+        _ = await Assert.That(CacheKeyValidator.TryValidate(prefix + '\u009F', out var error)).IsFalse();
+        _ = await Assert.That(error).IsEqualTo(ServerKeyValidationError.ControlCharacters);
+    }
+
+    /// <summary>Control detection agrees with char.IsControl for every UTF-16 code unit.</summary>
+    /// <param name="length">A short key or one spanning vector blocks with an overlapping tail.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(14)]
+    [Arguments(37)]
+    public async Task ControlDetectionMatchesCharIsControl(int length)
     {
         var mismatches = 0;
+        var key = new string('k', length).ToCharArray();
         var ch = char.MinValue;
         do
         {
-            var accepted = CacheKeyValidator.TryValidate("a" + ch + "b", out _);
+            key[^1] = ch;
+            var accepted = CacheKeyValidator.TryValidate(new string(key), out _);
             if (accepted == char.IsControl(ch))
                 mismatches++;
         }

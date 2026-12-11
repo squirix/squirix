@@ -20,7 +20,7 @@ public class KeyValidationBenchmarks
     private InboundEndpointCacheOperations<StoredValue>? _operations;
 
     /// <summary>Gets or sets the key length in characters.</summary>
-    [Params(16, 128, 1024)]
+    [Params(14, 16, 128, 1024)]
     public int KeyLength { get; set; }
 
     /// <summary>Prepares the key and warms the cache API for <see cref="CacheName" />.</summary>
