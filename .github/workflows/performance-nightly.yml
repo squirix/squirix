@@ -301,21 +301,6 @@ jobs:
                   ) | tee "$root/baseline.log"
                   SQUIRIX_BENCH_CLUSTER_MODE=dynamic dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/candidate" |
                     tee "$root/candidate.log"
-                  if grep -Fq "// ERROR:" "$root/baseline.log" "$root/candidate.log"; then exit 1; fi
-                  for result in "$root"/*/results/*-report-full.json; do
-                    jq -e '[.Benchmarks[] | select(.Statistics.Mean > 0 and .Memory.BytesAllocatedPerOperation > 0)] | length == 3' "$result"
-                  done
-                  awk '/^\/\/ Replicated write throughput/ {
-                    seen++
-                    delete counters
-                    for (i = 1; i <= NF; i++) {
-                      split($i, field, "=")
-                      counters[field[1]] = field[2]
-                    }
-                    if (!("forwards" in counters) || counters["forwards"] != 0 || counters["operations"] <= 0 ||
-                        counters["directRequests"] != counters["operations"]) failed = 1
-                  }
-                  END { exit(seen != 3 || failed) }' "$root/candidate.log"
                   grep 'Replicated write throughput' "$root/candidate.log" >> "$GITHUB_STEP_SUMMARY"
 
             - name: Measure durable RF3 RESP GET and SET
@@ -331,31 +316,16 @@ jobs:
                   ) | tee "$root/resp-baseline.log"
                   dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-candidate" |
                     tee "$root/resp-candidate.log"
-                  if grep -Fq "// ERROR:" "$root/resp-baseline.log" "$root/resp-candidate.log"; then exit 1; fi
-                  for result in "$root"/resp-*/results/*-report-full.json; do
-                    jq -e '.Benchmarks | length == 2 and all(.[]; .Statistics.Mean > 0 and .Memory.BytesAllocatedPerOperation > 0)' "$result"
-                  done
-                  for mode in baseline candidate; do
-                    awk -v mode="$mode" '/^\/\/ Replicated RESP throughput/ {
-                      if (!match($0, /Clients=(1|48)\)/)) {
-                        failed = 1
-                        next
-                      }
-                      clients = substr($0, RSTART + 8, RLENGTH - 9)
-                      seen[clients]++
-                      delete counters
-                      for (i = 1; i <= NF; i++) {
-                        split($i, field, "=")
-                        counters[field[1]] = field[2]
-                      }
-                      if (counters["operations"] <= 0 || counters["reads"] <= 0 || counters["reads"] != counters["writes"] ||
-                          counters["operations"] != counters["reads"] + counters["writes"] || counters["operations"] % 1024 != 0) failed = 1
-                      if (mode == "candidate" && (!("forwards" in counters) || !("redirects" in counters) ||
-                          counters["forwards"] != 0 || counters["redirects"] != 0 || counters["requests"] != counters["operations"])) failed = 1
-                    }
-                    END { exit(seen[1] != 1 || seen[48] != 1 || failed) }' "$root/resp-$mode.log"
-                  done
                   grep 'Replicated RESP throughput' "$root/resp-candidate.log" >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Verify paired routing measurements
+              shell: pwsh
+              run: |
+                  $root = Join-Path $env:RUNNER_TEMP 'dynamic-routing-performance'
+                  ./tools/ci/verify-dynamic-routing.ps1 -Results $root -TestedRevision (git rev-parse HEAD) `
+                    -BaselineRevision $env:BASELINE_REF -Workload $env:SQUIRIX_BENCH_KEY_FORMAT `
+                    -BaselineWorkloadPatch (git hash-object benchmarks/baselines/dynamic-native-v02.patch) `
+                    -OutputPath (Join-Path $root 'routing-comparison.json')
 
             - name: Upload routing measurements and provenance
               if: always()
