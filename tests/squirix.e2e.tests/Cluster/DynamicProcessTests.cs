@@ -272,6 +272,7 @@ public sealed class DynamicProcessTests
 
     private static async Task VerifyJoinAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
     {
+        const string cacheName = "dynamic-process";
         const string key = "process4193";
         const string value = "before-candidate";
         var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, key, 1, token);
@@ -280,7 +281,7 @@ public sealed class DynamicProcessTests
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(nodes[0].Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
-        var cache = await client.GetCacheAsync<string>("dynamic-process", token);
+        var cache = await client.GetCacheAsync<string>(cacheName, token);
         await cache.SetAsync(key, value, cancellationToken: token);
 
         await using var writes = new DynamicJoinWriteProbe(cache, token);
@@ -312,7 +313,7 @@ public sealed class DynamicProcessTests
         var (recoveredGroup, recoveredEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(restored.Uri, key, ownerEpoch, token);
         _ = await Assert.That((recoveredGroup, recoveredEpoch)).IsEqualTo((ownerGroup, ownerEpoch));
         await DynamicJoinedFollower.VerifyAsync(
-            (directory, clusterId), (nodes, processes, candidate, restored), (cache, sourceGroup), token);
+            (directory, clusterId), (nodes, processes, candidate, restored), (cache, cacheName, sourceGroup), token);
     }
 
     private static async Task VerifyTargetLeaderLossAsync(

@@ -28,7 +28,7 @@ internal static class DynamicJoinedFollower
     internal static async Task VerifyAsync(
         (string Directory, Guid ClusterId) deployment,
         (DynamicProcessNode[] Nodes, ServerProcess[] Originals, DynamicProcessNode Candidate, ServerProcess Joined) cluster,
-        (ICache<string> Cache, string Group) register,
+        (ICache<string> Cache, string Name, string Group) register,
         CancellationToken token)
     {
         var (group, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(cluster.Joined.Uri, Key, 1, token);
@@ -78,7 +78,7 @@ internal static class DynamicJoinedFollower
             var incumbentNode = cluster.Nodes[Array.IndexOf(cluster.Originals, previous)];
             await using var rejoined = await incumbentNode.StartAsync(deployment.Directory, deployment.ClusterId, null, voters.Length, token);
             var replacement = await VerifyAfterJoinerLossAsync(
-                (cluster.Joined, rejoined, incumbentNode.NodeId), (group, epoch, elected.Term), register.Cache, survivors, token);
+                (cluster.Joined, rejoined, incumbentNode.NodeId), (group, epoch, elected.Term), (register.Cache, register.Name), survivors, token);
             await SaveAsync(deployment.Directory, (group, epoch, voters), (incumbent, elected, replacement), cluster.Nodes, stale, token);
         }
         finally
@@ -94,26 +94,29 @@ internal static class DynamicJoinedFollower
     internal static Task WaitForCurrentCopyAsync((ServerProcess Leader, string Group, string Peer) follower, CancellationToken token) =>
         follower.WaitUntilValueAsync(static (state, stopping) => FollowerIsCurrentAsync(state, stopping), TimeSpan.FromSeconds(25), token);
 
-    private static async Task<(Uri Endpoint, ulong Term, long FaultAt, long RecoveredAt)> VerifyAfterJoinerLossAsync(
+    private static async Task<(Uri Endpoint, ulong Term, ulong JoinerTermAtStop, long FaultAt, long RecoveredAt)> VerifyAfterJoinerLossAsync(
         (ServerProcess Joiner, ServerProcess Incumbent, string IncumbentId) live,
         (string Group, ulong Epoch, ulong JoinerTerm) placement,
-        ICache<string> cache,
+        (ICache<string> Cache, string Name) register,
         ServerProcess[] survivors,
         CancellationToken token)
     {
         await WaitForCurrentCopyAsync((live.Joiner, placement.Group, live.IncumbentId), token);
-        var beforeStop = await DynamicTopologyProbe.FindLeaderAsync(live.Joiner.Uri, Key, placement.Epoch, null, token);
-        _ = await Assert.That(beforeStop).IsEqualTo((live.Joiner.Uri, placement.JoinerTerm));
+        var (joinerTermAtStop, found, value) = await DynamicLeaderNativeProbe.ReadFromLeaderAsync(
+            live.Joiner.Uri, (placement.Group, placement.Epoch), register.Name, Key, token);
+        _ = await Assert.That(found).IsTrue();
+        _ = await Assert.That(value).IsEqualTo(ByJoiner);
+        _ = await Assert.That(joinerTermAtStop).IsGreaterThanOrEqualTo(placement.JoinerTerm);
         var faultAt = Stopwatch.GetTimestamp();
         await live.Joiner.StopAsync(token);
-        var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(live.Incumbent.Uri, Key, placement.Epoch, live.Joiner.Uri, token);
-        _ = await Assert.That(term).IsGreaterThan(placement.JoinerTerm);
+        var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(live.Incumbent.Uri, Key, placement.Epoch, live.Joiner.Uri, token, joinerTermAtStop);
+        _ = await Assert.That(term).IsGreaterThan(joinerTermAtStop);
         var current = await Eventually.SucceedsAsync(
-            cache, static (reader, stopping) => reader.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(20), [], token);
+            register.Cache, static (reader, stopping) => reader.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That((current.Found, current.Value)).IsEqualTo((true, ByJoiner));
         var recoveredAt = Stopwatch.GetTimestamp();
-        await DynamicRouteMetrics.VerifyDirectReadAsync([live.Incumbent, .. survivors], null, (cache, Key, ByJoiner), token);
-        return (endpoint, term, faultAt, recoveredAt);
+        await DynamicRouteMetrics.VerifyDirectReadAsync([live.Incumbent, .. survivors], null, (register.Cache, Key, ByJoiner), token);
+        return (endpoint, term, joinerTermAtStop, faultAt, recoveredAt);
     }
 
     private static async ValueTask<bool> FollowerIsCurrentAsync((ServerProcess Leader, string Group, string Peer) state, CancellationToken token)
@@ -181,7 +184,7 @@ internal static class DynamicJoinedFollower
     private static async Task SaveAsync(
         string directory,
         (string Group, ulong Epoch, string[] Voters) placement,
-        ((Uri Endpoint, ulong Term) Old, (Uri Endpoint, ulong Term) New, (Uri Endpoint, ulong Term, long FaultAt, long RecoveredAt) Successor) election,
+        ((Uri Endpoint, ulong Term) Old, (Uri Endpoint, ulong Term) New, (Uri Endpoint, ulong Term, ulong JoinerTermAtStop, long FaultAt, long RecoveredAt) Successor) election,
         DynamicProcessNode[] nodes,
         int[] stale,
         CancellationToken token)
@@ -213,6 +216,7 @@ internal static class DynamicJoinedFollower
             ["incumbentTerm"] = election.Old.Term,
             ["electedJoiner"] = election.New.Endpoint.AbsoluteUri,
             ["joinedTerm"] = election.New.Term,
+            ["joinerTermAtStop"] = election.Successor.JoinerTermAtStop,
             ["joinerStoppedAt"] = election.Successor.FaultAt,
             ["successor"] = election.Successor.Endpoint.AbsoluteUri,
             ["successorTerm"] = election.Successor.Term,

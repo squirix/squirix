@@ -65,7 +65,8 @@ $cases = foreach ($replicas in 3, 5) {
         $election = Read-Evidence (Join-Path $Results $electionFile)
         if (@($election.voters | Sort-Object -Unique).Count -ne $replicas -or $election.joinedTerm -le $election.incumbentTerm -or
             $election.electedJoiner -eq $election.killedIncumbent -or @($election.staleVotersRestarted).Count -eq 0 -or
-            $election.successor -eq $election.electedJoiner -or $election.successorTerm -le $election.joinedTerm -or
+            $election.joinerTermAtStop -lt $election.joinedTerm -or $election.successor -eq $election.electedJoiner -or
+            $election.successorTerm -le $election.joinerTermAtStop -or
             $election.recoveredReadAt -le $election.joinerStoppedAt) {
             throw "RF$replicas has incomplete promoted follower evidence."
         }
