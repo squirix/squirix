@@ -127,11 +127,7 @@ public static class Configurator
             GroupCommitMaxBatch = source.Journal.GroupCommitMaxBatch,
             GroupCommitMaxWait = source.Journal.GroupCommitMaxWait,
         };
-        var peers = new SquirixServerPeerOptions[source.Peers.Count];
-        for (var i = 0; i < peers.Length; i++)
-            peers[i] = new SquirixServerPeerOptions { NodeId = source.Peers[i].NodeId, Uri = source.Peers[i].Uri };
-
-        target.Peers = peers;
+        target.Peers = SquirixServerPeerOptions.Copy(source.Peers);
     }
 
     /// <summary>Creates hosting options from an optional settings file and configuration callback.</summary>

@@ -176,16 +176,7 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         try
         {
             var name = RemoteDistributedCache.ValidateCacheName(options.CacheName);
-            Uri[] endpoints = [.. options.ClientOptions.Endpoints];
-            if (endpoints.Length == 0)
-                throw new ArgumentException("Configure at least one Squirix endpoint.", nameof(options));
-
-            foreach (var endpoint in endpoints)
-            {
-                if (endpoint is not { IsAbsoluteUri: true } || endpoint.Scheme is not ("https" or "tcp") || endpoint.Port < 1)
-                    throw new ArgumentException("Squirix endpoints must be absolute TCP or HTTPS URIs with a port.", nameof(options));
-            }
-
+            var endpoints = GetValidatedEndpoints(options);
             var tokenProvider = options.ClientOptions.BearerTokenProvider;
             var session = new DistributedCacheSession<RemoteDistributedCache>(
                 token => RemoteDistributedCache.ConnectAsync(endpoints, tokenProvider, name, token, tlsOptions),
@@ -197,6 +188,21 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         {
             throw new OptionsValidationException(Options.DefaultName, typeof(SquirixCacheOptions), [ex.Message]);
         }
+    }
+
+    private static Uri[] GetValidatedEndpoints(SquirixCacheOptions options)
+    {
+        Uri[] endpoints = [.. options.ClientOptions.Endpoints];
+        if (endpoints.Length == 0)
+            throw new ArgumentException("Configure at least one Squirix endpoint.", nameof(options));
+
+        foreach (var endpoint in endpoints)
+        {
+            if (endpoint is not { IsAbsoluteUri: true } || endpoint.Scheme is not ("https" or "tcp") || endpoint.Port < 1)
+                throw new ArgumentException("Squirix endpoints must be absolute TCP or HTTPS URIs with a port.", nameof(options));
+        }
+
+        return endpoints;
     }
 
     private static async Task<T> InvokeSyncAsync<T>(Func<Task<T>> operation)

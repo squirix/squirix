@@ -85,9 +85,9 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
 
         try
         {
-            AddListeners(_topology.Uri, socket => CreateBinaryListener(socket, publicTls ? tls : null), listeners);
+            ListenerBinding.Add(_topology.Uri, socket => CreateBinaryListener(socket, publicTls ? tls : null), listeners);
             var managementIndex = listeners.Count;
-            AddListeners(managementUri, socket => new TcpListenerHost(socket, tls, management.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 64), listeners, managementAddresses);
+            ListenerBinding.Add(managementUri, socket => new TcpListenerHost(socket, tls, management.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 64), listeners, managementAddresses);
             if (listeners[managementIndex].Socket.LocalEndPoint is IPEndPoint boundManagement)
                 ManagementUri = new UriBuilder(managementUri) { Port = boundManagement.Port }.Uri;
             AddPeerListener(material, peerPort, listeners);
@@ -203,73 +203,6 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         return valid ? uri! : throw new InvalidOperationException("SQUIRIX_MANAGEMENT_URI requires an HTTPS origin.");
     }
 
-    private static void AddListeners(
-        Uri uri,
-        Func<Socket, TcpListenerHost> create,
-        List<(Socket Socket, TcpListenerHost Listener)> listeners,
-        IPAddress[]? resolvedAddresses = null)
-    {
-        if (resolvedAddresses != null)
-        {
-            foreach (var resolved in resolvedAddresses)
-                Add(resolved);
-            return;
-        }
-
-        var host = uri.DnsSafeHost;
-        if (string.Equals(host, Localhost, StringComparison.OrdinalIgnoreCase))
-        {
-            Add(IPAddress.Loopback);
-            if (Socket.OSSupportsIPv6)
-                Add(IPAddress.IPv6Loopback);
-            return;
-        }
-
-        if (!IPAddress.TryParse(host, out var address))
-            address = Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
-        Add(address);
-        return;
-
-        void Add(IPAddress listenAddress)
-        {
-            var bound = Bind(listenAddress, uri);
-            try
-            {
-                listeners.Add((bound, create(bound)));
-                if (uri.Port == 0 && bound.LocalEndPoint is IPEndPoint endpoint)
-                    uri = new UriBuilder(uri) { Port = endpoint.Port }.Uri;
-            }
-            catch
-            {
-                bound.Dispose();
-                throw;
-            }
-        }
-    }
-
-    private static Socket Bind(IPAddress address, Uri uri)
-    {
-        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-        try
-        {
-            if (address.Equals(IPAddress.IPv6Any))
-                socket.DualMode = true;
-            socket.Bind(new IPEndPoint(address, uri.Port));
-            socket.Listen();
-            return socket;
-        }
-        catch (SocketException exception)
-        {
-            socket.Dispose();
-            throw new IOException($"Cannot bind the Squirix listener at {uri}.", exception);
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
-    }
-
     private void AddPeerListener(MtlsCertificate material, int peerPort, List<(Socket Socket, TcpListenerHost Listener)> listeners)
     {
         if (!material.Enabled)
@@ -281,7 +214,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var peer = new NativePeerEndpoint(_services, peerPort, feature.NetworkReplicationEnabled || feature.FoundationOnly);
         var verifier = new PeerHandshakeVerifier(material.PeerChains!, TimeProvider.System, _services.Require<IServerLoggerFactory>().CreateLogger<PeerHandshakeVerifier>());
         var handshake = new InboundPeerHandshake(verifier, material.NodeCertificate!, MtlsTopology.GetRemotePeerNodeIds(_topology));
-        AddListeners(internalUri, socket => new TcpListenerHost(socket, handshake.CreateServerOptions, peer.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256), listeners);
+        ListenerBinding.Add(internalUri, socket => new TcpListenerHost(socket, handshake.CreateServerOptions, peer.ServeAsync, _services.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory), 256), listeners);
     }
 
     private TcpListenerHost CreateBinaryListener(Socket socket, SslServerAuthenticationOptions? tls)
@@ -304,7 +237,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var cache = new CacheCommands(_services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay);
         Func<Stream, IPEndPoint, CancellationToken, CancellationToken, Task> serve =
             (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock).RunAsync(stream, graceful, abort);
-        AddListeners(_respUri, socket => new TcpListenerHost(socket, tls, serve, logger, 64), listeners);
+        ListenerBinding.Add(_respUri, socket => new TcpListenerHost(socket, tls, serve, logger, 64), listeners);
         if (listeners[index].Socket.LocalEndPoint is IPEndPoint bound)
             RespUri = new UriBuilder(_respUri) { Port = bound.Port }.Uri;
     }
@@ -361,6 +294,76 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     {
         var validator = _services.Find<NativeConnectionAuthenticationValidator>();
         return validator?.ValidateBearerAsync(bearer, cancellationToken) ?? ValueTask.FromResult(false);
+    }
+
+    private static class ListenerBinding
+    {
+        internal static void Add(
+            Uri uri,
+            Func<Socket, TcpListenerHost> create,
+            List<(Socket Socket, TcpListenerHost Listener)> listeners,
+            IPAddress[]? resolvedAddresses = null)
+        {
+            if (resolvedAddresses != null)
+            {
+                foreach (var resolved in resolvedAddresses)
+                    Add(resolved);
+                return;
+            }
+
+            var host = uri.DnsSafeHost;
+            if (string.Equals(host, Localhost, StringComparison.OrdinalIgnoreCase))
+            {
+                Add(IPAddress.Loopback);
+                if (Socket.OSSupportsIPv6)
+                    Add(IPAddress.IPv6Loopback);
+                return;
+            }
+
+            if (!IPAddress.TryParse(host, out var address))
+                address = Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
+            Add(address);
+            return;
+
+            void Add(IPAddress listenAddress)
+            {
+                var bound = Bind(listenAddress, uri);
+                try
+                {
+                    listeners.Add((bound, create(bound)));
+                    if (uri.Port == 0 && bound.LocalEndPoint is IPEndPoint endpoint)
+                        uri = new UriBuilder(uri) { Port = endpoint.Port }.Uri;
+                }
+                catch
+                {
+                    bound.Dispose();
+                    throw;
+                }
+            }
+        }
+
+        private static Socket Bind(IPAddress address, Uri uri)
+        {
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                if (address.Equals(IPAddress.IPv6Any))
+                    socket.DualMode = true;
+                socket.Bind(new IPEndPoint(address, uri.Port));
+                socket.Listen();
+                return socket;
+            }
+            catch (SocketException exception)
+            {
+                socket.Dispose();
+                throw new IOException($"Cannot bind the Squirix listener at {uri}.", exception);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
     }
 
     private static class ListenerCertificate

@@ -108,63 +108,9 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         };
     }
 
-    internal static async Task<T> ReadReplyAsync<T>(Stream stream, WireParser<T> parser, Memory<byte> header, CancellationToken cancellationToken)
-        where T : WireMessage
-    {
-        await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
-        (int Status, int Size) dimensions;
-        try
-        {
-            dimensions = PeerFrames.ReadReply(header.Span);
-            if (dimensions.Size == Frames.ExtendedSize)
-            {
-                await stream.ReadExactlyAsync(header[..Frames.ExtendedReplyBytes], cancellationToken).ConfigureAwait(false);
-                dimensions.Size = Frames.ReadExtendedSize(header.Span);
-            }
-        }
-        catch (InvalidDataException error)
-        {
-            throw new ServerCallException(FrameStatus.DataLoss, "Malformed peer response header.", error);
-        }
-
-        var (status, size) = dimensions;
-        try
-        {
-            byte? prefix = null;
-            if (status == 0 && size > Frames.MaxBatchBytes)
-            {
-                if (ReferenceEquals(parser, GetDistributedAsyncResponse.Parser))
-                    return await ReadOwnedReplyAsync(stream, parser, size, null, cancellationToken).ConfigureAwait(false);
-
-                if (ReferenceEquals(parser, GetValueAsyncResponse.Parser))
-                {
-                    await stream.ReadExactlyAsync(header[..1], cancellationToken).ConfigureAwait(false);
-                    prefix = header.Span[0];
-                    if (GetValueAsyncResponse.HasRawPayload(prefix.Value))
-                        return await ReadOwnedReplyAsync(stream, parser, size, prefix, cancellationToken).ConfigureAwait(false);
-                }
-            }
-
-            if (status == 0 && size > Frames.MaxResponseBytes)
-                return await ReadOwnedReplyAsync(stream, parser, size, prefix, cancellationToken).ConfigureAwait(false);
-
-            var buffer = ArrayPool<byte>.Shared.Rent(size);
-            try
-            {
-                var offset = PlaceReplyPrefix(buffer, prefix);
-                await stream.ReadExactlyAsync(buffer.AsMemory(offset, size - offset), cancellationToken).ConfigureAwait(false);
-                return status == 0 ? parser.ParseFrom(buffer, 0, size) : throw new ServerCallException(Unsafe.BitCast<int, FrameStatus>(status), BinaryCallError.Parser.ParseFrom(buffer, 0, size));
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer, true);
-            }
-        }
-        catch (InvalidDataException)
-        {
-            throw new ServerCallException(FrameStatus.DataLoss, "Malformed peer response.");
-        }
-    }
+    internal static Task<T> ReadReplyAsync<T>(Stream stream, WireParser<T> parser, Memory<byte> header, CancellationToken cancellationToken)
+        where T : WireMessage =>
+        ReplyReader.ReadAsync(stream, parser, header, cancellationToken);
 
     internal static string TraceText(string? value, int limit, out int byteCount)
     {
@@ -193,27 +139,6 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
     private static CancellationTokenSource? StartTimeout(TimeSpan duration, TimeProvider? clock) =>
         clock == null ? null : new CancellationTokenSource(duration, clock);
 #pragma warning restore ZA1102
-
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private static async ValueTask<T> ReadOwnedReplyAsync<T>(Stream stream, WireParser<T> parser, int size, byte? prefix, CancellationToken cancellationToken)
-        where T : WireMessage
-    {
-        var body = GC.AllocateUninitializedArray<byte>(size);
-        var offset = PlaceReplyPrefix(body, prefix);
-        await stream.ReadExactlyAsync(body.AsMemory(offset), cancellationToken).ConfigureAwait(false);
-
-        // The response may outlive this connection while its bytes are encoded for the SDK.
-        return parser.ParseBorrowed(body);
-    }
-
-    private static int PlaceReplyPrefix(byte[] buffer, byte? prefix)
-    {
-        if (prefix is not { } value)
-            return 0;
-
-        buffer[0] = value;
-        return 1;
-    }
 
     private ITimer CreateIdleMonitor()
     {
@@ -473,6 +398,88 @@ internal sealed class NativePeerClient : IPeerDeadlineClient, IDisposable
         finally
         {
             _transfers.Release();
+        }
+    }
+
+    private static class ReplyReader
+    {
+        internal static async Task<T> ReadAsync<T>(Stream stream, WireParser<T> parser, Memory<byte> header, CancellationToken cancellationToken)
+            where T : WireMessage
+        {
+            await stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
+            (int Status, int Size) dimensions;
+            try
+            {
+                dimensions = PeerFrames.ReadReply(header.Span);
+                if (dimensions.Size == Frames.ExtendedSize)
+                {
+                    await stream.ReadExactlyAsync(header[..Frames.ExtendedReplyBytes], cancellationToken).ConfigureAwait(false);
+                    dimensions.Size = Frames.ReadExtendedSize(header.Span);
+                }
+            }
+            catch (InvalidDataException error)
+            {
+                throw new ServerCallException(FrameStatus.DataLoss, "Malformed peer response header.", error);
+            }
+
+            var (status, size) = dimensions;
+            try
+            {
+                byte? prefix = null;
+                if (status == 0 && size > Frames.MaxBatchBytes)
+                {
+                    if (ReferenceEquals(parser, GetDistributedAsyncResponse.Parser))
+                        return await ReadOwnedReplyAsync(stream, parser, size, null, cancellationToken).ConfigureAwait(false);
+
+                    if (ReferenceEquals(parser, GetValueAsyncResponse.Parser))
+                    {
+                        await stream.ReadExactlyAsync(header[..1], cancellationToken).ConfigureAwait(false);
+                        prefix = header.Span[0];
+                        if (GetValueAsyncResponse.HasRawPayload(prefix.Value))
+                            return await ReadOwnedReplyAsync(stream, parser, size, prefix, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+
+                if (status == 0 && size > Frames.MaxResponseBytes)
+                    return await ReadOwnedReplyAsync(stream, parser, size, prefix, cancellationToken).ConfigureAwait(false);
+
+                var buffer = ArrayPool<byte>.Shared.Rent(size);
+                try
+                {
+                    var offset = PlaceReplyPrefix(buffer, prefix);
+                    await stream.ReadExactlyAsync(buffer.AsMemory(offset, size - offset), cancellationToken).ConfigureAwait(false);
+                    return status == 0 ? parser.ParseFrom(buffer, 0, size) : throw new ServerCallException(Unsafe.BitCast<int, FrameStatus>(status), BinaryCallError.Parser.ParseFrom(buffer, 0, size));
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer, true);
+                }
+            }
+            catch (InvalidDataException)
+            {
+                throw new ServerCallException(FrameStatus.DataLoss, "Malformed peer response.");
+            }
+        }
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        private static async ValueTask<T> ReadOwnedReplyAsync<T>(Stream stream, WireParser<T> parser, int size, byte? prefix, CancellationToken cancellationToken)
+            where T : WireMessage
+        {
+            var body = GC.AllocateUninitializedArray<byte>(size);
+            var offset = PlaceReplyPrefix(body, prefix);
+            await stream.ReadExactlyAsync(body.AsMemory(offset), cancellationToken).ConfigureAwait(false);
+
+            // The response may outlive this connection while its bytes are encoded for the SDK.
+            return parser.ParseBorrowed(body);
+        }
+
+        private static int PlaceReplyPrefix(byte[] buffer, byte? prefix)
+        {
+            if (prefix is not { } value)
+                return 0;
+
+            buffer[0] = value;
+            return 1;
         }
     }
 

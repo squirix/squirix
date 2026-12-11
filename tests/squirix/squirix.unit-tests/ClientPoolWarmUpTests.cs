@@ -51,7 +51,7 @@ public sealed class ClientPoolWarmUpTests
     {
         var peers = new[]
         {
-            new Peer
+            new ClientPeer
             {
                 NodeId = "peer-0",
                 Uri = uri,

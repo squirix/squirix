@@ -9,7 +9,6 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Runtime.Invocation;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;

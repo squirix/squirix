@@ -553,13 +553,16 @@ internal sealed class ReplicaGroupElection
             }
         }
 
+        private static bool CanTransferTo(ReplicaGroupElection election, int slot) =>
+            slot != election._selfSlot && election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout);
+
         private static int? SelectSuccessor(ReplicaGroupElection election)
         {
             int? target = null;
             ulong freshest = 0;
             for (var slot = 0; slot < election._members.Length; slot++)
             {
-                if (slot == election._selfSlot || !election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout))
+                if (!CanTransferTo(election, slot))
                     continue;
 
                 if (election._leadership.MatchIndex(election.GroupId, slot) is not { } matched || (target != null && matched <= freshest))

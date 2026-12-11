@@ -23,22 +23,22 @@ public sealed class BinaryDeadlineTests
     [Arguments(true)]
     public async Task TimeoutAndNewAdmissionAreExclusive(bool enterFirst)
     {
-        BinaryConnectionLifetime lifetime = default;
-        _ = await Assert.That(lifetime.TryEnter()).IsTrue();
-        lifetime.Leave();
+        var lifetime = 0;
+        _ = await Assert.That(BinaryConnectionLifetime.TryEnter(ref lifetime)).IsTrue();
+        BinaryConnectionLifetime.Leave(ref lifetime);
         if (enterFirst)
-            _ = await Assert.That(lifetime.TryEnter()).IsTrue();
+            _ = await Assert.That(BinaryConnectionLifetime.TryEnter(ref lifetime)).IsTrue();
 
-        _ = await Assert.That(lifetime.TryCloseIfIdle()).IsEqualTo(!enterFirst);
-        _ = await Assert.That(lifetime.IsOpen).IsEqualTo(enterFirst);
+        _ = await Assert.That(BinaryConnectionLifetime.TryCloseIfIdle(ref lifetime)).IsEqualTo(!enterFirst);
+        _ = await Assert.That(BinaryConnectionLifetime.IsOpen(in lifetime)).IsEqualTo(enterFirst);
         if (enterFirst)
         {
-            lifetime.Leave();
-            _ = await Assert.That(lifetime.TryClose()).IsTrue();
+            BinaryConnectionLifetime.Leave(ref lifetime);
+            _ = await Assert.That(BinaryConnectionLifetime.TryClose(ref lifetime)).IsTrue();
         }
 
-        _ = await Assert.That(lifetime.TryEnter()).IsFalse();
-        _ = await Assert.That(lifetime.TryClose()).IsFalse();
+        _ = await Assert.That(BinaryConnectionLifetime.TryEnter(ref lifetime)).IsFalse();
+        _ = await Assert.That(BinaryConnectionLifetime.TryClose(ref lifetime)).IsFalse();
     }
 
     /// <summary>Rejects an oversized single-copy write even if its attempt expires while the sender measures it.</summary>
@@ -56,18 +56,18 @@ public sealed class BinaryDeadlineTests
     [Test]
     public async Task OldExpiryCannotCancelReusedCall()
     {
-        var lifetime = new BinaryCallLifetime(10);
-        var prior = lifetime.Expires;
-        _ = await Assert.That(lifetime.TryComplete()).IsTrue();
-        lifetime.Start(20);
+        var expires = 10L;
+        var prior = BinaryCallLifetime.ReadExpiry(in expires);
+        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsTrue();
+        BinaryCallLifetime.Start(ref expires, 20);
 
-        _ = await Assert.That(lifetime.TryExpire(prior)).IsFalse();
-        _ = await Assert.That(lifetime.Expires).IsEqualTo(20L);
-        _ = await Assert.That(lifetime.TryExpire(20)).IsTrue();
-        _ = await Assert.That(lifetime.TryComplete()).IsFalse();
-        lifetime.Start(0);
-        _ = await Assert.That(lifetime.TryExpire(0)).IsFalse();
-        _ = await Assert.That(lifetime.TryComplete()).IsTrue();
+        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, prior)).IsFalse();
+        _ = await Assert.That(BinaryCallLifetime.ReadExpiry(in expires)).IsEqualTo(20L);
+        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, 20)).IsTrue();
+        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsFalse();
+        BinaryCallLifetime.Start(ref expires, 0);
+        _ = await Assert.That(BinaryCallLifetime.TryExpire(ref expires, 0)).IsFalse();
+        _ = await Assert.That(BinaryCallLifetime.TryComplete(ref expires)).IsTrue();
     }
 
     /// <summary>Expires one call while a later deadline keeps the same socket alive to consume its late reply.</summary>

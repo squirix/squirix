@@ -519,7 +519,20 @@ select new { n, RealTypeCount = realTypeCount, Debt = 5.ToMinutes().ToDebt(), Se
 
 
 
-<Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[$ND1313$]]></Query>
+<Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Override equals and operator equals on value types</Name>
+// <Id>ND1313:OverrideEqualsAndOperatorEqualsOnValueTypes</Id>
+// ND1313 squirix override: Ref-like values cannot use boxed equality. The compiler drives the async
+// method builder as state, with no equality contract.
+warnif count > 0
+from t in JustMyCode.Types
+where t.IsStructure
+   && t.InstanceFields.Count() > 0
+   && !t.InstanceMethods.Any(m => m.Name == "Equals(Object)")
+   && !t.Fields.Any(f => f.HasAttribute("System.Runtime.CompilerServices.FixedBufferAttribute".AllowNoMatch()))
+   && !t.HasAttribute("System.Runtime.CompilerServices.InlineArrayAttribute".AllowNoMatch())
+   && !t.HasAttribute("System.Runtime.CompilerServices.IsByRefLikeAttribute".AllowNoMatch())
+   && t.FullName != "Squirix.Internal.Cluster.Reliability.PolicyMethodBuilder<T>"
+select new { t, t.InstanceFields, Debt = (12 + 2 * t.InstanceFields.Count()).ToMinutes().ToDebt(), Severity = Severity.High }]]></Query>
 
 
 
@@ -944,7 +957,18 @@ select new { t1, t2, t1MethodsUsingT2, t2MethodsUsingT1, Debt = 20.ToMinutes().T
 
 
 
-<Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[$ND1901$]]></Query>
+<Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Avoid non-readonly static fields</Name>
+// <Id>ND1901:AvoidNonReadOnlyStaticFields</Id>
+// ND1901 squirix override: The pipeline read-page pool has a single spare per thread, separate from
+// ownership of the backing buffers in ArrayPool.
+warnif count > 0
+from f in JustMyCode.Fields
+where f.IsStatic && !f.IsEnumValue && !f.IsGeneratedByCompiler && !f.IsLiteral && !f.IsInitOnly
+   && !(f.Name == "_spare"
+        && f.ParentType.FullName == "Squirix.Server.Networking.Scurry.ReadPage+PagePool"
+        && f.HasAttribute("System.ThreadStaticAttribute".AllowNoMatch()))
+let assignments = f.MethodsAssigningMe
+select new { f, assignments, Debt = (2 + 8 * assignments.Count()).ToMinutes().ToDebt(), Severity = Severity.High }]]></Query>
 
 
 
@@ -970,7 +994,16 @@ select new { t, t.NbLinesOfCode, Debt = 10.ToMinutes().ToDebt(), Severity = Seve
 
 
 
-<Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[$ND1903$]]></Query>
+<Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Structures should be immutable</Name>
+// <Id>ND1903:StructuresShouldBeImmutable</Id>
+// ND1903 squirix override: An async method builder must update compiler-managed state by reference.
+warnif count > 0
+from t in JustMyCode.Types
+where t.IsStructure && !t.IsImmutable && !t.IsRecord
+   && t.FullName != "Squirix.Internal.Cluster.Reliability.PolicyMethodBuilder<T>"
+   && !t.Fields.Any(f => f.HasAttribute("System.Runtime.CompilerServices.FixedBufferAttribute".AllowNoMatch()))
+let mutableFields = t.Fields.Where(f => !f.IsImmutable)
+select new { t, t.NbLinesOfCode, mutableFields, Debt = (3 + 2 * mutableFields.Count()).ToMinutes().ToDebt(), Severity = Severity.High }]]></Query>
 
 
 
@@ -1196,7 +1229,19 @@ select new {
 
 
 
-<Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="True"><![CDATA[$ND2015$]]></Query>
+<Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="True"><![CDATA[// <Name>Don't call your method Dispose</Name>
+// <Id>ND2015:DontCallYourMethodDispose</Id>
+// ND2015 squirix override: A virtual method that reuses a slot is an override even if NDepend cannot
+// resolve the base method (for example MemoryPool<byte>.Dispose(bool)).
+warnif count > 0
+let disposable = ThirdParty.Types.WithFullName("System.IDisposable").FirstOrDefault()
+where disposable != null
+from m in JustMyCode.Methods.WithSimpleName("Dispose")
+where !m.ParentType.Implement("System.IDisposable".AllowNoMatch())
+   && m.OverriddensBase.Count() == 0
+   && !m.IsNewSlot
+   && !m.IsVirtual
+select new { m, Debt = 15.ToMinutes().ToDebt(), Severity = Severity.High }]]></Query>
 
 
 

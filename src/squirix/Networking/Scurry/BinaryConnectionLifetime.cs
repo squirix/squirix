@@ -3,30 +3,27 @@ using System.Threading;
 namespace Squirix.Networking.Scurry;
 
 /// <summary>Arbitrates admission on a connection against closing it after its last live call times out.</summary>
-internal struct BinaryConnectionLifetime
+internal static class BinaryConnectionLifetime
 {
-    /// <summary>The sign bit closes admission permanently. The remaining bits count calls that can still complete.</summary>
-    private int _state;
+    internal static bool IsOpen(in int state) => Volatile.Read(in state) >= 0;
 
-    internal readonly bool IsOpen => Volatile.Read(in _state) >= 0;
-
-    internal bool TryEnter()
+    internal static bool TryEnter(ref int state)
     {
-        var state = Volatile.Read(ref _state);
-        while (state >= 0)
+        var current = Volatile.Read(ref state);
+        while (current >= 0)
         {
-            var observed = Interlocked.CompareExchange(ref _state, state + 1, state);
-            if (state == observed)
+            var observed = Interlocked.CompareExchange(ref state, current + 1, current);
+            if (current == observed)
                 return true;
-            state = observed;
+            current = observed;
         }
 
         return false;
     }
 
-    internal void Leave() => Interlocked.Decrement(ref _state);
+    internal static void Leave(ref int state) => Interlocked.Decrement(ref state);
 
-    internal bool TryCloseIfIdle() => Interlocked.CompareExchange(ref _state, int.MinValue, 0) == 0;
+    internal static bool TryCloseIfIdle(ref int state) => Interlocked.CompareExchange(ref state, int.MinValue, 0) == 0;
 
-    internal bool TryClose() => Interlocked.Or(ref _state, int.MinValue) >= 0;
+    internal static bool TryClose(ref int state) => Interlocked.Or(ref state, int.MinValue) >= 0;
 }

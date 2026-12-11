@@ -5,6 +5,7 @@
             <ServerBuildMetadataSource>// &lt;auto-generated /&gt;
 namespace $(RootNamespace)%3B
 
+[global::System.CodeDom.Compiler.GeneratedCodeAttribute("Squirix.BuildMetadata", "1.0")]
 internal static class BuildMetadata
 {
     internal const string InformationalVersion = "$(PackageVersion)"%3B

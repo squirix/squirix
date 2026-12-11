@@ -36,9 +36,7 @@ internal sealed class RequestReader
 
     internal async ValueTask<ParseStatus> ReadAsync(Stream stream, CancellationToken cancellationToken)
     {
-        _start += _frameBytes;
-        _frameBytes = 0;
-        Count = 0;
+        AdvanceFrame();
 
         PrepareReadBuffer();
 
@@ -54,15 +52,13 @@ internal sealed class RequestReader
             if (read == 0)
                 return _end == _start ? ParseStatus.EndOfStream : ParseStatus.Invalid;
 
-            _end += read;
+            AppendBytes(read);
         }
     }
 
     internal ParseStatus ReadBuffered(Stream stream)
     {
-        _start += _frameBytes;
-        _frameBytes = 0;
-        Count = 0;
+        AdvanceFrame();
         if (_start == _end)
             return ParseStatus.NeedMoreData;
 
@@ -73,7 +69,7 @@ internal sealed class RequestReader
         if (!TryMakeReadSpace())
             return ParseStatus.Invalid;
 
-        _end += network.Read(_buffer.AsSpan(_end));
+        AppendBytes(network.Read(_buffer.AsSpan(_end)));
         return ParseFrame();
     }
 
@@ -132,6 +128,21 @@ internal sealed class RequestReader
         return ParseStatus.Done;
     }
 
+    private void AdvanceFrame()
+    {
+        _start += _frameBytes;
+        _frameBytes = 0;
+        Count = 0;
+    }
+
+    private void AppendBytes(int count) => _end += count;
+
+    private void ResetWindow(int count)
+    {
+        _start = 0;
+        _end = count;
+    }
+
     private void PrepareReadBuffer()
     {
         if (_start == _end)
@@ -140,8 +151,7 @@ internal sealed class RequestReader
                 _buffer = new byte[_workingBufferBytes];
             else if (_end == _buffer.Length && _buffer.Length < MaxReadAheadBytes)
                 _buffer = new byte[_buffer.Length * 2];
-            _start = 0;
-            _end = 0;
+            ResetWindow(0);
         }
 
         if (_buffer.Length <= MaxReadAheadBytes)
@@ -184,8 +194,7 @@ internal sealed class RequestReader
             var destination = _buffer.Length < MaxReadAheadBytes ? new byte[_buffer.Length * 2] : _buffer;
             _buffer.AsSpan(_start, pending).CopyTo(destination);
             _buffer = destination;
-            _start = 0;
-            _end = pending;
+            ResetWindow(pending);
             return true;
         }
 

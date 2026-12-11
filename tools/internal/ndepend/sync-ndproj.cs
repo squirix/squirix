@@ -79,6 +79,7 @@ foreach (XmlElement rule in ruleQueries.SelectNodes("./CustomRuleOverrides/Query
     {
         var value = query.InnerText;
         if (!value.Contains($"${token}$", StringComparison.Ordinal)
+            && !value.Contains($"// <Id>{token}:", StringComparison.Ordinal)
             && !value.Contains($"// {token} squirix override", StringComparison.Ordinal)
             && (displayName == null || !value.Contains(displayName, StringComparison.Ordinal)))
             continue;

@@ -27,10 +27,10 @@ internal static class RemoteClientSessionFactory
     {
         var normalizedEndpoints = NormalizeEndpoints(endpoints);
 
-        var peers = new Peer[normalizedEndpoints.Length];
+        var peers = new ClientPeer[normalizedEndpoints.Length];
         for (var i = 0; i < normalizedEndpoints.Length; i++)
         {
-            peers[i] = new Peer
+            peers[i] = new ClientPeer
             {
                 NodeId = FormatEndpointNodeId(i),
                 Uri = normalizedEndpoints[i],
