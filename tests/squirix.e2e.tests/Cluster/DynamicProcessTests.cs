@@ -73,6 +73,9 @@ public sealed class DynamicProcessTests
 
         /// <summary>Restarts the original voters at two durable genesis checkpoints.</summary>
         GenesisPublication = 15,
+
+        /// <summary>Rehearses the documented single-slot deployment and failover.</summary>
+        Documentation = 16,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -135,7 +138,7 @@ public sealed class DynamicProcessTests
         var nodes = new DynamicProcessNode[replicaCount];
         try
         {
-            int? diagnosticSlot = scenario is Scenario.RegisterHandoff or Scenario.RespHandoff ? DynamicRegisterHandoff.MovingSlot : null;
+            int? diagnosticSlot = scenario is Scenario.RegisterHandoff or Scenario.RespHandoff or Scenario.Documentation ? DynamicRegisterHandoff.MovingSlot : null;
             for (var index = 0; index < nodes.Length; index++)
             {
                 var node = new DynamicProcessNode(
@@ -232,6 +235,7 @@ public sealed class DynamicProcessTests
                 Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
                 Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, nodes, processes, token),
                 Scenario.RespHandoff => DynamicRespHandoff.RunAsync(directory, clusterId, nodes, processes, token),
+                Scenario.Documentation => DynamicDocumentationTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.LargeTransfer => DynamicLargeTransferTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.ExpiryClockFault => DynamicClockProcessTests.VerifyAsync(directory, clusterId, nodes, token),
                 Scenario.ActiveDiskLoss => DynamicDiskProcessTests.VerifyAsync(directory, clusterId, nodes, processes, token),
