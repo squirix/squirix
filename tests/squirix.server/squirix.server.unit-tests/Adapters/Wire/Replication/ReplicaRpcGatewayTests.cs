@@ -108,6 +108,23 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         _ = await Assert.That(AppendReplicaEntriesRequest.Parser.ParseFrom(staticBytes, 0, staticBytes.Length).EffectiveVoting.IsEmpty).IsTrue();
     }
 
+    /// <summary>An append to a learner whose channel is pending registration reports transport unavailability.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AppendToUnregisteredPeerIsUnavailable(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("Squirix");
+        using var parking = new ParkingClient();
+        await using var pool = CreatePool(parking, meter);
+        var gateway = new ReplicaRpcGateway(pool);
+
+        var call = gateway.AppendEntriesAsync("n4", Header(), Batch(), cancellationToken);
+
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(parking.Arrived.IsCompleted).IsFalse();
+    }
+
     /// <summary>Disposing the pool cancels a replication call in flight, which fails, and disposes the call's client only after that.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
