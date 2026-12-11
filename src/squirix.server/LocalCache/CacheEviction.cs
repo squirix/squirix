@@ -78,6 +78,31 @@ internal sealed class CacheEviction<T>
                 return default;
         }
 
+        var added = Insert(scopeKey, scope, key, hash, entry, bytes);
+        if (victim == null)
+            return added;
+
+        removed = victim.Occupant;
+        _store.RemoveLocked(in removed);
+
+        return added;
+    }
+
+    internal void Remove(in CacheSlot<T> node, EvictionNode<T> bounded)
+    {
+        bounded.Scope.Remove(bounded);
+        if (bounded.Scope.Count == 0 && _scopes != null)
+            _ = _scopes.Remove(ScopeOf(node.Key));
+    }
+
+    private CacheSlot<T> Insert(
+        (string Namespace, string Group) scopeKey,
+        EvictionScope<T> scope,
+        CacheKey key,
+        int hash,
+        NodeCacheEntry<T> entry,
+        long? bytes)
+    {
         var node = new EvictionNode<T>(scope);
         scope.Add(node);
         try
@@ -88,24 +113,11 @@ internal sealed class CacheEviction<T>
         {
             scope.Remove(node);
             if (scope.Count == 0)
-                _ = _scopes.Remove(scopeKey);
+                _ = _scopes!.Remove(scopeKey);
             throw;
         }
 
-        if (victim == null)
-            return node.Occupant;
-
-        removed = victim.Occupant;
-        _store.RemoveLocked(in removed);
-
         return node.Occupant;
-    }
-
-    internal void Remove(in CacheSlot<T> node, EvictionNode<T> bounded)
-    {
-        bounded.Scope.Remove(bounded);
-        if (bounded.Scope.Count == 0 && _scopes != null)
-            _ = _scopes.Remove(ScopeOf(node.Key));
     }
 
     private (string Namespace, string Group) ScopeOf(CacheKey key) => (_eviction.EvictOnMemoryPressure ? string.Empty : key.Namespace, _groupForKey?.Invoke(key) ?? string.Empty);

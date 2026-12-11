@@ -411,10 +411,7 @@ internal static class Program
                         state.EvictionMode = ReadFlagValue(args, ref index);
                         return true;
                     case "--max-keys":
-                        var value = ReadFlagValue(args, ref index);
-                        state.MaxKeys = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count > 0
-                            ? count
-                            : throw new InvalidOperationException("--max-keys requires a positive 32-bit integer.");
+                        state.MaxKeys = ReadMaxKeys(args, ref index);
                         return true;
                     case "--resp-port":
                         state.RespPort = ReadInteger(args, ref index);
@@ -425,6 +422,15 @@ internal static class Program
                     case "--journal-group-commit-max-wait-ms":
                         state.JournalGroupCommitMaxWait = ReadInteger(args, ref index);
                         return true;
+                    default:
+                        return TryApplyHostFlag(args, flag, state, ref index);
+                }
+            }
+
+            private static bool TryApplyHostFlag(string[] args, string flag, FlagState state, ref int index)
+            {
+                switch (flag)
+                {
                     case "--urls":
                         state.SetUri(new Uri(ReadFlagValue(args, ref index), UriKind.Absolute));
                         return true;
@@ -437,6 +443,14 @@ internal static class Program
                     default:
                         return false;
                 }
+            }
+
+            private static int ReadMaxKeys(string[] args, ref int index)
+            {
+                var value = ReadFlagValue(args, ref index);
+                return int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count > 0
+                    ? count
+                    : throw new InvalidOperationException("--max-keys requires a positive 32-bit integer.");
             }
 
             private sealed class FlagState

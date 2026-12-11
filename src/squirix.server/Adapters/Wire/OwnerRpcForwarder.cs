@@ -277,14 +277,22 @@ internal sealed class OwnerRpcForwarder
 
         private static bool IsOutcomeUncertain(Exception error) => error switch
         {
-            ServerCallException rpc =>
-                rpc.StatusCode is FrameStatus.Unavailable or FrameStatus.Cancelled or FrameStatus.DeadlineExceeded or FrameStatus.Internal or FrameStatus.DataLoss
-                && !RingMismatchFailure.IsRefusal(rpc)
-                && !StaleRouteSignals.TryReadStale(rpc, out _)
-                && rpc.Message is not (ServerOpContract.NoLeaderAuthorityDetail or ServerOpContract.NoWriteMajorityDetail or ServerOpContract.LeaderChangedDetail
-                    or ServerOpContract.ReadIndexUnappliedDetail or ServerOpContract.ReadQuorumUnconfirmedDetail),
+            ServerCallException rpc => IsRpcOutcomeUncertain(rpc),
             OperationCanceledException or HttpRequestException or IOException => true,
             _ => false,
         };
+
+        private static bool IsRpcOutcomeUncertain(ServerCallException rpc) =>
+            rpc.StatusCode is FrameStatus.Unavailable or FrameStatus.Cancelled or FrameStatus.DeadlineExceeded or FrameStatus.Internal or FrameStatus.DataLoss
+            && !RingMismatchFailure.IsRefusal(rpc)
+            && !StaleRouteSignals.TryReadStale(rpc, out _)
+            && !IsPreExecutionRefusal(rpc.Message);
+
+        private static bool IsPreExecutionRefusal(string detail) =>
+            string.Equals(detail, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal) ||
+            string.Equals(detail, ServerOpContract.NoWriteMajorityDetail, StringComparison.Ordinal) ||
+            string.Equals(detail, ServerOpContract.LeaderChangedDetail, StringComparison.Ordinal) ||
+            string.Equals(detail, ServerOpContract.ReadIndexUnappliedDetail, StringComparison.Ordinal) ||
+            string.Equals(detail, ServerOpContract.ReadQuorumUnconfirmedDetail, StringComparison.Ordinal);
     }
 }

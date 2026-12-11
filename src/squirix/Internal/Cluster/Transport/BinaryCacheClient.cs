@@ -222,11 +222,12 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         private readonly Task _reader;
         private readonly Task _sender;
         private volatile bool _sending;
-        private BinaryConnectionLifetime _lifetime;
+
+        /// <summary>The sign bit closes admission permanently. The remaining bits count active calls.</summary>
+        private int _lifetimeState;
 
         private Connection(TcpClient socket, Stream stream, bool supportsMutationReplay, bool supportsExtendedFrames)
         {
-            _lifetime = default;
             _socket = socket;
             _stream = stream;
             SupportsMutationReplay = supportsMutationReplay;
@@ -257,7 +258,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
         internal bool SupportsExtendedFrames { get; }
 
-        internal bool IsAvailable => _lifetime.IsOpen;
+        internal bool IsAvailable => CheckAdmission(false);
 
         public async ValueTask DisposeAsync()
         {
@@ -294,11 +295,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             BinaryClientRequest request;
             try
             {
-                var senderBusy = _sending;
-                var capture = senderBusy && available ? _prefixes[id] ??= new byte[128] : null;
-                request = available && !senderBusy
-                    ? BinaryClientProtocol.Capture(operation, message, SupportsMutationReplay)
-                    : BinaryClientProtocol.PrepareRequest(operation, message, SupportsMutationReplay, SupportsExtendedFrames, capture);
+                request = PrepareOperation(operation, message, available, id);
                 if (BinaryCallAlarm.HasExpired(options.Expires) || options.CancellationToken.IsCancellationRequested)
                     return ValueTask.FromCanceled<T>(ValidateCanceledRequest(in request, options.CancellationToken));
                 submitted = true;
@@ -327,7 +324,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
         internal void Abort()
         {
-            if (_lifetime.TryClose())
+            if (BinaryConnectionLifetime.TryClose(ref _lifetimeState))
                 CloseConnection();
         }
 
@@ -340,11 +337,29 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             return item.CancellationToken.IsCancellationRequested || BinaryCallAlarm.HasExpired(item.Expires) ? 0 : Convert.ToInt32(Math.Max(0, Math.Ceiling(remaining)));
         }
 
+        private BinaryClientRequest PrepareOperation(BinaryOperation operation, WireMessage message, bool slotAvailable, int id)
+        {
+            var senderBusy = _sending;
+            var capture = senderBusy && slotAvailable ? _prefixes[id] ??= new byte[128] : null;
+            return slotAvailable && !senderBusy
+                ? BinaryClientProtocol.Capture(operation, message, SupportsMutationReplay)
+                : BinaryClientProtocol.PrepareRequest(operation, message, SupportsMutationReplay, SupportsExtendedFrames, capture);
+        }
+
         private CancellationToken ValidateCanceledRequest(in BinaryClientRequest request, CancellationToken token)
         {
             if (request.Size < 0)
                 _ = request.Measure(SupportsExtendedFrames, default);
             return token.IsCancellationRequested ? token : new CancellationToken(true);
+        }
+
+        private bool CheckAdmission(bool reserve) =>
+            reserve ? BinaryConnectionLifetime.TryEnter(ref _lifetimeState) : BinaryConnectionLifetime.IsOpen(in _lifetimeState);
+
+        private bool ReleaseAdmission(bool closeIfIdle = false)
+        {
+            BinaryConnectionLifetime.Leave(ref _lifetimeState);
+            return closeIfIdle && BinaryConnectionLifetime.TryCloseIfIdle(ref _lifetimeState);
         }
 
         private void CloseConnection()
@@ -379,7 +394,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         private ValueTask<T> SubmitAsync<T>(int id, in BinaryClientRequest request, WireParser<T> parser, in BinaryCallOptions options, bool preventReplay)
             where T : WireMessage
         {
-            if (!_lifetime.TryEnter())
+            if (!CheckAdmission(true))
             {
                 _slots.Release(id);
                 return ValueTask.FromException<T>(Unavailable());
@@ -636,7 +651,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             private bool _preventReplay;
             private ReplySource<T>? _result;
             private volatile bool _bodyReady;
-            private BinaryCallLifetime _lifetime;
+            private long _expires;
 
             internal PendingCall(Connection connection, int id, IWireParser parser, in BinaryCallOptions options, bool preventReplay)
             {
@@ -646,7 +661,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 Parser = parser;
                 _options = options;
                 _preventReplay = preventReplay;
-                _lifetime = new BinaryCallLifetime(options.Expires);
+                _expires = options.Expires;
             }
 
             public int Id { get; }
@@ -656,7 +671,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             public bool BodyReady => _bodyReady;
 
-            public long Expires => _lifetime.Expires;
+            public long Expires => BinaryCallLifetime.ReadExpiry(in _expires);
 
             public virtual bool IsLive => !IsCompleted;
 
@@ -664,7 +679,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             internal WireMessage? UnmeasuredMutation { get; set; }
 
-            protected bool IsCompleted => _lifetime.IsCompleted;
+            protected bool IsCompleted => BinaryCallLifetime.IsCompleted(in _expires);
 
             private ReplySource<T> Result => _result ?? ThrowCompleted();
 
@@ -676,9 +691,9 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             public void Complete(in BinaryClientReply reply)
             {
-                if (!_lifetime.TryComplete())
+                if (!TryClaimCompletion())
                     return;
-                _connection._lifetime.Leave();
+                _ = _connection.ReleaseAdmission();
                 ReleaseRegistration();
                 if (reply.Response is T response)
                 {
@@ -701,16 +716,16 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             public void Reject(Exception error)
             {
-                if (!_lifetime.TryComplete())
+                if (!TryClaimCompletion())
                     return;
-                _connection._lifetime.Leave();
+                _ = _connection.ReleaseAdmission();
                 ReleaseRegistration();
                 Result.SetException(error);
             }
 
             public void Expire(long observed)
             {
-                if (_lifetime.TryExpire(observed))
+                if (BinaryCallLifetime.TryExpire(ref _expires, observed))
                     CancelClaimed();
             }
 
@@ -723,7 +738,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 item._preventReplay = preventReplay;
                 item._bodyReady = false;
                 item._result = Interlocked.Exchange(ref connection._replySources[id], null) as ReplySource<T> ?? new ReplySource<T>(connection._replySources, id);
-                item._lifetime.Start(options.Expires);
+                BinaryCallLifetime.Start(ref item._expires, options.Expires);
                 return item;
             }
 
@@ -737,12 +752,14 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
 
             protected void Cancel()
             {
-                if (!_lifetime.TryComplete())
+                if (!TryClaimCompletion())
                     return;
                 CancelClaimed();
             }
 
             private static ReplySource<T> ThrowCompleted() => throw new InvalidOperationException("The request has completed.");
+
+            private bool TryClaimCompletion() => BinaryCallLifetime.TryComplete(ref _expires);
 
             private void CancelClaimed()
             {
@@ -750,8 +767,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                 var token = timedOut && _options.Expires != 0 ? new CancellationToken(true) : CancellationToken;
                 ReleaseRegistration();
                 var validationError = timedOut ? ValidateUnsentMutation() : null;
-                _connection._lifetime.Leave();
-                var close = timedOut && validationError == null && _connection._lifetime.TryCloseIfIdle();
+                var close = _connection.ReleaseAdmission(timedOut && validationError == null);
                 Result.SetException(validationError ?? (timedOut && _preventReplay ? BinaryClientProtocol.UnknownOutcome() : new OperationCanceledException(token)));
                 if (close)
                     _connection.CloseConnection();

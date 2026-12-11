@@ -23,7 +23,7 @@ public class PoolLookupBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        Peer[] peers =
+        ClientPeer[] peers =
         [
             new() { NodeId = "node-a", Uri = new UriBuilder("https", "127.0.0.1", 6510).Uri },
             new() { NodeId = "node-b", Uri = new UriBuilder("https", "127.0.0.1", 6511).Uri },

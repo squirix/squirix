@@ -29,7 +29,7 @@ internal sealed class ClientPool : IClientPool
     private Task? _disposeTask;
 
     internal ClientPool(
-        Peer[] peers,
+        ClientPeer[] peers,
         Func<string, ICallPolicy> policyFactory,
         TimeProvider timeProvider,
         SslClientAuthenticationOptions? tlsOptions = null,
@@ -159,7 +159,7 @@ internal sealed class ClientPool : IClientPool
     }
 
     private string[] RegisterPeers(
-        Peer[] peers,
+        ClientPeer[] peers,
         Func<string, ICallPolicy> policyFactory,
         SslClientAuthenticationOptions? tlsOptions,
         Func<CancellationToken, ValueTask<string>>? bearerTokenProvider)

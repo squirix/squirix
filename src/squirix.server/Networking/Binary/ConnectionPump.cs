@@ -335,7 +335,7 @@ internal sealed class ConnectionPump
                 var partial = ConsumeBuffered(input, result, stop, out var waitingForSlot);
                 if (waitingForSlot && !await WaitForSlotAsync(stop).ConfigureAwait(false))
                     return;
-                if (partial is { } frame && !await ReadPartialAsync(input, frame, stop).ConfigureAwait(false))
+                if (partial is { } frame && !await FrameIo.ReadPartialAsync(this, input, frame, stop).ConfigureAwait(false))
                     return;
             }
         }
@@ -351,71 +351,6 @@ internal sealed class ConnectionPump
         {
             PublishReady();
         }
-    }
-
-    private async ValueTask<bool> ReadExtendedAsync(Stream stream, PartialFrame partial, CancellationToken cancellationToken)
-    {
-        if (_largeRequests is not { } admission)
-            throw new InvalidDataException("Extended cache frames were not negotiated.");
-
-        PublishReady();
-        var (size, valueBytes) = await FrameIo.ReadExtensionAsync(stream, cancellationToken).ConfigureAwait(false);
-        if (admission.Admit(size, valueBytes) is { } refusal)
-        {
-            var response = new PendingResponse(partial.Slot, partial.Frame.Id, refusal);
-            _ = Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
-            await FrameIo.SkipBodyAsync(stream, size, cancellationToken).ConfigureAwait(false);
-            return true;
-        }
-
-        try
-        {
-            var body = GC.AllocateUninitializedArray<byte>(size);
-            await stream.ReadExactlyAsync(body, cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            QueuedCall[]? batch = null;
-            var count = 0;
-            Dispatch(partial.Slot, partial.Frame with { Size = size, ValueBytes = valueBytes }, new FrameBody(body), ref batch, ref count);
-            QueueExecution(ref batch, ref count);
-            return true;
-        }
-        catch
-        {
-            admission.Release(size);
-            throw;
-        }
-    }
-
-    private async ValueTask<bool> ReadPartialAsync(PipeReader input, PartialFrame partial, CancellationToken stop)
-    {
-        var stream = input.AsStream(true);
-        await using var streamLifetime = stream.ConfigureAwait(false);
-        byte[] body;
-        var frame = partial.Frame;
-        using (var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, _timeProvider, stop))
-        {
-            try
-            {
-                if (frame.Size == Frames.ExtendedSize)
-                    return await ReadExtendedAsync(stream, partial, deadline.Token).ConfigureAwait(false);
-
-                var read = FrameIo.ReadBodyAsync(stream, frame.Size, deadline.Token);
-                PublishBeforeWait(read.IsCompletedSuccessfully);
-                body = await read.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
-            {
-                // A timed-out body leaves the connection between frame boundaries.
-                _abort();
-                return false;
-            }
-        }
-
-        QueuedCall[]? batch = null;
-        var count = 0;
-        Dispatch(partial.Slot, partial.Frame, new FrameBody(body), ref batch, ref count);
-        QueueExecution(ref batch, ref count);
-        return true;
     }
 
     private async Task RunPumpsAsync(ConnectionFlush flush, CancellationToken readStop)
@@ -701,34 +636,36 @@ internal sealed class ConnectionPump
 
     private static class FrameIo
     {
-        internal static async ValueTask<byte[]> ReadBodyAsync(Stream input, int size, CancellationToken cancellationToken)
+        internal static async ValueTask<bool> ReadPartialAsync(ConnectionPump pump, PipeReader input, PartialFrame partial, CancellationToken stop)
         {
-            var body = ArrayPool<byte>.Shared.Rent(size);
-            try
+            var stream = input.AsStream(true);
+            await using var streamLifetime = stream.ConfigureAwait(false);
+            byte[] body;
+            var frame = partial.Frame;
+            using (var deadline = new TimedCancellation(RpcAttemptTimeout.OperationDeadline, pump._timeProvider, stop))
             {
-                await input.ReadExactlyAsync(body.AsMemory(0, size), cancellationToken).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                return body;
-            }
-            catch
-            {
-                ArrayPool<byte>.Shared.Return(body);
-                throw;
-            }
-        }
+                try
+                {
+                    if (frame.Size == Frames.ExtendedSize)
+                        return await ReadExtendedAsync(pump, stream, partial, deadline.Token).ConfigureAwait(false);
 
-        internal static async ValueTask<(int Size, int ValueBytes)> ReadExtensionAsync(Stream input, CancellationToken cancellationToken)
-        {
-            var bytes = ArrayPool<byte>.Shared.Rent(Frames.ExtendedRequestBytes);
-            try
-            {
-                await input.ReadExactlyAsync(bytes.AsMemory(0, Frames.ExtendedRequestBytes), cancellationToken).ConfigureAwait(false);
-                return (Frames.ReadExtendedSize(bytes), BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(sizeof(int))));
+                    var read = ReadBodyAsync(stream, frame.Size, deadline.Token);
+                    pump.PublishBeforeWait(read.IsCompletedSuccessfully);
+                    body = await read.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
+                {
+                    // A timed-out body leaves the connection between frame boundaries.
+                    pump._abort();
+                    return false;
+                }
             }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(bytes);
-            }
+
+            QueuedCall[]? batch = null;
+            var count = 0;
+            pump.Dispatch(partial.Slot, partial.Frame, new FrameBody(body), ref batch, ref count);
+            pump.QueueExecution(ref batch, ref count);
+            return true;
         }
 
         internal static RequestFrame ReadHeader(in ReadOnlySequence<byte> buffer)
@@ -748,7 +685,37 @@ internal sealed class ConnectionPump
             return new RequestFrame(id, size, control);
         }
 
-        internal static async ValueTask SkipBodyAsync(Stream input, int size, CancellationToken cancellationToken)
+        private static async ValueTask<byte[]> ReadBodyAsync(Stream input, int size, CancellationToken cancellationToken)
+        {
+            var body = ArrayPool<byte>.Shared.Rent(size);
+            try
+            {
+                await input.ReadExactlyAsync(body.AsMemory(0, size), cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                return body;
+            }
+            catch
+            {
+                ArrayPool<byte>.Shared.Return(body);
+                throw;
+            }
+        }
+
+        private static async ValueTask<(int Size, int ValueBytes)> ReadExtensionAsync(Stream input, CancellationToken cancellationToken)
+        {
+            var bytes = ArrayPool<byte>.Shared.Rent(Frames.ExtendedRequestBytes);
+            try
+            {
+                await input.ReadExactlyAsync(bytes.AsMemory(0, Frames.ExtendedRequestBytes), cancellationToken).ConfigureAwait(false);
+                return (Frames.ReadExtendedSize(bytes), BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(sizeof(int))));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(bytes);
+            }
+        }
+
+        private static async ValueTask SkipBodyAsync(Stream input, int size, CancellationToken cancellationToken)
         {
             var buffer = ArrayPool<byte>.Shared.Rent(Frames.MaxBatchBytes);
             try
@@ -763,6 +730,39 @@ internal sealed class ConnectionPump
             finally
             {
                 ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
+        private static async ValueTask<bool> ReadExtendedAsync(ConnectionPump pump, Stream stream, PartialFrame partial, CancellationToken cancellationToken)
+        {
+            if (pump._largeRequests is not { } admission)
+                throw new InvalidDataException("Extended cache frames were not negotiated.");
+
+            pump.PublishReady();
+            var (size, valueBytes) = await ReadExtensionAsync(stream, cancellationToken).ConfigureAwait(false);
+            if (admission.Admit(size, valueBytes) is { } refusal)
+            {
+                var response = new PendingResponse(partial.Slot, partial.Frame.Id, refusal);
+                _ = pump.Queues.Outgoing.Writer.TryWrite(new ResponseBatch(in response));
+                await SkipBodyAsync(stream, size, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+
+            try
+            {
+                var body = GC.AllocateUninitializedArray<byte>(size);
+                await stream.ReadExactlyAsync(body, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                QueuedCall[]? batch = null;
+                var count = 0;
+                pump.Dispatch(partial.Slot, partial.Frame with { Size = size, ValueBytes = valueBytes }, new FrameBody(body), ref batch, ref count);
+                pump.QueueExecution(ref batch, ref count);
+                return true;
+            }
+            catch
+            {
+                admission.Release(size);
+                throw;
             }
         }
     }

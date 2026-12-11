@@ -22,7 +22,7 @@ public sealed class ClientPoolChannelReuseTests
     {
         var peers = new[]
         {
-            new Peer
+            new ClientPeer
             {
                 NodeId = "node-a",
                 Uri = new Uri("https://127.0.0.1:6500"),
@@ -40,7 +40,7 @@ public sealed class ClientPoolChannelReuseTests
     [Test]
     public async Task LookupKeepsNodeClientAndPolicyAsync()
     {
-        Peer[] peers =
+        ClientPeer[] peers =
         [
             new() { NodeId = "node-a", Uri = new Uri("https://127.0.0.1:6501") },
             new() { NodeId = "node-b", Uri = new Uri("https://127.0.0.1:6502") },
@@ -62,8 +62,8 @@ public sealed class ClientPoolChannelReuseTests
     {
         var peers = new[]
         {
-            new Peer { NodeId = "node-a", Uri = new Uri("https://127.0.0.1:6501") },
-            new Peer { NodeId = "node-b", Uri = new Uri("https://127.0.0.1:6502") },
+            new ClientPeer { NodeId = "node-a", Uri = new Uri("https://127.0.0.1:6501") },
+            new ClientPeer { NodeId = "node-b", Uri = new Uri("https://127.0.0.1:6502") },
         };
 
         await using var pool = new ClientPool(peers, static _ => new CallPolicy(TimeProvider.System), TimeProvider.System);

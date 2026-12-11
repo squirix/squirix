@@ -541,7 +541,7 @@ internal sealed class CallPolicy : ICallPolicy
             };
         }
 
-        private readonly struct ActiveOperation : IDisposable
+        private readonly record struct ActiveOperation : IDisposable
         {
             private readonly CallPolicy _owner;
 

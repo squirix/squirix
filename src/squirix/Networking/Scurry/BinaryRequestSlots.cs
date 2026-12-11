@@ -34,7 +34,7 @@ internal sealed class BinaryRequestSlots
             if (!_queued && TakeAvailable(out var id))
                 return ValueTask.FromResult(id);
             var waiter = new Waiter(this, token);
-            _queued = true;
+            SetQueued(true);
             _waiters.AddLast(waiter.Node);
             waiter.Watch();
             Drain();
@@ -62,7 +62,7 @@ internal sealed class BinaryRequestSlots
                 first.Value.Finish(-1);
             }
 
-            _queued = false;
+            SetQueued(false);
         }
     }
 
@@ -95,6 +95,8 @@ internal sealed class BinaryRequestSlots
         return true;
     }
 
+    private void SetQueued(bool queued) => _queued = queued;
+
     private void Drain()
     {
         while (_waiters.First is { } first && TakeAvailable(out var id))
@@ -103,7 +105,7 @@ internal sealed class BinaryRequestSlots
             first.Value.Finish(id);
         }
 
-        _queued = _waiters.Count != 0;
+        SetQueued(_waiters.Count != 0);
     }
 
     private void Cancel(Waiter waiter)
@@ -113,7 +115,7 @@ internal sealed class BinaryRequestSlots
             if (waiter.Node.List == null)
                 return;
             _waiters.Remove(waiter.Node);
-            _queued = _waiters.Count != 0;
+            SetQueued(_waiters.Count != 0);
             _ = waiter.TrySetCanceled(waiter.Token);
         }
     }

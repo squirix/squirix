@@ -115,28 +115,7 @@ internal static class ServerHostingComposition
         _ = services.AddSquirixClusterTransport(cluster, null, (args.BackpressureOptions ?? new AdmissionOptions()).MaxInFlight);
         _ = services.AddSquirixClusterReplication(cluster, args.FoundationOnly);
 
-        // Activated hosts expire entries through committed records and the replica sweep; every other host expires by its local clock.
-        if (feature != FeatureState.Activated && args.ExpirationSweepInterval is { } interval)
-        {
-            _ = services.RunService(sp => new LocalExpirationSweepService(
-                sp.Require<ILocalCacheExpiredKeys>(),
-                sp.Require<TimeProvider>(),
-                sp.Require<IServerLoggerFactory>().CreateLogger<LocalExpirationSweepService>())
-            {
-                Interval = interval,
-            });
-        }
-
-        if (args.Eviction?.EvictOnMemoryPressure == true)
-        {
-            _ = services.RunService(sp => new MemoryEvictionService(
-                sp.Require<PhysicalCache<StoredValue>>(),
-                sp.Require<IMemoryPressureStateEvaluator>(),
-                sp.Require<OwnerLocalCache>().Value,
-                feature.NetworkReplicationEnabled ? sp.Require<ReplicaGroupCommitters>() : null,
-                sp.Require<TimeProvider>(),
-                sp.Require<IServerLoggerFactory>().CreateLogger<MemoryEvictionService>()));
-        }
+        RegisterLocalCacheMaintenance(services, args, feature);
 
         if (!args.FoundationOnly && cluster.ReplicaCount <= 1)
             return;
@@ -196,6 +175,32 @@ internal static class ServerHostingComposition
         RegisterPersistenceAndReplication(services, cluster, persistence, mtlsOptions, args);
 
         RegisterCacheEndpoints(services, cluster, args, persistenceEnabled, pressure.MemoryAccountingEnabled && (persistenceEnabled || replicated));
+    }
+
+    private static void RegisterLocalCacheMaintenance(NodeServices services, CompositionArgs args, FeatureState feature)
+    {
+        // Activated hosts expire entries through committed records and the replica sweep; every other host expires by its local clock.
+        if (feature != FeatureState.Activated && args.ExpirationSweepInterval is { } interval)
+        {
+            _ = services.RunService(sp => new LocalExpirationSweepService(
+                sp.Require<ILocalCacheExpiredKeys>(),
+                sp.Require<TimeProvider>(),
+                sp.Require<IServerLoggerFactory>().CreateLogger<LocalExpirationSweepService>())
+            {
+                Interval = interval,
+            });
+        }
+
+        if (args.Eviction?.EvictOnMemoryPressure == true)
+        {
+            _ = services.RunService(sp => new MemoryEvictionService(
+                sp.Require<PhysicalCache<StoredValue>>(),
+                sp.Require<IMemoryPressureStateEvaluator>(),
+                sp.Require<OwnerLocalCache>().Value,
+                feature.NetworkReplicationEnabled ? sp.Require<ReplicaGroupCommitters>() : null,
+                sp.Require<TimeProvider>(),
+                sp.Require<IServerLoggerFactory>().CreateLogger<MemoryEvictionService>()));
+        }
     }
 
     private static void RegisterCacheEndpoints(NodeServices services, TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled, bool admitBeforeCommit)
@@ -368,11 +373,25 @@ internal static class ServerHostingComposition
     private static (MtlsOptions Options, MtlsCertificate Material) ResolveClusterTransportSecurity(TopologyOptions cluster, CompositionArgs args, bool persistenceEnabled)
     {
         var uri = cluster.Uri;
-        if (!uri.IsAbsoluteUri || uri.Scheme is not ("https" or "tcp"))
-            throw new InvalidOperationException("Squirix transport requires a TCP or HTTPS endpoint.");
+        ValidateTransportUri(uri);
         var requiresInterNodeMtls = MtlsTopology.RequiresInterNodeMtls(cluster);
         var mtlsOptions = args.MtlsOptions ?? MtlsOptionsResolver.ResolveFromEnvironment();
 
+        ValidateClusterTopology(cluster);
+        ReplicationActivationGuard.ThrowIfDisallowed(cluster.ReplicaCount, persistenceEnabled, mtlsOptions, cluster.ReplicationEnabled);
+
+        var certificate = args.Certificate ?? MtlsCertificate.Load(mtlsOptions, uri.Port, requiresInterNodeMtls, cluster.NodeId);
+        return (mtlsOptions, certificate);
+    }
+
+    private static void ValidateTransportUri(Uri uri)
+    {
+        if (!uri.IsAbsoluteUri || uri.Scheme is not ("https" or "tcp"))
+            throw new InvalidOperationException("Squirix transport requires a TCP or HTTPS endpoint.");
+    }
+
+    private static void ValidateClusterTopology(TopologyOptions cluster)
+    {
         // Refuse an invalid topology while the builder is configured, before the mapped host opens or writes any storage.
         if (!TopologyValidator.TryValidate(cluster, out var topologyFailures))
             throw new InvalidOperationException(string.Join("; ", topologyFailures));
@@ -381,11 +400,6 @@ internal static class ServerHostingComposition
         ReplicaGroupIdLimit.CollectFailures(groupIdFailures, cluster);
         if (groupIdFailures.Count > 0)
             throw new InvalidOperationException(string.Join("; ", groupIdFailures));
-
-        ReplicationActivationGuard.ThrowIfDisallowed(cluster.ReplicaCount, persistenceEnabled, mtlsOptions, cluster.ReplicationEnabled);
-
-        var certificate = args.Certificate ?? MtlsCertificate.Load(mtlsOptions, uri.Port, requiresInterNodeMtls, cluster.NodeId);
-        return (mtlsOptions, certificate);
     }
 
     [Immutable]

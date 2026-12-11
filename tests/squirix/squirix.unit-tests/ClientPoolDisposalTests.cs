@@ -22,7 +22,7 @@ public sealed class ClientPoolDisposalTests
 {
     private const string DisposeFailuresInstrumentName = "squirix_client_pool_dispose_failures_total";
 
-    private static readonly Peer[] Peers =
+    private static readonly ClientPeer[] Peers =
     [
         new() { NodeId = "node-a", Uri = new Uri("https://127.0.0.1:6510") },
         new() { NodeId = "node-b", Uri = new Uri("https://127.0.0.1:6511") },
@@ -131,7 +131,7 @@ public sealed class ClientPoolDisposalTests
 
     private static Task StartDisposeAsync(ClientPool pool) => pool.DisposeAsync().AsTask();
 
-    private static Peer[] CreatePeers(string prefix) =>
+    private static ClientPeer[] CreatePeers(string prefix) =>
     [
         new() { NodeId = prefix + "-a", Uri = new Uri("https://127.0.0.1:6510") },
         new() { NodeId = prefix + "-b", Uri = new Uri("https://127.0.0.1:6511") },

@@ -14,16 +14,15 @@ namespace Squirix.Internal;
 internal sealed class RemoteCache<T> : ICache<T>
 {
     private readonly string _cacheName;
-    private readonly RemoteCacheRpc _rpc;
+    private readonly CoalescingCacheRpc _rpc;
     private readonly ISquirixSerializer _serializer;
-    private KeyedSingleFlight<T?, CacheValueResult<T>>? _getOrAddFlights;
 
     internal RemoteCache(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer)
     {
         _cacheName = CacheName.ParsePublic(cacheName).Canonical;
         ArgumentNullException.ThrowIfNull(serializer);
         _serializer = serializer;
-        _rpc = new RemoteCacheRpc(_cacheName, failover, clients, serializer);
+        _rpc = new CoalescingCacheRpc(_cacheName, failover, clients, serializer);
     }
 
     public async Task AddAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
@@ -78,8 +77,7 @@ internal sealed class RemoteCache<T> : ICache<T>
 
         // Options that can never be written are refused before the factory runs; the lifetime is still measured from to send.
         _ = _rpc.ResolveExpiration(options);
-        var flights = LazyInitializer.EnsureInitialized(ref _getOrAddFlights, static () => new KeyedSingleFlight<T?, CacheValueResult<T>>());
-        return flights.RunAsync(
+        return _rpc.GetOrCreateFlights().RunAsync(
             key,
             new GetOrAddFlightState(this, key, valueFactory, options),
             static (state, ct) => state.ValueFactory(state.Key, ct),
@@ -191,7 +189,7 @@ internal sealed class RemoteCache<T> : ICache<T>
     private sealed record GetOrAddFlightState(RemoteCache<T> Cache, string Key, Func<string, CancellationToken, Task<T?>> ValueFactory, CacheEntryOptions? Options);
 
     [Immutable]
-    internal sealed class RemoteCacheRpc
+    internal class RemoteCacheRpc
     {
         private readonly string _cacheName;
         private readonly IClientPool _clients;
@@ -333,5 +331,18 @@ internal sealed class RemoteCache<T> : ICache<T>
                 onFailure,
                 cancellationToken);
         }
+    }
+
+    private sealed class CoalescingCacheRpc : RemoteCacheRpc
+    {
+        private KeyedSingleFlight<T?, CacheValueResult<T>>? _getOrAddFlights;
+
+        internal CoalescingCacheRpc(string cacheName, EndpointFailover failover, IClientPool clients, ISquirixSerializer serializer)
+            : base(cacheName, failover, clients, serializer)
+        {
+        }
+
+        internal KeyedSingleFlight<T?, CacheValueResult<T>> GetOrCreateFlights() =>
+            LazyInitializer.EnsureInitialized(ref _getOrAddFlights, static () => new KeyedSingleFlight<T?, CacheValueResult<T>>());
     }
 }

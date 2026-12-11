@@ -73,20 +73,7 @@ internal sealed class BinaryCallAlarm : IDisposable
             if (Volatile.Read(ref _disposed) != 0)
                 return;
             Volatile.Write(ref _armed, long.MaxValue);
-            var now = Stopwatch.GetTimestamp();
-            var earliest = long.MaxValue;
-            for (var i = 0; i < _pending.Length; i++)
-            {
-                var call = Volatile.Read(ref _pending[i]);
-                var due = call?.Expires ?? 0;
-                if (call == null || due <= 0 || !call.IsLive)
-                    continue;
-                if (due <= now)
-                    (expired ??= []).Add((call, due));
-                else
-                    earliest = Math.Min(earliest, due);
-            }
-
+            var earliest = CollectExpired(ref expired);
             if (earliest != long.MaxValue)
                 Arm(earliest);
         }
@@ -95,5 +82,24 @@ internal sealed class BinaryCallAlarm : IDisposable
             return;
         for (var i = 0; i < expired.Count; i++)
             expired[i].Call.Expire(expired[i].Due);
+    }
+
+    private long CollectExpired(ref List<(IBinaryDeadline Call, long Due)>? expired)
+    {
+        var now = Stopwatch.GetTimestamp();
+        var earliest = long.MaxValue;
+        for (var i = 0; i < _pending.Length; i++)
+        {
+            var call = Volatile.Read(ref _pending[i]);
+            var due = call?.Expires ?? 0;
+            if (call == null || due <= 0 || !call.IsLive)
+                continue;
+            if (due <= now)
+                (expired ??= []).Add((call, due));
+            else
+                earliest = Math.Min(earliest, due);
+        }
+
+        return earliest;
     }
 }

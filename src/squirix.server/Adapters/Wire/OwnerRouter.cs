@@ -9,7 +9,6 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Runtime.Invocation;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Adapters.Wire;

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 
 namespace Squirix.ProtocolModel;
 
@@ -86,10 +87,15 @@ internal static class ModelHintHistory
             return replaced.AsReadOnly();
         }
 
+        return AddEmission(previous, new ModelHintEmission(sender, term, successor, -1));
+    }
+
+    private static ReadOnlyCollection<ModelHintEmission> AddEmission(IReadOnlyList<ModelHintEmission> previous, ModelHintEmission emission)
+    {
         List<ModelHintEmission> added =
         [
             .. previous,
-            new(sender, term, successor, -1),
+            emission,
         ];
         added.Sort(static (a, b) => CompareOrder(in a, in b));
         return added.AsReadOnly();
