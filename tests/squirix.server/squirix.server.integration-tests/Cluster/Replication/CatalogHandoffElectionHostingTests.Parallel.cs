@@ -200,6 +200,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var target = Other(initial.Groups!, owner.GroupId);
             var groups = (Source: owner.GroupId.ToString("N"), Target: target.ToString("N"));
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
+            await CreateRace.WaitForViewsAsync(pair, initial.Revision, token);
             foreach (var key in keys)
                 await CursorWire.WriteAsync(pair.Source, owner.Epoch, Values(key, "before"), token);
             var model = new SlotRangeTrace(Project(initial, keys));
