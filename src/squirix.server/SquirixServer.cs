@@ -38,11 +38,12 @@ public sealed class SquirixServer : IAsyncDisposable
     /// <exception cref="PlatformNotSupportedException">Thrown on Linux or macOS when the .NET 10 runtime is older than 10.0.15.</exception>
     public static ValueTask<SquirixServer> StartAsync(CancellationToken cancellationToken = default) => StartAsync(configure: null, cancellationToken);
 
-    /// <summary>Starts a node with an explicitly configured topology and persistence settings.</summary>
+    /// <summary>Starts a standalone cache or a member of a dynamic cluster.</summary>
     /// <param name="options">Node settings for this instance.</param>
     /// <param name="cancellationToken">Cancels startup.</param>
     /// <returns>The running node.</returns>
     /// <exception cref="PlatformNotSupportedException">The runtime does not provide the required flush guarantees.</exception>
+    /// <exception cref="ArgumentException">The node configuration is invalid or specifies a legacy ring.</exception>
     public static async ValueTask<SquirixServer> StartAsync(SquirixServerOptions options, CancellationToken cancellationToken = default)
     {
         if ((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) && Environment.Version is { Major: 10, Build: < 15 })
@@ -52,7 +53,7 @@ public sealed class SquirixServer : IAsyncDisposable
         }
 
         Configurator.ApplyRuntimeDefaults(options);
-        options.Validate();
+        SquirixServerOptions.ValidateStartup(options);
 
         var services = new NodeServices();
         var environment = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? "Production";

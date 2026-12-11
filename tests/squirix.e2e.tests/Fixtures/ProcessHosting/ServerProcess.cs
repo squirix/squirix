@@ -117,7 +117,7 @@ internal sealed class ServerProcess : IAsyncDisposable
 
         var uri = port.Uri;
         var settingsPath = Path.Join(directory.FullName, "appsettings.json");
-        var settings = $$$$"""{"Squirix":{"Cluster":{"ClusterId":"process-smoke","NodeId":"node-a","Uri":"{{{{uri}}}}","PersistenceEnabled":false,"Peers":[{"NodeId":"node-a","Uri":"{{{{uri}}}}"}]}}}""";
+        var settings = $$$$"""{"Squirix":{"Cluster":{"ClusterId":"process-smoke","NodeId":"node-a","Uri":"{{{{uri}}}}","PersistenceEnabled":false}}}""";
         ProcessPortReservation? management = null;
         Process? process = null;
         ServerProcess? server = null;

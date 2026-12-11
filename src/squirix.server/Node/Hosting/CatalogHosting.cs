@@ -63,7 +63,7 @@ internal static class CatalogHosting
     internal static async Task<(GenesisManifest? Genesis, CatalogJoinReceipt? Joined)> ReadStartupIdentityAsync(
         SquirixServerOptions options, PersistenceOptions? persistence, CancellationToken cancellationToken)
     {
-        if (!options.DynamicClusterEnabled || options.Join != null)
+        if (!options.UsesClusterCatalog || options.Join != null)
             return default;
 
         if (options.GenesisManifestPath is { } file)

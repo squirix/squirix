@@ -221,7 +221,6 @@ internal sealed class HeldCatalogHandoff
             {
                 options.NodeId = member.Node.NodeId;
                 options.Uri = member.Node.Uri;
-                options.DynamicClusterEnabled = true;
                 options.GenesisManifestPath = paths.Manifest;
                 options.ReplicaCount = 3;
                 options.ReplicationEnabled = true;

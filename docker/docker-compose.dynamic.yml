@@ -1,4 +1,4 @@
-# Use with docker-compose.yml for a separate development cluster.
+# Use with docker-compose.yml for RESP and the optional expansion node.
 services:
   node-a:
     environment:
@@ -6,8 +6,6 @@ services:
       SQUIRIX_RESP_BIND_ADDRESS: "0.0.0.0"
       SQUIRIX_RESP_PORT: "6379"
     volumes:
-      - ./node-a/dynamic-appsettings.json:/app/appsettings.json:ro
-      - ./dynamic-genesis.json:/app/genesis.json:ro
       - dynamic-a-data:/data
   node-b:
     environment:
@@ -15,8 +13,6 @@ services:
       SQUIRIX_RESP_BIND_ADDRESS: "0.0.0.0"
       SQUIRIX_RESP_PORT: "6379"
     volumes:
-      - ./node-b/dynamic-appsettings.json:/app/appsettings.json:ro
-      - ./dynamic-genesis.json:/app/genesis.json:ro
       - dynamic-b-data:/data
   node-c:
     environment:
@@ -24,8 +20,6 @@ services:
       SQUIRIX_RESP_BIND_ADDRESS: "0.0.0.0"
       SQUIRIX_RESP_PORT: "6379"
     volumes:
-      - ./node-c/dynamic-appsettings.json:/app/appsettings.json:ro
-      - ./dynamic-genesis.json:/app/genesis.json:ro
       - dynamic-c-data:/data
 
   node-d:

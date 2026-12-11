@@ -600,7 +600,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 {
                     options.NodeId = members.Node.NodeId;
                     options.Uri = members.Node.Uri;
-                    options.DynamicClusterEnabled = true;
                     options.GenesisManifestPath = path;
                     options.Join = joining?.Settings;
                     options.MetadataReplacement = configuration.Replacement;

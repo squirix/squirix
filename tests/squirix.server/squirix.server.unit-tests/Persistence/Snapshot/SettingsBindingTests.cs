@@ -20,7 +20,7 @@ public sealed class SettingsBindingTests : IsolatedStorageTestBase
     public async Task ValidateFileAcceptsSnapshotSection(CancellationToken cancellationToken)
     {
         const string json =
-            """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001","Peers":[{"NodeId":"node-a","Uri":"https://localhost:5001"}]},"Snapshot":{"SnapshotInterval":"00:01:00","SnapshotEveryNOps":42,"SnapshotEveryNBytes":1024,"MinGapBetweenSnapshots":"00:00:10"}}}""";
+            """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001"},"Snapshot":{"SnapshotInterval":"00:01:00","SnapshotEveryNOps":42,"SnapshotEveryNBytes":1024,"MinGapBetweenSnapshots":"00:00:10"}}}""";
         var path = PathKit.Combine(Dir, "strict.json");
         await File.WriteAllTextAsync(path, json, cancellationToken);
         var (success, _) = await Configurator.ValidateSettingsFileAsync(path, true, cancellationToken);

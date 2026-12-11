@@ -137,7 +137,7 @@ internal sealed class DynamicProcessNode : IDisposable
             [nameof(NodeId)] = NodeId,
             [nameof(Uri)] = _native.Uri.AbsoluteUri,
             ["ReplicaCount"] = replicaCount,
-            ["DynamicClusterEnabled"] = true,
+
             ["PersistenceEnabled"] = true,
             ["ReplicationEnabled"] = true,
             ["AutomaticFailoverEnabled"] = true,
