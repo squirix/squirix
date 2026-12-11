@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Networking;
 using StackExchange.Redis;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -76,19 +77,23 @@ public sealed class DynamicLegacyVolumeTests
         if (string.IsNullOrWhiteSpace(host))
             throw new InvalidOperationException("Set SQUIRIX_LEGACY_SERVER_HOST to the released 0.2.0 host assembly.");
         using var port = ProcessPortReservation.Reserve();
+        var tls = DynamicProcessTls.CreateClientOptions();
         await using var server = await ServerProcess.StartAsync(
             false,
             token,
-            (start, _) =>
+            async (start, stopping) =>
             {
+                var certificate = Path.Join(start.WorkingDirectory, "localhost.pfx");
+                await DynamicProcessTls.WriteCertificateAsync(certificate, stopping);
+                start.Environment["SQUIRIX_TLS_CERTIFICATE_PATH"] = certificate;
                 start.ArgumentList.Add("--persist");
                 start.ArgumentList.Add("--data-dir");
                 start.ArgumentList.Add(disk);
                 start.Environment["SQUIRIX_RESP_ENABLED"] = "true";
                 start.Environment["SQUIRIX_RESP_PORT"] = port.Uri.Port.ToString(CultureInfo.InvariantCulture);
                 port.ReleaseForStart();
-                return Task.CompletedTask;
             },
+            tls: tls,
             hostPath: host);
         var options = new ConfigurationOptions
         {
@@ -97,6 +102,9 @@ public sealed class DynamicLegacyVolumeTests
             SslHost = server.Uri.Host,
             Protocol = RedisProtocol.Resp2,
         };
+        if (tls.RemoteCertificateValidationCallback is { } validate)
+            options.CertificateValidation += validate;
+
         await using var connection = await ConnectionMultiplexer.ConnectAsync(options).WaitAsync(token);
         var database = connection.GetDatabase();
         if (populate)
