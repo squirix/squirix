@@ -332,18 +332,22 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
         _ = await Assert.That(output).Contains("--enable-replication", StringComparison.Ordinal);
     }
 
-    /// <summary>Verifies run refuses RF&gt;1 without the opt-in.</summary>
+    /// <summary>Verifies run refuses a dynamic cluster without replication enabled.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RunRefusesWithoutOptIn(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-run-nooptin");
-        var settingsPath = await WriteSettingsAsync(dir, 2, cancellationToken, false);
-        _ = Directory.CreateDirectory(Path.Join(dir, "data"));
+        var settingsPath = Path.Join(dir, "appsettings.json");
+        const string json =
+            "{\"Squirix\":{\"Cluster\":{\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3," +
+            "\"PersistenceEnabled\":true,\"ReplicationEnabled\":false,\"AutomaticFailoverEnabled\":true,\"QuorumReadsEnabled\":true," +
+            "\"GenesisManifestPath\":\"genesis.json\"}}}";
+        await File.WriteAllTextAsync(settingsPath, json, cancellationToken);
 
         var (exitCode, output) = await RunHostAsync($"exec \"{await FindHostDllAsync()}\" run --settings \"{settingsPath}\"", cancellationToken);
-        _ = await Assert.That(exitCode).IsNotEqualTo(0);
-        _ = await Assert.That(output).Contains("replication opt-in", StringComparison.OrdinalIgnoreCase);
+        _ = await Assert.That(exitCode).IsEqualTo(1);
+        _ = await Assert.That(output).Contains("Dynamic clustering requires replication", StringComparison.Ordinal);
     }
 
     /// <summary>Verifies validate-config refuses automatic failover without quorum reads and names the settings keys to set.</summary>
