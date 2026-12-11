@@ -36,9 +36,9 @@ internal static class DynamicTopologyProbe
         return report.ToString();
     }
 
-    internal static async Task<Dictionary<string, string>> ReadGroupKeysAsync(Uri endpoint, int count, CancellationToken token)
+    internal static async Task<Dictionary<string, string>> ReadGroupKeysAsync(Uri endpoint, int count, CancellationToken token, string? credential = null)
     {
-        using var channel = new PublicBinaryChannel(endpoint);
+        using var channel = new PublicBinaryChannel(endpoint, credential);
         var client = new CacheWireClient(channel);
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(25), TimeProvider.System, token);
         while (true)
