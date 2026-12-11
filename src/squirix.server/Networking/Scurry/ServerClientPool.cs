@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Transport;
@@ -113,7 +114,9 @@ internal sealed class ServerClientPool : IServerClientPool
 
     public ServerChannelLease LeaseChannel(string nodeId, CancellationToken cancellationToken)
     {
-        var channels = _channels[nodeId];
+        if (!_channels.TryGetValue(nodeId, out var channels))
+            throw new ServerCallException(FrameStatus.Unavailable, $"No internode channel is registered for peer '{nodeId}'.");
+
         if (!_calls.TryEnter())
             throw new ObjectDisposedException(nameof(ServerClientPool), "The server client pool is disposing and leases no channel.");
 
