@@ -38,9 +38,10 @@ internal sealed class ServerCallCorrelation
 
     internal void LogResult(object? scope, FrameStatus status)
     {
-        if (scope == null || !_log.IsEnabled(ServerLogLevel.Debug))
+        var level = status == FrameStatus.Ok ? ServerLogLevel.Trace : ServerLogLevel.Debug;
+        if (scope == null || !_log.IsEnabled(level))
             return;
 
-        _log.LogWithScope(ServerLogLevel.Debug, new ServerLogEventId(3099, "ServerRpcResult"), status, null, static (result, _) => $"Server RPC completed with {result}.", scope);
+        _log.LogWithScope(level, new ServerLogEventId(3099, "ServerRpcResult"), status, null, static (result, _) => $"Server RPC completed with {result}.", scope);
     }
 }

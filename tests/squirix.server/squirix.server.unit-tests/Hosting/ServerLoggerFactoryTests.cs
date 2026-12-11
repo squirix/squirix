@@ -4,6 +4,7 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
@@ -130,6 +131,33 @@ public sealed class ServerLoggerFactoryTests
         var state = tail.RootElement.GetProperty("State");
         _ = await Assert.That(state.GetProperty("LastIndex").GetUInt64()).IsEqualTo(41UL);
         _ = await Assert.That(state.GetProperty("Term").GetUInt64()).IsEqualTo(12UL);
+    }
+
+    /// <summary>Successful RPCs only appear at trace level while unsuccessful results still appear at debug level.</summary>
+    /// <param name="level">The configured minimum log level.</param>
+    /// <param name="expectedCount">The expected number of RPC result messages.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments("Debug", 1)]
+    [Arguments("Trace", 2)]
+    public async Task SuccessfulRpcResultsRequireTrace(string level, int expectedCount, CancellationToken cancellationToken)
+    {
+        using var directory = new TempDirectory("squirix-rpc-result-logging");
+        var settingsPath = Path.Join(directory, "appsettings.json");
+        await File.WriteAllTextAsync(settingsPath, $$$$"""{"Logging":{"LogLevel":{"Default":"{{{{level}}}}"}}}""", cancellationToken);
+        using var settings = new ServerLoggingSettings(Path.Join(directory, "defaults.json"), directory, "Production");
+        var output = new List<string>();
+        using IServerLoggerFactory factory = new ServerLoggerFactory(settings, output.Add);
+        var correlation = new ServerCallCorrelation(factory.CreateLogger<ServerCallCorrelation>(), "node-a");
+        var scope = Correlation.CreateScopeState(null, "node-a", "/cache/GetValue");
+
+        correlation.LogResult(scope, FrameStatus.Ok);
+        correlation.LogResult(scope, FrameStatus.Unavailable);
+
+        _ = await Assert.That(output.Count).IsEqualTo(expectedCount);
+        _ = await Assert.That(output[^1]).EndsWith("[3099] Server RPC completed with Unavailable.");
+        if (expectedCount == 2)
+            _ = await Assert.That(output[0]).EndsWith("[3099] Server RPC completed with Ok.");
     }
 
     private static void ExerciseScope(ServerCallCorrelation correlation, int iterations)
