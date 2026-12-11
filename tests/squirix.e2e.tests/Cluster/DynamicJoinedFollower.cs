@@ -91,6 +91,37 @@ internal static class DynamicJoinedFollower
         }
     }
 
+    internal static async Task<(string GroupId, ulong Epoch, string[] Voters)> WaitForCutoverAsync(
+        ServerProcess[] originals, ServerProcess joined, string key, ulong minimumEpoch, CancellationToken token)
+    {
+        try
+        {
+            return await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, key, minimumEpoch, token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            using var diagnostics = CancellationTokenSource.CreateLinkedTokenSource(token);
+            diagnostics.CancelAfter(TimeSpan.FromSeconds(3));
+            ServerProcess[] nodes = [.. originals, joined];
+            var views = new Task<string>[nodes.Length];
+            for (var i = 0; i < nodes.Length; i++)
+                views[i] = DynamicTopologyProbe.DescribeAsync(nodes[i].Uri, key, diagnostics.Token);
+
+            Task observed = Task.WhenAll(views);
+            await observed.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            for (var i = 0; i < nodes.Length; i++)
+            {
+                var view = views[i].IsCompletedSuccessfully
+                    ? await views[i]
+                    : views[i].Exception?.GetBaseException().Message ?? "No topology response.";
+                var role = nodes[i] == joined ? "joining node" : "original node";
+                await Console.Out.WriteLineAsync($"Cutover timeout at {role} {nodes[i].Uri}: {view}".AsMemory(), token);
+            }
+
+            throw;
+        }
+    }
+
     internal static Task WaitForCurrentCopyAsync((ServerProcess Leader, string Group, string Peer) follower, CancellationToken token) =>
         follower.WaitUntilValueAsync(static (state, stopping) => FollowerIsCurrentAsync(state, stopping), TimeSpan.FromSeconds(25), token);
 
