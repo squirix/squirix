@@ -76,6 +76,9 @@ public sealed class DynamicProcessTests
 
         /// <summary>Rehearses the documented single-slot deployment and failover.</summary>
         Documentation = 16,
+
+        /// <summary>Balances every slot after preloading every slot with confirmed data.</summary>
+        PopulatedWholeBalance = 17,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -127,7 +130,8 @@ public sealed class DynamicProcessTests
     [Timeout(180_000)]
     public Task RespClientRecoversAfterSlotMove(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.RespHandoff, token);
 
-    internal static Task RunWholeBalanceAsync(int replicas, CancellationToken token) => RunAsync(replicas, Scenario.WholeBalance, token);
+    internal static Task RunWholeBalanceAsync(int replicas, bool populated, CancellationToken token) =>
+        RunAsync(replicas, populated ? Scenario.PopulatedWholeBalance : Scenario.WholeBalance, token);
 
     internal static Task RunLargeTransferAsync(CancellationToken token) => RunAsync(3, Scenario.LargeTransfer, token);
 
@@ -241,7 +245,8 @@ public sealed class DynamicProcessTests
                 Scenario.ActiveDiskLoss => DynamicDiskProcessTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.ConflictingGenesis => DynamicGenesisProcessTests.VerifyAsync((directory, clusterId), nodes, processes, token),
                 Scenario.AdmittedPeerPartition or Scenario.AdmittedProxyPartition => DynamicPartitionProcessTests.VerifyAsync((directory, clusterId), nodes, processes, fault.Relays, token),
-                Scenario.WholeBalance => DynamicWholeBalanceTests.VerifyAsync(directory, clusterId, (nodes[0], nodes[^1]), nodes.Length, token),
+                Scenario.WholeBalance or Scenario.PopulatedWholeBalance => DynamicWholeBalanceTests.VerifyAsync(
+                    directory, clusterId, (nodes, processes), fault.Case == Scenario.PopulatedWholeBalance, token),
                 _ => throw new ArgumentOutOfRangeException(nameof(fault), fault.Case, "Unknown dynamic cluster scenario."),
             });
         }
