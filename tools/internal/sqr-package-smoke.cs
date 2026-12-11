@@ -44,6 +44,7 @@ if (dotnetPath == null)
 }
 
 var packageDir = Path.Join(repoRoot, "artifacts", "packages");
+const string benchmarkPackageId = "squirix.benchmark";
 var packageCacheRoot = Path.Join(repoRoot, "artifacts", "package-smoke-nuget");
 var packageCacheDir = Path.Join(packageCacheRoot, Guid.NewGuid().ToString("N"));
 _ = Directory.CreateDirectory(packageDir);
@@ -63,6 +64,7 @@ if (!reusePackages)
                  "src/squirix/Squirix.csproj",
                  "src/squirix.extensions.caching/Squirix.Extensions.Caching.csproj",
                  "src/squirix.server/Squirix.Server.csproj",
+                 "tools/squirix.benchmark/Squirix.Benchmark.csproj",
              })
     {
         var exitCode = await RunDotnetAsync(
@@ -90,6 +92,15 @@ if (!HasCachingPackage(packageDir))
     return 1;
 }
 
+var benchmarkPackages = new List<string>(Directory.EnumerateFiles(packageDir, benchmarkPackageId + ".*.nupkg", SearchOption.TopDirectoryOnly));
+if (benchmarkPackages.Count != 1)
+{
+    await Console.Error.WriteLineAsync($"ERROR: expected one {benchmarkPackageId} package in {packageDir}.", CancellationToken.None).ConfigureAwait(false);
+    return 1;
+}
+
+var benchmarkVersion = Path.GetFileNameWithoutExtension(benchmarkPackages[0])[(benchmarkPackageId.Length + 1)..];
+
 var sampleDir = Path.Join(repoRoot, "samples", "external-package-smoke");
 var settingsPath = Path.Join(sampleDir, "appsettings.json");
 var hadSettings = File.Exists(settingsPath);
@@ -101,6 +112,21 @@ try
     var configuration = reusePackages ? argv[1] : "Release";
     foreach (var framework in new[] { "net10.0", "net11.0" })
     {
+        var toolPath = Path.Join(packageCacheDir, "tools", framework);
+        await output.WriteLineAsync($"==> Install and run {benchmarkPackageId} for {framework}", CancellationToken.None).ConfigureAwait(false);
+        var installExitCode = await RunDotnetAsync(
+            dotnetPath,
+            repoRoot,
+            ["tool", "install", benchmarkPackageId, "--version", benchmarkVersion, "--framework", framework, "--tool-path", toolPath, "--source", packageDir],
+            CancellationToken.None).ConfigureAwait(false);
+        if (installExitCode != 0)
+            return installExitCode;
+
+        var commandPath = Path.Join(toolPath, OperatingSystem.IsWindows() ? "squirix-bench.exe" : "squirix-bench");
+        var helpExitCode = await RunDotnetAsync(commandPath, repoRoot, ["--help"], CancellationToken.None).ConfigureAwait(false);
+        if (helpExitCode != 0)
+            return helpExitCode;
+
         List<string> runArguments = ["run", "-c", configuration, "-p:SmokeUsePackages=true", $"-p:SquirixTargetFramework={framework}"];
         if (reusePackages)
             runArguments.Add($"-p:SquirixPackageVersion={argv[2]}");
@@ -179,6 +205,7 @@ static bool HasClientPackage(string directory)
     {
         var name = Path.GetFileName(path);
         if (name.StartsWith("squirix.", StringComparison.Ordinal)
+            && !name.StartsWith("squirix.benchmark.", StringComparison.Ordinal)
             && !name.StartsWith("squirix.server.", StringComparison.Ordinal)
             && !name.StartsWith("squirix.extensions.", StringComparison.Ordinal))
             return true;

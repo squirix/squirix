@@ -8,6 +8,7 @@
         <Authors>Squirix Team</Authors>
         <Description>Measure throughput and client-observed latency against a running Squirix cache.</Description>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
+        <PackageTags>dotnet;cache;distributed-cache;tool;cli;benchmark</PackageTags>
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <IsPackable>true</IsPackable>

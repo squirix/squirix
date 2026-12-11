@@ -25,6 +25,7 @@ var packageProjects = new[]
     "src/squirix.extensions.caching/Squirix.Extensions.Caching.csproj",
     "src/squirix.server/Squirix.Server.csproj",
     "src/squirix.server.host/Squirix.Server.Host.csproj",
+    "tools/squirix.benchmark/Squirix.Benchmark.csproj",
 };
 
 const string toolPackageId = "squirix.server.tool";
@@ -164,10 +165,18 @@ try
     foreach (var package in packages)
     {
         var packageName = Path.GetFileNameWithoutExtension(package);
-        var isTool = packageName.StartsWith(toolPackageId + ".", StringComparison.OrdinalIgnoreCase);
-        await ValidatePackageMetadataAsync(package, releaseFrameworks, isTool, CancellationToken.None).ConfigureAwait(false);
-        if (isTool)
+        string? toolAssembly = null;
+        if (packageName.StartsWith(toolPackageId + ".", StringComparison.OrdinalIgnoreCase))
+        {
+            toolAssembly = "Squirix.Server.Host";
             toolVersion = packageName[(toolPackageId.Length + 1)..];
+        }
+        else if (packageName.StartsWith("squirix.benchmark.", StringComparison.OrdinalIgnoreCase))
+        {
+            toolAssembly = "Squirix.Benchmark";
+        }
+
+        await ValidatePackageMetadataAsync(package, releaseFrameworks, toolAssembly, CancellationToken.None).ConfigureAwait(false);
     }
 
     if (toolVersion == null)
@@ -331,7 +340,7 @@ static IReadOnlyList<string> NewPackArguments(string projectPath, string configu
     return args;
 }
 
-static async Task ValidatePackageMetadataAsync(string packagePath, string[] frameworks, bool isTool, CancellationToken cancellationToken)
+static async Task ValidatePackageMetadataAsync(string packagePath, string[] frameworks, string? toolAssembly, CancellationToken cancellationToken)
 {
     var archive = await ZipFile.OpenReadAsync(packagePath, cancellationToken).ConfigureAwait(false);
     await using (archive.ConfigureAwait(false))
@@ -363,15 +372,15 @@ static async Task ValidatePackageMetadataAsync(string packagePath, string[] fram
 
         foreach (var framework in frameworks)
         {
-            var prefix = isTool ? $"tools/{framework}/any/" : $"lib/{framework}/";
+            var prefix = toolAssembly != null ? $"tools/{framework}/any/" : $"lib/{framework}/";
             if (!HasAssembly(names, prefix))
                 throw new InvalidOperationException($"Package has no assembly under {prefix}: {packagePath}");
-            if (!isTool)
+            if (toolAssembly == null)
                 continue;
 
-            var runtimeConfig = archive.GetEntry(prefix + "Squirix.Server.Host.runtimeconfig.json");
+            var runtimeConfig = archive.GetEntry(prefix + toolAssembly + ".runtimeconfig.json");
             if (runtimeConfig == null || archive.GetEntry(prefix + "DotnetToolSettings.xml") == null ||
-                archive.GetEntry(prefix + "Squirix.Server.Host.dll") == null)
+                archive.GetEntry(prefix + toolAssembly + ".dll") == null)
                 throw new InvalidOperationException($"Package has incomplete tool files under {prefix}: {packagePath}");
 
             var configStream = await runtimeConfig.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -380,7 +389,7 @@ static async Task ValidatePackageMetadataAsync(string packagePath, string[] fram
                 using var configReader = new StreamReader(configStream, leaveOpen: true);
                 var json = await configReader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
                 if (json.Contains("\"Microsoft.AspNetCore.App\"", StringComparison.Ordinal))
-                    throw new InvalidOperationException($"The server tool under {prefix} requires the ASP.NET Core shared framework: {packagePath}");
+                    throw new InvalidOperationException($"The {toolAssembly} tool under {prefix} requires the ASP.NET Core shared framework: {packagePath}");
             }
         }
 
