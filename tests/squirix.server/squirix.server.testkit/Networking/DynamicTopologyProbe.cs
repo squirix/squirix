@@ -95,6 +95,42 @@ internal static class DynamicTopologyProbe
         }
     }
 
+    internal static async Task<(Uri Observer, (string GroupId, ulong Epoch, string[] Voters) Ownership)> ObserveCutoverAsync(
+        Uri joined, Uri seed, string key, ulong minimumEpoch, CancellationToken token)
+    {
+        using var joinedChannel = new PublicBinaryChannel(joined);
+        using var seedChannel = new PublicBinaryChannel(seed);
+        (Uri Address, CacheWireClient Client)[] observers = [(joined, new(joinedChannel)), (seed, new(seedChannel))];
+        var slot = RedisHashSlot.GetSlot(key);
+        using var deadline = new TimedCancellation(TimeSpan.FromSeconds(50), TimeProvider.System, token);
+        var revisions = new ulong[observers.Length];
+        try
+        {
+            while (true)
+            {
+                for (var index = 0; index < observers.Length; index++)
+                {
+                    var (address, client) = observers[index];
+                    var attemptEnd = TimeProvider.System.GetUtcNow().UtcDateTime.AddSeconds(2);
+                    var view = await ReadViewAsync(client, deadline.Token, attemptEnd).ConfigureAwait(false);
+                    if (view == null)
+                        continue;
+
+                    revisions[index] = view.Revision;
+                    if (FindOwnership(view, slot, minimumEpoch) is { } ownership)
+                        return (address, ownership);
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException error) when (!token.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Slot {slot} did not reach ownership epoch {minimumEpoch}. Last catalog revisions: joined {revisions[0]}, seed {revisions[1]}.", error);
+        }
+    }
+
     internal static async Task WaitForServingGroupsAsync(Uri endpoint, int expectedGroups, CancellationToken token)
     {
         using var channel = new PublicBinaryChannel(endpoint);
@@ -277,11 +313,15 @@ internal static class DynamicTopologyProbe
         return null;
     }
 
-    private static async Task<ClusterTopologyResponse?> ReadViewAsync(CacheWireClient client, CancellationToken token)
+    private static async Task<ClusterTopologyResponse?> ReadViewAsync(CacheWireClient client, CancellationToken token, DateTime? deadline = null)
     {
         try
         {
-            return await client.ReadTopologyAsync(1, token).ConfigureAwait(false);
+            return await client.ReadTopologyAsync(1, token, deadline).ConfigureAwait(false);
+        }
+        catch (ServerCallException error) when (error.StatusCode == FrameStatus.Cancelled && token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(error.Message, error, token);
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
         {
