@@ -1,5 +1,8 @@
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text.Unicode;
 
 namespace Squirix.Server.Core;
@@ -10,10 +13,9 @@ internal static class CacheKeyValidator
     /// <summary>Maximum allowed length for a cache key (Unicode scalar values; .NET string length).</summary>
     internal const int MaxLength = 1024;
 
-    private const char C0First = '\u0000';
-    private const char C0Last = '\u001F';
-    private const char C1First = '\u007F';
-    private const char C1Last = '\u009F';
+    /// <summary>Maps U+0000 through U+001F and U+0080 through U+009F to zero. DEL is checked separately.</summary>
+    private const ushort ControlRangeMask = 0xFF60;
+    private const ushort DeleteControl = 0x007F;
 
     private const string TooLongMessage = "Cache key exceeds the maximum length of 1024 characters.";
 
@@ -57,6 +59,7 @@ internal static class CacheKeyValidator
         return true;
     }
 
+    [SkipLocalsInit]
     internal static bool TryPrepareUtf8(string cacheName, ReadOnlyMemory<byte> key, out Utf8CacheKey lookup)
     {
         lookup = default;
@@ -67,7 +70,7 @@ internal static class CacheKeyValidator
         if (Utf8.ToUtf16(key.Span, chars, out _, out var written, false) != OperationStatus.Done)
             return false;
 
-        var decoded = chars[..written];
+        ReadOnlySpan<char> decoded = chars[..written];
         if (IsWhiteSpaceOnly(decoded) || ContainsControl(decoded))
             return false;
 
@@ -79,6 +82,7 @@ internal static class CacheKeyValidator
     {
         if (routing?.TryGet(key, out var routedError) != true)
             return TryValidate(key, out error);
+
         error = routedError.GetValueOrDefault();
         return routedError == null;
     }
@@ -92,11 +96,67 @@ internal static class CacheKeyValidator
     internal static string Validate(string? key, string parameterName, IRoutedKeyContext? routing = null) =>
         TryValidate(key, routing, out var error) ? key! : throw new ArgumentException(GetMessage(error), parameterName);
 
-    /// <summary>Equivalent to <see cref="char.IsControl(char)" /> over the string: C0 and C1 control ranges.</summary>
+    /// <summary>Checks the key for C0 and C1 control characters.</summary>
     /// <param name="key">The key to inspect.</param>
     /// <returns><see langword="true" /> when the key contains a control character.</returns>
-    private static bool ContainsControl(ReadOnlySpan<char> key) =>
-        key.IndexOfAnyInRange(C0First, C0Last) >= 0 || key.IndexOfAnyInRange(C1First, C1Last) >= 0;
+    private static bool ContainsControl(ReadOnlySpan<char> key)
+    {
+        if (Vector256.IsHardwareAccelerated && key.Length >= Vector256<ushort>.Count)
+            return ContainsControl256(MemoryMarshal.Cast<char, ushort>(key));
+
+        if (Vector128.IsHardwareAccelerated && key.Length >= Vector128<ushort>.Count)
+            return ContainsControl128(MemoryMarshal.Cast<char, ushort>(key));
+
+        for (var i = 0; i < key.Length; i++)
+        {
+            if (char.IsControl(key[i]))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ContainsControl256(ReadOnlySpan<ushort> key)
+    {
+        var width = Vector256<ushort>.Count;
+        var last = key.Length - width;
+        var mask = Vector256.Create(ControlRangeMask);
+        var delete = Vector256.Create(DeleteControl);
+        for (var offset = 0; offset < last; offset += width)
+        {
+            if (MatchesControl(Vector256.Create(key[offset..]), mask, delete))
+                return true;
+        }
+
+        return MatchesControl(Vector256.Create(key[last..]), mask, delete);
+    }
+
+    private static bool ContainsControl128(ReadOnlySpan<ushort> key)
+    {
+        var width = Vector128<ushort>.Count;
+        var last = key.Length - width;
+        var mask = Vector128.Create(ControlRangeMask);
+        var delete = Vector128.Create(DeleteControl);
+        for (var offset = 0; offset < last; offset += width)
+        {
+            if (MatchesControl(Vector128.Create(key[offset..]), mask, delete))
+                return true;
+        }
+
+        return MatchesControl(Vector128.Create(key[last..]), mask, delete);
+    }
+
+    private static bool MatchesControl(Vector256<ushort> key, Vector256<ushort> mask, Vector256<ushort> delete)
+    {
+        var ranges = Vector256.Equals(key & mask, Vector256<ushort>.Zero);
+        return (ranges | Vector256.Equals(key, delete)) != Vector256<ushort>.Zero;
+    }
+
+    private static bool MatchesControl(Vector128<ushort> key, Vector128<ushort> mask, Vector128<ushort> delete)
+    {
+        var ranges = Vector128.Equals(key & mask, Vector128<ushort>.Zero);
+        return (ranges | Vector128.Equals(key, delete)) != Vector128<ushort>.Zero;
+    }
 
     private static bool IsWhiteSpaceOnly(ReadOnlySpan<char> key)
     {

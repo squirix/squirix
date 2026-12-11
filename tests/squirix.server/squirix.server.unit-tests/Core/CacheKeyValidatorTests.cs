@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
@@ -87,6 +88,7 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
         {
             _ = await Assert.That(CacheKeyValidator.TryValidate(key, out var error)).IsFalse();
             _ = await Assert.That(error).IsEqualTo(ServerKeyValidationError.ControlCharacters);
+            _ = await Assert.That(CacheKeyValidator.TryPrepareUtf8("orders", Encoding.UTF8.GetBytes(key), out _)).IsFalse();
         }
     }
 
@@ -106,15 +108,72 @@ public sealed class CacheKeyValidatorTests : ServerUnitTestBase
         _ = await Assert.That(CacheKeyValidator.TryValidate(key, out _)).IsTrue();
     }
 
-    /// <summary>The vector search agrees with char.IsControl for every UTF-16 code unit.</summary>
+    /// <summary>Prepares a valid UTF-8 key and hashes only the decoded characters.</summary>
+    /// <param name="length">The number of multibyte UTF-8 characters.</param>
     [Test]
-    public async Task ControlDetectionMatchesCharIsControl()
+    [Arguments(16)]
+    [Arguments(1024)]
+    public async Task PreparesMultibyteKeyWithinCharacterLimit(int length)
+    {
+        const string cacheName = "orders";
+        var key = new string('中', length);
+        ReadOnlyMemory<byte> utf8 = Encoding.UTF8.GetBytes(key);
+
+        _ = await Assert.That(CacheKeyValidator.TryPrepareUtf8(cacheName, utf8, out var lookup)).IsTrue();
+        _ = await Assert.That(lookup.Hash).IsEqualTo(new CacheKey(cacheName, key).GetHashCode());
+        _ = await Assert.That(lookup.Bytes.Equals(utf8)).IsTrue();
+    }
+
+    /// <summary>A key within the byte limit can still exceed the decoded character limit.</summary>
+    [Test]
+    public async Task RejectsUtf8KeyBeyondCharacterLimit()
+    {
+        var key = Encoding.UTF8.GetBytes(new string('k', 1025));
+        _ = await Assert.That(CacheKeyValidator.TryPrepareUtf8("orders", key, out _)).IsFalse();
+    }
+
+    /// <summary>Rejects an incomplete multibyte character after decoding a valid prefix.</summary>
+    [Test]
+    public async Task RejectsTruncatedUtf8AfterValidPrefix()
+    {
+        ReadOnlyMemory<byte> key = new byte[] { 0x61, 0xE4, 0xB8 };
+        _ = await Assert.That(CacheKeyValidator.TryPrepareUtf8("orders", key, out _)).IsFalse();
+    }
+
+    /// <summary>Verifies the last code unit is covered on both sides of each vector width.</summary>
+    /// <param name="length">The key length in UTF-16 code units.</param>
+    [Test]
+    [Arguments(7)]
+    [Arguments(8)]
+    [Arguments(9)]
+    [Arguments(15)]
+    [Arguments(16)]
+    [Arguments(17)]
+    [Arguments(32)]
+    [Arguments(33)]
+    public async Task RejectsControlAtVectorTail(int length)
+    {
+        var prefix = new string('k', length - 1);
+        _ = await Assert.That(CacheKeyValidator.TryValidate(prefix + '\u00A0', out _)).IsTrue();
+        _ = await Assert.That(CacheKeyValidator.TryValidate(prefix + '\u009F', out var error)).IsFalse();
+        _ = await Assert.That(error).IsEqualTo(ServerKeyValidationError.ControlCharacters);
+    }
+
+    /// <summary>Control detection agrees with char.IsControl for every UTF-16 code unit.</summary>
+    /// <param name="length">A short key or one spanning vector blocks with an overlapping tail.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(14)]
+    [Arguments(37)]
+    public async Task ControlDetectionMatchesCharIsControl(int length)
     {
         var mismatches = 0;
+        var key = new string('k', length).ToCharArray();
         var ch = char.MinValue;
         do
         {
-            var accepted = CacheKeyValidator.TryValidate("a" + ch + "b", out _);
+            key[^1] = ch;
+            var accepted = CacheKeyValidator.TryValidate(new string(key), out _);
             if (accepted == char.IsControl(ch))
                 mismatches++;
         }
