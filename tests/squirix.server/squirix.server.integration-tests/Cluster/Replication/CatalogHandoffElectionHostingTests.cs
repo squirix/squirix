@@ -195,9 +195,8 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         await WaitForCatalogAsync(survivingMetadata, transfer.Revision, token);
 
         if (pendingPrefix != null)
-            await LargeStage.VerifyPrefixAsync(survivingMetadata, transfer, pendingPrefix, token);
-
-        if (beforeDecision)
+            await LargeStage.ResumeAsync(survivingMetadata, transfer, pendingPrefix, token);
+        else if (beforeDecision)
             _ = await AdvanceAsync(survivingMetadata, CatalogTransferAction.Decide, token);
 
         var finished = await AdvanceAsync(survivingMetadata, CatalogTransferAction.ObserveActivation, token);
@@ -906,7 +905,62 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             Directory.Move(Path.Join(directory, folder), Path.Join(directory, "unavailable-target"));
         }
 
-        internal static async Task VerifyPrefixAsync(
+        internal static async Task ResumeAsync(
+            Authority metadata, CatalogCheckpoint view, HandoffPeerReceipt expected, CancellationToken token)
+        {
+            await VerifyPrefixAsync(metadata, view, expected, token);
+            try
+            {
+                _ = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
+            }
+            catch (TimeoutException error)
+            {
+                var (peer, intent) = Stage(metadata, view);
+                var source = new HandoffPeerRequest { Cluster = view.ClusterId, Intent = intent, Step = HandoffPeerStep.InspectSource };
+                var target = new HandoffPeerRequest { Cluster = view.ClusterId, Intent = intent, Step = HandoffPeerStep.InspectTarget };
+                using var diagnostic = new TimedCancellation(TimeSpan.FromSeconds(2), TimeProvider.System, token);
+                var stages = await Task.WhenAll(
+                    InspectForTimeoutAsync(peer, view.Groups!, source, diagnostic.Token),
+                    InspectForTimeoutAsync(peer, view.Groups!, target, diagnostic.Token));
+                token.ThrowIfCancellationRequested();
+                throw new TimeoutException(
+                    $"Slot {intent.Slot}, attempt {intent.AttemptIndex} did not resume after target disk loss. Source: {stages[0]}. Target: {stages[1]}.", error);
+            }
+        }
+
+        internal static async Task<RecoveryTarget> PrepareRecoveryAsync(
+            Authority serving, (Uri Former, string Key, string Tag) fixture, bool loadAfter, LargeReplicaImage? staged, CancellationToken token)
+        {
+            var group = serving.Committer.GroupId;
+            var large = loadAfter ? await WriteAsync(serving, fixture.Tag, token) : staged;
+            if (staged != null)
+                await staged.VerifyAsync(serving.App, group, token);
+
+            var through = await CompactCommittedPrefixAsync(serving, token);
+            return new RecoveryTarget(fixture.Former, group, fixture.Key, through, large);
+        }
+
+        private static async Task<string> InspectForTimeoutAsync(
+            CatalogHandoffPeerClient peer, CatalogGroupDirectory groups, HandoffPeerRequest request, CancellationToken token)
+        {
+            try
+            {
+                var receipt = await peer.SendAsync(groups, request, token);
+                return receipt == null
+                    ? "no participant response"
+                    : $"{receipt.Chunks} chunks, freeze {receipt.Freeze}, ready {receipt.Ready}";
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return "participant probe timed out";
+            }
+            catch (ServerCallException error)
+            {
+                return $"participant returned {error.StatusCode}";
+            }
+        }
+
+        private static async Task VerifyPrefixAsync(
             Authority metadata, CatalogCheckpoint view, HandoffPeerReceipt expected, CancellationToken token)
         {
             var (peers, intent) = Stage(metadata, view);
@@ -921,18 +975,6 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 token);
             _ = await Assert.That((prefix!.Chunks, prefix.Digest, prefix.Freeze, prefix.Ready))
                 .IsEqualTo((expected.Chunks, expected.Digest, expected.Freeze, expected.Ready));
-        }
-
-        internal static async Task<RecoveryTarget> PrepareRecoveryAsync(
-            Authority serving, (Uri Former, string Key, string Tag) fixture, bool loadAfter, LargeReplicaImage? staged, CancellationToken token)
-        {
-            var group = serving.Committer.GroupId;
-            var large = loadAfter ? await WriteAsync(serving, fixture.Tag, token) : staged;
-            if (staged != null)
-                await staged.VerifyAsync(serving.App, group, token);
-
-            var through = await CompactCommittedPrefixAsync(serving, token);
-            return new RecoveryTarget(fixture.Former, group, fixture.Key, through, large);
         }
 
         private static (CatalogHandoffPeerClient Peers, HandoffInterval Intent) Stage(Authority metadata, CatalogCheckpoint view)
