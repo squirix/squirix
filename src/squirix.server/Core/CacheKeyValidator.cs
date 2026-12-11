@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Text.Unicode;
 
 namespace Squirix.Server.Core;
@@ -9,11 +10,6 @@ internal static class CacheKeyValidator
 {
     /// <summary>Maximum allowed length for a cache key (Unicode scalar values; .NET string length).</summary>
     internal const int MaxLength = 1024;
-
-    private const char C0First = '\u0000';
-    private const char C0Last = '\u001F';
-    private const char C1First = '\u007F';
-    private const char C1Last = '\u009F';
 
     private const string TooLongMessage = "Cache key exceeds the maximum length of 1024 characters.";
 
@@ -57,6 +53,7 @@ internal static class CacheKeyValidator
         return true;
     }
 
+    [SkipLocalsInit]
     internal static bool TryPrepareUtf8(string cacheName, ReadOnlyMemory<byte> key, out Utf8CacheKey lookup)
     {
         lookup = default;
@@ -67,7 +64,7 @@ internal static class CacheKeyValidator
         if (Utf8.ToUtf16(key.Span, chars, out _, out var written, false) != OperationStatus.Done)
             return false;
 
-        var decoded = chars[..written];
+        ReadOnlySpan<char> decoded = chars[..written];
         if (IsWhiteSpaceOnly(decoded) || ContainsControl(decoded))
             return false;
 
@@ -79,6 +76,7 @@ internal static class CacheKeyValidator
     {
         if (routing?.TryGet(key, out var routedError) != true)
             return TryValidate(key, out error);
+
         error = routedError.GetValueOrDefault();
         return routedError == null;
     }
@@ -92,11 +90,19 @@ internal static class CacheKeyValidator
     internal static string Validate(string? key, string parameterName, IRoutedKeyContext? routing = null) =>
         TryValidate(key, routing, out var error) ? key! : throw new ArgumentException(GetMessage(error), parameterName);
 
-    /// <summary>Equivalent to <see cref="char.IsControl(char)" /> over the string: C0 and C1 control ranges.</summary>
+    /// <summary>Checks whether the key contains any C0 or C1 control character in a single pass without generic boxing.</summary>
     /// <param name="key">The key to inspect.</param>
     /// <returns><see langword="true" /> when the key contains a control character.</returns>
-    private static bool ContainsControl(ReadOnlySpan<char> key) =>
-        key.IndexOfAnyInRange(C0First, C0Last) >= 0 || key.IndexOfAnyInRange(C1First, C1Last) >= 0;
+    private static bool ContainsControl(ReadOnlySpan<char> key)
+    {
+        for (var i = 0; i < key.Length; i++)
+        {
+            if (char.IsControl(key[i]))
+                return true;
+        }
+
+        return false;
+    }
 
     private static bool IsWhiteSpaceOnly(ReadOnlySpan<char> key)
     {

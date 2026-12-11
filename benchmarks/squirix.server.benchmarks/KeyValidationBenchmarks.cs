@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
@@ -14,6 +15,8 @@ public class KeyValidationBenchmarks
 {
     private const string CacheName = "orders-cache";
     private string _key = string.Empty;
+    private ReadOnlyMemory<byte> _asciiKey;
+    private ReadOnlyMemory<byte> _multibyteKey;
     private InboundEndpointCacheOperations<StoredValue>? _operations;
 
     /// <summary>Gets or sets the key length in characters.</summary>
@@ -25,6 +28,8 @@ public class KeyValidationBenchmarks
     public void Setup()
     {
         _key = new string('k', KeyLength);
+        _asciiKey = Encoding.UTF8.GetBytes(_key);
+        _multibyteKey = Encoding.UTF8.GetBytes(new string('中', KeyLength));
         var physical = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         _operations = new InboundEndpointCacheOperations<StoredValue>(new ClientCache<StoredValue>(physical, physical));
         _ = _operations.ForCache(CacheName);
@@ -34,6 +39,16 @@ public class KeyValidationBenchmarks
     /// <returns>Whether the key is valid.</returns>
     [Benchmark]
     public bool ValidateKey() => CacheKeyValidator.TryValidate(_key, out _);
+
+    /// <summary>Prepares an ASCII key from its UTF-8 representation.</summary>
+    /// <returns>Whether the key is valid.</returns>
+    [Benchmark]
+    public bool PrepareAsciiKey() => CacheKeyValidator.TryPrepareUtf8(CacheName, _asciiKey, out _);
+
+    /// <summary>Prepares a key with three UTF-8 bytes per character.</summary>
+    /// <returns>Whether the key is valid.</returns>
+    [Benchmark]
+    public bool PrepareMultibyteKey() => CacheKeyValidator.TryPrepareUtf8(CacheName, _multibyteKey, out _);
 
     /// <summary>Resolves the cache API for a name that was resolved before.</summary>
     /// <returns>The routed cache API.</returns>
