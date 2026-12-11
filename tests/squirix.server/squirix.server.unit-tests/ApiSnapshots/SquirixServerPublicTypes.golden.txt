@@ -140,8 +140,6 @@ P:Squirix.Server.SquirixServerOptions::ConfigurationGeneration:System.UInt64.get
 P:Squirix.Server.SquirixServerOptions::ConfigurationGeneration:System.UInt64.set
 P:Squirix.Server.SquirixServerOptions::DataDirectory:System.String.get
 P:Squirix.Server.SquirixServerOptions::DataDirectory:System.String.set
-P:Squirix.Server.SquirixServerOptions::DynamicClusterEnabled:System.Boolean.get
-P:Squirix.Server.SquirixServerOptions::DynamicClusterEnabled:System.Boolean.set
 P:Squirix.Server.SquirixServerOptions::ExpirationSweepIntervalMilliseconds:System.Int32.get
 P:Squirix.Server.SquirixServerOptions::ExpirationSweepIntervalMilliseconds:System.Int32.set
 P:Squirix.Server.SquirixServerOptions::ForwardConnectTimeout:System.TimeSpan.get

@@ -24,6 +24,7 @@ services:
       - "127.0.0.1:5201:5002" # Management HTTPS
     volumes:
       - ./node-a/appsettings.json:/app/appsettings.json:ro
+      - ./dynamic-genesis.json:/app/genesis.json:ro
       - nodea-data:/data
     networks:
       - squirix-net
@@ -49,6 +50,7 @@ services:
       - "127.0.0.1:5202:5002"
     volumes:
       - ./node-b/appsettings.json:/app/appsettings.json:ro
+      - ./dynamic-genesis.json:/app/genesis.json:ro
       - nodeb-data:/data
     networks:
       - squirix-net
@@ -74,6 +76,7 @@ services:
       - "127.0.0.1:5203:5002"
     volumes:
       - ./node-c/appsettings.json:/app/appsettings.json:ro
+      - ./dynamic-genesis.json:/app/genesis.json:ro
       - nodec-data:/data
     networks:
       - squirix-net
