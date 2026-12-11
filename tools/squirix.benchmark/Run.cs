@@ -13,14 +13,13 @@ internal static class Run
 
     internal static string Payload { get; } = new('x', 256);
 
-    internal static async Task<(long Operations, double Throughput, double P50, double P99)> MeasureAsync(
+    internal static async Task<(long Operations, TimeSpan Elapsed, double P50, double P99)> MeasureAsync(
         Options options,
         Func<string, CancellationToken, Task> writeAsync,
         Func<string, CancellationToken, Task> readAsync,
         CancellationToken cancellationToken)
     {
-        var timed = options.Duration > TimeSpan.Zero;
-        var concurrency = timed ? options.Concurrency : Math.Min(options.Concurrency, options.Operations);
+        var concurrency = options.WorkerCount;
         var keys = new string[concurrency];
         var prefix = options.Resp ? $"squirix-bench-{options.Cache}-{Guid.NewGuid():N}" : $"squirix-bench-{Guid.NewGuid():N}";
         for (var worker = 0; worker < keys.Length; worker++)
@@ -53,7 +52,7 @@ internal static class Run
             operations += count;
 
         return operations > 0
-            ? (operations, operations / elapsed.TotalSeconds, Percentile(combined, operations, 50), Percentile(combined, operations, 99))
+            ? (operations, elapsed, Percentile(combined, operations, 50), Percentile(combined, operations, 99))
             : throw new InvalidOperationException("The measurement phase completed without any operations.");
 
         async Task<TimeSpan> RunPhaseAsync(TimeSpan duration, long[][]? samples)

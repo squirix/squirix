@@ -30,6 +30,10 @@ internal sealed class Options
 
     internal TimeSpan Duration { get; private set; }
 
+    internal bool Json { get; private set; }
+
+    internal int WorkerCount => Duration > TimeSpan.Zero ? Concurrency : Math.Min(Concurrency, Operations);
+
     internal TimeSpan KeyLifetime => TimeSpan.FromHours(1) + Warmup + Duration;
 
     internal static Options? Parse(string[] args)
@@ -59,6 +63,7 @@ internal sealed class Options
         }
 
         var warmupSeen = false;
+        var formatSeen = false;
         var concurrencySeen = index == 5;
         for (; index < args.Length; index += 2)
         {
@@ -68,6 +73,10 @@ internal sealed class Options
             var value = args[index + 1];
             switch (args[index])
             {
+                case "--format" when !formatSeen && (string.Equals(value, "text", StringComparison.Ordinal) || string.Equals(value, "json", StringComparison.Ordinal)):
+                    options.Json = string.Equals(value, "json", StringComparison.Ordinal);
+                    formatSeen = true;
+                    break;
                 case "--warmup" when !warmupSeen && TryReadNumber(value, 0, 3600, out var warmup):
                     options.Warmup = TimeSpan.FromSeconds(warmup);
                     warmupSeen = true;

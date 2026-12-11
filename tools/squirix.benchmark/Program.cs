@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Net;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
@@ -12,6 +13,7 @@ internal static class Program
 {
     private const string Usage = "Usage: squirix-bench <endpoint> <cache> <get|set> [operations=10000] [concurrency=16] [--warmup <seconds>]\n" +
         "       squirix-bench <endpoint> <cache> <get|set> --duration <seconds> [--concurrency <count>] [--warmup <seconds>]\n" +
+        "Output: --format text (default) or --format json.\n" +
         "Native SDK: tcp:// or https://. RESP: redis:// or rediss:// with an explicit port.";
 
     private static async Task<int> Main(string[] args)
@@ -39,13 +41,14 @@ internal static class Program
         try
         {
             var token = Environment.GetEnvironmentVariable("SQUIRIX_BENCH_BEARER_TOKEN");
-            var (operations, throughput, p50, p99) = await (options.Resp
+            var (operations, elapsed, p50, p99) = await (options.Resp
                 ? MeasureRespAsync(options, token, cancellation.Token)
                 : MeasureNativeAsync(options, token, cancellation.Token)).ConfigureAwait(false);
-            var report = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{options.Workload}: {operations} operations, {throughput:F2} ops/s, p50 {p50:F3} ms, p99 {p99:F3} ms");
-            await Console.Out.WriteLineAsync(report.AsMemory(), CancellationToken.None).ConfigureAwait(false);
+            var throughput = operations / elapsed.TotalSeconds;
+            var output = options.Json
+                ? FormatJson(options, operations, elapsed, throughput, p50, p99)
+                : string.Create(CultureInfo.InvariantCulture, $"{options.Workload}: {operations} operations, {throughput:F2} ops/s, p50 {p50:F3} ms, p99 {p99:F3} ms");
+            await Console.Out.WriteLineAsync(output.AsMemory(), CancellationToken.None).ConfigureAwait(false);
             return 0;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -64,7 +67,29 @@ internal static class Program
         }
     }
 
-    private static async Task<(long Operations, double Throughput, double P50, double P99)> MeasureNativeAsync(
+    private static string FormatJson(Options options, long operations, TimeSpan elapsed, double throughput, double p50, double p99)
+    {
+        var timed = options.Duration > TimeSpan.Zero;
+        var scheme = options.Endpoint.Scheme;
+        var tls = string.Equals(scheme, "https", StringComparison.Ordinal) || string.Equals(scheme, "rediss", StringComparison.Ordinal);
+        var report = new Report(
+            1,
+            options.Resp ? "resp" : "sdk",
+            tls,
+            options.Workload,
+            options.WorkerCount,
+            options.Warmup.TotalSeconds,
+            timed ? options.Duration.TotalSeconds : null,
+            timed ? null : options.Operations,
+            elapsed.TotalSeconds,
+            operations,
+            throughput,
+            p50,
+            p99);
+        return JsonSerializer.Serialize(report, ReportJsonContext.Default.Report);
+    }
+
+    private static async Task<(long Operations, TimeSpan Elapsed, double P50, double P99)> MeasureNativeAsync(
         Options options,
         string? token,
         CancellationToken cancellationToken)
@@ -95,7 +120,7 @@ internal static class Program
         }
     }
 
-    private static async Task<(long Operations, double Throughput, double P50, double P99)> MeasureRespAsync(
+    private static async Task<(long Operations, TimeSpan Elapsed, double P50, double P99)> MeasureRespAsync(
         Options options,
         string? token,
         CancellationToken cancellationToken)

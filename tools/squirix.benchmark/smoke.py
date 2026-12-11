@@ -1,6 +1,8 @@
 """Exercise the installed benchmark CLI against local native and RESP listeners."""
 
 import argparse
+import json
+import math
 import re
 import subprocess
 import time
@@ -11,12 +13,17 @@ def require(condition, message):
         raise AssertionError(message)
 
 
-def run_workload(tool, endpoint, workload, *options):
-    result = subprocess.run(
+def invoke(tool, endpoint, workload, *options):
+    return subprocess.run(
         [tool, endpoint, "benchmark-smoke", workload, *options],
         capture_output=True, text=True, timeout=20,
     )
+
+
+def run_workload(tool, endpoint, workload, *options):
+    result = invoke(tool, endpoint, workload, *options)
     require(result.returncode == 0, f"{endpoint} {workload} failed: {result.stderr}")
+    require(not result.stderr, f"Unexpected diagnostics: {result.stderr}")
     match = re.fullmatch(
         rf"{workload}: (\d+) operations, (\d+\.\d+) ops/s, p50 (\d+\.\d+) ms, p99 (\d+\.\d+) ms",
         result.stdout.strip(),
@@ -43,11 +50,46 @@ def timed_run_completes_after_warmup(tool, endpoint):
 
 
 def rejects_conflicting_measurement_modes(tool, endpoint):
-    result = subprocess.run(
-        [tool, endpoint, "benchmark-smoke", "get", "37", "--duration", "1"],
-        capture_output=True, text=True, timeout=20,
-    )
-    require(result.returncode == 2 and "Usage:" in result.stderr, "Expected argument validation error")
+    result = invoke(tool, endpoint, "get", "37", "--duration", "1", "--format", "json")
+    require(result.returncode == 2 and "Usage:" in result.stderr and not result.stdout, "Expected diagnostics only on stderr")
+
+
+def explicit_text_uses_the_default_layout(tool, endpoint):
+    require(run_workload(tool, endpoint, "set", "7", "4", "--format", "text") == 7, "Expected seven measured writes")
+
+
+def parse_json_report(tool, endpoint, workload, *options):
+    result = invoke(tool, endpoint, workload, *options, "--format", "json")
+    require(result.returncode == 0 and not result.stderr, f"Expected a clean JSON result: {result.stderr}")
+    report = json.loads(result.stdout)
+    scheme = endpoint.split(":", 1)[0]
+    require(report["schemaVersion"] == 1, "Expected schema version 1")
+    require(report["protocol"] == ("resp" if scheme in ("redis", "rediss") else "sdk"), "Wrong protocol")
+    require(report["tls"] is (scheme in ("https", "rediss")), "Wrong TLS flag")
+    require(report["workload"] == workload and report["concurrency"] == 4, "Wrong workload or worker count")
+    elapsed, operations = report["elapsedSeconds"], report["operations"]
+    require(elapsed > 0 and operations > 0, "Expected measured work and elapsed time")
+    require(math.isclose(report["opsPerSecond"], operations / elapsed), "Throughput does not match the counters")
+    require(0 <= report["p50Ms"] <= report["p99Ms"], "Expected ordered latency percentiles")
+    print(f"JSON {report['protocol']} {workload}: {result.stdout.strip()}")
+    return report
+
+
+def json_reports_fixed_operation_count(tool, endpoint):
+    report = parse_json_report(tool, endpoint, "get", "37", "4", "--warmup", "1")
+    require(report["operations"] == report["requestedOperations"] == 37, "Expected exactly 37 measured reads")
+    require(report["warmupSeconds"] == 1 and report["durationSeconds"] is None, "Incorrect fixed-run settings")
+
+
+def json_reports_timed_run(tool, endpoint):
+    report = parse_json_report(tool, endpoint, "set", "--duration", "1", "--concurrency", "4")
+    require(report["durationSeconds"] == 1 and report["elapsedSeconds"] >= 1, "Expected at least one measured second")
+    require(report["requestedOperations"] is None and report["warmupSeconds"] == 0, "Incorrect timed-run settings")
+
+
+def rejects_invalid_format(tool, endpoint):
+    result = invoke(tool, endpoint, "get", "--format", "csv")
+    require(result.returncode == 2 and "--format text" in result.stderr and not result.stdout, "Expected format error on stderr")
 
 
 def main():
@@ -57,7 +99,8 @@ def main():
     parser.add_argument("resp_endpoint")
     args = parser.parse_args()
     for protocol, endpoint in (("native", args.native_endpoint), ("resp", args.resp_endpoint)):
-        for test in (fixed_count_excludes_warmup, timed_run_completes_after_warmup, rejects_conflicting_measurement_modes):
+        for test in (fixed_count_excludes_warmup, timed_run_completes_after_warmup, rejects_conflicting_measurement_modes,
+                     explicit_text_uses_the_default_layout, json_reports_fixed_operation_count, json_reports_timed_run, rejects_invalid_format):
             test(args.tool, endpoint)
             print(f"PASS {protocol} {test.__name__}")
 
