@@ -26,7 +26,7 @@ internal static class DynamicRespHandoff
 
     internal static async Task RunAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
     {
-        await using var redis = await ConnectAsync(nodes, token);
+        await using var redis = await ConnectAsync(nodes, false, token);
         var cache = redis.GetDatabase();
         await WarmAsync(cache, "confirmed", token);
         var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Moving, 1, token);
@@ -96,6 +96,43 @@ internal static class DynamicRespHandoff
         }
     }
 
+    internal static Task<ConnectionMultiplexer> ConnectAsync(DynamicProcessNode[] nodes, bool allowAdmin, CancellationToken token)
+    {
+        var options = new ConfigurationOptions
+        {
+            AbortOnConnectFail = true,
+            AllowAdmin = allowAdmin,
+            Ssl = true,
+            SslHost = "localhost",
+            Protocol = RedisProtocol.Resp3,
+        };
+        foreach (var node in nodes)
+            options.EndPoints.Add(node.RespUri.Host, node.RespUri.Port);
+
+        if (DynamicProcessTls.CreateClientOptions().RemoteCertificateValidationCallback is { } validate)
+            options.CertificateValidation += validate;
+
+        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(token);
+    }
+
+    internal static async Task<(RedisValue Value, long ObservedAt)> ReadWhenAvailableAsync(IDatabase cache, string key, CancellationToken token)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+        wait.CancelAfter(TimeSpan.FromSeconds(30));
+        while (true)
+        {
+            try
+            {
+                var read = await cache.StringGetAsync(key).WaitAsync(wait.Token);
+                return (read, Stopwatch.GetTimestamp());
+            }
+            catch (Exception error) when (IsTransition(error))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, wait.Token);
+            }
+        }
+    }
+
     private static async Task<JsonArray> VerifyGroupRoutesAsync(
         (ICache<string> Native, IDatabase Resp) clients, ServerProcess[] members, ServerProcess? offline, CancellationToken token)
     {
@@ -140,24 +177,6 @@ internal static class DynamicRespHandoff
         }
 
         return evidence;
-    }
-
-    private static Task<ConnectionMultiplexer> ConnectAsync(DynamicProcessNode[] nodes, CancellationToken token)
-    {
-        var options = new ConfigurationOptions
-        {
-            AbortOnConnectFail = true,
-            Ssl = true,
-            SslHost = "localhost",
-            Protocol = RedisProtocol.Resp3,
-        };
-        foreach (var node in nodes)
-            options.EndPoints.Add(node.RespUri.Host, node.RespUri.Port);
-
-        if (DynamicProcessTls.CreateClientOptions().RemoteCertificateValidationCallback is { } validate)
-            options.CertificateValidation += validate;
-
-        return ConnectionMultiplexer.ConnectAsync(options).WaitAsync(token);
     }
 
     private static async Task WarmAsync(IDatabase cache, string value, CancellationToken token)
@@ -387,24 +406,6 @@ internal static class DynamicRespHandoff
     {
         var (endpoint, term) = await DynamicTopologyProbe.FindLeaderAsync(survivor, Moving, epoch, former, token);
         return (endpoint, term, Stopwatch.GetTimestamp());
-    }
-
-    private static async Task<(RedisValue Value, long ObservedAt)> ReadWhenAvailableAsync(IDatabase cache, string key, CancellationToken token)
-    {
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
-        wait.CancelAfter(TimeSpan.FromSeconds(30));
-        while (true)
-        {
-            try
-            {
-                var read = await cache.StringGetAsync(key).WaitAsync(wait.Token);
-                return (read, Stopwatch.GetTimestamp());
-            }
-            catch (Exception error) when (IsTransition(error))
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, wait.Token);
-            }
-        }
     }
 
     private static bool IsTransition(Exception error) =>
