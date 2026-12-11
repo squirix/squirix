@@ -5,9 +5,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-#if !SQUIRIX_RESP_BASELINE
 using Squirix.Server.TestKit.Benchmarks;
-#endif
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
@@ -21,9 +19,6 @@ namespace Squirix.E2EBenchmarks.Cache;
 [BenchmarkCategory("e2e", "resp", "replication")]
 public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
 {
-#if SQUIRIX_RESP_BASELINE
-    private const string RoutingCounters = "routingCounters=unavailable";
-#endif
     private const int Operations = 1024;
     private const int Tenants = 16;
     private const int Keys = 256;
@@ -42,10 +37,8 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
     [Params(1, 48)]
     public int Clients { get; set; }
 
-#if !SQUIRIX_RESP_BASELINE
     private string RoutingCounters =>
         string.Create(CultureInfo.InvariantCulture, $"requests={_routes.RespRequests} redirects={_routes.RespRedirects} forwards={_routes.Forwards}");
-#endif
 
     /// <summary>Creates the durable group logs and warms the Redis client's topology and TLS connections.</summary>
     [GlobalSetup]
@@ -57,11 +50,12 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         using var b = ListenPortPool.EndToEndBenchmarks.HoldPort();
         using var c = ListenPortPool.EndToEndBenchmarks.HoldPort();
         TestClusterNode[] nodes = [new("nodeA", a.HttpUri), new("nodeB", b.HttpUri), new("nodeC", c.HttpUri)];
-        _cluster = BuildCluster(nodes);
+        var dynamic = !string.Equals(Environment.GetEnvironmentVariable("SQUIRIX_BENCH_CLUSTER_MODE"), "quorum-static", StringComparison.Ordinal);
+        _cluster = BuildCluster(nodes, dynamic);
         try
         {
             _ = await _cluster.StartAllAsync(StartOptions, cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            await WaitForLeadersAsync(_cluster, a.HttpUri).ConfigureAwait(false);
+            await WaitForLeadersAsync(_cluster, a.HttpUri, dynamic).ConfigureAwait(false);
             var address = _cluster["nodeA"].GetRespUri() ?? ThrowNoRespListener();
             _client = await ConnectionMultiplexer.ConnectAsync(RedisOptions(address)).ConfigureAwait(false);
             _data = _client.GetDatabase();
@@ -70,9 +64,7 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         }
         catch
         {
-#if !SQUIRIX_RESP_BASELINE
             await ReplicaStatusDiagnostics.WriteAsync(_cluster).ConfigureAwait(false);
-#endif
             await ReleaseAsync().ConfigureAwait(false);
             throw;
         }
@@ -117,11 +109,10 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
-    private static TestCluster<ClusterStartOptions> BuildCluster(TestClusterNode[] nodes)
+    private static TestCluster<ClusterStartOptions> BuildCluster(TestClusterNode[] nodes, bool dynamic)
     {
-#if SQUIRIX_RESP_BASELINE
-        return TestCluster<ClusterStartOptions>.Create(nodes);
-#else
+        if (!dynamic)
+            return TestCluster<ClusterStartOptions>.Create(nodes);
         var resp = new Uri[nodes.Length];
         for (var i = 0; i < resp.Length; i++)
         {
@@ -130,22 +121,21 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
         }
 
         return TestCluster<ClusterStartOptions>.CreateDynamic(nodes, resp);
-#endif
     }
 
-#if SQUIRIX_RESP_BASELINE
-    private static async Task WaitForLeadersAsync(TestCluster<ClusterStartOptions> cluster, Uri seed)
+    private static async Task WaitForLeadersAsync(TestCluster<ClusterStartOptions> cluster, Uri seed, bool dynamic)
     {
-        _ = seed;
+        if (dynamic)
+        {
+            await DynamicTopologyProbe.WaitForServingGroupsAsync(seed, cluster.StartedCount, CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+
         var probe = new ClusterLeaderProbe<ClusterStartOptions>(cluster);
         string[] members = ["nodeA", "nodeB", "nodeC"];
         foreach (var group in members)
             _ = await probe.WaitForStableLeaderAsync(group, members, TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
     }
-#else
-    private static Task WaitForLeadersAsync(TestCluster<ClusterStartOptions> cluster, Uri seed) =>
-        DynamicTopologyProbe.WaitForServingGroupsAsync(seed, cluster.StartedCount, CancellationToken.None);
-#endif
 
     private static Uri ThrowNoRespListener() => throw new InvalidDataException("RESP listener did not start.");
 

@@ -248,7 +248,8 @@ jobs:
             matrix:
                 keys: [uniform, tagged]
         env:
-            BASELINE_REF: 02ceba07182faaa815dfba652e30f57bd0528cb3
+            BASELINE_MODE: quorum-static
+            CANDIDATE_MODE: dynamic
             SQUIRIX_BENCH_KEY_FORMAT: ${{ matrix.keys }}
             SQUIRIX_E2E_BENCHMARK_IN_PROCESS: '1'
             SQUIRIX_BENCH_ROUTING_ONLY: '1'
@@ -267,26 +268,15 @@ jobs:
             - name: Ensure dev HTTPS certificate
               run: bash tools/ci/ensure-dev-https-cert.sh
 
-            - name: Prepare the released server and comparable workload
+            - name: Record the revision and compared routing modes
               shell: bash
               run: |
                   set -euo pipefail
                   root="$RUNNER_TEMP/dynamic-routing-performance"
-                  old="$RUNNER_TEMP/dynamic-native-baseline"
-                  mkdir -p "$root" "$old"
-                  git cat-file -e "$BASELINE_REF^{commit}" || git fetch --no-tags origin "$BASELINE_REF"
-                  git archive "$BASELINE_REF" | tar -xf - -C "$old"
-                  overlay=benchmarks/baselines/dynamic-native-v02.patch
-                  git -C "$old" apply --unidiff-zero "$GITHUB_WORKSPACE/$overlay"
-                  benchmark=benchmarks/squirix.e2e.benchmarks
-                  cp "$benchmark/Cache/RespReplicatedRoutingBenchmarks.cs" "$benchmark/Cache/ReplicatedRoutingSamples.cs" "$old/$benchmark/Cache/"
-                  sed -i '/<PackageReference Include="BenchmarkDotNet"\//a\        <PackageReference Include="StackExchange.Redis"/>' \
-                    "$old/$benchmark/Squirix.E2EBenchmarks.csproj"
-                  sed -i '/<OutputType>Exe<\/OutputType>/a\        <DefineConstants>SQUIRIX_RESP_BASELINE</DefineConstants>' \
-                    "$old/$benchmark/Squirix.E2EBenchmarks.csproj"
-                  jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg tested "$(git rev-parse HEAD)" --arg baseline "$BASELINE_REF" \
-                    --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg patch "$(git hash-object "$overlay")" \
-                    '{workflow: $workflow, tested: $tested, baseline: $baseline, workload: $workload, baselineWorkloadPatch: $patch}' > "$root/revision.json"
+                  mkdir -p "$root"
+                  jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg tested "$(git rev-parse HEAD)" \
+                    --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg baseline "$BASELINE_MODE" --arg candidate "$CANDIDATE_MODE" \
+                    '{workflow: $workflow, tested: $tested, workload: $workload, baselineMode: $baseline, candidateMode: $candidate}' > "$root/revision.json"
 
             - name: Measure durable RF3 native GET and SET
               shell: bash
@@ -295,11 +285,9 @@ jobs:
                   root="$RUNNER_TEMP/dynamic-routing-performance"
                   project=benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj
                   options=(--filter '*ReplicatedWriteThroughputBenchmarks*' --launchCount 1 --warmupCount 1 --iterationCount 3 --exporters json)
-                  (
-                    cd "$RUNNER_TEMP/dynamic-native-baseline"
-                    dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/baseline"
-                  ) | tee "$root/baseline.log"
-                  SQUIRIX_BENCH_CLUSTER_MODE=dynamic dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/candidate" |
+                  SQUIRIX_BENCH_CLUSTER_MODE="$BASELINE_MODE" dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/baseline" |
+                    tee "$root/baseline.log"
+                  SQUIRIX_BENCH_CLUSTER_MODE="$CANDIDATE_MODE" dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/candidate" |
                     tee "$root/candidate.log"
                   grep 'Replicated write throughput' "$root/candidate.log" >> "$GITHUB_STEP_SUMMARY"
 
@@ -310,11 +298,9 @@ jobs:
                   root="$RUNNER_TEMP/dynamic-routing-performance"
                   project=benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj
                   options=(--filter '*RespReplicatedRoutingBenchmarks*' --launchCount 1 --warmupCount 1 --iterationCount 3 --exporters json)
-                  (
-                    cd "$RUNNER_TEMP/dynamic-native-baseline"
-                    dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-baseline"
-                  ) | tee "$root/resp-baseline.log"
-                  dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-candidate" |
+                  SQUIRIX_BENCH_CLUSTER_MODE="$BASELINE_MODE" dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-baseline" |
+                    tee "$root/resp-baseline.log"
+                  SQUIRIX_BENCH_CLUSTER_MODE="$CANDIDATE_MODE" dotnet run --project "$project" -c Release -- "${options[@]}" --artifacts "$root/resp-candidate" |
                     tee "$root/resp-candidate.log"
                   grep 'Replicated RESP throughput' "$root/resp-candidate.log" >> "$GITHUB_STEP_SUMMARY"
 
@@ -323,8 +309,7 @@ jobs:
               run: |
                   $root = Join-Path $env:RUNNER_TEMP 'dynamic-routing-performance'
                   ./tools/ci/verify-dynamic-routing.ps1 -Results $root -TestedRevision (git rev-parse HEAD) `
-                    -BaselineRevision $env:BASELINE_REF -Workload $env:SQUIRIX_BENCH_KEY_FORMAT `
-                    -BaselineWorkloadPatch (git hash-object benchmarks/baselines/dynamic-native-v02.patch) `
+                    -Workload $env:SQUIRIX_BENCH_KEY_FORMAT `
                     -OutputPath (Join-Path $root 'routing-comparison.json')
 
             - name: Upload routing measurements and provenance
