@@ -153,7 +153,16 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
             _cluster = dynamic ? CreateDynamic(topology) : TestCluster<ClusterStartOptions>.Create(topology);
             _ = await _cluster.StartAllAsync(StartOptions, cancellationToken: CancellationToken.None).ConfigureAwait(false);
             if (dynamic)
+            {
                 await DynamicTopologyProbe.WaitForServingGroupsAsync(heldA.HttpUri, 3, CancellationToken.None).ConfigureAwait(false);
+            }
+            else if (_quorum)
+            {
+                var probe = new ClusterLeaderProbe<ClusterStartOptions>(_cluster);
+                string[] members = ["nodeA", "nodeB", "nodeC"];
+                foreach (var group in members)
+                    _ = await probe.WaitForStableLeaderAsync(group, members, TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
+            }
 
             _client = await E2EBenchmarkClientLease.ConnectAsync(heldA.HttpUri, CancellationToken.None, dynamic).ConfigureAwait(false);
             _strings = await _client.Client.GetCacheAsync<string>("write-throughput-strings", CancellationToken.None).ConfigureAwait(false);
