@@ -150,7 +150,8 @@ internal static class DynamicTopologyProbe
     internal static async Task<Uri> FindServingNodeAsync(Uri endpoint, string key, ulong minimumEpoch, Uri? excluded, CancellationToken token) =>
         (await FindLeaderAsync(endpoint, key, minimumEpoch, excluded, token).ConfigureAwait(false)).Endpoint;
 
-    internal static async Task<(Uri Endpoint, ulong Term)> FindLeaderAsync(Uri endpoint, string key, ulong minimumEpoch, Uri? excluded, CancellationToken token)
+    internal static async Task<(Uri Endpoint, ulong Term)> FindLeaderAsync(
+        Uri endpoint, string key, ulong minimumEpoch, Uri? excluded, CancellationToken token, ulong afterTerm = 0)
     {
         using var channel = new PublicBinaryChannel(endpoint);
         var client = new CacheWireClient(channel);
@@ -161,7 +162,7 @@ internal static class DynamicTopologyProbe
             deadline.Token.ThrowIfCancellationRequested();
             var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
             if (view != null && FindOwnership(view, slot, minimumEpoch) is { } owned &&
-                FindLeader(view, owned.GroupId) is { } leader && leader.Endpoint != excluded)
+                FindLeader(view, owned.GroupId) is { } leader && leader.Endpoint != excluded && leader.Term > afterTerm)
                 return leader;
 
             await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
