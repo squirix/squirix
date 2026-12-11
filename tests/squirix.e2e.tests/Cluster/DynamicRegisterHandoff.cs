@@ -106,14 +106,15 @@ internal static class DynamicRegisterHandoff
         VersionedHandoff versioned,
         CancellationToken token)
     {
-        var (targetGroup, targetEpoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(cluster.Joined.Uri, Moving, initial.Epoch + 1, token);
+        var (observer, (targetGroup, targetEpoch, voters)) = await DynamicTopologyProbe.ObserveCutoverAsync(
+            cluster.Joined.Uri, cluster.Originals[0].Uri, Moving, initial.Epoch + 1, token);
         var cutoverAt = Stopwatch.GetTimestamp();
         _ = await Assert.That(targetGroup).IsNotEqualTo(initial.GroupId);
         _ = await Assert.That(voters.Length).IsEqualTo(cluster.Originals.Length);
         _ = await Assert.That(Array.IndexOf(voters, "history-candidate")).IsGreaterThanOrEqualTo(0);
 
         await WaitForProgressAsync(history, cutoverAt, token);
-        var (victim, victimTerm) = await DynamicTopologyProbe.FindLeaderAsync(cluster.Joined.Uri, Moving, targetEpoch, null, token);
+        var (victim, victimTerm) = await DynamicTopologyProbe.FindLeaderAsync(observer, Moving, targetEpoch, null, token);
         var failed = victim == cluster.Joined.Uri ? cluster.Joined : DynamicProcessTests.FindProcess(cluster.Originals, victim);
         var faultAt = Stopwatch.GetTimestamp();
         await failed.StopAsync(token);
