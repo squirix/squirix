@@ -50,7 +50,7 @@ FROM mcr.microsoft.com/dotnet/sdk:11.0 AS cluster-mtls-certs
 COPY docker/create-dev-mtls.sh /tmp/create-dev-mtls.sh
 RUN sh /tmp/create-dev-mtls.sh
 
-FROM mcr.microsoft.com/dotnet/runtime:10.0.15 AS final
+FROM mcr.microsoft.com/dotnet/runtime:10.0.16 AS final
 
 # Selects which node certificate this image carries (A, B, or C). Each service image receives only
 # its assigned node PFX plus the cluster CA certificate; the CA key and other node identities stay
