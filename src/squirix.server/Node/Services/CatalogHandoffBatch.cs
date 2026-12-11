@@ -181,12 +181,27 @@ internal sealed class CatalogHandoffBatch
             source,
             prefix,
             (sequence, copyToken) => ReadForCopyAsync(source, sequence, reuse, copyToken),
-            (sequence, chunk, copyToken) => StageForCopyAsync(source, sequence, chunk, copyToken),
+            StageAsync,
             token,
             _readAhead).ConfigureAwait(false);
         return copied
             ? await SendAsync(HandoffPeerStep.SealTarget, token, (source.Freeze, null, null), source.Chunks, source.Digest).ConfigureAwait(false)
             : null;
+
+        async Task<HandoffPeerReceipt?> StageAsync(int sequence, HandoffPeerReceipt chunk, CancellationToken copyToken)
+        {
+            if (reuse && chunk.Bytes.IsEmpty)
+            {
+                var local = await StageReusedChunkAsync(source, sequence, chunk.Digest, copyToken).ConfigureAwait(false);
+                if (local != null)
+                    return local;
+
+                // After a refusal, the remaining reads should fetch bytes directly. The window stages chunks in order.
+                reuse = false;
+            }
+
+            return await StageForCopyAsync(source, sequence, chunk, copyToken).ConfigureAwait(false);
+        }
     }
 
     private async Task<HandoffPeerReceipt?> ReadForCopyAsync(HandoffPeerReceipt source, int sequence, bool reuse, CancellationToken token)
@@ -196,20 +211,22 @@ internal sealed class CatalogHandoffBatch
         return digest ?? await SendAsync(HandoffPeerStep.ReadChunk, token, origin, sequence).ConfigureAwait(false);
     }
 
+    private async Task<HandoffPeerReceipt?> StageReusedChunkAsync(
+        HandoffPeerReceipt source, int sequence, string? digest, CancellationToken token)
+    {
+        (HandoffLogPosition? Freeze, HandoffLogPosition? Ready, HandoffLogPosition? Activation) origin = (source.Freeze, source.Ready, null);
+        var precopied = source.CanReusePrecopy
+            ? await SendAsync(HandoffPeerStep.StagePrecopiedChunk, token, origin, sequence, digest).ConfigureAwait(false)
+            : null;
+        return precopied ?? await SendAsync(HandoffPeerStep.StageLocalChunk, token, origin, sequence, digest).ConfigureAwait(false);
+    }
+
     private async Task<HandoffPeerReceipt?> StageForCopyAsync(
         HandoffPeerReceipt source, int sequence, HandoffPeerReceipt chunk, CancellationToken token)
     {
         var bytes = chunk.Bytes;
         if (bytes.IsEmpty)
         {
-            (HandoffLogPosition? Freeze, HandoffLogPosition? Ready, HandoffLogPosition? Activation) origin = (source.Freeze, source.Ready, null);
-            var precopied = source.CanReusePrecopy
-                ? await SendAsync(HandoffPeerStep.StagePrecopiedChunk, token, origin, sequence, chunk.Digest).ConfigureAwait(false)
-                : null;
-            var local = precopied ?? await SendAsync(HandoffPeerStep.StageLocalChunk, token, origin, sequence, chunk.Digest).ConfigureAwait(false);
-            if (local != null)
-                return local;
-
             var remote = await ReadForCopyAsync(source, sequence, false, token).ConfigureAwait(false);
             if (!string.Equals(CatalogHandoffChunkWindow.VerifiedDigest(remote, source), chunk.Digest, StringComparison.Ordinal))
                 return null;
