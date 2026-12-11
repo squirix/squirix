@@ -104,7 +104,7 @@ public static class Configurator
         target.ExpirationSweepIntervalMilliseconds = source.ExpirationSweepIntervalMilliseconds;
         target.Resp = source.Resp;
         target.ClusterId = source.ClusterId;
-        target.DynamicClusterEnabled = source.DynamicClusterEnabled;
+        target.LegacyRingKeysPresent = source.LegacyRingKeysPresent;
         target.RebalanceConcurrency = source.RebalanceConcurrency;
         target.RebalanceDiagnosticSlot = source.RebalanceDiagnosticSlot;
         target.GenesisManifestPath = source.GenesisManifestPath;
@@ -266,9 +266,11 @@ public static class Configurator
     /// </returns>
     public static async Task<(bool Success, string? Error)> ValidateSettingsFileAsync(string settingsFilePath, bool strict, CancellationToken cancellationToken = default)
     {
-        var (success, _, error) = await LoadFromFileAsync(settingsFilePath, cancellationToken).ConfigureAwait(false);
+        var (success, options, error) = await LoadFromFileAsync(settingsFilePath, cancellationToken).ConfigureAwait(false);
         if (!success)
             return (false, error);
+        if (options!.LegacyStartupFailure is { } failure)
+            return (false, failure);
 
         if (!strict)
             return (true, null);
@@ -347,6 +349,7 @@ public static class Configurator
                 ? ThrowHelper.Required(cluster.Deserialize(SquirixServerHostingJsonContext.Default.SquirixServerOptions), "Cannot deserialize Squirix.Cluster.")
                 : CreateDefaultOptions(missingCluster);
             options.SettingsFilePath = validatedPath;
+            options.LegacyRingKeysPresent = hasCluster && SquirixServerOptions.ContainsLegacyRingKeys(cluster);
             options.Eviction = EvictionSettings.Read(squirix);
             if (squirix.TryGetProperty("Resp", out var resp))
                 options.Resp = ThrowHelper.Required(resp.Deserialize(SquirixServerHostingJsonContext.Default.RespFileSettings), "Cannot deserialize Squirix.Resp.").ToOptions();
