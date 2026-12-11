@@ -16,7 +16,7 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Checks dynamic cluster settings through the public server options.</summary>
 public sealed class CatalogSettingsTests
 {
-    /// <summary>An explicit genesis path and mode survive public options validation and copying.</summary>
+    /// <summary>An explicit genesis path selects catalog startup and survives public options validation and copying.</summary>
     [Test]
     public async Task CopiesGenesisSettings()
     {
@@ -27,7 +27,7 @@ public sealed class CatalogSettingsTests
         var copied = new SquirixServerOptions();
         Configurator.CopyOptions(options, copied);
 
-        _ = await Assert.That(copied.DynamicClusterEnabled).IsTrue();
+        _ = await Assert.That(copied.UsesClusterCatalog).IsTrue();
         _ = await Assert.That(copied.GenesisManifestPath).IsEqualTo("genesis.json");
         _ = await Assert.That(copied.Peers.Count).IsEqualTo(0);
     }
@@ -85,10 +85,11 @@ public sealed class CatalogSettingsTests
     [Arguments("generation")]
     [Arguments("reads")]
     [Arguments("persistence")]
-    [Arguments("missing-mode")]
+    [Arguments("failover")]
     public async Task RejectsIncompatibleBootstrapOptions(string fault)
     {
         var options = Bootstrap();
+        options.GenesisManifestPath = "genesis.json";
         string expected;
         switch (fault)
         {
@@ -112,10 +113,9 @@ public sealed class CatalogSettingsTests
                 options.PersistenceEnabled = false;
                 expected = "requires persistence";
                 break;
-            case "missing-mode":
-                options.DynamicClusterEnabled = false;
-                options.GenesisManifestPath = "genesis.json";
-                expected = "requires DynamicClusterEnabled";
+            case "failover":
+                options.AutomaticFailoverEnabled = false;
+                expected = "automatic failover";
                 break;
             default:
                 throw new InvalidOperationException("Unknown settings fixture.");
@@ -123,6 +123,53 @@ public sealed class CatalogSettingsTests
 
         _ = await Assert.That(options.TryValidate(out var errors)).IsFalse();
         _ = await Assert.That(errors[0]).Contains(expected, StringComparison.Ordinal);
+    }
+
+    /// <summary>Legacy ring keys are refused even when their values match the standalone defaults.</summary>
+    /// <param name="key">The legacy JSON key in settings.</param>
+    /// <param name="value">The corresponding JSON value.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments("peers", "[]")]
+    [Arguments("VirtualNodes", "128")]
+    [Arguments("ConfigurationGeneration", "1")]
+    public async Task RejectsLegacyRingKeys(string key, string value, CancellationToken token)
+    {
+        using var directory = new TempDirectory("legacy-ring-settings");
+        var path = Path.Join(directory, "appsettings.json");
+        await File.WriteAllTextAsync(path, $$$$"""{"Squirix":{"Cluster":{"{{{{key}}}}":{{{{value}}}} }}}""", token);
+
+        var (success, error) = await Configurator.ValidateSettingsFileAsync(path, false, token);
+        _ = await Assert.That(success).IsFalse();
+        _ = await Assert.That(error!).Contains("Static cluster topology is not supported", StringComparison.Ordinal);
+
+        var options = await Configurator.LoadAsync(path, token);
+        var copied = new SquirixServerOptions();
+        Configurator.CopyOptions(options, copied);
+        var failure = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(
+            SquirixServer.StartAsync(copied, token).AsTask(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(failure.Message).Contains("configure GenesisManifestPath or Join", StringComparison.Ordinal);
+    }
+
+    /// <summary>A legacy topology is refused before public startup opens its configured data directory.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task StaticStartupLeavesVolumeUntouched(CancellationToken token)
+    {
+        using var directory = new TempDirectory("legacy-ring-startup");
+        var legacy = Path.Join(directory, Ledger.CurrentFileName);
+        byte[] original = [11, 12, 13];
+        await File.WriteAllBytesAsync(legacy, original, token);
+        var options = Bootstrap();
+        options.Peers = [new SquirixServerPeerOptions { NodeId = options.NodeId, Uri = options.Uri }];
+        options.DataDirectory = directory;
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(
+            SquirixServer.StartAsync(options, token).AsTask(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(failure.Message).Contains("Static cluster topology is not supported", StringComparison.Ordinal);
+        _ = await Assert.That(File.Exists(Path.Join(directory, DataDirectoryLock.LockFileName))).IsFalse();
+        var after = await File.ReadAllBytesAsync(legacy, token);
+        _ = await Assert.That(after.AsSpan().SequenceEqual(original)).IsTrue();
     }
 
     /// <summary>A fresh voter without explicit authorization cannot initialize a catalog.</summary>
@@ -181,7 +228,6 @@ public sealed class CatalogSettingsTests
 
     private static SquirixServerOptions Bootstrap() => new()
     {
-        DynamicClusterEnabled = true,
         NodeId = "n1",
         Uri = new Uri("https://127.0.0.1:6100"),
         AutomaticFailoverEnabled = true,
