@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -20,14 +19,14 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
 {
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
-    private readonly ILocalCacheSnapshotReader<StoredValue> _reader;
+    private readonly PhysicalCache<StoredValue>.PhysicalCacheReader _reader;
     private readonly INodeLocator _owners;
     private readonly ReplicatedCache _cache;
 
     internal CatalogKeyScan(
         CatalogHostState catalog,
         ReplicaGroupCommitters committers,
-        ILocalCacheSnapshotReader<StoredValue> reader,
+        PhysicalCache<StoredValue>.PhysicalCacheReader reader,
         INodeLocator owners,
         ILogicalNamespacedCache<StoredValue> local)
     {
@@ -92,29 +91,22 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
         CancellationToken token)
     {
         var limit = int.CreateChecked(request.Limit);
-        var keys = new SortedSet<string>(StringComparer.Ordinal);
-        await foreach (var key in _reader.EnumerateLiveKeysAsync(token).ConfigureAwait(false))
+        var page = new ClusterScanResponse { Revision = request.Revision, AfterKey = request.AfterKey };
+        await foreach (var key in _reader.EnumerateScanKeysAsync(cacheName, request.AfterKey, token).ConfigureAwait(false))
         {
-            if (!string.Equals(key.Namespace, cacheName, StringComparison.Ordinal) ||
-                string.CompareOrdinal(key.Key, request.AfterKey) <= 0 ||
-                !string.Equals(_owners.GetOwner(cacheName, key.Key), request.GroupId, StringComparison.Ordinal))
+            if (!string.Equals(_owners.GetOwner(cacheName, key.Key), request.GroupId, StringComparison.Ordinal))
                 continue;
 
             leader.Applier.SourceAuthority?.RequireServing(cacheName, key.Key);
-            _ = keys.Add(key.Key);
-            if (keys.Count > limit + 1 && keys.Max is { } last)
-                _ = keys.Remove(last);
-        }
+            if (page.Keys.Count == limit)
+            {
+                page.More = true;
+                break;
+            }
 
-        var more = keys.Count > limit;
-        if (more && keys.Max is { } extra)
-            _ = keys.Remove(extra);
-
-        var page = new ClusterScanResponse { Revision = request.Revision, More = more, AfterKey = keys.Max ?? request.AfterKey };
-        foreach (var key in keys)
-        {
-            if (await _cache.GetEntryAsync(cacheName, key, null, token).ConfigureAwait(false) != null)
-                page.Keys.Add(key);
+            page.AfterKey = key.Key;
+            if (await _cache.GetEntryAsync(cacheName, key.Key, null, token).ConfigureAwait(false) != null)
+                page.Keys.Add(key.Key);
         }
 
         return page;

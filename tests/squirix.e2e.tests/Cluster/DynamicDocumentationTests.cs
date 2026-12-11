@@ -46,6 +46,7 @@ public sealed class DynamicDocumentationTests
         _ = await Assert.That((await native.GetValueAsync(NativeKey, token)).Found).IsFalse();
         _ = await Assert.That((await resp.StringGetAsync(RespKey).WaitAsync(token)).IsNull).IsTrue();
         await WriteAndReadAsync((native, resp), ("native-pre-join", "resp-pre-join"), token);
+        await VerifyScanPagesAsync(native, token);
 
         using var candidate = new DynamicProcessNode("d")
         {
@@ -73,6 +74,20 @@ public sealed class DynamicDocumentationTests
         _ = await Assert.That(await ReadPrimaryPortAsync(redis, survivor.RespUri, token)).IsEqualTo(replacement.RespUri.Port);
         await ReadAsync((native, resp), ("native-before-stop", "resp-before-stop"), token);
         await WriteAndReadAsync((native, resp), ("native-after-failover", "resp-after-failover"), token);
+    }
+
+    private static async Task VerifyScanPagesAsync(ICache<string> cache, CancellationToken token)
+    {
+        const string second = "{process4193}:scan";
+        await cache.SetAsync(second, "second", cancellationToken: token);
+        var firstPage = await cache.ScanAsync(1, cancellationToken: token);
+        _ = await Assert.That(firstPage.Keys.Length).IsEqualTo(1);
+        _ = await Assert.That(firstPage.Keys[0]).IsEqualTo(NativeKey);
+        _ = await Assert.That(firstPage.NextCursor).IsNotNull();
+
+        var next = await cache.ScanAsync(1, firstPage.NextCursor, token);
+        _ = await Assert.That(next.Keys.Length).IsEqualTo(1);
+        _ = await Assert.That(next.Keys[0]).IsEqualTo(second);
     }
 
     private static async Task<int> ReadPrimaryPortAsync(ConnectionMultiplexer redis, Uri seed, CancellationToken token)

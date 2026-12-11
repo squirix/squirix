@@ -27,9 +27,9 @@ internal sealed class NativePeerFixture : IDisposable
     private readonly X509Certificate2 _server;
     private readonly PeerHandshakeVerifier _verifier;
 
-    internal NativePeerFixture()
+    internal NativePeerFixture(string node = Node)
     {
-        _server = SharedClusterCertificates.CreateNodeCertificate(Node);
+        _server = SharedClusterCertificates.CreateNodeCertificate(node);
         Material = CreateMaterial();
         _verifier = new PeerHandshakeVerifier(Material.PeerChains!, TimeProvider.System, NullLogger.Instance);
         _listener.Start();
@@ -110,29 +110,11 @@ internal sealed class NativePeerFixture : IDisposable
 
     internal Task<SslStream> AcceptTlsAsync(CancellationToken cancellationToken) => AcceptTlsAsync(null, cancellationToken);
 
-    internal async Task<SslStream> AcceptTlsAsync(Action? beforeAuthenticate, CancellationToken cancellationToken)
-    {
-        var socket = await _listener.AcceptSocketAsync(cancellationToken);
-        var stream = new SslStream(new NetworkStream(socket, true));
-        try
-        {
-            var options = new SslServerAuthenticationOptions
-            {
-                ServerCertificate = _server,
-                ClientCertificateRequired = true,
-                ApplicationProtocols = [PeerFrames.Protocol],
-                RemoteCertificateValidationCallback = (_, cert, _, _) => cert is X509Certificate2 presented && _verifier.VerifyExpectedPeer(presented, "node-a"),
-            };
-            beforeAuthenticate?.Invoke();
-            await stream.AuthenticateAsServerAsync(options, cancellationToken);
-            return stream;
-        }
-        catch
-        {
-            await stream.DisposeAsync();
-            throw;
-        }
-    }
+    internal Task<SslStream> AcceptTlsAsync(Action? beforeAuthenticate, CancellationToken cancellationToken) =>
+        AcceptTlsAsync(beforeAuthenticate, PeerFrames.Protocol, cancellationToken);
+
+    internal Task<SslStream> AcceptCatalogTlsAsync(CancellationToken cancellationToken) =>
+        AcceptTlsAsync(null, CatalogJoinWire.Protocol, cancellationToken);
 
     private static MtlsCertificate CreateMaterial()
     {
@@ -151,6 +133,30 @@ internal sealed class NativePeerFixture : IDisposable
         {
             client?.Dispose();
             authority?.Dispose();
+        }
+    }
+
+    private async Task<SslStream> AcceptTlsAsync(Action? beforeAuthenticate, SslApplicationProtocol protocol, CancellationToken cancellationToken)
+    {
+        var socket = await _listener.AcceptSocketAsync(cancellationToken);
+        var stream = new SslStream(new NetworkStream(socket, true));
+        try
+        {
+            var options = new SslServerAuthenticationOptions
+            {
+                ServerCertificate = _server,
+                ClientCertificateRequired = true,
+                ApplicationProtocols = [protocol],
+                RemoteCertificateValidationCallback = (_, cert, _, _) => cert is X509Certificate2 presented && _verifier.VerifyExpectedPeer(presented, "node-a"),
+            };
+            beforeAuthenticate?.Invoke();
+            await stream.AuthenticateAsServerAsync(options, cancellationToken);
+            return stream;
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
         }
     }
 }

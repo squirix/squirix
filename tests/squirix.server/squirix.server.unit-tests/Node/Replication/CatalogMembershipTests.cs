@@ -114,6 +114,25 @@ public sealed class CatalogMembershipTests
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((checkpoint, stale), static pair => pair.checkpoint.ValidateSuccessor(pair.stale));
     }
 
+    /// <summary>A new admission must follow the last committed catalog checkpoint.</summary>
+    /// <param name="index">The proposed admission index.</param>
+    /// <param name="accepted">Whether that index is beyond the previous snapshot.</param>
+    [Test]
+    [Arguments(50UL, false)]
+    [Arguments(100UL, false)]
+    [Arguments(101UL, true)]
+    public void ValidatesAdmissionAtCheckpoint(ulong index, bool accepted)
+    {
+        var original = Bootstrap();
+        var current = new CatalogCheckpoint(Cluster, 100, null, original);
+        var (membership, _) = original.ApplyAdmission(Request(), "d", index);
+        var successor = current with { Revision = 101, Membership = membership };
+        if (accepted)
+            current.ValidateSuccessor(successor);
+        else
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((current, successor), static pair => pair.current.ValidateSuccessor(pair.successor));
+    }
+
     private static CatalogMembership Bootstrap() =>
         CatalogMembership.Bootstrap(new GenesisManifest(1, Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]), 1);
 
