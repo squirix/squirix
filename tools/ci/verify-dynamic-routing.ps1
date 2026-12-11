@@ -2,8 +2,6 @@
 param(
     [Parameter(Mandatory)][string]$Results,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$TestedRevision,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$BaselineRevision,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$BaselineWorkloadPatch,
     [Parameter(Mandatory)][ValidateSet('uniform', 'tagged')][string]$Workload,
     [Parameter(Mandatory)][string]$OutputPath
 )
@@ -127,9 +125,9 @@ function Compare-Runs([string]$Protocol, [int[]]$Clients, [bool]$Resp) {
 }
 
 $revision = Get-Content -LiteralPath (Join-Path $Results 'revision.json') -Raw | ConvertFrom-Json -AsHashtable
-if ($revision.workflow -notmatch '^[0-9a-f]{40}$' -or $revision.tested -cne $TestedRevision -or $revision.baseline -cne $BaselineRevision -or
-    $revision.baselineWorkloadPatch -cne $BaselineWorkloadPatch -or $revision.workload -cne $Workload) {
-    throw 'Routing benchmark revision or workload metadata does not match this run.'
+if ($revision.workflow -notmatch '^[0-9a-f]{40}$' -or $revision.tested -cne $TestedRevision -or $revision.workload -cne $Workload -or
+    $revision.baselineMode -cne 'quorum-static' -or $revision.candidateMode -cne 'dynamic') {
+    throw 'Routing benchmark revision, workload, or modes do not match this run.'
 }
 $cases = @(Compare-Runs 'Native' @(1, 48, 256) $false; Compare-Runs 'RESP' @(1, 48) $true)
 [ordered]@{ revision = $revision; scope = 'steady-state-routing'; cases = $cases } |
