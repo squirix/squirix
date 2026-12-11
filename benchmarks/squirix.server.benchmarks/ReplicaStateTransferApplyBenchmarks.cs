@@ -28,7 +28,7 @@ namespace Squirix.Server.Benchmarks;
 /// state sink, the journal chain and the cache of the node.
 /// </summary>
 [MemoryDiagnoser]
-[SimpleJob(warmupCount: 1, iterationCount: 3, invocationCount: 16)]
+[SimpleJob(warmupCount: 1, iterationCount: 3)]
 public class ReplicaStateTransferApplyBenchmarks
 {
     private const string CacheName = "cache";
@@ -136,6 +136,7 @@ public class ReplicaStateTransferApplyBenchmarks
     /// <returns>A task that completes when all entries are written.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
     [Benchmark(OperationsPerInvoke = MessagesPerInvoke * EntriesPerMessage)]
+    [InvocationCount(16)]
     public async Task WriteMessageAsync()
     {
         var sink = ThrowHelper.Required(_sink, "Benchmark sink was not initialized.");
