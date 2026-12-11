@@ -32,6 +32,8 @@ internal sealed class Options
 
     internal bool Json { get; private set; }
 
+    internal string? OutputPath { get; private set; }
+
     internal int WorkerCount => Duration > TimeSpan.Zero ? Concurrency : Math.Min(Concurrency, Operations);
 
     internal TimeSpan KeyLifetime => TimeSpan.FromHours(1) + Warmup + Duration;
@@ -76,6 +78,9 @@ internal sealed class Options
                 case "--format" when !formatSeen && (string.Equals(value, "text", StringComparison.Ordinal) || string.Equals(value, "json", StringComparison.Ordinal)):
                     options.Json = string.Equals(value, "json", StringComparison.Ordinal);
                     formatSeen = true;
+                    break;
+                case "--output" when options.OutputPath == null && !string.IsNullOrWhiteSpace(value) && !value.StartsWith("--", StringComparison.Ordinal):
+                    options.OutputPath = value;
                     break;
                 case "--warmup" when !warmupSeen && TryReadNumber(value, 0, 3600, out var warmup):
                     options.Warmup = TimeSpan.FromSeconds(warmup);

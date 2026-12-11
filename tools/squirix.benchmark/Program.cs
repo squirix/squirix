@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Text.Json;
 using System.Threading;
@@ -14,6 +15,7 @@ internal static class Program
     private const string Usage = "Usage: squirix-bench <endpoint> <cache> <get|set> [operations=10000] [concurrency=16] [--warmup <seconds>]\n" +
         "       squirix-bench <endpoint> <cache> <get|set> --duration <seconds> [--concurrency <count>] [--warmup <seconds>]\n" +
         "Output: --format text (default) or --format json.\n" +
+        "        --output <path> writes the report to a new file instead of stdout.\n" +
         "Native SDK: tcp:// or https://. RESP: redis:// or rediss:// with an explicit port.";
 
     private static async Task<int> Main(string[] args)
@@ -48,7 +50,10 @@ internal static class Program
             var output = options.Json
                 ? FormatJson(options, operations, elapsed, throughput, p50, p99)
                 : string.Create(CultureInfo.InvariantCulture, $"{options.Workload}: {operations} operations, {throughput:F2} ops/s, p50 {p50:F3} ms, p99 {p99:F3} ms");
-            await Console.Out.WriteLineAsync(output.AsMemory(), CancellationToken.None).ConfigureAwait(false);
+            if (options.OutputPath is { } path)
+                await WriteReportAsync(path, output, cancellation.Token).ConfigureAwait(false);
+            else
+                await Console.Out.WriteLineAsync(output.AsMemory(), CancellationToken.None).ConfigureAwait(false);
             return 0;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -64,6 +69,29 @@ internal static class Program
         finally
         {
             Console.CancelKeyPress -= interrupt;
+        }
+    }
+
+    private static async Task WriteReportAsync(string path, string output, CancellationToken cancellationToken)
+    {
+        var destination = Path.GetFullPath(path);
+        if (Path.GetDirectoryName(destination) is not { Length: > 0 } directory)
+            throw new IOException("The output path must name a file.");
+
+        var temporary = Path.Join(directory, $".squirix-bench-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await File.WriteAllTextAsync(temporary, output + Environment.NewLine, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, destination);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException($"Could not write the benchmark report to '{destination}'.", exception);
+        }
+        finally
+        {
+            File.Delete(temporary);
         }
     }
 

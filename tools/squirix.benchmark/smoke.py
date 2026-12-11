@@ -3,8 +3,10 @@
 import argparse
 import json
 import math
+from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 
 
@@ -92,6 +94,33 @@ def rejects_invalid_format(tool, endpoint):
     require(result.returncode == 2 and "--format text" in result.stderr and not result.stdout, "Expected format error on stderr")
 
 
+def writes_selected_format_to_file(tool, endpoint):
+    with tempfile.TemporaryDirectory(prefix="squirix-bench-output-") as directory:
+        output_dir = Path(directory)
+        json_path = output_dir / "benchmark report.json"
+        result = invoke(tool, endpoint, "get", "37", "4", "--format", "json", "--output", str(json_path))
+        require(result.returncode == 0 and not result.stdout and not result.stderr, f"JSON file output failed: {result.stderr}")
+        report = json.loads(json_path.read_text(encoding="utf-8"))
+        require(report["schemaVersion"] == 1 and report["operations"] == 37, "Incorrect report in the JSON file")
+
+        text_path = output_dir / "report.txt"
+        result = invoke(tool, endpoint, "set", "7", "4", "--output", str(text_path))
+        require(result.returncode == 0 and not result.stdout and not result.stderr, f"Text file output failed: {result.stderr}")
+        require(text_path.read_text(encoding="utf-8").startswith("set: 7 operations, "), "Incorrect report in the text file")
+        require(sorted(path.name for path in output_dir.iterdir()) == [json_path.name, text_path.name], "Found a temporary report file")
+
+
+def preserves_an_existing_file(tool, endpoint):
+    with tempfile.TemporaryDirectory(prefix="squirix-bench-output-") as directory:
+        output_dir = Path(directory)
+        report_path = output_dir / "existing.json"
+        report_path.write_text("Existing report\n", encoding="utf-8")
+        result = invoke(tool, endpoint, "get", "1", "1", "--format", "json", "--output", str(report_path))
+        require(result.returncode == 1 and not result.stdout and report_path.name in result.stderr, "Expected a file error on stderr")
+        require(report_path.read_text(encoding="utf-8") == "Existing report\n", "The existing report was modified")
+        require(list(output_dir.iterdir()) == [report_path], "Found an incomplete report file")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tool")
@@ -100,7 +129,8 @@ def main():
     args = parser.parse_args()
     for protocol, endpoint in (("native", args.native_endpoint), ("resp", args.resp_endpoint)):
         for test in (fixed_count_excludes_warmup, timed_run_completes_after_warmup, rejects_conflicting_measurement_modes,
-                     explicit_text_uses_the_default_layout, json_reports_fixed_operation_count, json_reports_timed_run, rejects_invalid_format):
+                     explicit_text_uses_the_default_layout, json_reports_fixed_operation_count, json_reports_timed_run, rejects_invalid_format,
+                     writes_selected_format_to_file, preserves_an_existing_file):
             test(args.tool, endpoint)
             print(f"PASS {protocol} {test.__name__}")
 
