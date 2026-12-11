@@ -64,7 +64,7 @@ def parse_json_report(tool, endpoint, workload, *options):
     result = invoke(tool, endpoint, workload, *options, "--format", "json")
     require(result.returncode == 0 and not result.stderr, f"Expected a clean JSON result: {result.stderr}")
     report = json.loads(result.stdout)
-    scheme = endpoint.split(":", 1)[0]
+    scheme = endpoint.split(":", 1)[0].lower()
     require(report["schemaVersion"] == 1, "Expected schema version 1")
     require(report["protocol"] == ("resp" if scheme in ("redis", "rediss") else "sdk"), "Wrong protocol")
     require(report["tls"] is (scheme in ("https", "rediss")), "Wrong TLS flag")
