@@ -184,7 +184,7 @@ internal static class DynamicTopologyProbe
             if (view?.Groups.Count == replicas + 1)
             {
                 var (smallest, largest, moved) = CountSlots(view);
-                if (largest - smallest <= 1 && moved is > 0)
+                if (largest - smallest <= 1 && moved is > 0 && AllGroupsServe(view, replicas + 1))
                     return (view.Revision, smallest, moved, view.Ranges.Count, VerifyVoters(view, replicas));
 
                 if (moved > completed)
@@ -205,6 +205,76 @@ internal static class DynamicTopologyProbe
 
             await Task.Delay(TimeSpan.FromSeconds(1), TimeProvider.System, deadline.Token).ConfigureAwait(false);
         }
+    }
+
+    internal static async Task<JsonObject> ReadBalancedAuthorityAsync(Uri endpoint, int replicas, CancellationToken token)
+    {
+        _ = await WaitForBalancedSlotCountsAsync(endpoint, replicas, TimeSpan.FromSeconds(50), token).ConfigureAwait(false);
+        using var channel = new PublicBinaryChannel(endpoint);
+        var view = await new CacheWireClient(channel).ReadTopologyAsync(1, token).ConfigureAwait(false);
+        VerifyBalancedPlacement(view, replicas);
+
+        var voters = VerifyVoters(view, replicas);
+        var ownership = new JsonArray();
+        var groups = new JsonObject();
+        var servingVoters = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            var leaderIsVoter = false;
+            foreach (var voter in CollectionsMarshal.AsSpan(group.Voters))
+            {
+                leaderIsVoter |= string.Equals(voter.NodeId, group.LeaderNodeId, StringComparison.Ordinal);
+                _ = servingVoters.Add(voter.NodeId);
+            }
+
+            if (!leaderIsVoter)
+                throw new InvalidOperationException($"Group {group.GroupId} advertises a leader outside its voters.");
+
+            var count = 0;
+            foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+            {
+                if (string.Equals(range.GroupId, group.GroupId, StringComparison.Ordinal))
+                    count += int.CreateChecked(range.EndSlot - range.FirstSlot);
+            }
+
+            groups.Add(group.GroupId, new JsonObject
+            {
+                ["slots"] = count,
+                ["leader"] = group.LeaderNodeId,
+                ["term"] = group.LeaderTerm,
+            });
+        }
+
+        if (servingVoters.Count != replicas + 1)
+            throw new InvalidOperationException("The admitted process does not participate in the serving replica groups.");
+
+        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+        {
+            JsonNode entry = new JsonObject
+            {
+                ["first"] = range.FirstSlot,
+                ["end"] = range.EndSlot,
+                ["group"] = range.GroupId,
+                ["epoch"] = range.Epoch,
+            };
+            ownership.Add(entry);
+        }
+
+        return new JsonObject
+        {
+            ["revision"] = view.Revision,
+            ["ownership"] = ownership,
+            ["groups"] = groups,
+            ["voters"] = voters,
+        };
+    }
+
+    private static void VerifyBalancedPlacement(ClusterTopologyResponse view, int replicas)
+    {
+        var (smallest, largest, moved) = CountSlots(view);
+        var expected = RedisHashSlot.Count / (replicas + 1);
+        if (view.Nodes.Count != replicas + 1 || !AllGroupsServe(view, replicas + 1) || smallest != expected || largest - smallest > 1 || moved < expected || moved > expected + 1)
+            throw new InvalidOperationException("The complete slot map is not balanced with serving authority in every group.");
     }
 
     private static JsonObject VerifyVoters(ClusterTopologyResponse view, int replicas)
