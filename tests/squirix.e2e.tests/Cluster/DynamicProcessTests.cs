@@ -291,7 +291,7 @@ public sealed class DynamicProcessTests
         using var candidate = new DynamicProcessNode("candidate");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], replicaCount, token);
-        var (ownerGroup, ownerEpoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, key, sourceEpoch + 1, token);
+        var (ownerGroup, ownerEpoch, voters) = await DynamicJoinedFollower.WaitForCutoverAsync(processes, joined, key, sourceEpoch + 1, token);
         _ = await Assert.That(ownerGroup).IsNotEqualTo(sourceGroup);
         _ = await Assert.That(voters.Length).IsEqualTo(replicaCount);
         _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
