@@ -256,7 +256,7 @@ jobs:
                     # Every run that builds here also tests on ARM, Windows or macOS.
                     runtime-assets: test-runners
 
-    # Packs the library packages and runs the sample against them on both frameworks. It has a runner of its own so the jobs
+    # Packs the libraries and benchmark tool, then checks them on both frameworks. It has a runner of its own so the jobs
     # that wait for the build outputs of build-ubuntu do not wait for it too.
     package-smoke:
         name: Package Smoke (Ubuntu / .NET 10 and 11)
@@ -295,7 +295,7 @@ jobs:
                 run: bash tools/ci/ensure-dev-https-cert.sh
 
             # The smoke restores into a package folder of its own, so the package cache of the build jobs is of no use here.
-            # `dotnet pack` builds the library packages for both frameworks. SquirixToolCheck builds them without analyzers, which the
+            # `dotnet pack` builds the library and tool packages for both frameworks. SquirixToolCheck builds them without analyzers, which the
             # analysis shards already run on them (and on the sample); see Directory.Build.props.
             -   name: Run External Package Smoke
                 env:

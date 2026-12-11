@@ -118,6 +118,7 @@ async Task<int> FallbackAsync(string reason)
             $"dotnet add package squirix --version {version}",
             $"dotnet add package squirix.server --version {version}",
             $"dotnet tool install --global squirix.server.tool --version {version}",
+            $"dotnet tool install --global squirix.benchmark --version {version}",
             string.Empty,
             "## Links",
             string.Empty,
