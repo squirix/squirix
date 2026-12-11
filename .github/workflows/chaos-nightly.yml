@@ -14,6 +14,11 @@ on:
                 required: false
                 default: false
                 type: boolean
+            parallel_cp:
+                description: 'Run live overlapping-slot handoffs with leader replacement and seedless restart'
+                required: false
+                default: false
+                type: boolean
 
 permissions:
     contents: read
@@ -261,19 +266,86 @@ jobs:
                       TestResults/dynamic-histories/*.json
                       test-output-dynamic-*.log
 
+    parallel-handoff-cp:
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.parallel_cp }}
+        needs: checker-controls
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        env:
+            SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/parallel-handoff
+        steps:
+            - name: Checkout the checked revision
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  ref: ${{ needs.checker-controls.outputs.commit }}
+                  persist-credentials: false
+
+            - name: Setup .NET
+              uses: ./.github/actions/setup-sdk
+              with:
+                  net10-runtime: 'true'
+
+            - name: Ensure dev HTTPS certificate
+              shell: bash
+              run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
+
+            - name: Check overlapped slot handoffs through real elections and restart
+              shell: pwsh
+              run: |
+                  $results = $env:SQUIRIX_DYNAMIC_TEST_RESULTS
+                  New-Item -ItemType Directory -Force $results | Out-Null
+                  @{workflow = $env:GITHUB_WORKFLOW_SHA; tested = (git rev-parse HEAD)} |
+                    ConvertTo-Json | Set-Content (Join-Path $results 'revision.json')
+                  dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj -c Release `
+                    --treenode-filter '/*/*/CatalogHandoffElectionHostingTests/ParallelSlotsSurviveLeaderChanges' `
+                    --maximum-parallel-tests 1 --minimum-expected-tests 4 --zero-tests-policy strict `
+                    --results-directory $results --report-trx --report-trx-filename parallel-slots.trx
+                  if ($LASTEXITCODE -ne 0) { throw "Parallel handoff failed with exit code $LASTEXITCODE." }
+                  [xml]$report = Get-Content -Raw (Join-Path $results 'parallel-slots.trx')
+                  $passed = @($report.TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Passed')
+                  if ($passed.Count -ne 4) { throw 'Expected all four parallel handoff cases to pass.' }
+                  foreach ($rf in @(3, 5)) {
+                      foreach ($order in @('forward', 'reverse')) {
+                          $path = Join-Path $results "parallel-slots-rf$rf-$order.jsonl"
+                          $trace = @(Get-Content -LiteralPath $path | ForEach-Object { $_ | ConvertFrom-Json })
+                          if ('verified-cold-restart' -notin $trace.phase) { throw "Missing cold restart evidence in $path." }
+                          $elections = @($trace | Where-Object phase -eq 'election')
+                          if ($elections.Count -ne 3 -or @($elections | Where-Object { $_.newTerm -le $_.oldTerm }).Count -ne 0) {
+                              throw "Expected three observed term increases in $path."
+                          }
+                      }
+                  }
+
+            - name: Upload parallel handoff evidence
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+              with:
+                  name: parallel-handoff-cp-attempt-${{ github.run_attempt }}
+                  retention-days: 30
+                  if-no-files-found: warn
+                  path: TestResults/parallel-handoff/
+
     dynamic-cluster-balance:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_balance }}
         needs: checker-controls
         runs-on: ubuntu-latest
-        timeout-minutes: 165
+        timeout-minutes: 175
         strategy:
             fail-fast: false
             matrix:
                 include:
                     - replicas: 3
-                      filter: RfThreeExpansionBalancesAllSlots
+                      workload: empty
+                      filter: EmptyRfThreeExpansionBalancesAllSlots
                     - replicas: 5
-                      filter: RfFiveExpansionBalancesAllSlots
+                      workload: empty
+                      filter: EmptyRfFiveExpansionBalancesAllSlots
+                    - replicas: 3
+                      workload: populated
+                      filter: PopulatedRfThreeBalancesAllSlots
+                    - replicas: 5
+                      workload: populated
+                      filter: PopulatedRfFiveBalancesAllSlots
         env:
             SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-balance
         steps:
@@ -292,7 +364,7 @@ jobs:
               shell: bash
               run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
 
-            - name: Verify complete RF${{ matrix.replicas }} slot balance
+            - name: Verify complete RF${{ matrix.replicas }} ${{ matrix.workload }} slot balance
               shell: pwsh
               run: |
                   New-Item -ItemType Directory -Force TestResults | Out-Null
@@ -307,7 +379,7 @@ jobs:
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
-                  name: dynamic-cluster-balance-rf${{ matrix.replicas }}-attempt-${{ github.run_attempt }}
+                  name: dynamic-cluster-balance-rf${{ matrix.replicas }}-${{ matrix.workload }}-attempt-${{ github.run_attempt }}
                   retention-days: 30
                   if-no-files-found: warn
                   path: TestResults/
