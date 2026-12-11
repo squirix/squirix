@@ -18,7 +18,7 @@ internal static class ChaosSchedule
     internal static List<(string Kind, int[] Nodes)> Build(BigInteger seed, int replicas, string scenario)
     {
         if (string.Equals(scenario, "disk-recovery", StringComparison.Ordinal))
-            return [("disk-full", [1, 0, 2])];
+            return [("disk-full", replicas == 3 ? [1, 0, 2] : [1, 0, 2, 3, 4])];
 
         var random = new ReplayRandom(seed);
         string[] faults = [.. Faults];
