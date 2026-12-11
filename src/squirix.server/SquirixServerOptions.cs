@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
@@ -34,7 +35,7 @@ public sealed class SquirixServerOptions
     public string ClusterId { get; set; } = "cluster";
 
     /// <summary>
-    /// Gets or sets the configuration generation of the cluster topology.
+    /// Gets or sets the legacy topology generation for offline diagnostics.
     /// Default is <c language="csharp">1</c>; must be greater than zero.
     /// </summary>
     /// <remarks>
@@ -64,9 +65,6 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public TimeSpan ForwardConnectTimeout { get; set; } = TopologyOptions.DefaultForwardConnectTimeout;
 
-    /// <summary>Gets or sets a value indicating whether the node uses a persisted dynamic cluster catalog.</summary>
-    public bool DynamicClusterEnabled { get; set; }
-
     /// <summary>Gets or sets the file authorizing a fresh metadata voter. A returning voter can restore its manifest from disk.</summary>
     public string? GenesisManifestPath { get; set; }
 
@@ -88,7 +86,7 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the local node identifier.</summary>
     public string NodeId { get; set; } = "node";
 
-    /// <summary>Gets or sets the configured cluster peers. When empty, the local node is added automatically at runtime.</summary>
+    /// <summary>Gets or sets legacy peers for offline diagnostics. Server startup rejects configured peers.</summary>
     public IReadOnlyList<SquirixServerPeerOptions> Peers { get; set; } = Array.Empty<SquirixServerPeerOptions>();
 
     /// <summary>Gets or sets the memory accounting override. <see langword="null" /> uses startup configuration, which defaults to disabled.</summary>
@@ -129,8 +127,8 @@ public sealed class SquirixServerOptions
     public int? RebalanceDiagnosticSlot { get; set; }
 
     /// <summary>
-    /// Gets or sets the replica factor including the original owner.
-    /// Default is <c language="csharp">1</c>; must be between 1 and 5 and cannot exceed the number of configured peers.
+    /// Gets or sets the replica factor. The default <c language="csharp">1</c> is for standalone startup.
+    /// A dynamic cluster uses three to five data replicas and must match its genesis manifest.
     /// </summary>
     /// <remarks>
     /// A value greater than one activates replication. It requires persistence (see <see cref="UsePersistence" />), which
@@ -149,7 +147,7 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the binary cache endpoint. Use tcp for plain TCP or https for TLS.</summary>
     public Uri Uri { get; set; } = new("tcp://localhost:5001");
 
-    /// <summary>Gets or sets the number of consistent-hash virtual nodes.</summary>
+    /// <summary>Gets or sets the legacy virtual-node count for offline diagnostics.</summary>
     public int VirtualNodes { get; set; } = 128;
 
     /// <summary>Gets or sets a value indicating whether startup waits for journal recovery before serving traffic.</summary>
@@ -158,6 +156,20 @@ public sealed class SquirixServerOptions
     internal EvictionOptions? Eviction { get; set; }
 
     internal string? SettingsFilePath { get; set; }
+
+    internal bool LegacyRingKeysPresent { get; set; }
+
+    internal string? LegacyStartupFailure => HasLegacyRingConfiguration
+        ? "Static cluster topology is not supported. Remove Peers, VirtualNodes and ConfigurationGeneration. To run a cluster, configure GenesisManifestPath or Join and a fresh data directory."
+        : null;
+
+    /// <summary>Gets a value indicating whether startup requires the cluster catalog.</summary>
+    internal bool UsesClusterCatalog =>
+        GenesisManifestPath != null || Join != null || MetadataReplacement != null ||
+        (!HasLegacyRingConfiguration && (ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled));
+
+    private bool HasLegacyRingConfiguration =>
+        LegacyRingKeysPresent || Peers is { Count: > 0 } || VirtualNodes != 128 || ConfigurationGeneration != 1;
 
     /// <summary>Validates the current configuration without throwing.</summary>
     /// <param name="errors">Validation errors when the method returns <see langword="false" />.</param>
@@ -219,6 +231,27 @@ public sealed class SquirixServerOptions
         };
     }
 
+    internal static bool ContainsLegacyRingKeys(JsonElement cluster)
+    {
+        foreach (var property in cluster.EnumerateObject())
+        {
+            if (string.Equals(property.Name, nameof(Peers), StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(property.Name, nameof(VirtualNodes), StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(property.Name, nameof(ConfigurationGeneration), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static void ValidateStartup(SquirixServerOptions options)
+    {
+        if (options.LegacyStartupFailure is { } failure)
+            throw new ArgumentException(failure, nameof(options));
+
+        Validate(options);
+    }
+
     private static bool TryValidateOptions(SquirixServerOptions options, out IReadOnlyList<string> errors)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -238,7 +271,7 @@ public sealed class SquirixServerOptions
             return false;
         }
 
-        var validated = options.DynamicClusterEnabled ? LocalTopology(topology) : topology;
+        var validated = options.UsesClusterCatalog ? LocalTopology(topology) : topology;
         if (!TopologyValidator.TryValidate(validated, options.PersistenceEnabled, options.DataDirectory, out errors))
             return false;
 
@@ -279,15 +312,12 @@ public sealed class SquirixServerOptions
 
     private static string? ValidateDynamicOptions(SquirixServerOptions options) => options switch
     {
-        { DynamicClusterEnabled: false, GenesisManifestPath: not null } => "GenesisManifestPath requires DynamicClusterEnabled.",
-        { DynamicClusterEnabled: false, Join: not null } => "Join requires DynamicClusterEnabled.",
-        { DynamicClusterEnabled: false, MetadataReplacement: not null } => "MetadataReplacement requires DynamicClusterEnabled.",
-        { DynamicClusterEnabled: false } => null,
+        { UsesClusterCatalog: false } => null,
         { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
         { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
             "Dynamic clustering requires replication, automatic failover and quorum reads.",
         { ReplicaCount: < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount } => "Dynamic data replicas require ReplicaCount between 3 and 5.",
-        { Peers.Count: > 0 } or { VirtualNodes: not 128 } or { ConfigurationGeneration: not 1 } =>
+        { HasLegacyRingConfiguration: true } =>
             "Dynamic clustering takes peer addresses and voting identities from the genesis manifest. Remove static Peers, VirtualNodes and ConfigurationGeneration.",
         { GenesisManifestPath: not null, Join: not null } => "Choose explicit genesis or an existing cluster to join.",
         { Join: not null } when !Guid.TryParse(options.ClusterId, out var clusterId) || clusterId == Guid.Empty =>
