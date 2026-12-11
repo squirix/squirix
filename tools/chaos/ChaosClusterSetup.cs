@@ -20,6 +20,53 @@ internal sealed class ChaosClusterSetup
         this.session = session;
     }
 
+    internal static JsonObject CreateGenesis(Guid clusterId, string[] nodes)
+    {
+        var voters = new JsonArray();
+        var dataMembers = new JsonArray();
+        for (var index = 0; index < nodes.Length; index++)
+        {
+            var address = nodes[index];
+            var member = new JsonObject
+            {
+                ["NodeId"] = $"n{index}",
+                ["Incarnation"] = Guid.NewGuid().ToString("D"),
+                ["NativeAddress"] = $"https://{address}:5000/",
+                ["PeerAddress"] = $"https://{address}:5001/",
+                ["RespAddress"] = $"rediss://{address}:5003/",
+            };
+            var memberList = index < 3 ? voters : dataMembers;
+            memberList.Insert(memberList.Count, member);
+        }
+
+        var manifest = new JsonObject { ["Version"] = 1, ["ClusterId"] = clusterId.ToString("D"), ["Voters"] = voters };
+        if (dataMembers.Count != 0)
+            manifest["DataMembers"] = dataMembers;
+
+        return manifest;
+    }
+
+    internal static JsonObject CreateSettings(Guid clusterId, string node, int index, int replicas) => new()
+    {
+        ["Squirix"] = new JsonObject
+        {
+            ["Cluster"] = new JsonObject
+            {
+                ["ClusterId"] = clusterId.ToString("D"),
+                ["NodeId"] = $"n{index}",
+                ["Uri"] = $"https://{node}:5000/",
+                ["GenesisManifestPath"] = "genesis.json",
+                ["ReplicaCount"] = replicas,
+                ["PersistenceEnabled"] = true,
+                ["ReplicationEnabled"] = true,
+                ["AutomaticFailoverEnabled"] = true,
+                ["QuorumReadsEnabled"] = true,
+                ["DataDirectory"] = "/data",
+            },
+            ["PrometheusMetrics"] = new JsonObject { ["enabled"] = true },
+        },
+    };
+
     internal async Task StartAsync()
     {
         if (!this.session.LeaderExit)
@@ -41,12 +88,9 @@ internal sealed class ChaosClusterSetup
         await this.CreateCertificatesAsync().ConfigureAwait(false);
         _ = await this.session.DockerAsync(["network", "create", this.session.Name]).ConfigureAwait(false);
         this.session.NetworkCreated = true;
-        var peers = new JsonArray();
-        for (var i = 0; i < this.session.Nodes.Length; i++)
-            peers.Insert(peers.Count, new JsonObject { ["NodeId"] = $"n{i}", ["Uri"] = $"https://{this.session.Nodes[i]}:5000" });
-
+        var genesis = CreateGenesis(this.session.ClusterId, this.session.Nodes).ToJsonString();
         for (var index = 0; index < this.session.Nodes.Length; index++)
-            await this.StartNodeAsync(index, peers).ConfigureAwait(false);
+            await this.StartNodeAsync(index, genesis).ConfigureAwait(false);
 
         var addresses = new JsonArray();
         foreach (var node in this.session.Nodes)
@@ -91,32 +135,14 @@ internal sealed class ChaosClusterSetup
         }
     }
 
-    private async Task StartNodeAsync(int index, JsonArray peers)
+    private async Task StartNodeAsync(int index, string genesis)
     {
         var node = this.session.Nodes[index];
         var directory = Directory.CreateDirectory(this.session.NodeDirectory(index)).FullName;
         var data = await this.DataMountAsync(directory).ConfigureAwait(false);
         await File.WriteAllTextAsync(Path.Join(directory, "clock"), "+0", this.session.Cancellation).ConfigureAwait(false);
-        var settings = new JsonObject
-        {
-            ["Squirix"] = new JsonObject
-            {
-                ["Cluster"] = new JsonObject
-                {
-                    ["ClusterId"] = this.session.Name,
-                    ["NodeId"] = $"n{index}",
-                    ["Uri"] = peers[index]!["Uri"]!.DeepClone(),
-                    ["Peers"] = peers.DeepClone(),
-                    ["ReplicaCount"] = this.session.Options.Replicas,
-                    ["PersistenceEnabled"] = true,
-                    ["ReplicationEnabled"] = true,
-                    ["AutomaticFailoverEnabled"] = !this.session.DiskRecovery,
-                    ["QuorumReadsEnabled"] = !this.session.DiskRecovery,
-                    ["DataDirectory"] = "/data",
-                },
-                ["PrometheusMetrics"] = new JsonObject { ["enabled"] = true },
-            },
-        };
+        await File.WriteAllTextAsync(Path.Join(directory, "genesis.json"), genesis, this.session.Cancellation).ConfigureAwait(false);
+        var settings = CreateSettings(this.session.ClusterId, node, index, this.session.Options.Replicas);
         await File.WriteAllTextAsync(Path.Join(directory, "settings.json"), settings.ToJsonString(), this.session.Cancellation).ConfigureAwait(false);
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {

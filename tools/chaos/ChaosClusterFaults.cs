@@ -21,7 +21,7 @@ internal sealed class ChaosClusterFaults
 
     internal async Task<(int[] Nodes, JsonObject? Leader)> TargetLeaderAsync(string kind, int[] planned)
     {
-        if (!ChaosSchedule.IsExit(kind) && !string.Equals(kind, "pause", StringComparison.Ordinal))
+        if (!this.session.DiskRecovery && !ChaosSchedule.IsExit(kind) && !string.Equals(kind, "pause", StringComparison.Ordinal))
             return (planned, null);
 
         JsonObject? observed = null;
@@ -227,7 +227,7 @@ internal sealed class ChaosClusterFaults
             async () =>
             {
                 var log = await this.session.DockerAsync(["logs", "--since", since, node]).ConfigureAwait(false);
-                evidence = ChaosEvidence.FindDiskWriteFailure(log, $"n{victim}");
+                evidence = ChaosEvidence.FindDiskWriteFailure(log, this.session.TargetGroup);
                 return evidence != null;
             },
             5,
@@ -242,15 +242,17 @@ internal sealed class ChaosClusterFaults
             throw new IOException($"Unexpected transfer campaigns after {kind}: {targets.ToJsonString()}");
     }
 
-    private static JsonArray DiagnosticMetrics(string metrics)
+    private JsonArray DiagnosticMetrics(string metrics)
     {
         var lines = new JsonArray();
+        var firstLabel = $"{{group=\"{this.session.TargetGroup}\"";
+        var nextLabel = $",group=\"{this.session.TargetGroup}\"";
         var span = metrics.AsSpan();
         foreach (var range in span.Split('\n'))
         {
             var line = span[range].TrimEnd('\r');
             if (line.StartsWith("squirix_replication_", StringComparison.Ordinal)
-                && (line.Contains("{group=\"n0\"", StringComparison.Ordinal) || line.Contains(",group=\"n0\"", StringComparison.Ordinal)))
+                && (line.Contains(firstLabel, StringComparison.Ordinal) || line.Contains(nextLabel, StringComparison.Ordinal)))
             {
                 JsonNode? text = line.ToString();
                 lines.Add(text);
@@ -284,7 +286,7 @@ internal sealed class ChaosClusterFaults
                 continue;
             }
 
-            var term = ChaosEvidence.ParseLeader(metrics, "n0");
+            var term = ChaosEvidence.ParseLeader(metrics, this.session.TargetGroup);
             if (diagnostics != null)
             {
                 details["metrics"] = DiagnosticMetrics(metrics);
@@ -294,7 +296,7 @@ internal sealed class ChaosClusterFaults
             if (term is { } epoch)
             {
                 count++;
-                leader = new JsonObject { ["node"] = index, ["term"] = epoch, ["group"] = "n0" };
+                leader = new JsonObject { ["node"] = index, ["term"] = epoch, ["group"] = this.session.TargetGroup };
             }
         }
 

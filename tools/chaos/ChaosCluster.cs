@@ -42,6 +42,13 @@ internal sealed class ChaosCluster
         try
         {
             await this.setup.StartAsync().ConfigureAwait(false);
+            await this.WaitForControlAsync("target-group").ConfigureAwait(false);
+            var group = await File.ReadAllTextAsync(Path.Join(this.session.ControlDirectory, "target-group"), this.session.Cancellation).ConfigureAwait(false);
+            if (!Guid.TryParseExact(group, "N", out var groupId) || groupId == Guid.Empty)
+                throw new IOException("The client did not report a valid data group.");
+
+            this.session.TargetGroup = group;
+            await this.session.RecordAsync("target-group", new JsonObject { ["group"] = group }).ConfigureAwait(false);
             if (this.session.DiskRecovery)
                 await this.RunDiskRecoveryAsync().ConfigureAwait(false);
             else
@@ -323,9 +330,10 @@ internal sealed class ChaosCluster
     {
         await this.WaitForControlAsync("disk-ready").ConfigureAwait(false);
         await this.session.RecordAsync("confirmed-values-written").ConfigureAwait(false);
-        var (kind, nodes) = this.session.Plan[0];
+        var (kind, planned) = this.session.Plan[0];
+        var (nodes, leader) = await this.faults.TargetLeaderAsync(kind, planned).ConfigureAwait(false);
         await this.faults.FaultAsync(kind, nodes).ConfigureAwait(false);
-        var step = ChaosEvidence.Step(kind, nodes);
+        var step = ChaosEvidence.Step(kind, nodes, leader);
         await this.session.RecordAsync("fault-active", step).ConfigureAwait(false);
         var since = (TimeProvider.System.GetUtcNow() - DateTimeOffset.UnixEpoch).TotalSeconds.ToString("F7", CultureInfo.InvariantCulture);
         await this.session.SignalAsync("disk-full", "full").ConfigureAwait(false);
