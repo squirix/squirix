@@ -1,5 +1,6 @@
 #!/usr/bin/env dotnet
 #:property TargetFramework=net10.0
+#:property RootNamespace=Squirix.Tools
 #:property PublishAot=false
 #:property UseAppHost=false
 #:property ImplicitUsings=disable
