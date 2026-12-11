@@ -1,14 +1,18 @@
 using System;
 using System.Globalization;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
+using StackExchange.Redis;
 
 namespace Squirix.Benchmark;
 
 internal static class Program
 {
-    private const string Usage = "Usage: squirix-bench <tcp-or-https-endpoint> <cache> <get|set> [operations=10000] [concurrency=16]";
+    private const string Usage = "Usage: squirix-bench <endpoint> <cache> <get|set> [operations=10000] [concurrency=16] [--warmup <seconds>]\n" +
+        "       squirix-bench <endpoint> <cache> <get|set> --duration <seconds> [--concurrency <count>] [--warmup <seconds>]\n" +
+        "Native SDK: tcp:// or https://. RESP: redis:// or rediss:// with an explicit port.";
 
     private static async Task<int> Main(string[] args)
     {
@@ -18,12 +22,8 @@ internal static class Program
             return 0;
         }
 
-        if (args.Length is < 3 or > 5 ||
-            !Uri.TryCreate(args[0], UriKind.Absolute, out var endpoint) ||
-            endpoint.Scheme is not ("tcp" or "https") || endpoint.Port <= 0 || string.IsNullOrEmpty(endpoint.Host) ||
-            string.IsNullOrWhiteSpace(args[1]) || args[2] is not ("get" or "set") ||
-            !TryReadCount(args, 3, 10_000, 1_000_000, out var operations) ||
-            !TryReadCount(args, 4, 16, 256, out var concurrency))
+        var options = Options.Parse(args);
+        if (options == null)
         {
             await Console.Error.WriteLineAsync(Usage.AsMemory(), CancellationToken.None).ConfigureAwait(false);
             return 2;
@@ -39,22 +39,12 @@ internal static class Program
         try
         {
             var token = Environment.GetEnvironmentVariable("SQUIRIX_BENCH_BEARER_TOKEN");
-            var client = await SquirixClient.ConnectAsync(
-                options =>
-                {
-                    options.Endpoints.Add(endpoint);
-                    if (!string.IsNullOrEmpty(token))
-                        options.BearerTokenProvider = _ => ValueTask.FromResult(token);
-                },
-                cancellation.Token).ConfigureAwait(false);
-            await using var lifetime = client.ConfigureAwait(false);
-            var cache = await client.GetCacheAsync<string>(args[1], cancellation.Token).ConfigureAwait(false);
-            var read = string.Equals(args[2], "get", StringComparison.Ordinal);
-            var (throughput, p50, p99) = await Run.MeasureAsync(cache, read, operations, Math.Min(concurrency, operations), cancellation.Token)
-                .ConfigureAwait(false);
+            var (operations, throughput, p50, p99) = await (options.Resp
+                ? MeasureRespAsync(options, token, cancellation.Token)
+                : MeasureNativeAsync(options, token, cancellation.Token)).ConfigureAwait(false);
             var report = string.Create(
                 CultureInfo.InvariantCulture,
-                $"{args[2]}: {operations} operations, {throughput:F2} ops/s, p50 {p50:F3} ms, p99 {p99:F3} ms");
+                $"{options.Workload}: {operations} operations, {throughput:F2} ops/s, p50 {p50:F3} ms, p99 {p99:F3} ms");
             await Console.Out.WriteLineAsync(report.AsMemory(), CancellationToken.None).ConfigureAwait(false);
             return 0;
         }
@@ -74,10 +64,72 @@ internal static class Program
         }
     }
 
-    private static bool TryReadCount(string[] args, int index, int defaultValue, int maximum, out int value)
+    private static async Task<(long Operations, double Throughput, double P50, double P99)> MeasureNativeAsync(
+        Options options,
+        string? token,
+        CancellationToken cancellationToken)
     {
-        value = defaultValue;
-        return args.Length <= index ||
-            (int.TryParse(args[index], NumberStyles.None, CultureInfo.InvariantCulture, out value) && value > 0 && value <= maximum);
+        var client = await SquirixClient.ConnectAsync(
+            settings =>
+            {
+                settings.Endpoints.Add(options.Endpoint);
+                if (!string.IsNullOrEmpty(token))
+                    settings.BearerTokenProvider = _ => ValueTask.FromResult(token);
+            },
+            cancellationToken).ConfigureAwait(false);
+        await using var lifetime = client.ConfigureAwait(false);
+        var cache = await client.GetCacheAsync<string>(options.Cache, cancellationToken).ConfigureAwait(false);
+        var expiration = new CacheEntryOptions { Expiration = options.KeyLifetime };
+        return await Run.MeasureAsync(options, WriteAsync, ReadAsync, cancellationToken).ConfigureAwait(false);
+
+        Task WriteAsync(string key, CancellationToken ct)
+        {
+            return cache.SetAsync(key, Run.Payload, expiration, ct);
+        }
+
+        async Task ReadAsync(string key, CancellationToken ct)
+        {
+            var result = await cache.GetValueAsync(key, ct).ConfigureAwait(false);
+            if (!result.Found || !string.Equals(result.Value, Run.Payload, StringComparison.Ordinal))
+                throw new InvalidOperationException("GET did not return the seeded benchmark value.");
+        }
+    }
+
+    private static async Task<(long Operations, double Throughput, double P50, double P99)> MeasureRespAsync(
+        Options options,
+        string? token,
+        CancellationToken cancellationToken)
+    {
+        var endpoint = options.Endpoint;
+        var tls = string.Equals(endpoint.Scheme, "rediss", StringComparison.Ordinal);
+        var settings = new ConfigurationOptions
+        {
+            AbortOnConnectFail = true,
+            EndPoints = { new DnsEndPoint(endpoint.IdnHost, endpoint.Port) },
+            Password = string.IsNullOrEmpty(token) ? null : token,
+            Protocol = RedisProtocol.Resp2,
+            Ssl = tls,
+            SslHost = tls ? endpoint.IdnHost : null,
+        };
+        var client = await ConnectionMultiplexer.ConnectAsync(settings).ConfigureAwait(false);
+        await using var lifetime = client.ConfigureAwait(false);
+        var database = client.GetDatabase(0);
+        var expiration = options.KeyLifetime;
+        return await Run.MeasureAsync(options, WriteAsync, ReadAsync, cancellationToken).ConfigureAwait(false);
+
+        async Task WriteAsync(string key, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!await database.StringSetAsync(key, Run.Payload, expiration).ConfigureAwait(false))
+                throw new InvalidOperationException("RESP SET failed.");
+        }
+
+        async Task ReadAsync(string key, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = await database.StringGetAsync(key).ConfigureAwait(false);
+            if (result != (RedisValue)Run.Payload)
+                throw new InvalidOperationException("GET did not return the seeded benchmark value.");
+        }
     }
 }

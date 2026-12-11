@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -8,56 +9,110 @@ namespace Squirix.Benchmark;
 
 internal static class Run
 {
-    internal static async Task<(double Throughput, double P50, double P99)> MeasureAsync(
-        ICache<string> cache,
-        bool read,
-        int operations,
-        int concurrency,
+    private const int Subdivisions = 32;
+
+    internal static string Payload { get; } = new('x', 256);
+
+    internal static async Task<(long Operations, double Throughput, double P50, double P99)> MeasureAsync(
+        Options options,
+        Func<string, CancellationToken, Task> writeAsync,
+        Func<string, CancellationToken, Task> readAsync,
         CancellationToken cancellationToken)
     {
+        var timed = options.Duration > TimeSpan.Zero;
+        var concurrency = timed ? options.Concurrency : Math.Min(options.Concurrency, options.Operations);
         var keys = new string[concurrency];
-        var prefix = $"squirix-bench-{Guid.NewGuid():N}";
-        var payload = new string('x', 256);
-        var expiration = new CacheEntryOptions { Expiration = TimeSpan.FromHours(1) };
+        var prefix = options.Resp ? $"squirix-bench-{options.Cache}-{Guid.NewGuid():N}" : $"squirix-bench-{Guid.NewGuid():N}";
         for (var worker = 0; worker < keys.Length; worker++)
         {
             keys[worker] = string.Create(CultureInfo.InvariantCulture, $"{prefix}-{worker}");
-            await cache.SetAsync(keys[worker], payload, expiration, cancellationToken).ConfigureAwait(false);
+            await writeAsync(keys[worker], cancellationToken).ConfigureAwait(false);
         }
 
-        var samples = new double[operations];
+        using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var operation = options.Read ? readAsync : writeAsync;
         var workers = new Task[concurrency];
-        var started = Stopwatch.GetTimestamp();
-        for (var worker = 0; worker < workers.Length; worker++)
-            workers[worker] = MeasureWorkerAsync(worker);
+        if (options.Warmup > TimeSpan.Zero)
+            _ = await RunPhaseAsync(options.Warmup, null).ConfigureAwait(false);
 
-        await Task.WhenAll(workers).ConfigureAwait(false);
-        var elapsed = Stopwatch.GetElapsedTime(started);
-        Array.Sort(samples);
-        return (operations / elapsed.TotalSeconds, Percentile(samples, 50), Percentile(samples, 99));
+        var histograms = new long[concurrency][];
+        for (var worker = 0; worker < concurrency; worker++)
+            histograms[worker] = new long[64 * Subdivisions];
 
-        async Task MeasureWorkerAsync(int worker)
+        var elapsed = await RunPhaseAsync(options.Duration, histograms).ConfigureAwait(false);
+        var combined = histograms[0];
+        for (var worker = 1; worker < concurrency; worker++)
         {
-            var key = keys[worker];
-            for (var sample = worker; sample < samples.Length; sample += concurrency)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var operationStarted = Stopwatch.GetTimestamp();
-                if (read)
-                {
-                    var value = await cache.GetValueAsync(key, cancellationToken).ConfigureAwait(false);
-                    if (!value.Found || !string.Equals(value.Value, payload, StringComparison.Ordinal))
-                        throw new InvalidOperationException("GET did not return the seeded benchmark value.");
-                }
-                else
-                {
-                    await cache.SetAsync(key, payload, expiration, cancellationToken).ConfigureAwait(false);
-                }
+            var source = histograms[worker];
+            for (var bucket = 0; bucket < source.Length; bucket++)
+                combined[bucket] += source[bucket];
+        }
 
-                samples[sample] = Stopwatch.GetElapsedTime(operationStarted).TotalMilliseconds;
+        long operations = 0;
+        foreach (var count in combined)
+            operations += count;
+
+        return operations > 0
+            ? (operations, operations / elapsed.TotalSeconds, Percentile(combined, operations, 50), Percentile(combined, operations, 99))
+            : throw new InvalidOperationException("The measurement phase completed without any operations.");
+
+        async Task<TimeSpan> RunPhaseAsync(TimeSpan duration, long[][]? samples)
+        {
+            var started = Stopwatch.GetTimestamp();
+            for (var worker = 0; worker < workers.Length; worker++)
+                workers[worker] = RunWorkerAsync(worker, started, duration, samples?[worker]);
+
+            await Task.WhenAll(workers).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return Stopwatch.GetElapsedTime(started);
+        }
+
+        async Task RunWorkerAsync(int worker, long started, TimeSpan duration, long[]? samples)
+        {
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            var key = keys[worker];
+            var ct = runCancellation.Token;
+            var timedPhase = duration > TimeSpan.Zero;
+            try
+            {
+                for (long index = worker; timedPhase ? Stopwatch.GetElapsedTime(started) < duration : index < options.Operations; index += concurrency)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var operationStarted = Stopwatch.GetTimestamp();
+                    await operation(key, ct).ConfigureAwait(false);
+                    if (samples != null)
+                        samples[Bucket(Stopwatch.GetElapsedTime(operationStarted).Ticks)]++;
+                }
+            }
+            catch
+            {
+                await runCancellation.CancelAsync().ConfigureAwait(false);
+                throw;
             }
         }
     }
 
-    private static double Percentile(double[] sortedSamples, int percentile) => sortedSamples[(((sortedSamples.Length * percentile) + 99) / 100) - 1];
+    private static int Bucket(long ticks)
+    {
+        // Split each power-of-two latency range into 32 buckets to bound memory in timed runs.
+        var shift = Math.Max(0, BitOperations.Log2(ulong.CreateChecked(ticks)) - 5);
+        return (shift * Subdivisions) + int.CreateChecked(ticks >> shift);
+    }
+
+    private static double Percentile(long[] samples, long operations, int percentile)
+    {
+        var rank = ((operations * percentile) + 99) / 100;
+        for (var bucket = 0; bucket < samples.Length; bucket++)
+        {
+            rank -= samples[bucket];
+            if (rank <= 0)
+            {
+                var shift = Math.Max(0, (bucket / Subdivisions) - 1);
+                var lower = long.CreateChecked(bucket - (shift * Subdivisions)) << shift;
+                return TimeSpan.FromTicks(lower + ((1L << shift) - 1)).TotalMilliseconds;
+            }
+        }
+
+        throw new InvalidOperationException("The latency histogram did not contain the requested percentile.");
+    }
 }
