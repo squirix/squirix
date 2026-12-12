@@ -26,7 +26,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
     [Arguments(5)]
     [Timeout(300_000)]
     public Task ParallelGroupsSurviveLeaderChanges(int replicas, CancellationToken token) =>
-        ParallelSlots.VerifyAsync(replicas, false, false, true, token);
+        ParallelSlots.VerifyAsync(replicas, false, false, ParallelSchedule.Groups, token);
 
     private sealed partial class ParallelSlots
     {
