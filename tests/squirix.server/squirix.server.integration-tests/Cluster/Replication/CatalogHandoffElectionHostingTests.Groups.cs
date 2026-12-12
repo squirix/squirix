@@ -47,15 +47,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var moves = SelectMoves(initial.Slots!, hosts.Length == 5);
                 var keys = new Keys[moves.Length];
                 for (var i = 0; i < moves.Length; i++)
+                    keys[i] = moves[i].Key;
+                var model = Keys.Bind(_scenario, initial, keys);
+                for (var i = 0; i < moves.Length; i++)
                 {
                     var move = moves[i];
-                    keys[i] = move.Key;
                     var pair = await CreateRace.FindAsync(hosts, move.Groups, null, token);
                     await CreateRace.WaitForViewsAsync(pair, initial.Revision, token);
-                    await CursorWire.WriteAsync(pair.Source, move.Owner.Epoch, Values(move.Key, "before"), token);
+                    await CursorWire.WriteAsync(pair.Source, move.Owner.Epoch, Values(move.Key, "before"), move.Key.History, token);
                 }
 
-                var model = new SlotRangeTrace(Project(initial, keys));
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
                 var forward = await OpenAsync(metadata, moves[0], keys, model, token);
                 var independent = moves.Length == 3 ? await OpenAsync(metadata, moves[2], keys, model, token) : null;
@@ -65,6 +66,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     var receipts = await Task.WhenAll(freeze, CursorWire.SendPeerAsync(metadata, independent, HandoffPeerStep.Freeze, token));
                     _ = await Assert.That(receipts[0].Position).IsNotNull();
                     _ = await Assert.That(receipts[1].Position).IsNotNull();
+                    _ = await Assert.That(model.Freeze(independent.Intent.Slot, independent.Intent.AttemptIndex)).IsTrue();
                     await CheckFrozenAsync(hosts, moves[2], independent.View.Revision, token);
                 }
                 else
@@ -72,6 +74,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     _ = await Assert.That((await freeze).Position).IsNotNull();
                 }
 
+                _ = await Assert.That(model.Freeze(forward.Intent.Slot, forward.Intent.AttemptIndex)).IsTrue();
                 await CheckFrozenAsync(hosts, moves[0], forward.View.Revision, token);
                 await RejectReverseAsync(hosts, metadata, moves[1], keys, model, token);
                 await _scenario.EvidenceAsync(metadata, "reverse-refused", keys, model, token);
@@ -120,8 +123,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 var pair = await CreateRace.FindAsync(hosts, move.Groups, null, token);
                 await CreateRace.WaitForViewsAsync(pair, revision, token);
-                await CursorWire.VerifyFencedAsync(pair, move.Owner.Epoch, ProbeKeys(move.Key), token);
-                await CreateRace.VerifyAsync(pair, ("group-frozen-" + revision, move.Owner.Epoch, move.Owner.Epoch), (null, null), move.Key.Native[6..], token);
+                await CursorWire.VerifyFencedAsync(pair, move.Owner.Epoch, ProbeKeys(move.Key), move.Key.History, token);
+                await CreateRace.VerifyAsync(pair, ("group-frozen-" + revision, move.Owner.Epoch, move.Owner.Epoch), (null, null), move.Key.Native[6..], move.Key.History, token);
             }
 
             private static async Task RejectReverseAsync(
@@ -137,8 +140,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(model.Accepts(Project(refused, keys))).IsTrue();
                 var pair = await CreateRace.FindAsync(hosts, reverse.Groups, null, token);
                 await CreateRace.WaitForViewsAsync(pair, refused.Revision, token);
-                await CursorWire.ReadAsync(pair.Source, owner.Epoch, Values(reverse.Key, "before"), token);
-                await CreateRace.VerifyAsync(pair, ("reverse-" + refused.Revision, owner.Epoch, owner.Epoch), (true, null), reverse.Key.Native[6..], token);
+                await CursorWire.ReadAsync(pair.Source, owner.Epoch, Values(reverse.Key, "before"), reverse.Key.History, token);
+                await CreateRace.VerifyAsync(pair, ("reverse-" + refused.Revision, owner.Epoch, owner.Epoch), (true, null), reverse.Key.Native[6..], reverse.Key.History, token);
             }
 
             private async Task PublishMoveAsync(
@@ -147,7 +150,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await _scenario.FinishAsync(metadata, pending, model, keys, token);
                 var pair = await CreateRace.FindAsync(hosts, move.Groups, null, token);
                 await VerifyActiveAsync(pair, move.Key, move.Owner.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, move.Owner.Epoch + 1, Values(move.Key, "target-ack"), token);
+                await CursorWire.WriteAsync(pair.Target, move.Owner.Epoch + 1, Values(move.Key, "target-ack"), move.Key.History, token);
             }
 
             private async Task ReverseAsync(
@@ -157,6 +160,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var reverse = await OpenAsync(metadata, moves[1], keys, model, token);
                 var receipt = await CursorWire.SendPeerAsync(metadata, reverse, HandoffPeerStep.Freeze, token);
                 _ = await Assert.That(receipt.Position).IsNotNull();
+                _ = await Assert.That(model.Freeze(reverse.Intent.Slot, reverse.Intent.AttemptIndex)).IsTrue();
                 await CheckFrozenAsync(hosts, moves[1], reverse.View.Revision, token);
                 await _scenario.EvidenceAsync(metadata, "reverse-frozen", keys, model, token);
                 var (source, _) = await CreateRace.FindAsync(hosts, moves[1].Groups, null, token);
@@ -178,6 +182,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await control.StartAllAsync(token);
                 metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(40));
                 await WaitForCatalogAsync(metadata, revision, token);
+                await _scenario.EvidenceAsync(metadata, "cold-restart", keys, model, token);
                 foreach (var move in moves)
                 {
                     var recovered = await CreateRace.FindAsync(hosts, move.Groups, null, token);
