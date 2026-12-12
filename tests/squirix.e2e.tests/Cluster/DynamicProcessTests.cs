@@ -142,7 +142,9 @@ public sealed class DynamicProcessTests
         var nodes = new DynamicProcessNode[replicaCount];
         try
         {
-            int? diagnosticSlot = scenario is Scenario.RegisterHandoff or Scenario.RespHandoff or Scenario.Documentation ? DynamicRegisterHandoff.MovingSlot : null;
+            int? diagnosticSlot = scenario is Scenario.RegisterHandoff or Scenario.RespHandoff or Scenario.Documentation or Scenario.JoinAndTargetLoss
+                ? DynamicRegisterHandoff.MovingSlot
+                : null;
             for (var index = 0; index < nodes.Length; index++)
             {
                 var node = new DynamicProcessNode(
@@ -210,7 +212,10 @@ public sealed class DynamicProcessTests
 
     private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, (Scenario Case, DynamicPeerRelays? Relays) fault, CancellationToken token)
     {
-        var clusterId = Guid.NewGuid();
+        // Force the retiring voter to be the preferred leader of slot zero.
+        var clusterId = fault.Case == Scenario.JoinAndTargetLoss && nodes.Length == 5
+            ? new Guid(0xf7bfba60, 0xbde7, 0x4d7e, 0xb3, 0x86, 0x46, 0x68, 0xd7, 0x09, 0xce, 0xcc)
+            : Guid.NewGuid();
         var path = Path.Join(directory, "genesis.json");
         await WriteGenesisAsync((directory, path, clusterId), nodes, token);
 
@@ -288,7 +293,7 @@ public sealed class DynamicProcessTests
         await writes.WaitForFirstWriteAsync(token);
         var before = writes.Acknowledged;
         var replicaCount = processes.Length;
-        using var candidate = new DynamicProcessNode("candidate");
+        using var candidate = new DynamicProcessNode("candidate") { RebalanceDiagnosticSlot = nodes[0].RebalanceDiagnosticSlot };
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], replicaCount, token);
         var (ownerGroup, ownerEpoch, voters) = await DynamicJoinedFollower.WaitForCutoverAsync(processes, joined, key, sourceEpoch + 1, token);
