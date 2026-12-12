@@ -300,13 +300,13 @@ jobs:
                   @{workflow = $env:GITHUB_WORKFLOW_SHA; tested = (git rev-parse HEAD)} |
                     ConvertTo-Json | Set-Content (Join-Path $results 'revision.json')
                   dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj -c Release `
-                    --treenode-filter '/*/*/CatalogHandoffElectionHostingTests/ParallelSlotsSurviveLeaderChanges' `
-                    --maximum-parallel-tests 1 --minimum-expected-tests 8 --zero-tests-policy strict `
+                    --treenode-filter '/*/*/CatalogHandoffElectionHostingTests/Parallel*SurviveLeaderChanges' `
+                    --maximum-parallel-tests 1 --minimum-expected-tests 10 --zero-tests-policy strict `
                     --results-directory $results --report-trx --report-trx-filename parallel-slots.trx
                   if ($LASTEXITCODE -ne 0) { throw "Parallel handoff failed with exit code $LASTEXITCODE." }
                   [xml]$report = Get-Content -Raw (Join-Path $results 'parallel-slots.trx')
                   $passed = @($report.TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Passed')
-                  if ($passed.Count -ne 8) { throw 'Expected all eight parallel handoff cases to pass.' }
+                  if ($passed.Count -ne 10) { throw 'Expected all ten parallel handoff cases to pass.' }
                   foreach ($rf in @(3, 5)) {
                       foreach ($order in @('forward', 'reverse')) {
                           foreach ($first in @('source', 'target')) {
@@ -328,6 +328,36 @@ jobs:
                               if (@($elections | Where-Object { $_.newTerm -le $_.oldTerm }).Count -ne 0) {
                                   throw "Expected increasing terms in $path."
                               }
+                          }
+                      }
+                  }
+
+                  foreach ($rf in @(3, 5)) {
+                      $path = Join-Path $results "parallel-groups-rf$rf.jsonl"
+                      $trace = @(Get-Content -LiteralPath $path | ForEach-Object { $_ | ConvertFrom-Json })
+                      $expected = @('reverse-refused', 'election', 'reverse-refused-after-election', 'decision', 'published',
+                          'reverse-frozen', 'election', 'reverse-successor', 'decision', 'published')
+                      if ($rf -eq 5) { $expected += @('decision', 'published') }
+                      $expected += 'verified-cold-restart'
+                      if (($trace.phase -join ',') -ne ($expected -join ',')) { throw "Unexpected group transfer order in $path." }
+                      $initial = $trace[0].slots
+                      $reverse = $trace[5].slots[1]
+                      $final = $trace[-1].slots
+                      if ($initial[1].claim -ne 0 -or $trace[2].slots[1].claim -ne 0 -or $reverse.claim -le 0 -or
+                          $initial[0].target -ne $reverse.owner -or $initial[0].owner -ne $reverse.target -or
+                          $final[0].owner -ne $reverse.owner -or $final[1].owner -ne $reverse.target) {
+                          throw "Invalid opposing claims in $path."
+                      }
+                      if ($trace[1].group -ne 'cluster-catalog' -or $trace[1].newTerm -le $trace[1].oldTerm -or
+                          $trace[6].group -ne ([guid]$reverse.owner).ToString('N') -or $trace[6].newTerm -le $trace[6].oldTerm) {
+                          throw "Missing catalog or source election in $path."
+                      }
+                      if ($rf -eq 5) {
+                          $held = $initial[2]
+                          $groups = @($reverse.owner, $reverse.target, $held.owner, $held.target)
+                          if (@($groups | Sort-Object -Unique).Count -ne 4 -or $held.attempt -le 0 -or
+                              $trace[9].slots[2].attempt -ne $held.attempt -or $final[2].owner -ne $held.target) {
+                              throw "Missing independent handoff in $path."
                           }
                       }
                   }
