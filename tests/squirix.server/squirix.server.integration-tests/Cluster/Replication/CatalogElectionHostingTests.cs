@@ -583,9 +583,19 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 
     internal static class VoterHost
     {
-        internal static async Task<ServerApplication> StartDataVoterAsync(
+        internal static Task<ServerApplication> StartDataVoterAsync(
             ClusterIdentity identity,
             (ClusterNode Node, ServerPeer[] Peers, int Replicas) members,
+            string? path,
+            string directory,
+            CancellationToken cancellationToken,
+            (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
+            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? DiagnosticSlot) configuration = default) =>
+            StartBoundVoterAsync(identity, (members.Node, members.Peers, members.Replicas, null), path, directory, cancellationToken, joining, configuration);
+
+        internal static async Task<ServerApplication> StartBoundVoterAsync(
+            ClusterIdentity identity,
+            (ClusterNode Node, ServerPeer[] Peers, int Replicas, int? RestoredPort) members,
             string? path,
             string directory,
             CancellationToken cancellationToken,
@@ -615,7 +625,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 false,
                 args =>
                 {
-                    args.MtlsOptions = mtls;
+                    // A restarted child has a separate port allocator, but its durable membership still names the original endpoint.
+                    args.MtlsOptions = members.RestoredPort is { } port ? mtls! with { InternalListenPort = port } : mtls;
                     args.Certificate = certificate;
                     args.ManagementUri = new Uri("https://127.0.0.1:0");
                     args.RespUri = configuration.Resp;
