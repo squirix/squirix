@@ -18,6 +18,11 @@ function Read-Evidence([string]$Path) {
 
 function Assert-ClockEvidence([string]$Path, [int]$Replicas) {
     $clock = Read-Evidence $Path
+    if ($clock.voters -isnot [array] -or $clock.voters.Count -ne $Replicas -or
+        @($clock.voters | Where-Object { $_ -isnot [string] -or [string]::IsNullOrWhiteSpace($_) }).Count -ne 0 -or
+        @($clock.voters | Sort-Object -Unique -CaseSensitive).Count -ne $Replicas -or $clock.voters -cnotcontains 'clock-candidate') {
+        throw "RF$Replicas is missing a distinct clock-fault voter set including the stepped candidate."
+    }
     if ($clock.replicas -ne $Replicas -or [string]::IsNullOrWhiteSpace($clock.group) -or $clock.epoch -lt 2 -or
         [string]::IsNullOrWhiteSpace($clock.victim) -or [string]::IsNullOrWhiteSpace($clock.replacement) -or
         $clock.victim -eq $clock.replacement -or $clock.victimTerm -lt 2 -or $clock.replacementTerm -le $clock.victimTerm) {
@@ -33,6 +38,13 @@ function Assert-ClockEvidence([string]$Path, [int]$Replicas) {
     $recreated = [datetimeoffset]$clock.recreatedUnskewedUtc
     $deadline = [datetimeoffset]$clock.originalDeadlineUtc
     $margin = $clock.referenceMarginSeconds
+    $baseline = [datetimeoffset]$clock.probeBaselineDeadlineUtc
+    $stepped = [datetimeoffset]$clock.probeSteppedDeadlineUtc
+    $restored = [datetimeoffset]$clock.probeRestoredDeadlineUtc
+    if ($stepped -le $refused -or [math]::Abs(($baseline - $stepped).TotalSeconds - 240) -ge 1 -or
+        [math]::Abs(($restored - $baseline).TotalSeconds) -ge 1) {
+        throw "RF$Replicas did not demonstrate the clock step and recovery on the same long-lived probe."
+    }
     if ($margin -ne 1 -or $clock.stepSeconds -ne 240 -or $refused -gt $recovered -or $recovered -gt $deleted -or
         $deleted -gt $recreated -or $recreated.AddSeconds($margin) -ge $deadline -or
         $refused.AddSeconds($clock.stepSeconds - $margin) -le $deadline -or
