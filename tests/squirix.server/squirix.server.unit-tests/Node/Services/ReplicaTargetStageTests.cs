@@ -29,13 +29,13 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Exercises target staging with real committed WAL entries and constrained closed snapshots.</summary>
 public sealed class ReplicaTargetStageTests
 {
-    private const int SnapshotLimit = 8 * 1024;
+    internal const int SnapshotLimit = 8 * 1024;
 
-    private static readonly Guid Cluster = new(31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly Guid Source = new(32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly Guid Target = new(33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly HandoffInterval Intent = new(5, Source, Target, 1, 9, 10, null, null);
-    private static readonly HandoffLogPosition FrozenAt = new(29, 4);
+    internal static readonly Guid Cluster = new(31, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    internal static readonly Guid Source = new(32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    internal static readonly Guid Target = new(33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    internal static readonly HandoffInterval Intent = new(5, Source, Target, 1, 9, 10, null, null);
+    internal static readonly HandoffLogPosition FrozenAt = new(29, 4);
 
     /// <summary>A retained suffix larger than the closed-snapshot budget survives restart and retains the exact sealed image.</summary>
     /// <param name="token">The test cancellation token.</param>
@@ -298,6 +298,36 @@ public sealed class ReplicaTargetStageTests
         await VerifyReverseAsync(await harness.RecoverAsync(token), token);
     }
 
+    internal static ReplicaTargetStageRecord Chunk(HandoffInterval intent, ulong index, int sequence, byte[] bytes) =>
+        new(1, Cluster, new(index, 2), ReplicaTargetStageAction.Chunk, intent, FrozenAt, sequence, bytes);
+
+    internal static ValueTask<ReplicaTargetStageState?> ReadStageAsync(IFollowerLog log, ulong index, CancellationToken token) =>
+        log.ReadTargetStageAsync(Intent.Slot, index, token);
+
+    internal static FollowerLog Open(string directory, TimeProvider clock)
+    {
+        var group = Target.ToString("N");
+        var options = new FollowerLogOptions { TimeProvider = clock, ShutdownTimeProvider = TimeProvider.System, MaxSnapshotBytes = SnapshotLimit };
+        return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, options);
+    }
+
+    internal static async Task AppendAsync(FollowerLog log, ReplicaTargetStageRecord record, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token);
+        var entry = new FollowerLogEntry(record.Position.Index, record.Position.Term, ReplicaTargetStageCodec.Encode(record));
+        var policy = new ReplicaEntryPolicy(Cluster);
+        _ = await Assert.That(policy.IsWellFormed(log.GroupId, in entry)).IsTrue();
+        _ = await Assert.That(policy.IsWellFormed(Source.ToString("N"), in entry)).IsFalse();
+        var append = new FollowerLogAppendRequest("n1", entry.Term, status.LastLogIndex, status.LastLogTerm, status.CommitIndex, new[] { entry });
+        _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
+    }
+
+    internal static async Task ApplyThroughAsync(FollowerLog log, ulong index, CancellationToken token)
+    {
+        _ = await Assert.That((await log.AdvanceCommitAsync(index, token)).Success).IsTrue();
+        _ = await Assert.That((await log.AdvanceAppliedAsync(index, token)).Success).IsTrue();
+    }
+
     private static async Task VerifyReverseAsync(PhysicalCache<StoredValue> cache, CancellationToken token)
     {
         foreach (var key in new[] { "a{reverse}", "b{reverse}", "z{reverse}" })
@@ -369,35 +399,5 @@ public sealed class ReplicaTargetStageTests
         var chunk = new byte[ReplicaTargetStageRecord.MaximumChunkBytes];
         Array.Fill(chunk, value);
         return chunk;
-    }
-
-    private static ReplicaTargetStageRecord Chunk(HandoffInterval intent, ulong index, int sequence, byte[] bytes) =>
-        new(1, Cluster, new(index, 2), ReplicaTargetStageAction.Chunk, intent, FrozenAt, sequence, bytes);
-
-    private static ValueTask<ReplicaTargetStageState?> ReadStageAsync(IFollowerLog log, ulong index, CancellationToken token) =>
-        log.ReadTargetStageAsync(Intent.Slot, index, token);
-
-    private static FollowerLog Open(string directory, TimeProvider clock)
-    {
-        var group = Target.ToString("N");
-        var options = new FollowerLogOptions { TimeProvider = clock, ShutdownTimeProvider = TimeProvider.System, MaxSnapshotBytes = SnapshotLimit };
-        return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, options);
-    }
-
-    private static async Task AppendAsync(FollowerLog log, ReplicaTargetStageRecord record, CancellationToken token)
-    {
-        var status = await log.GetStatusAsync(token);
-        var entry = new FollowerLogEntry(record.Position.Index, record.Position.Term, ReplicaTargetStageCodec.Encode(record));
-        var policy = new ReplicaEntryPolicy(Cluster);
-        _ = await Assert.That(policy.IsWellFormed(log.GroupId, in entry)).IsTrue();
-        _ = await Assert.That(policy.IsWellFormed(Source.ToString("N"), in entry)).IsFalse();
-        var append = new FollowerLogAppendRequest("n1", entry.Term, status.LastLogIndex, status.LastLogTerm, status.CommitIndex, new[] { entry });
-        _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
-    }
-
-    private static async Task ApplyThroughAsync(FollowerLog log, ulong index, CancellationToken token)
-    {
-        _ = await Assert.That((await log.AdvanceCommitAsync(index, token)).Success).IsTrue();
-        _ = await Assert.That((await log.AdvanceAppliedAsync(index, token)).Success).IsTrue();
     }
 }

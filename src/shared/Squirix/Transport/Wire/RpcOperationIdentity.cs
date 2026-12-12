@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 
 namespace Squirix.Transport.Wire;
@@ -10,8 +11,8 @@ public static class RpcOperationIdentity
     private const int BufferByteCount = 4096;
 
     /// <summary>
-    /// Per-thread block of CSPRNG bytes filled in bulk, so most identifiers need no RNG call. Each identifier takes 16
-    /// fresh bytes (128 bits) and the bytes are never reused.
+    /// Per-thread block of CSPRNG bytes filled in bulk, so most identifiers need no RNG call. Each UUIDv7 keeps 74 fresh random bits.
+    /// The timestamp bounds first admission after receipt collection.
     /// </summary>
     [ThreadStatic]
     private static byte[]? _randomBuffer;
@@ -20,7 +21,7 @@ public static class RpcOperationIdentity
     [ThreadStatic]
     private static int _randomOffset;
 
-    /// <summary>Creates a new unique operation identifier for one logical mutation attempt.</summary>
+    /// <summary>Creates a new UUIDv7 operation identifier for one logical mutation attempt.</summary>
     /// <returns>A 32-character lowercase hex identifier (UUID without hyphens).</returns>
     public static string New()
     {
@@ -32,7 +33,13 @@ public static class RpcOperationIdentity
             offset = 0;
         }
 
-        var identity = Convert.ToHexStringLower(buffer.AsSpan(offset, IdentityByteCount));
+        var bytes = buffer.AsSpan(offset, IdentityByteCount);
+        var milliseconds = TimeProvider.System.GetUtcNow().ToUnixTimeMilliseconds();
+        BinaryPrimitives.WriteUInt32BigEndian(bytes, uint.CreateChecked(milliseconds >> 16));
+        BinaryPrimitives.WriteUInt16BigEndian(bytes[4..], ushort.CreateTruncating(milliseconds));
+        bytes[6] = byte.CreateChecked((bytes[6] & 0x0f) | 0x70);
+        bytes[8] = byte.CreateChecked((bytes[8] & 0x3f) | 0x80);
+        var identity = Convert.ToHexStringLower(bytes);
         _randomOffset = offset + IdentityByteCount;
         return identity;
     }

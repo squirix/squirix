@@ -9,11 +9,13 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -83,7 +85,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             var client = new CacheWireClient(original);
             await VerifyWriteAsync(client, "live{handoff}", token);
             var deadline = await HandoffExpiry.SeedAsync(fast.App, client, token);
-            var index = await HandoffExpiry.ExposeMissAsync(fast.App, source, client, deadline, token);
+            var index = await HandoffExpiry.ExposeMissAsync((fast.App, slow.App), source, client, deadline, token);
             var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, destination, owner.Epoch);
             var planned = (await metadata.CommitCatalogAsync(Command(state.ClusterId, claim), token)).Transfers[0];
             var revision = await MoveAsync(metadata, (source, target), (fast.App, slow.App), planned, state.ClusterId, token);
@@ -174,9 +176,21 @@ public sealed partial class CatalogSourceHandoffHostingTests
 
         private static async Task ReplayAsync(ServerApplication node, ReplicaGroupCommitter source, ulong index, Guid destination, CancellationToken token)
         {
-            _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
-            var committed = (await log!.GetStatusAsync(token)).CommitIndex;
+            _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var live)).IsTrue();
+            var committed = (await live!.GetStatusAsync(token)).CommitIndex;
             _ = await Assert.That(committed).IsGreaterThan(index);
+
+            // The local activation barrier can release the applied source frames. Replay a lagging copy from disk.
+            using var directory = new TempDirectory("expiry-replay");
+            await using var log = HandoffPrecopyTests.Open(directory, source.Applier.ReplicaGroup);
+            await log.OpenSeededAsync(token);
+            var history = await live.ReadEntriesAsync(1, int.CreateChecked(committed), token);
+            _ = await Assert.That(history.Retained).IsTrue();
+            _ = await Assert.That(history.Entries.Count).IsEqualTo(int.CreateChecked(committed));
+            FollowerLogEntry[] entries = [.. history.Entries];
+            var request = new FollowerLogAppendRequest("leader", entries[^1].Term, 0, 0, 0, entries);
+            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(committed, token)).Success).IsTrue();
             var local = node.Services.Require<OwnerLocalCache>().Value;
             var replay = new ReplicaGroupApplier(local, NullLogger.Instance, source.GroupId, node.Services.Require<CatalogHostState>().LocalNodeId)
             {

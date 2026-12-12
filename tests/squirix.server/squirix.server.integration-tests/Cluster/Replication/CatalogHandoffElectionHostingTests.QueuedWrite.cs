@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -282,6 +283,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(request.IsCompleted).IsFalse();
                 _ = await Assert.That(abandoned.Term).IsEqualTo(source.Term);
                 await VerifyUncommittedAsync(source, abandoned.LogIndex, token);
+                var replacement = held.TrackReplacement(abandoned.LogIndex, abandoned.Term);
                 held.Isolate();
                 var elected = await FindLeaderAsync(hosts, sourceGroup, source.App, token);
                 await VerifyReplacementAsync(elected, abandoned, operation, token);
@@ -296,9 +298,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 // An uncommitted position cannot be replaced behind a committed freeze in the same Raft log.
                 // Change terms again with the fence committed while the displaced append is still in flight.
                 await ElectAfterFreezeAsync(hosts, network, source, elected, slot, token);
-                held.Heal();
-                held.Release();
-                await VerifyRejectedAsync(request, token);
+                await DeliverReplacementAsync(held, replacement, (elected.Term, abandoned.LogIndex), request, token);
+                var activeSource = await FindLeaderAsync(hosts, sourceGroup, source.App, token);
+                await VerifyEffectCountAsync(activeSource, operation, token);
                 await VerifyActivationAsync((metadata, hosts), (slot, groups, owner.Epoch, source), token);
             }
             finally
@@ -307,6 +309,27 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 Task pending = request;
                 await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
+        }
+
+        private static async Task DeliverReplacementAsync(
+            ReplicaNetworkFaults.HeldAppend held, ReplicaNetworkFaults.ReusedPosition replacement, (ulong Term, ulong Index) expected, Task request, CancellationToken token)
+        {
+            var success = await replacement.Reply.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That((success.Success, success.CurrentTerm, success.LastLogIndex)).IsEqualTo((true, expected.Term, expected.Index));
+            _ = await Assert.That(replacement.Delivered.Task.IsCompleted).IsFalse();
+            var pendingAtRelease = !request.IsCompleted;
+            if (!pendingAtRelease)
+                await VerifyRejectedAsync(request, token);
+
+            held.ReturnReplacement(in success);
+            await replacement.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            var pendingAtDelivery = !request.IsCompleted;
+            _ = await Assert.That(request.IsCompletedSuccessfully).IsFalse();
+            held.Heal();
+            if (pendingAtRelease)
+                await VerifyRejectedAsync(request, token);
+
+            await Console.Out.WriteLineAsync($"Replacement term={success.CurrentTerm} index={success.LastLogIndex} pendingAtRelease={pendingAtRelease} pendingAtDelivery={pendingAtDelivery} refused=true".AsMemory(), token);
         }
 
         private static async Task ElectAfterFreezeAsync(
@@ -330,6 +353,31 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 network.RestoreCandidates();
             }
+        }
+
+        private static async Task VerifyEffectCountAsync(Authority owner, string abandoned, CancellationToken token)
+        {
+            _ = await Assert.That(owner.Committer.Registry.TryGetLog(owner.Committer.GroupId, out var log)).IsTrue();
+            var commit = (await log!.GetStatusAsync(token)).CommitIndex;
+            var entries = await log.GetCommittedEntriesAsync(0, int.CreateChecked(commit), token);
+            _ = await Assert.That(entries.Count).IsEqualTo(int.CreateChecked(commit));
+            var applied = 0;
+            foreach (var entry in entries)
+            {
+                if (ReplicaLogCodec.DecodeBorrowed(entry.Payload) is not { } record)
+                    continue;
+
+                _ = await Assert.That(record.OperationId).IsNotEqualTo(abandoned);
+                if (!string.Equals(record.CacheName, Cache, StringComparison.Ordinal) || record.MutationPayload.IsEmpty)
+                    continue;
+
+                var key = Encoding.UTF8.GetString(record.KeyPayload.Span);
+                _ = await Assert.That(key).IsNotEqualTo(Displaced);
+                if (string.Equals(key, Original, StringComparison.Ordinal))
+                    applied++;
+            }
+
+            _ = await Assert.That(applied).IsEqualTo(1);
         }
 
         private static async Task VerifyUncommittedAsync(Authority source, ulong index, CancellationToken token)

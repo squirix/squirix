@@ -204,6 +204,48 @@ public sealed class FollowerVotingLogTests
                         .IsEqualTo((FollowerLogRefusal.TopologyMismatch, 1UL, GroupMemberState.Complete, 1UL));
     }
 
+    /// <summary>Old ballots, appends and snapshot offers cannot reopen a compacted voter set after restart.</summary>
+    /// <param name="local">The restarting voter or its retired peer.</param>
+    /// <param name="token">Test cancellation token.</param>
+    [Test]
+    [Arguments("a")]
+    [Arguments("c")]
+    public async Task RetiredVoterStaysFenced(string local, CancellationToken token)
+    {
+        using var directory = new TempDirectory("retired-voter");
+        var old = Configuration(1, Abc, Abc);
+        GroupSnapshot previous;
+        await using (var log = Create(directory, local))
+        {
+            await log.OpenSeededAsync(token);
+            await AppendAndCommitAsync(log, old, token);
+            previous = await FollowerSnapshotScenario.CompactThroughAsync(log, directory, 1, token);
+            await AppendAndCommitAsync(log, Configuration(2, Abc, Abd), token);
+            await AppendAndCommitAsync(log, Configuration(3, Abd, Abd), token);
+            _ = await FollowerSnapshotScenario.CompactThroughAsync(log, directory, 3, token);
+        }
+
+        await using var recovered = Create(directory, local);
+        await recovered.OpenAsync(token);
+        var before = await recovered.GetStatusAsync(token);
+        _ = await Assert.That(before.VotingConfiguration!.CanVote("c")).IsFalse();
+        var ballot = new ElectionVoteRequest(string.Equals(local, "c", StringComparison.Ordinal) ? "a" : "c", 4, 3, 1) { EffectiveVoting = old };
+        var pre = await recovered.CheckPreVoteAsync(ballot, token);
+        var vote = await recovered.RequestVoteAsync(ballot, token);
+        _ = await Assert.That((pre.RefusalCode, vote.RefusalCode)).IsEqualTo((FollowerLogRefusal.NotMember, FollowerLogRefusal.NotMember));
+        var append = new FollowerLogAppendRequest("c", 4, 1, 1, 1, ReadOnlyMemory<FollowerLogEntry>.Empty) { EffectiveVoting = old };
+        var delayed = await recovered.AppendAsync(append, ReadOnlyMemory<byte>.Empty, 0, token);
+        _ = await Assert.That(delayed.RefusalCode).IsEqualTo(FollowerLogRefusal.NotMember);
+        var former = new StateInstallLeader(4, "c", true) { EffectiveVoting = old };
+        var refusal = await recovered.BeginStateInstallAsync(former, 1, previous.TopologyFingerprint, previous.ConfigurationGeneration, previous, token);
+        _ = await Assert.That(refusal).IsNotNull();
+        var after = await recovered.GetStatusAsync(token);
+        _ = await Assert.That((after.CurrentTerm, after.VotedFor, after.CommitIndex, after.LastLogIndex, after.MemberState))
+            .IsEqualTo((before.CurrentTerm, before.VotedFor, 3UL, 3UL, GroupMemberState.Complete));
+        var current = new ElectionVoteRequest("d", 2, 3, 1) { EffectiveVoting = before.VotingConfiguration };
+        _ = await Assert.That((await recovered.RequestVoteAsync(current, token)).Granted).IsEqualTo(string.Equals(local, "a", StringComparison.Ordinal));
+    }
+
     private static FollowerLog Create(string directory, string nodeId = "a") => new(
         directory,
         Group,
