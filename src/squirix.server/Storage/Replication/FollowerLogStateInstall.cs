@@ -111,6 +111,7 @@ internal static class FollowerLogStateInstall
         // discarded. The restore keeps every committed outcome whatever the idempotency capacity, which bounds new reservations only.
         owner.RestoreBaseline(SnapshotBaseline.From(in snapshot));
         owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, []);
+        owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
 
         // The log holds nothing above the baseline: the transferred state is the committed prefix, and the leader sends what follows.
         var length = await FollowerLogDurable.ReplaceLogAsync(journal, owner, default, null, cancellationToken).ConfigureAwait(false);

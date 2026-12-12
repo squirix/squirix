@@ -44,14 +44,14 @@ internal static class GroupSnapshotRoutingKeys
         BinaryPrimitives.WriteInt32LittleEndian(buffer[countOffset..], count);
     }
 
-    internal static bool TryRead(ReadOnlySpan<byte> buffer, ref int offset, int outcomeCount, List<GroupIdempotencyRecord>? outcomes)
+    internal static bool TryRead(ReadOnlySpan<byte> buffer, ref int offset, int outcomeCount, List<GroupIdempotencyRecord>? outcomes, bool allowEmpty = false)
     {
         if (buffer.Length - offset < sizeof(int))
             return false;
 
         var count = BinaryPrimitives.ReadInt32LittleEndian(buffer[offset..]);
         offset += sizeof(int);
-        if (count <= 0 || count > outcomeCount)
+        if (count < 0 || (!allowEmpty && count == 0) || count > outcomeCount)
             return false;
 
         var previous = -1;

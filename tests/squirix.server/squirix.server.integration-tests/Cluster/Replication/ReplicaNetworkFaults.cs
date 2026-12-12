@@ -13,8 +13,9 @@ using Squirix.Server.TestKit;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Controls selected raft links while leaving unrelated groups on the ordinary peer transport.</summary>
-internal sealed class ReplicaNetworkFaults
+internal sealed partial class ReplicaNetworkFaults
 {
+    private readonly Lock _roundGate = new();
     private Link? _link;
     private DataCut? _dataCut;
     private HeldReplies? _held;
@@ -50,10 +51,18 @@ internal sealed class ReplicaNetworkFaults
         return current;
     }
 
-    internal HeldReplies Arm(string leader, (string Group, ulong Term) source, (string Group, ulong Term) target)
+    internal HeldReplies Arm(
+        string leader, (string Group, ulong Term) source, (string Group, ulong Term) target, int replicas, Func<(Task Source, Task Target)> startReads)
     {
-        var held = new HeldReplies(leader, new HeldReply(source.Group, source.Term), new HeldReply(target.Group, target.Term));
-        Volatile.Write(ref _held, held);
+        var required = replicas / 2;
+        var held = new HeldReplies(leader, new HeldReply(source.Group, source.Term, required), new HeldReply(target.Group, target.Term, required));
+        lock (_roundGate)
+        {
+            // Read-index confirmation starts synchronously. An append already on the wire cannot be counted as a held probe.
+            Volatile.Write(ref _held, held);
+            held.Confirmations = startReads();
+        }
+
         return held;
     }
 
@@ -71,10 +80,10 @@ internal sealed class ReplicaNetworkFaults
             current.Observe(from, to);
     }
 
-    private HeldReplies? HoldReply(string sender, in ReplicaRpcHeader header)
+    private HeldReplies? CaptureRound()
     {
-        var held = Volatile.Read(ref _held);
-        return held?.Intercept(sender, header.GroupId, header.Term) == true ? held : null;
+        lock (_roundGate)
+            return _held;
     }
 
     private void RequireLink(string from, string to, in ReplicaRpcHeader header)
@@ -102,8 +111,9 @@ internal sealed class ReplicaNetworkFaults
         private readonly string _operation;
         private readonly string? _learner;
         private readonly TaskCompletionSource<FollowerLogEntry> _intercepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<FollowerLogAppendResult?> _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource? _learnerReplies;
+        private ReusedPosition? _replacement;
         private int _isolated;
 
         internal HeldAppend(string? leader, string group, string operation, string? learner)
@@ -127,7 +137,24 @@ internal sealed class ReplicaNetworkFaults
 
         internal void Heal() => Volatile.Write(ref _isolated, 0);
 
-        internal void Release() => _ = _release.TrySetResult();
+        internal void Release() => _ = _release.TrySetResult(null);
+
+        internal ReusedPosition TrackReplacement(ulong index, ulong term)
+        {
+            var replacement = new ReusedPosition(index, term);
+            Volatile.Write(ref _replacement, replacement);
+            return replacement;
+        }
+
+        internal void ObserveReply(string group, in FollowerBatch batch, in FollowerLogAppendResult result)
+        {
+            if (Same(_group, group))
+                Volatile.Read(ref _replacement)?.Observe(in batch, in result);
+        }
+
+        internal void ReturnReplacement(in FollowerLogAppendResult result) => _release.SetResult(result);
+
+        internal void DeliveryObserved() => _ = Volatile.Read(ref _replacement)?.Delivered.TrySetResult();
 
         internal void ResumeLearnerReplies() => _ = _learnerReplies?.TrySetResult();
 
@@ -145,22 +172,22 @@ internal sealed class ReplicaNetworkFaults
         internal bool Cuts(string from, string to, string group) =>
             Volatile.Read(ref _isolated) != 0 && Same(_group, group) && (Same(_leader, from) || Same(_leader, to));
 
-        internal Task WaitBeforeSendingAsync(string from, string to, string group, in FollowerBatch batch)
+        internal Task<FollowerLogAppendResult?> WaitBeforeSendingAsync(string from, string to, string group, in FollowerBatch batch)
         {
             if ((_leader != null && !Same(_leader, from)) || (_learner != null && !Same(_learner, to)) || !Same(_group, group))
-                return Task.CompletedTask;
+                return Task.FromResult<FollowerLogAppendResult?>(null);
 
             foreach (var entry in batch.Entries)
             {
                 if (Same(ReplicaLogCodec.DecodeBorrowed(entry.Payload)?.OperationId, _operation))
                 {
                     return _intercepted.TrySetResult(entry) && _learner != null
-                        ? Task.FromException(new IOException("The learner suffix was interrupted before the first append."))
+                        ? Task.FromException<FollowerLogAppendResult?>(new IOException("The learner suffix was interrupted before the first append."))
                         : _release.Task;
                 }
             }
 
-            return Task.CompletedTask;
+            return Task.FromResult<FollowerLogAppendResult?>(null);
         }
 
         private static bool Same(string? left, string right) => string.Equals(left, right, StringComparison.Ordinal);
@@ -181,6 +208,8 @@ internal sealed class ReplicaNetworkFaults
             _target = target;
         }
 
+        internal (Task Source, Task Target) Confirmations { get; set; }
+
         public void Dispose()
         {
             Volatile.Write(ref _isolated, 0);
@@ -200,8 +229,8 @@ internal sealed class ReplicaNetworkFaults
         internal bool Cuts(string from, string to, string group) =>
             Volatile.Read(ref _isolated) != 0 && (MatchesLeader(from) || MatchesLeader(to)) && (_source.Owns(group) || _target.Owns(group));
 
-        internal bool Intercept(string sender, string group, ulong term) =>
-            MatchesLeader(sender) && (_source.Intercept(group, term) || _target.Intercept(group, term));
+        internal bool Intercept(string sender, string node, string group, ulong term) =>
+            MatchesLeader(sender) && (_source.Intercept(node, group, term) || _target.Intercept(node, group, term));
 
         internal async Task DeliverAsync(string group)
         {
@@ -220,8 +249,15 @@ internal sealed class ReplicaNetworkFaults
         private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal HeldReply(string group, ulong term)
+        private readonly int _required;
+        private readonly Lock _gate = new();
+        private readonly HashSet<string> _nodes;
+        private int _received;
+
+        internal HeldReply(string group, ulong term, int required)
         {
+            _nodes = new HashSet<string>(required, StringComparer.Ordinal);
+            _required = required;
             _group = group;
             _term = term;
         }
@@ -232,9 +268,25 @@ internal sealed class ReplicaNetworkFaults
 
         internal bool Owns(string group) => string.Equals(group, _group, StringComparison.Ordinal);
 
-        internal bool Intercept(string group, ulong term) => term == _term && Owns(group) && _held.TrySetResult();
+        internal bool Intercept(string node, string group, ulong term)
+        {
+            if (term != _term || !Owns(group))
+                return false;
 
-        internal void MarkDelivered() => _ = _delivered.TrySetResult();
+            lock (_gate)
+            {
+                if (_nodes.Add(node) && _nodes.Count >= _required)
+                    _ = _held.TrySetResult();
+            }
+
+            return true;
+        }
+
+        internal void MarkDelivered()
+        {
+            if (Interlocked.Increment(ref _received) >= _required)
+                _ = _delivered.TrySetResult();
+        }
     }
 
     internal sealed record Link(string Left, string Right)
@@ -282,15 +334,24 @@ internal sealed class ReplicaNetworkFaults
             _limits.RequireLink(_from, nodeId, in header);
             if (Volatile.Read(ref _limits._pendingAppend) is { } pending)
             {
-                await pending.WaitBeforeSendingAsync(_from, nodeId, header.GroupId, in batch);
+                if (await pending.WaitBeforeSendingAsync(_from, nodeId, header.GroupId, in batch) is { } replacement)
+                {
+                    pending.DeliveryObserved();
+                    return replacement;
+                }
+
                 _limits.RequireLink(_from, nodeId, in header);
             }
 
+            var held = _limits.CaptureRound();
             var reply = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken);
             if (reply.Success && Volatile.Read(ref _limits._pendingAppend) is { } learner)
+            {
+                learner.ObserveReply(header.GroupId, in batch, in reply);
                 await learner.WaitBeforeLearnerReplyAsync(nodeId, header.GroupId, cancellationToken);
+            }
 
-            if (reply.Success && _limits.HoldReply(_from, in header) is { } held)
+            if (reply.Success && held?.Intercept(_from, nodeId, header.GroupId, header.Term) == true)
                 await held.DeliverAsync(header.GroupId);
             else
                 _limits.RequireLink(_from, nodeId, in header);

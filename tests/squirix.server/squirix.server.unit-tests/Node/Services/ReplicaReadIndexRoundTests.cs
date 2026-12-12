@@ -177,6 +177,39 @@ public sealed class ReplicaReadIndexRoundTests : ServerUnitTestBase
         _ = await Assert.That((later.StatusCode, later.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
     }
 
+    /// <summary>A delayed majority confirms only the old index, even if delivered twice after a newer write.</summary>
+    /// <param name="replicas">Data group size.</param>
+    /// <param name="token">Test cancellation token.</param>
+    [Test]
+    [Arguments(ThreeReplicas)]
+    [Arguments(FiveReplicas)]
+    public async Task PostAckReadersRequireFreshMajority(int replicas, CancellationToken token)
+    {
+        var leader = new Leader(7, replicas);
+        var old = leader.ConfirmAsync(token);
+        var held = await leader.NextBeatAsync(token);
+        var majority = replicas / 2;
+        for (var slot = 1; slot < majority; slot++)
+            leader.Rounds.Observe(held, slot, Accepted(Term));
+
+        leader.Commit = 8;
+        var fresh = leader.ConfirmAsync(token);
+        _ = await Assert.That(old.IsCompleted || fresh.IsCompleted).IsFalse();
+        leader.Rounds.Observe(held, majority, Accepted(Term));
+        _ = await Assert.That(await old.WaitAsync(HangGuard, TimeProvider.System, token)).IsEqualTo(7UL);
+        var current = await leader.NextBeatAsync(token);
+        _ = await Assert.That(current).IsGreaterThan(held);
+        for (var slot = 1; slot < replicas; slot++)
+            leader.Rounds.Observe(held, slot, Accepted(Term));
+
+        for (var slot = 1; slot < majority; slot++)
+            leader.Rounds.Observe(current, slot, Accepted(Term));
+
+        _ = await Assert.That(fresh.IsCompleted).IsFalse();
+        leader.Rounds.Observe(current, majority, Accepted(Term));
+        _ = await Assert.That(await fresh.WaitAsync(HangGuard, TimeProvider.System, token)).IsEqualTo(8UL);
+    }
+
     /// <summary>A reader that arrives while a round is in flight does not share it: it starts the next round, at the commit index of its arrival.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

@@ -7,7 +7,7 @@ internal enum GroupCompactionOutcome
     Compacted = 0,
 
     /// <summary>
-    /// The log is not ready, or the index is not both its commit and its applied index. A refusal after the snapshot was published
+    /// The log is not ready, or the index differs from the durable applied index or exceeds the commit index. A refusal after the snapshot was published
     /// leaves the log itself intact.
     /// </summary>
     NotReady = 1,

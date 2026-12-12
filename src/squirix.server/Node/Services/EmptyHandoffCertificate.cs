@@ -40,8 +40,10 @@ internal static class EmptyHandoffCertificate
                 return null;
         }
 
-        return new ReplicaTargetStageRecord(
-            1, freeze.ClusterId, default, ReplicaTargetStageAction.Seal, interval, freeze.Position, Digest: ReplicaTargetStageDigest.Empty);
+        return log.Idempotency.Floors.Read(interval.Slot) >= 0
+            ? null
+            : new ReplicaTargetStageRecord(
+                1, freeze.ClusterId, default, ReplicaTargetStageAction.Seal, interval, freeze.Position, Digest: ReplicaTargetStageDigest.Empty);
     }
 
     internal static bool Matches(HandoffPeerReceipt source, in HandoffLogPosition barrier) =>

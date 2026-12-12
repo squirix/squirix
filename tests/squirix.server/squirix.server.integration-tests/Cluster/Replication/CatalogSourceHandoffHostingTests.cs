@@ -122,7 +122,7 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
         var sourceFollower = (firstIsLeader ? hosts.Second : hosts.First).Services.Require<ReplicaGroupRegistry>();
         _ = await Assert.That(sourceFollower.TryGetLog(source.GroupId, out var exportReplica)).IsTrue();
         var destinationClient = new CacheWireClient(destination);
-        _ = await HandoffExpiry.ExposeMissAsync(serving.Item1, source, client, expiry, token);
+        _ = await HandoffExpiry.ExposeMissAsync((serving.Item1, refused.Item1), source, client, expiry, token);
         var (activated, proof) = await VerifyActivationAsync(
             metadata,
             (source, targetLeader, exportReplica!),
@@ -541,10 +541,11 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
         }
 
         internal static async Task<ulong> ExposeMissAsync(
-            ServerApplication node, ReplicaGroupCommitter source, CacheWireClient client, DateTime expiry, CancellationToken token)
+            (ServerApplication Leader, ServerApplication Peer) hosts, ReplicaGroupCommitter source, CacheWireClient client, DateTime expiry, CancellationToken token)
         {
-            var clock = ThrowHelper.Required(node.Services.Require<TimeProvider>() as AdjustableClock, "The source clock is not adjustable.");
-            var local = node.Services.Require<OwnerLocalCache>().Value;
+            var clock = ThrowHelper.Required(hosts.Leader.Services.Require<TimeProvider>() as AdjustableClock, "Expected an adjustable clock.");
+            var peer = ThrowHelper.Required(hosts.Peer.Services.Require<TimeProvider>() as AdjustableClock, "Expected an adjustable clock.");
+            var local = hosts.Leader.Services.Require<OwnerLocalCache>().Value;
             var stored = await local.GetEntryAsync(Cache, Key, token);
             _ = await Assert.That(stored?.ExpiresUtc).IsEqualTo(expiry);
             var tombstone = ReplicaExpirationOperationId.Create(source.GroupId, Cache, Key, stored!.Version, expiry);
@@ -554,6 +555,11 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             clock.SetOffset(TimeSpan.FromMinutes(6));
             try
             {
+                await VerifyUncertainAsync(client, source, token);
+                _ = await Assert.That((await log.GetStatusAsync(token)).CommitIndex).IsEqualTo(prior);
+                _ = await Assert.That((await local.GetEntryAsync(Cache, Key, token))?.Version).IsEqualTo(stored.Version);
+                peer.SetOffset(TimeSpan.FromMinutes(6));
+                await source.ConfirmReadAsync(token);
                 await VerifyMissingAsync(client, token);
                 var read = await log.ReadEntriesAsync(prior + 1, 1, token);
                 _ = await Assert.That(read.CommitIndex).IsGreaterThan(prior);
@@ -566,11 +572,22 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             finally
             {
                 clock.SetOffset(TimeSpan.Zero);
+                peer.SetOffset(TimeSpan.Zero);
             }
 
             _ = await Assert.That(clock.GetUtcNow().UtcDateTime).IsLessThan(expiry);
             await VerifyMissingAsync(client, token);
             return prior + 1;
+        }
+
+        internal static async Task VerifyUncertainAsync(CacheWireClient client, ReplicaGroupCommitter source, CancellationToken token)
+        {
+            var request = new GetValueAsyncRequest { CacheName = Cache, Key = Key };
+            var pending = client.GetValueAsync(request, cancellationToken: token);
+            var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ExpirationPendingDetail));
+            var expiry = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(source.ExpireAsync(Cache, Key, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That((expiry.StatusCode, expiry.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ExpirationPendingDetail));
         }
 
         internal static async Task VerifyMissingAsync(CacheWireClient client, CancellationToken token)
