@@ -1,5 +1,4 @@
 using System;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -34,7 +33,7 @@ internal sealed class CatalogNativeSlotAuthority : IClusterDirectAuthority
 
         var stable = slots.Find(slot);
         var transfer = CatalogTransferLedger.Find(view.Transfers, slot);
-        var asking = transfer?.Cursor is { } cursor && cursor.IsAfter(HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(key)));
+        var asking = transfer?.RoutesToTarget(cache, key) == true;
         var group = groups.FindPlacement(asking ? transfer!.Target : stable.GroupId)!;
         if (!string.Equals(routedGroup, group.StorageId, StringComparison.Ordinal) || hint.Epoch > stable.Epoch)
             throw ServerOpContract.SlotTransferInProgress();

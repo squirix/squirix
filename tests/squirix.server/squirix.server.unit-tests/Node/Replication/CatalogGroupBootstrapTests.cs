@@ -18,7 +18,7 @@ using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 namespace Squirix.Server.UnitTests.Node.Replication;
 
 /// <summary>The initial slot map requires a committed catalog authorization and a proven current-term data commit.</summary>
-public sealed class CatalogGroupBootstrapTests
+public sealed partial class CatalogGroupBootstrapTests
 {
     private static readonly Guid Cluster = Id(30);
     private static readonly CatalogGroupPlan Group = new(Id(41), Id(42), "n1", ["n1", "n2", "n3"]);

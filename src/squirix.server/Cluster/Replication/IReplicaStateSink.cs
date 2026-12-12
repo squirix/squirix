@@ -53,6 +53,11 @@ internal interface IReplicaStateSink
     /// <param name="index">The applied index.</param>
     void ResetAppliedTo(string groupId, ulong index);
 
+    /// <summary>Checks whether the local ownership map covers all activated intervals in a data snapshot.</summary>
+    /// <param name="snapshot">The incoming data snapshot.</param>
+    /// <returns>Whether the snapshot may replace local state, including keys absent from its image.</returns>
+    bool ValidatesData(in GroupSnapshot snapshot) => snapshot.TargetStageImage.IsEmpty;
+
     /// <summary>Checks the incoming metadata snapshot without changing the live catalog.</summary>
     /// <param name="snapshot">The complete incoming Raft snapshot.</param>
     /// <returns>Whether the image describes this cluster at the exact snapshot boundary.</returns>

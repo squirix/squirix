@@ -575,6 +575,8 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
 
             public bool IsSnapshotFailed => _inner.IsSnapshotFailed;
 
+            public bool ValidatesData(in GroupSnapshot snapshot) => _inner.ValidatesData(in snapshot);
+
             public async ValueTask<bool> EnterAsync(string groupId, CancellationToken cancellationToken)
             {
                 await _hold.WaitAsync(HoldPoint.Enter, _provider, cancellationToken);

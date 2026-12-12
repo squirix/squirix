@@ -122,14 +122,14 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             var cursorHandoff = cursor != CursorSchedule.None;
             var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
-            var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, cursorHandoff || scenario.LoseBoth));
+            var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader));
             await control.StartAllAsync(token);
             if (restart != RestartPoint.None || cursorHandoff)
             {
                 await (restart switch
                 {
                     RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, address => LargeStage.ParkVolume(directory, nodes, address), token),
-                    RestartPoint.Activated => FullRestart.ActivatedAsync(hosts, (owned, nodes, peers), (path, directory), token),
+                    RestartPoint.Activated or RestartPoint.Published => FullRestart.ActivatedAsync(hosts, (owned, nodes, peers), (path, directory), restart, token),
                     RestartPoint.None => CursorHandoff.RunAsync(hosts, (setup!, control), cursor, token),
                     _ => throw new ArgumentOutOfRangeException(nameof(restart)),
                 });

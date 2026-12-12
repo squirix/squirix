@@ -177,6 +177,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         internal static Uri RespEndpoint(ServerApplication app) => app.Services.Require<NativeClientService>().RespUri!;
 
+        internal static Task<T> ExchangeAsync<T>(
+            PublicBinaryChannel channel, in ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> parser, CancellationToken token)
+            where T : WireMessage =>
+            channel.ExchangeAsync(BinaryOperation.ClusterCall, new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request }, parser, null, token);
+
         private static async Task VerifyNativeValueAsync(Authority endpoint, ulong epoch, string key, string expected, bool asking, ClientHistory? history, CancellationToken token)
         {
             using var channel = CreateBinaryChannel(endpoint.Address);
@@ -188,11 +193,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
             call?.Complete(answer.Found ? "value" : "miss", actual);
             _ = await Assert.That(actual).IsEqualTo(expected);
         }
-
-        private static Task<T> ExchangeAsync<T>(
-            PublicBinaryChannel channel, in ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> parser, CancellationToken token)
-            where T : WireMessage =>
-            channel.ExchangeAsync(BinaryOperation.ClusterCall, new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request }, parser, null, token);
 
         private static async Task VerifyNativeRefusalAsync<T>(
             PublicBinaryChannel channel, ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> parser, ClientHistory.Call? call, CancellationToken token)

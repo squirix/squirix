@@ -381,9 +381,9 @@ internal sealed class ReplicaGroupApplier
         if (SourceAuthority != null && Owners is { } owners)
         {
             if (!retired && effect is (ReplicaEffectKind.Upsert or ReplicaEffectKind.Delete))
-                RequireReplayOwner(owners, record.CacheName, Encoding.UTF8.GetString(record.KeyPayload.Span));
-            if (victim != null)
-                RequireReplayOwner(owners, record.CacheName, victim);
+                retired = !ShouldReplay(owners, in record, Encoding.UTF8.GetString(record.KeyPayload.Span));
+            if (victim != null && !ShouldReplay(owners, in record, victim))
+                victim = null;
         }
 
         // The target already installed the retired prefix. A source replay can still owe an effect on a different, retained key.
@@ -406,7 +406,7 @@ internal sealed class ReplicaGroupApplier
         {
             retained[i] = !ReplicaSourceRetirement.RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, Encoding.UTF8.GetBytes(keys[i]));
             if (retained[i] && SourceAuthority != null && Owners is { } owner)
-                RequireReplayOwner(owner, record.CacheName, keys[i]);
+                retained[i] = ShouldReplay(owner, in record, keys[i]);
         }
 
         for (var i = 0; i < keys.Length; i++)
@@ -416,20 +416,23 @@ internal sealed class ReplicaGroupApplier
         }
     }
 
-    private void RequireReplayOwner(INodeLocator owners, string cacheName, string key)
+    private bool ShouldReplay(INodeLocator owners, in ReplicaLogRecord record, string key)
     {
         string owner;
         try
         {
-            owner = owners.GetOwner(cacheName, key);
+            owner = owners.GetOwner(record.CacheName, key);
         }
         catch (ServerCallException error) when (string.Equals(error.Error.Detail, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))
         {
             throw new ReplicaUnseededException("Replica replay is waiting for the committed slot map.", error);
         }
 
-        if (!string.Equals(owner, GroupId, StringComparison.Ordinal))
-            throw new ReplicaUnseededException("Replica replay is waiting for the retirement fence of a key owned by another group.");
+        // A newer mirror may have dropped the pending proof since the owner lookup. Wait for retirement in that case.
+        var local = string.Equals(owner, GroupId, StringComparison.Ordinal);
+        return local || (owners is ISlotEpochAuthority epochs && epochs.IsPublishedSource(ReplicaGroup, record.LogIndex, record.CacheName, key))
+            ? local
+            : ThrowHelper.Throw<bool>(new ReplicaUnseededException("Replica replay is waiting for the retirement fence of a key owned by another group."));
     }
 
     private async ValueTask<bool> TryApplyControlAsync(ulong index, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)

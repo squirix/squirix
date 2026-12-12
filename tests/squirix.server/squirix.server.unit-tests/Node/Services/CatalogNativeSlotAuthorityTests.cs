@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
@@ -67,6 +68,30 @@ public sealed class CatalogNativeSlotAuthorityTests
         view = view with { Revision = 10, Slots = slots.Move(slot, slots.Find(slot), Target.GroupId, 10), Transfers = [] };
         pending.SetResult(new LeaderRoute("n4", 8));
         _ = await Assert.That((await refusal).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
+    }
+
+    /// <summary>Publication extends only the served prefix and preserves the identity of the pending cleanup.</summary>
+    [Test]
+    public async Task PublicationStopsAtExclusiveBoundary()
+    {
+        var prior = CreateView().Transfers[0];
+        var upper = HandoffBoundary.FromKey("default", "d{moving}"u8);
+        var decision = new CatalogTransferDecision(new(5, 2), new(7, 3), new string('a', 64));
+        var batch = new CatalogTransferBatch(10, upper, decision, 11);
+        var decided = prior with { Batch = batch };
+        var pending = decided with { Batch = batch with { PublishedActivation = new HandoffLogPosition(8, 3), PublicationIndex = 12 } };
+        _ = await Assert.That(decided.RoutesToTarget("default", "c{moving}")).IsFalse();
+        _ = await Assert.That(pending.RoutesToTarget("default", Key)).IsTrue();
+        _ = await Assert.That(pending.RoutesToTarget("default", "b{moving}")).IsTrue();
+        _ = await Assert.That(pending.RoutesToTarget("default", "c{moving}")).IsTrue();
+        _ = await Assert.That(pending.RoutesToTarget("default", "d{moving}")).IsFalse();
+        _ = await Assert.That(pending.RoutesToTarget("default", "e{moving}")).IsFalse();
+        _ = await Assert.That(pending.Cursor).IsEqualTo(prior.Cursor);
+        var view = CreateView() with { Revision = 12, Transfers = [pending] };
+        _ = await Assert.That(CatalogOwnerLocator.CoversSourceEffect(view, prior.Source, 4, "default", Key)).IsFalse();
+        _ = await Assert.That(CatalogOwnerLocator.CoversSourceEffect(view, prior.Source, 4, "default", "b{moving}")).IsTrue();
+        var final = pending with { Batch = pending.Batch with { Upper = null } };
+        _ = await Assert.That(final.RoutesToTarget("default", "e{moving}")).IsTrue();
     }
 
     private static Task<ServerCallException> RefusalAsync(CatalogNativeSlotAuthority authority, in ClusterDirectHint hint, CancellationToken token) =>

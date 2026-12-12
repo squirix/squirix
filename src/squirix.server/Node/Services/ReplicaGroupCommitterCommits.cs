@@ -504,7 +504,8 @@ internal static class ReplicaGroupCommitterCommits
             ReplicaSourceHandoffAction.Freeze => batch?.DecisionIndex == 0,
             ReplicaSourceHandoffAction.Abort => batch?.IsAborted == true && batch.DecisionIndex == command.DecisionIndex,
             ReplicaSourceHandoffAction.Retire => batch?.Decision is { } decision && batch.DecisionIndex == command.DecisionIndex &&
-                                                 command.Freeze == decision.Freeze && command.Ready == decision.Ready,
+                                                 command.Freeze == decision.Freeze && command.Ready == decision.Ready &&
+                                                 (batch.PublishedActivation == null || batch.PublishedActivation == command.Activation),
             _ => false,
         };
 

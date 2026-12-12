@@ -120,17 +120,19 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         var routingAttempt = 1;
         var backoffAttempt = 1;
         long? firstFence = null;
+        var fences = 0;
         while (true)
         {
             try
             {
-                var source = view.RouteFor(slot) ?? ThrowNoRoute();
+                var source = view.PointRouteFor(slot, fences) ?? ThrowNoRoute();
                 try
                 {
                     return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
                 }
                 catch (SquirixTransportException ex) when (ex.Status.Redirect is { } redirect)
                 {
+                    fences = 0;
                     var destination = await FollowAsync(slot, source, view, redirect, budget, token).ConfigureAwait(false);
                     return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
                 }
@@ -153,6 +155,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             if (frozen)
             {
                 // Reserve routing attempts for cutover. All fences share one RPC-sized wait within the original deadline.
+                fences++;
                 firstFence ??= budget.Clock.GetTimestamp();
                 return budget.Clock.GetElapsedTime(firstFence.Value) + delay < RpcAttemptTimeout.PerAttempt;
             }

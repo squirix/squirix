@@ -206,6 +206,8 @@ public sealed class ReplicaStageRecoveryTests
     private static ReplicaGroupApplier RecoveryApplier(FusedWriteHarness harness, HandoffInterval intent, int stop)
     {
         var authority = ISlotEpochAuthority.Mock(MockBehavior.Strict);
+        foreach (var key in new[] { Hot, Middle, Tail })
+            _ = authority.IsPublishedSource(Target, 3, "cache", key).Returns(false);
         _ = authority.CanApplyActivation(intent, 12, "cache", Hot).Returns(stop > 0 ? true : null);
         _ = authority.CanApplyActivation(intent, 12, "cache", Middle).Returns(stop > 1 ? true : null);
         _ = authority.CanApplyActivation(intent, 12, "cache", Tail).Returns(stop > 2 ? true : null);

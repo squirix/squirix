@@ -248,11 +248,13 @@ public sealed class ReplicaTargetStageTests
 
     /// <summary>Replaying an old activation cannot overwrite or prune a prefix already returned to the other local group.</summary>
     /// <param name="partial">Whether the local commit index initially stops before the reverse freeze and retirement.</param>
+    /// <param name="published">Whether the reverse transfer is published but awaiting retirement.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task ReverseReplayPreservesReturnedPrefix(bool partial, CancellationToken token)
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task ReverseReplayPreservesReturnedPrefix(bool partial, bool published, CancellationToken token)
     {
         using var directory = new TempDirectory("target-reverse-replay");
         await using var log = Open(directory, TimeProvider.System);
@@ -260,11 +262,16 @@ public sealed class ReplicaTargetStageTests
         var intent = Intent with { Slot = RedisHashSlot.GetSlot("a{reverse}") };
         await AppendReverseMoveAsync(log, intent, partial, token);
         var authority = ISlotEpochAuthority.Mock(MockBehavior.Strict);
+        _ = authority.IsPublishedSource(Target, 3, "cache", "z{reverse}").Returns(false);
         _ = authority.CanApplyActivation(intent, 12, "cache", "z{reverse}").Returns(true);
         if (partial)
         {
-            _ = authority.CanApplyActivation(intent, 12, "cache", "a{reverse}").Returns(false);
-            _ = authority.CanApplyActivation(intent, 12, "cache", "b{reverse}").Returns(false);
+            foreach (var key in new[] { "a{reverse}", "b{reverse}" })
+            {
+                _ = authority.IsPublishedSource(Target, 3, "cache", key).Returns(published);
+                if (!published)
+                    _ = authority.CanApplyActivation(intent, 12, "cache", key).Returns(false);
+            }
         }
 
         await using var journal = await StallableJournal.CreateAsync(directory, false, token);

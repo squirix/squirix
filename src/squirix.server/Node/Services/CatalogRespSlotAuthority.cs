@@ -1,5 +1,4 @@
 using System;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
@@ -35,7 +34,7 @@ internal sealed class CatalogRespSlotAuthority : IRespSlotAuthority
             return ValueTask.FromResult(new RespSlotRoute(RespSlotRouteKind.Retry, slot));
 
         var transfer = CatalogTransferLedger.Find(view.Transfers, slot);
-        var movedInterval = transfer?.Cursor is { } cursor && cursor.IsAfter(HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(key)));
+        var movedInterval = transfer?.RoutesToTarget(cache, key) == true;
         var group = movedInterval ? transfer!.Target : slots.Find(slot).GroupId;
         var placement = groups.FindPlacement(group)!;
         return (!movedInterval || asking) && _leaders.HasLocalAuthority(placement.StorageId, out _)

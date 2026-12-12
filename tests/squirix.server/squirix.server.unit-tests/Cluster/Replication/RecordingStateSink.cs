@@ -35,6 +35,9 @@ internal sealed class RecordingStateSink : IReplicaStateSink
     /// <summary>Gets or sets a value indicating whether <see cref="EnterAsync" /> enters the group; <see langword="false" /> models a node that leads it.</summary>
     internal bool Enters { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether the receiving catalog covers the incoming image.</summary>
+    internal bool CoversImage { get; set; } = true;
+
     /// <summary>Gets or sets the point where <see cref="EnterAsync" /> waits after it took the group, before it returns.</summary>
     internal SinkHold? EnterHold { get; set; }
 
@@ -79,6 +82,8 @@ internal sealed class RecordingStateSink : IReplicaStateSink
 
         return Enters;
     }
+
+    public bool ValidatesData(in GroupSnapshot snapshot) => CoversImage;
 
     public void Leave(string groupId)
     {

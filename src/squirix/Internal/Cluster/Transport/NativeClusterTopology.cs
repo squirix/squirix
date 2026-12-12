@@ -86,6 +86,23 @@ internal sealed class NativeClusterTopology
         return group.Leader is { } leader ? new NativeClusterRoute(leader, new ClusterDirectHint(range.GroupId, range.Epoch, group.Term)) : null;
     }
 
+    internal NativeClusterRoute? PointRouteFor(int slot, int fences)
+    {
+        var stable = RouteFor(slot);
+        if (stable != null && (fences < 2 || (fences & 1) != 0))
+            return stable;
+
+        // A leaderless or repeatedly fenced owner may have missed a published prefix. Ask another leader for a redirect.
+        var range = Find(slot);
+        foreach (var (id, group) in _groups)
+        {
+            if (group.Leader is { } leader && leader != stable?.Address && !string.Equals(id, range.GroupId, StringComparison.Ordinal))
+                return new NativeClusterRoute(leader, new ClusterDirectHint(id, range.Epoch, group.Term));
+        }
+
+        return stable;
+    }
+
     internal bool AcceptsRedirect(int slot, in NativeClusterRoute source, ClusterNativeRedirect redirect)
     {
         var hint = redirect.Hint;

@@ -83,19 +83,7 @@ public sealed class NativeClusterTopologyTests
             Address = Second,
             Hint = new ClusterDirectHint(asking ? Target : Source, 3, 5, asking),
         };
-        var attempts = new List<(BinaryCacheClient Client, ClusterDirectHint? Hint)>();
-        var result = await client.ExecuteAsync(
-            key,
-            static (endpoint, state, options) =>
-            {
-                state.Attempts.Add((endpoint, options.Direct));
-                return state.Attempts.Count == 1
-                    ? throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, ClusterNativeRedirect.Detail, Redirect: state.Redirect))
-                    : ValueTask.FromResult(options.Direct);
-            },
-            (Attempts: attempts, Redirect: redirect),
-            token);
-
+        var (attempts, result) = await RedirectOnceAsync(client, key, redirect, token);
         _ = await Assert.That(attempts.Count).IsEqualTo(2);
         _ = await Assert.That(attempts[0].Hint).IsEqualTo(new ClusterDirectHint(Source, 3, 4));
         _ = await Assert.That(result).IsEqualTo(redirect.Hint);
@@ -353,6 +341,78 @@ public sealed class NativeClusterTopologyTests
         _ = await Assert.That(NativeClusterTopology.Parse(staleSource).CanReplace(accepted)).IsTrue();
     }
 
+    /// <summary>A stale leader repeatedly fencing a write cannot prevent discovery of a published target.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task StaleOwnerAllowsAskProbe(CancellationToken token)
+    {
+        const string key = "key{stale}";
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create(static (_, _, _, _) => Task.FromResult<WireMessage>(Describe(Source, 3, 7)), policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System);
+        await using var client = new NativeClusterClient(pool, fallback, null, null);
+        var redirect = new ClusterNativeRedirect
+        {
+            Slot = Convert.ToUInt32(RedisHashSlot.GetSlot(key)),
+            Address = Second,
+            Hint = new ClusterDirectHint(Target, 3, 7, true),
+        };
+        var attempts = new List<ClusterDirectHint?>();
+        var accepted = await client.ExecuteAsync(
+            key,
+            static (_, state, options) =>
+            {
+                state.Attempts.Add(options.Direct);
+                return options.Direct switch
+                {
+                    { GroupId: Source } => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, ClusterNativeRedirect.Retry)),
+                    { GroupId: Target, Asking: false } => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: state.Redirect)),
+                    _ => ValueTask.FromResult(options.Direct),
+                };
+            },
+            (Attempts: attempts, Redirect: redirect),
+            token);
+        _ = await Assert.That(accepted).IsEqualTo(redirect.Hint);
+        _ = await Assert.That(attempts.Count).IsEqualTo(4);
+        _ = await Assert.That(attempts[2]).IsEqualTo(new ClusterDirectHint(Target, 3, 7));
+        _ = await Assert.That((await client.GetBatchTopologyAsync(token))!.GroupFor(RedisHashSlot.GetSlot(key))).IsEqualTo(Source);
+    }
+
+    /// <summary>A leaderless slot can receive a verified one-shot ASK through another advertised group.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task LeaderlessOwnerAllowsAskProbe(CancellationToken token)
+    {
+        const string key = "key{leaderless}";
+        var slot = RedisHashSlot.GetSlot(key);
+        var report = Describe(Source, 3, 7);
+        report.Groups[0].LeaderNodeId = string.Empty;
+        report.Groups[0].LeaderTerm = 0;
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create(
+            (operation, _, _, _) => operation == BinaryOperation.ClusterTopology
+                ? Task.FromResult<WireMessage>(report)
+                : throw new InvalidOperationException("Unexpected discovery request."),
+            policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System);
+        await using var client = new NativeClusterClient(pool, fallback, null, null);
+        var redirect = new ClusterNativeRedirect
+        {
+            Slot = Convert.ToUInt32(slot),
+            Address = Second,
+            Hint = new ClusterDirectHint(Target, 3, 7, true),
+        };
+        var (attempts, result) = await RedirectOnceAsync(client, key, redirect, token);
+        _ = await Assert.That(attempts.Count).IsEqualTo(2);
+        _ = await Assert.That(attempts[0].Hint).IsEqualTo(new ClusterDirectHint(Target, 3, 7));
+        _ = await Assert.That(attempts[0].Client).IsSameReferenceAs(attempts[1].Client);
+        _ = await Assert.That(result).IsEqualTo(redirect.Hint);
+        var cached = await client.GetBatchTopologyAsync(token);
+        _ = await Assert.That(cached!.GroupFor(slot)).IsEqualTo(Source);
+        _ = await Assert.That(cached.RouteFor(slot)).IsNull();
+        _ = await Assert.That(cached.LeaderFor(Source)).IsNull();
+    }
+
     /// <summary>A map that omits even the last slot is rejected as malformed.</summary>
     [Test]
     public async Task RejectsSlotCoverageGap()
@@ -449,6 +509,24 @@ public sealed class NativeClusterTopologyTests
 
         _ = await AsyncAssert.ThrowsAsync<ArgumentException, IReadOnlyList<CacheBatchItemResult<bool>>>(new(batch), TimeSpan.Zero, TimeProvider.System, token);
         _ = await Assert.That(activity).IsEmpty();
+    }
+
+    private static async Task<(List<(BinaryCacheClient Client, ClusterDirectHint? Hint)> Attempts, ClusterDirectHint? Result)> RedirectOnceAsync(
+        NativeClusterClient client, string key, ClusterNativeRedirect redirect, CancellationToken token)
+    {
+        var attempts = new List<(BinaryCacheClient Client, ClusterDirectHint? Hint)>();
+        var result = await client.ExecuteAsync(
+            key,
+            static (endpoint, state, options) =>
+            {
+                state.Attempts.Add((endpoint, options.Direct));
+                return state.Attempts.Count == 1
+                    ? throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, ClusterNativeRedirect.Detail, Redirect: state.Redirect))
+                    : ValueTask.FromResult(options.Direct);
+            },
+            (Attempts: attempts, Redirect: redirect),
+            token);
+        return (attempts, result);
     }
 
     private static ClusterTopologyResponse Describe(string owner, ulong epoch, ulong term)
