@@ -1,3 +1,5 @@
+using System.Threading;
+using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Runtime.Contracts;
@@ -10,5 +12,7 @@ internal interface IClusterDirectAuthority
     /// <param name="key">The key of the operation.</param>
     /// <param name="routedGroup">The data group resolved by the cache router.</param>
     /// <param name="hint">The routing coordinates in the client request.</param>
-    void EnsureLocal(string cache, string key, string routedGroup, in ClusterDirectHint hint);
+    /// <param name="token">Cancels remote leader discovery.</param>
+    /// <returns>A completed check only when this node can serve the request.</returns>
+    ValueTask EnsureLocalAsync(string cache, string key, string routedGroup, ClusterDirectHint hint, CancellationToken token);
 }

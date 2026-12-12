@@ -143,7 +143,13 @@ internal sealed class OwnerRouter
                 throw new ServerCallException(FrameStatus.Unimplemented, "Direct cluster routing is disabled.");
 
             Routes?.DirectRequests?.Add(1);
-            ClusterDirectAuthority.EnsureLocal(canonicalName, key, groupId, in hint);
+            return DirectRoute.ExecuteAsync(
+                this,
+                ClusterDirectAuthority.EnsureLocalAsync(canonicalName, key, groupId, hint, cancellationToken),
+                (groupId, request?.RequiredLocalGroup, hint.Term),
+                state,
+                local,
+                cancellationToken);
         }
 
         if (_soleOwner != null)
@@ -157,9 +163,9 @@ internal sealed class OwnerRouter
 
         // An internal call is itself the single hop: it runs here or is refused. Elected right before it, this node may still wait for its own
         // authority. A static table never refutes a route, so a reroute could only repeat the refused attempt: one attempt, its refusal relayed.
-        return (Direct: expected != null || native != null, Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
+        return (Direct: expected != null, Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
         {
-            (true, _, _) when IsSelf(in route) && (native == null || native.Value.Term == route.Term) => local(state, cancellationToken),
+            (true, _, _) when IsSelf(in route) => local(state, cancellationToken),
             (true, _, _) => throw RefuseInternal(groupId, in route),
             (_, true, false) when !IsSelf(in route) && AwaitsAuthority(groupId) => AwaitAuthorityAsync(groupId, route, StartCall(deadlineBudget), state, local, cancellationToken),
             (_, true, _) when !IsSelf(in route) => throw RefuseInternal(groupId, in route),
@@ -484,6 +490,27 @@ internal sealed class OwnerRouter
 
                 (route, fromTable, fellBack) = next;
             }
+        }
+    }
+
+    private static class DirectRoute
+    {
+        internal static async ValueTask<TResponse> ExecuteAsync<TState, TResponse>(
+            OwnerRouter router,
+            ValueTask authority,
+            (string Group, string? Expected, ulong Term) target,
+            TState input,
+            Func<TState, CancellationToken, ValueTask<TResponse>> execute,
+            CancellationToken token)
+        {
+            await authority.ConfigureAwait(false);
+            if (target.Expected != null && !string.Equals(target.Expected, target.Group, StringComparison.Ordinal))
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var current = router.ResolveNow(target.Group);
+            return router.IsSelf(in current) && current.Term == target.Term
+                ? await execute(input, token).ConfigureAwait(false)
+                : throw router.RefuseInternal(target.Group, in current);
         }
     }
 }

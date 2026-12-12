@@ -33,7 +33,7 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
 
         var keys = ReplicaAtomicRemove.ValidateKeys(request.Keys);
         var group = _owners.GetOwner(cacheName, keys[0]);
-        RequireOneOwner(keys, cacheName, group, call);
+        await RequireOneOwnerAsync(keys, cacheName, group, call, token).ConfigureAwait(false);
         var current = _committers.FindAuthorized(group) ?? ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.NoLeaderAuthority());
         var encoded = ReplicaAtomicRemove.EncodeKeys(keys);
         var fingerprint = ReplicaOperationFingerprints.RemoveMany(request.OperationId, cacheName, keys, encoded);
@@ -53,7 +53,7 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
         return new AtomicRemoveResponse { Removed = uint.CreateChecked(removed) };
     }
 
-    private void RequireOneOwner(string[] keys, string cacheName, string group, ICacheRequestContext call)
+    private async ValueTask RequireOneOwnerAsync(string[] keys, string cacheName, string group, ICacheRequestContext call, CancellationToken token)
     {
         foreach (var key in keys)
         {
@@ -64,7 +64,7 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
         if (call.ClusterDirectHint is { } hint)
         {
             foreach (var key in keys)
-                _direct.EnsureLocal(cacheName, key, group, in hint);
+                await _direct.EnsureLocalAsync(cacheName, key, group, hint, token).ConfigureAwait(false);
         }
         else if (!string.Equals(call.RequiredLocalGroup, group, StringComparison.Ordinal))
         {

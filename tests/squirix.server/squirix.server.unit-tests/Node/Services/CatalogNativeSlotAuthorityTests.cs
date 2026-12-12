@@ -1,0 +1,98 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.TestKit;
+using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+/// <summary>Direct routing when the source does not participate in the destination group.</summary>
+public sealed class CatalogNativeSlotAuthorityTests
+{
+    private const string Key = "a{moving}";
+    private static readonly CatalogGroupPlan Source = new(Id(10), Id(11), "n1", ["n1", "n2", "n3"]);
+    private static readonly CatalogGroupPlan Target = new(Id(12), Id(13), "n4", ["n2", "n3", "n4"]);
+
+    /// <summary>Discovery returns an ASK with the target term while the stable map still names the source.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task RedirectsCompletedIntervalToRemoteLeader(CancellationToken token)
+    {
+        var view = CreateView();
+        var authority = new CatalogNativeSlotAuthority(
+            () => view,
+            new FakeLeaderTable("n1", default) { Served = false },
+            static (placement, _) => Task.FromResult<LeaderRoute?>(placement.Plan == Target ? new LeaderRoute("n4", 7) : null));
+        var error = await RefusalAsync(authority, new ClusterDirectHint(Source.StorageId, 1, 9), token);
+        _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ClusterNativeRedirect.Detail));
+        var trailer = error.Error.Trailers[0];
+        _ = await Assert.That(trailer.Key).IsEqualTo(ClusterNativeRedirect.Trailer);
+        var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
+        _ = await Assert.That(redirect.Hint).IsEqualTo(new ClusterDirectHint(Target.StorageId, 1, 7, true));
+        _ = await Assert.That(redirect.Address).IsEqualTo("https://n4.example:6000/");
+        _ = await Assert.That(redirect.Slot).IsEqualTo(uint.CreateChecked(RedisHashSlot.GetSlot(Key)));
+    }
+
+    /// <summary>Remote hints never override newer client terms, voter membership or a concurrent cutover.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task RejectsUnprovenRemoteRedirects(CancellationToken token)
+    {
+        var view = CreateView();
+        LeaderRoute? observed = null;
+        var authority = new CatalogNativeSlotAuthority(
+            () => view, new FakeLeaderTable("n1", default) { Served = false }, (_, _) => Task.FromResult(observed));
+        var hint = new ClusterDirectHint(Target.StorageId, 1, 7, true);
+        _ = await Assert.That((await RefusalAsync(authority, in hint, token)).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
+        observed = new LeaderRoute("n1", 8);
+        _ = await Assert.That((await RefusalAsync(authority, in hint, token)).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
+        observed = new LeaderRoute("n4", 6);
+        _ = await Assert.That((await RefusalAsync(authority, in hint, token)).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
+
+        var pending = new TaskCompletionSource<LeaderRoute?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resolving = new CatalogNativeSlotAuthority(
+            () => view, new FakeLeaderTable("n1", default) { Served = false }, (_, _) => pending.Task);
+        var refusal = RefusalAsync(resolving, in hint, token);
+        var slot = RedisHashSlot.GetSlot(Key);
+        var slots = view.Slots!;
+        view = view with { Revision = 10, Slots = slots.Move(slot, slots.Find(slot), Target.GroupId, 10), Transfers = [] };
+        pending.SetResult(new LeaderRoute("n4", 8));
+        _ = await Assert.That((await refusal).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
+    }
+
+    private static Task<ServerCallException> RefusalAsync(CatalogNativeSlotAuthority authority, in ClusterDirectHint hint, CancellationToken token) =>
+        NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            authority.EnsureLocalAsync("default", Key, Target.StorageId, hint, token), TimeSpan.FromSeconds(2), TimeProvider.System, token);
+
+    private static CatalogCheckpoint CreateView()
+    {
+        var members = new CatalogMembership(Id(20), 2, [Member("n1", 1), Member("n2", 2), Member("n3", 3), Member("n4", 4)]);
+        var slots = new CatalogSlotMap(7, [new CatalogSlotRange(0, RedisHashSlot.Count, Source.GroupId, 1)]);
+        var cursor = HandoffBoundary.FromKey("default", "b{moving}"u8);
+        return new CatalogCheckpoint(members.ClusterId, 9, slots, members)
+        {
+            Groups = new CatalogGroupDirectory([Ready(Source, 3), Ready(Target, 5)], members, 6),
+            Transfers = [new CatalogTransferClaim(RedisHashSlot.GetSlot(Key), Source.GroupId, Target.GroupId, 1, 8, cursor, 9)],
+        };
+    }
+
+    private static CatalogGroupPlacement Ready(CatalogGroupPlan plan, ulong index) =>
+        new(plan, index, new CatalogGroupProof(plan.GroupId, plan.OperationId, 2, 2, 1), index + 1);
+
+    private static CatalogAdmission Member(string name, int index) =>
+        new(
+            new CatalogNodeIdentity(name, Id(index), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6000"), new Uri($"rediss://{name}.example:7200")),
+            index == 4 ? Id(21) : Guid.Empty,
+            index == 4 ? 2UL : 1UL);
+
+    private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
