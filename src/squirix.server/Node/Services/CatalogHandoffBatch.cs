@@ -239,13 +239,26 @@ internal sealed class CatalogHandoffBatch
 
     private async Task<bool> FinishCommitAsync(CatalogTransferDecision decision, CancellationToken token)
     {
-        var source = await SendAsync(HandoffPeerStep.InspectSource, token).ConfigureAwait(false);
-        if (source?.Ready == null || source.Freeze != decision.Freeze || !string.Equals(source.Digest, decision.ManifestDigest, StringComparison.Ordinal))
-            return false;
+        // A decided image is recoverable on the target even while the source cannot elect a leader.
+        var chunks = 0;
+        if (!EmptyHandoffCertificate.HasEmptyDigest(decision.ManifestDigest))
+        {
+            var stage = await SendAsync(HandoffPeerStep.InspectTarget, token).ConfigureAwait(false);
+            if (stage?.Ready != decision.Ready || stage.Freeze != decision.Freeze || stage.Chunks <= 0 ||
+                !string.Equals(stage.Digest, decision.ManifestDigest, StringComparison.Ordinal))
+                return false;
+
+            chunks = stage.Chunks;
+        }
 
         var target = await SendAsync(
-            HandoffPeerStep.Activate, token, (decision.Freeze, decision.Ready, null), source.Chunks, decision.ManifestDigest).ConfigureAwait(false);
+            HandoffPeerStep.Activate, token, (decision.Freeze, decision.Ready, null), chunks, decision.ManifestDigest).ConfigureAwait(false);
         if (target?.Position is not { } applied || !applied.Follows(decision.Ready))
+            return false;
+
+        var source = await SendAsync(HandoffPeerStep.InspectSource, token).ConfigureAwait(false);
+        if (source?.Ready == null || source.Freeze != decision.Freeze || source.Chunks != chunks ||
+            !string.Equals(source.Digest, decision.ManifestDigest, StringComparison.Ordinal))
             return false;
 
         var retired = await SendAsync(HandoffPeerStep.Retire, token, (decision.Freeze, decision.Ready, applied)).ConfigureAwait(false);
@@ -290,7 +303,7 @@ internal sealed class CatalogHandoffBatch
                 Freeze = positions.Freeze,
                 Ready = positions.Ready,
                 Activation = positions.Activation,
-                Decision = step == HandoffPeerStep.InspectSource ? 0 : _batch.DecisionIndex,
+                Decision = step is HandoffPeerStep.InspectSource or HandoffPeerStep.InspectTarget ? 0 : _batch.DecisionIndex,
                 Sequence = sequence,
                 Digest = digest,
                 Bytes = bytes,

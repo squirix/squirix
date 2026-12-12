@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -130,22 +129,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await DynamicMinorityNativeProbe.VerifyAsync(target.Address, route, "default", [Key], token);
             var batch = claim.Batch!;
             var proof = batch.Decision!;
-            var request = new HandoffPeerRequest
-            {
-                Cluster = catalog.Current!.ClusterId,
-                Intent = evidence.Stage.Intent,
-                Step = HandoffPeerStep.Activate,
-                Freeze = proof.Freeze,
-                Ready = proof.Ready,
-                Digest = proof.ManifestDigest,
-                Sequence = evidence.Stage.ChunkCount,
-                Decision = batch.DecisionIndex,
-            };
-            var reply = await ConnectParticipants(metadata.App.Services).SendAsync(catalog.Current.Groups!, request, token);
-            _ = await Assert.That(reply?.Position).IsNotNull();
-            var applied = reply!.Position!.Value;
+            var current = catalog.Current!;
+            var peers = ConnectParticipants(metadata.App.Services);
+            var coordinator = new CatalogHandoffBatch(current.ClusterId, metadata.Committer, current.Groups!, claim, batch, peers);
+            _ = await Assert.That(await coordinator.AdvanceAsync(token)).IsFalse();
+            _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
+            var status = await log!.GetStatusAsync(token);
+            var stage = await log.ReadTargetStageAsync(claim.Slot, status.CommitIndex, token);
+            _ = await Assert.That(stage?.ActivationDecisionIndex).IsEqualTo(batch.DecisionIndex);
+            var applied = stage!.LastPosition;
+            _ = await Assert.That(status.LastAppliedIndex).IsGreaterThanOrEqualTo(applied.Index);
             _ = await Assert.That(applied.Follows(proof.Ready)).IsTrue();
-            _ = await Assert.That(catalog.Current.Transfers[0]).IsEqualTo(claim);
+            _ = await Assert.That(catalog.Current!.Transfers[0]).IsEqualTo(claim);
             await VerifyReceiptAsync(target, evidence, applied, token);
             await DynamicMinorityNativeProbe.VerifyAsync(target.Address, route, "default", [Key], token);
             return applied;
