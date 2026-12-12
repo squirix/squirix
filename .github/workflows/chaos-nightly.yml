@@ -301,12 +301,12 @@ jobs:
                     ConvertTo-Json | Set-Content (Join-Path $results 'revision.json')
                   dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj -c Release `
                     --treenode-filter '/*/*/CatalogHandoffElectionHostingTests/Parallel*SurviveLeaderChanges' `
-                    --maximum-parallel-tests 1 --minimum-expected-tests 12 --zero-tests-policy strict `
+                    --maximum-parallel-tests 1 --minimum-expected-tests 13 --zero-tests-policy strict `
                     --results-directory $results --report-trx --report-trx-filename parallel-slots.trx
                   if ($LASTEXITCODE -ne 0) { throw "Parallel handoff failed with exit code $LASTEXITCODE." }
                   [xml]$report = Get-Content -Raw (Join-Path $results 'parallel-slots.trx')
                   $passed = @($report.TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Passed')
-                  if ($passed.Count -ne 12) { throw 'Expected all twelve parallel handoff cases to pass.' }
+                  if ($passed.Count -ne 13) { throw 'Expected all thirteen parallel handoff cases to pass.' }
                   foreach ($rf in @(3, 5)) {
                       foreach ($order in @('forward', 'reverse')) {
                           foreach ($first in @('source', 'target')) {
@@ -380,6 +380,25 @@ jobs:
                               throw "Missing or changed $field in $path."
                           }
                       }
+                  }
+
+                  $path = Join-Path $results 'parallel-worker-rf5.jsonl'
+                  $trace = @(Get-Content -LiteralPath $path | ForEach-Object { $_ | ConvertFrom-Json })
+                  $expected = @('both-frozen', 'decision', 'worker-both-decided', 'worker-published', 'election',
+                      'worker-resumed', 'worker-published', 'cold-restart', 'verified-cold-restart')
+                  if (($trace.phase -join ',') -ne ($expected -join ',')) { throw "Unexpected worker recovery order in $path." }
+                  $election = $trace[4]
+                  if ($election.group -ne 'cluster-catalog' -or $election.newTerm -le $election.oldTerm -or
+                      $trace[5].catalogTerm -ne $election.newTerm -or !$trace[2].slots[1].decided -or
+                      $trace[3].slots[1].owner -ne $trace[2].slots[1].target -or $trace[3].slots[1].claim -ne 0) {
+                      throw "Missing sibling publication or catalog failover in $path."
+                  }
+                  $held = $trace[1].slots[0]
+                  $resumed = $trace[5].slots[0]
+                  if (!$held.decided -or !$resumed.decided -or $held.attempt -ne $resumed.attempt -or
+                      $held.digest -ne $resumed.digest -or $held.ready -ne $resumed.ready -or $held.freeze -ne $resumed.freeze -or
+                      $trace[-1].slots[0].owner -ne $held.target -or $trace[-1].slots[0].claim -ne 0) {
+                      throw "Worker lost the held decision in $path."
                   }
 
             - name: Upload handoff results
