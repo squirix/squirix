@@ -24,6 +24,7 @@ internal static class DynamicJoinedFollower
     private const string Key = "joined-source-89";
     private const string Confirmed = "acknowledged-on-the-quorum";
     private const string ByJoiner = "written-by-promoted-replica";
+    private const string BySuccessor = "written-after-promoted-exit";
 
     internal static async Task VerifyAsync(
         (string Directory, Guid ClusterId) deployment,
@@ -125,7 +126,7 @@ internal static class DynamicJoinedFollower
     internal static Task WaitForCurrentCopyAsync((ServerProcess Leader, string Group, string Peer) follower, CancellationToken token) =>
         follower.WaitUntilValueAsync(static (state, stopping) => FollowerIsCurrentAsync(state, stopping), TimeSpan.FromSeconds(25), token);
 
-    private static async Task<(Uri Endpoint, ulong Term, ulong JoinerTermAtStop, long FaultAt, long RecoveredAt)> VerifyAfterJoinerLossAsync(
+    private static async Task<(Uri Endpoint, ulong Term, ulong JoinerTermAtStop, long FaultAt, long RecoveredAt, long WrittenAt)> VerifyAfterJoinerLossAsync(
         (ServerProcess Joiner, ServerProcess Incumbent, string IncumbentId) live,
         (string Group, ulong Epoch, ulong JoinerTerm) placement,
         (ICache<string> Cache, string Name) register,
@@ -147,7 +148,11 @@ internal static class DynamicJoinedFollower
         _ = await Assert.That((current.Found, current.Value)).IsEqualTo((true, ByJoiner));
         var recoveredAt = Stopwatch.GetTimestamp();
         await DynamicRouteMetrics.VerifyDirectReadAsync([live.Incumbent, .. survivors], null, (register.Cache, Key, ByJoiner), token);
-        return (endpoint, term, joinerTermAtStop, faultAt, recoveredAt);
+        await register.Cache.SetAsync(Key, BySuccessor, cancellationToken: token);
+        var writtenAt = Stopwatch.GetTimestamp();
+        var confirmed = await DynamicLeaderNativeProbe.ReadFromLeaderAsync(endpoint, (placement.Group, placement.Epoch), register.Name, Key, token);
+        _ = await Assert.That(confirmed).IsEqualTo((term, true, BySuccessor));
+        return (endpoint, term, joinerTermAtStop, faultAt, recoveredAt, writtenAt);
     }
 
     private static async ValueTask<bool> FollowerIsCurrentAsync((ServerProcess Leader, string Group, string Peer) state, CancellationToken token)
@@ -215,7 +220,7 @@ internal static class DynamicJoinedFollower
     private static async Task SaveAsync(
         string directory,
         (string Group, ulong Epoch, string[] Voters) placement,
-        ((Uri Endpoint, ulong Term) Old, (Uri Endpoint, ulong Term) New, (Uri Endpoint, ulong Term, ulong JoinerTermAtStop, long FaultAt, long RecoveredAt) Successor) election,
+        ((Uri Endpoint, ulong Term) Old, (Uri Endpoint, ulong Term) New, (Uri Endpoint, ulong Term, ulong JoinerTermAtStop, long FaultAt, long RecoveredAt, long WrittenAt) Successor) election,
         DynamicProcessNode[] nodes,
         int[] stale,
         CancellationToken token)
@@ -252,6 +257,8 @@ internal static class DynamicJoinedFollower
             ["successor"] = election.Successor.Endpoint.AbsoluteUri,
             ["successorTerm"] = election.Successor.Term,
             ["recoveredReadAt"] = election.Successor.RecoveredAt,
+            ["successorWriteAt"] = election.Successor.WrittenAt,
+            ["successorReadback"] = BySuccessor,
         };
         var file = string.Create(CultureInfo.InvariantCulture, $"{placement.Voters.Length}-replicas-joined-follower.json");
         await File.WriteAllTextAsync(Path.Join(results, file), record.ToJsonString(), token);

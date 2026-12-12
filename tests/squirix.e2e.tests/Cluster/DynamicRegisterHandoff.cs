@@ -53,7 +53,7 @@ internal static class DynamicRegisterHandoff
             await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], processes.Length, token);
             var (surviving, targetGroup, targetEpoch, timing) = await ReplayTargetExitAsync(
                 (joined, processes), (initialGroup, initialEpoch), prefix, workload.History, versioned, token);
-            await scan.VerifyStaleAsync(token);
+            await VerifyAfterExitAsync((writer, reader), scan, prefix, token);
             var (currentGroup, currentEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(surviving, Stationary, stationaryEpoch, token);
             _ = await Assert.That((currentGroup, currentEpoch)).IsEqualTo((stationaryGroup, stationaryEpoch));
             _ = await Assert.That(workload.History.HasAcknowledgedWriteSince(Stationary, knownHealthy)).IsTrue();
@@ -87,6 +87,50 @@ internal static class DynamicRegisterHandoff
         _ = await Assert.That(await RegisterHistoryFile.CheckAsync(prefix + ".history.json", token)).IsEmpty();
     }
 
+    private static async Task VerifyAfterExitAsync((ISquirixClient Writer, ISquirixClient Reader) clients, ScanHandoff scan, string prefix, CancellationToken token)
+    {
+        var (writer, reader) = clients;
+        var batch = await reader.GetCacheAsync<long>("handoff-reads", token);
+        var mutations = await writer.GetCacheAsync<long>("handoff-reads", token);
+        var writeStart = Stopwatch.GetTimestamp();
+        await mutations.SetAsync(Moving, 12, cancellationToken: token);
+        var writeAck = Stopwatch.GetTimestamp();
+        _ = await Assert.That(await mutations.RemoveAsync(Moving + "-deleted", token)).IsTrue();
+        var deleteAck = Stopwatch.GetTimestamp();
+        var readStart = Stopwatch.GetTimestamp();
+        await VerifyFreshBatchAsync(batch, true, token);
+        var trace = new JsonObject
+        {
+            ["slot"] = MovingSlot,
+            ["cache"] = "handoff-reads",
+            ["writeStart"] = writeStart,
+            ["writeAck"] = writeAck,
+            ["deleteAck"] = deleteAck,
+            ["getManyStart"] = readStart,
+            ["verifiedAt"] = Stopwatch.GetTimestamp(),
+            ["timestampFrequency"] = Stopwatch.Frequency,
+            ["keys"] = new JsonArray(Moving, Moving + "-deleted", Moving),
+            ["verifiedValues"] = new JsonArray(12, null, 12),
+        };
+        await File.WriteAllTextAsync(prefix + ".get-many.json", trace.ToJsonString(), token);
+        await scan.VerifyStaleAsync(token);
+    }
+
+    private static async Task VerifyFreshBatchAsync(ICache<long> reader, bool changed, CancellationToken token)
+    {
+        var results = await reader.GetManyAsync([Moving, Moving + "-deleted", Moving], token);
+        _ = await Assert.That(results.Count).IsEqualTo(3);
+        foreach (var item in results)
+            _ = await Assert.That(item.Succeeded).IsTrue();
+
+        var expected = changed ? 12L : 10L;
+        _ = await Assert.That((results[0].Result.Found, results[0].Result.Value)).IsEqualTo((true, expected));
+        _ = await Assert.That((results[2].Result.Found, results[2].Result.Value)).IsEqualTo((true, expected));
+        _ = await Assert.That(results[1].Result.Found).IsEqualTo(!changed);
+        if (!changed)
+            _ = await Assert.That(results[1].Result.Value).IsEqualTo(11L);
+    }
+
     private static async Task<(ICache<long> Write, ICache<long> Read, VersionedHandoff Versioned, ScanHandoff Scan, AtomicRemoveHandoff Atomic)> PrepareClientsAsync(
         ISquirixClient writer, ISquirixClient reader, CancellationToken token)
     {
@@ -95,6 +139,11 @@ internal static class DynamicRegisterHandoff
         var versioned = await VersionedHandoff.CreateAsync(writer, Moving, token);
         var scan = await ScanHandoff.CreateAsync(writer, (Moving, Stationary), token);
         var atomic = await AtomicRemoveHandoff.VerifyAsync(writer, reader, Moving, token);
+        var batch = await reader.GetCacheAsync<long>("handoff-reads", token);
+        var mutations = await writer.GetCacheAsync<long>("handoff-reads", token);
+        await mutations.SetAsync(Moving, 10, cancellationToken: token);
+        await mutations.SetAsync(Moving + "-deleted", 11, cancellationToken: token);
+        await VerifyFreshBatchAsync(batch, false, token);
         return (writeCache, readCache, versioned, scan, atomic);
     }
 

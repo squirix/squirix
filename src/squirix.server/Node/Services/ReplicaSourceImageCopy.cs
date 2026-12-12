@@ -228,7 +228,12 @@ internal sealed class ReplicaSourceImageCopy
             }
         }
 
-        return true;
+        var floor = log.Idempotency.Floors.Read(freeze.Intent.Slot);
+        if (floor < 0)
+            return true;
+
+        var fence = new ReplicaHandoffImageItem(Floor: floor);
+        return await writer.AppendAsync(ReplicaHandoffImageCodec.Encode(in fence), token).ConfigureAwait(false);
     }
 
     private static bool HasAppliedFence(ReplicaGroupCommitter source, ReplicaSourceHandoffRecord freeze) =>

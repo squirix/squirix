@@ -9,6 +9,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.App;
 using Squirix.Server.Runtime.Contracts;
@@ -71,6 +72,8 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
     internal ReplicaSourceAuthority? SourceAuthority { private get; init; }
 
+    internal ReplicaExpiryQuorum? ExpiryQuorum { private get; init; }
+
     internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
     internal AtomicRemovalWriter AtomicRemovals => new(this);
@@ -121,7 +124,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         CancellationToken cancellationToken)
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(current, current?.ExpiresUtc != null);
         var decision = ReplicaMutationDecisions.DecideDistributedAccess(current, now, out var payload);
         var record = new ReplicaLogRecord(
             index,
@@ -160,7 +163,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         CancellationToken cancellationToken)
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(current);
         if (current == null || ReplicaMutationDecisions.DecideExpire(current, now) is not var (_, outcome, deadlineTicks))
             return (null, current);
 
@@ -218,7 +221,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     internal async ValueTask<PreparedReplicaMutation> PrepareRemoveAsync(string operationId, string cacheName, string key, ulong index, CancellationToken cancellationToken)
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(current);
         var decision = ReplicaMutationDecisions.DecideRemove(current, now);
         var record = new ReplicaLogRecord(
             index,
@@ -253,7 +256,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         CancellationToken cancellationToken)
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(current);
         var decision = ReplicaMutationDecisions.DecideRemoveExpiration(current, now);
         var record = new ReplicaLogRecord(
             index,
@@ -283,7 +286,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     internal PreparedReplicaMutation PrepareSet(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, ulong index)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(null, UsesRelativeTime(entry));
         var decision = ReplicaMutationDecisions.DecideSet(entry, now);
         var record = new ReplicaLogRecord(
             index,
@@ -334,7 +337,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         CancellationToken cancellationToken)
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(current, current != null);
         var decision = ReplicaMutationDecisions.DecideTouch(current, now, expiration);
         var record = new ReplicaLogRecord(
             index,
@@ -372,7 +375,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     {
         ArgumentNullException.ThrowIfNull(entry);
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(current, UsesRelativeTime(entry));
         var decision = ReplicaMutationDecisions.DecideTryAdd(current, entry, now);
         var record = new ReplicaLogRecord(
             index,
@@ -409,7 +412,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         CancellationToken cancellationToken)
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(current);
         var decision = ReplicaMutationDecisions.DecideUpdate(current, in value, now);
         return BuildUpdate(operationId, cacheName, key, index, now, ReplicaOperationFingerprints.Update(operationId, cacheName, key, in value), in decision);
     }
@@ -423,7 +426,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         CancellationToken cancellationToken)
     {
         var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var now = _clock.GetUtcNow().UtcDateTime;
+        var now = DecisionTime(current, entry.ExpectedVersion == null && UsesRelativeTime(entry));
         if (entry.ExpectedVersion != null && !EntryPolicy.IsDynamic)
             throw new ServerCallException(FrameStatus.Unimplemented, "Versioned updates require a dynamic replica group.");
 
@@ -449,6 +452,25 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         // Keep the same wire headroom as state transfer for the peer envelope and framing.
         if (bytes > ReplicaTransferOptions.MessageBudgetBytes)
             throw new ServerCallException(FrameStatus.ResourceExhausted, "The distributed renewal record exceeds the replication message budget.");
+    }
+
+    private static bool UsesRelativeTime(NodeCacheEntry<StoredValue> entry) =>
+        entry.Expiration != null || entry.PendingWrite is { HasSlidingExpiration: true } or { TtlTicks: not null };
+
+    private DateTime DecisionTime(NodeCacheEntry<StoredValue>? current, bool relative = false)
+    {
+        var now = _clock.GetUtcNow().UtcDateTime;
+        if (ExpiryQuorum == null)
+            return now;
+
+        ExpiryQuorum.RequireAgreement(current?.ExpiresUtc, now);
+        if (!relative)
+            return now;
+
+        var start = ExpiryQuorum.RelativeStart(now);
+        return current?.ExpiresUtc is { } deadline && (start >= deadline) != (now >= deadline)
+            ? throw ServerOpContract.ExpirationPending(new InvalidOperationException("The deadline crossed during expiration preparation."))
+            : start;
     }
 
     private PreparedReplicaMutation RebuildControl(in FollowerLogEntry entry)
@@ -561,7 +583,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
             ReplicaAtomicRemove.RequireOwner(request.Owners, source, _factory._groupId, request.CacheName, request.Keys);
             var now = _factory._clock.GetUtcNow().UtcDateTime;
-            var removed = await ReplicaAtomicRemove.CountLiveAsync(_factory._local, request.CacheName, request.Keys, now, token).ConfigureAwait(false);
+            var removed = await ReplicaAtomicRemove.CountLiveAsync(_factory._local, request.CacheName, request.Keys, now, _factory.ExpiryQuorum, token).ConfigureAwait(false);
             var record = new ReplicaLogRecord(
                 index,
                 _factory._term,

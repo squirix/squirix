@@ -14,6 +14,12 @@ internal readonly record struct FollowerLogAppendResult(bool Success, string Ref
     /// <summary>Gets a value indicating whether the replying node reported critical memory pressure; an older node reports <see langword="false" />.</summary>
     internal bool MemoryPressure { get; init; }
 
+    /// <summary>Gets the successful responder's observed UTC ticks, or zero when no usable sample was received.</summary>
+    internal long ObservedUtcTicks { get; init; }
+
+    /// <summary>Gets the local monotonic timestamp taken before sending the sampled request, or zero without a sample.</summary>
+    internal long SentTimestamp { get; init; }
+
     /// <summary>Tells whether the reply shows that the sender is the current leader of the copy.</summary>
     /// <param name="requestTerm">The term of the append request.</param>
     /// <returns>

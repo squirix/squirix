@@ -13,6 +13,7 @@ using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling.Abstractions;
 
 namespace Squirix.Server.Node.Services;
 
@@ -60,7 +61,7 @@ internal sealed class ReplicaGroupAppliers
                 ? new ReplicaSourceAuthority(owners as ISlotEpochAuthority, groupId)
                 : null,
             TargetActivation = registry.EntryPolicy.IsDynamic && snapshot != null && owners is ISlotEpochAuthority epochs
-                ? new ReplicaTargetActivation(local, snapshot, LocalApplied, epochs)
+                ? new ReplicaTargetActivation(local, snapshot, LocalApplied, epochs) { PersistSource = PersistSourceAsync }
                 : null,
             SourceRetirement = registry.EntryPolicy.IsDynamic && snapshot != null && local is IReplicaCacheMutations<StoredValue> replica
                 ? new ReplicaSourceRetirement(replica, snapshot)
@@ -72,6 +73,8 @@ internal sealed class ReplicaGroupAppliers
             _ = _appliers.GetOrAdd(served[i], _create);
         NodeId = nodeId;
     }
+
+    internal IJournalDurabilityCoordinator? Durability { private get; init; }
 
     /// <summary>Gets the identifiers of the served groups, in registry order.</summary>
     internal IReadOnlyList<string> GroupIds => _registry.GroupIds;
@@ -100,6 +103,22 @@ internal sealed class ReplicaGroupAppliers
 
     internal void AttachCatalog(CatalogReplicaState catalog) =>
         _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;
+
+    private async Task PersistSourceAsync(string source, ulong freeze, CancellationToken token)
+    {
+        if (Durability is not { } durability || !_registry.TryGetLog(source, out var sourceLog))
+            throw new InvalidOperationException("The local source log is unavailable for activation.");
+
+        // Never enter the other group's driver gate. Opposite transfers may activate concurrently.
+        var status = await sourceLog.GetStatusAsync(token).ConfigureAwait(false);
+        if (status.LastAppliedIndex >= freeze)
+            return;
+
+        await durability.AwaitDurabilityCommitAsync(token).ConfigureAwait(false);
+        var result = await sourceLog.AdvanceAppliedAsync(freeze, token).ConfigureAwait(false);
+        if (!result.Success)
+            throw new InvalidOperationException($"The local source freeze was refused: {result.RefusalCode}.");
+    }
 
     private ulong? LocalApplied(string group) => _registry.TryGetLog(group, out _) ? For(group).AppliedIndex : null;
 }

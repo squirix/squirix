@@ -558,7 +558,10 @@ internal static class ServerHostingComposition
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
             sp.Require<INodeLocator>(),
-            sp.Require<ILocalCacheSnapshotReader<StoredValue>>()));
+            sp.Require<ILocalCacheSnapshotReader<StoredValue>>())
+        {
+            Durability = sp.Require<IJournalCoordinator>(),
+        });
 
         /// <summary>Registers the verification of the followers of the led groups, with its retry schedule.</summary>
         /// <param name="services">Node component registrations.</param>

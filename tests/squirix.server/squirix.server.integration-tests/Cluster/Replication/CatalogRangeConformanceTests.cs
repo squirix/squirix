@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ProtocolModel;
@@ -38,6 +39,120 @@ public sealed class CatalogRangeConformanceTests
         var model = new SlotRangeTrace([Stable(0), Stable(1), Stable(2)]);
         await ReplayBeforeReplacementAsync(directory, genesis, model, token);
         await ReplayAfterReplacementAsync(directory, genesis, model, token);
+    }
+
+    /// <summary>Replaying a grouped append preserves only the first reservation, in either order.</summary>
+    /// <param name="reverse">Whether the higher range arrives first.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OverlapSurvivesTermChange(bool reverse, CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-overlap");
+        var manifest = new GenesisManifest(1, Cluster, [Node("n1", 1), Node("n2", 2), Node("n3", 3)]);
+        var genesis = await new CatalogGenesisStore(directory).AuthorizeAsync("n1", manifest, token);
+        var model = new SlotRangeTrace([Stable(0), Stable(1), Stable(2)]);
+        var other = Claim() with { Slot = 1, Range = new CatalogTransferRange(1, 3) };
+        var (first, second) = reverse ? (other, Claim()) : (Claim(), other);
+        await using (var log = Open(directory))
+        {
+            await log.OpenSeededAsync(token);
+            await PrepareGroupsAsync(log, genesis, token);
+            var entries = new[]
+            {
+                new FollowerLogEntry(7, 1, CatalogLogCodec.Encode(Command(7, 1, CatalogOperation.Transfer) with { Transfer = first })),
+                new FollowerLogEntry(8, 1, CatalogLogCodec.Encode(Command(8, 1, CatalogOperation.Transfer) with { Transfer = second })),
+            };
+            var request = new FollowerLogAppendRequest("n1", 1, 6, 1, 6, entries);
+            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(8, token)).Success).IsTrue();
+        }
+
+        await using var reopened = Open(directory);
+        await reopened.OpenAsync(token);
+        var store = new CatalogCheckpointStore(directory);
+        _ = await Assert.That(Advance(model, first, 7)).IsTrue();
+        _ = await Assert.That(Advance(model, second, 8)).IsFalse();
+        _ = await Assert.That(model.Accepts(Observe((await store.ReplayCommittedAsync(reopened, genesis, token))!))).IsTrue();
+        CatalogTransferCommand[] steps =
+        [
+            second,
+            new(CatalogTransferAction.BeginBatch, 1, 8, 0),
+            new(CatalogTransferAction.Decide, 1, 8, 10, Decision: Ready),
+            new(CatalogTransferAction.ObserveActivation, 1, 8, 10, Observation: new(34, 7)),
+            new(CatalogTransferAction.BeginBatch, 1, 7, 0),
+        ];
+        await ReplayStepsAsync((reopened, store, genesis, model), steps, 2, token);
+        var final = Observe((await store.ReplayCommittedAsync(reopened, genesis, token))!);
+        _ = await Assert.That(final[1]).IsEqualTo(new SlotRangeObservation(1, Source.GroupId, 1, 7, 0, 13, false));
+        var untouched = reverse ? 0 : 2;
+        _ = await Assert.That(final[untouched]).IsEqualTo(Stable(untouched));
+    }
+
+    /// <summary>Compaction preserves the epoch fence even when a slot returns to its original owner.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task RecycledSlotRejectsOldAttempt(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-recycled");
+        var manifest = new GenesisManifest(1, Cluster, [Node("n1", 1), Node("n2", 2), Node("n3", 3)]);
+        var genesis = await new CatalogGenesisStore(directory).AuthorizeAsync("n1", manifest, token);
+        var model = new SlotRangeTrace([Stable(0), Stable(1), Stable(2)]);
+        var claim = Claim() with { Range = null };
+        CatalogTransferCommand[] moves =
+        [
+            claim,
+            new(CatalogTransferAction.BeginBatch, 0, 7, 0),
+            new(CatalogTransferAction.Decide, 0, 7, 8, Decision: Ready),
+            new(CatalogTransferAction.ObserveActivation, 0, 7, 8, Observation: new(34, 7)),
+            claim with { Source = Target.GroupId, Target = Source.GroupId, Epoch = 2 },
+            new(CatalogTransferAction.BeginBatch, 0, 11, 0),
+            new(CatalogTransferAction.Decide, 0, 11, 12, Decision: Ready),
+            new(CatalogTransferAction.ObserveActivation, 0, 11, 12, Observation: new(35, 7)),
+        ];
+        await using (var log = Open(directory))
+        {
+            await log.OpenSeededAsync(token);
+            await PrepareGroupsAsync(log, genesis, token);
+            var store = new CatalogCheckpointStore(directory);
+            await ReplayStepsAsync((log, store, genesis, model), moves, 1, token);
+            await CompactAsync(log, store, genesis, token);
+        }
+
+        File.Delete(Path.Join(directory, CatalogCheckpointStore.FirstName));
+        File.Delete(Path.Join(directory, CatalogCheckpointStore.SecondName));
+        await using var reopened = Open(directory);
+        await reopened.OpenAsync(token);
+        var restored = new CatalogCheckpointStore(directory);
+        var checkpoint = (await restored.ReplayCommittedAsync(reopened, genesis, token))!;
+        _ = await Assert.That(checkpoint.Transfers.IsEmpty).IsTrue();
+        _ = await Assert.That(Observe(checkpoint)[0]).IsEqualTo(Stable(0) with { Epoch = 3 });
+        CatalogTransferCommand[] steps =
+        [
+            claim,
+            claim with { Epoch = 3 },
+            moves[1],
+            new(CatalogTransferAction.BeginBatch, 0, 16, 0),
+            moves[2],
+            moves[3],
+        ];
+        await ReplayStepsAsync((reopened, restored, genesis, model), steps, 2, token);
+        var final = Observe((await restored.ReplayCommittedAsync(reopened, genesis, token))!);
+        _ = await Assert.That(final[0]).IsEqualTo(new SlotRangeObservation(0, Source.GroupId, 3, 16, 0, 18, false));
+    }
+
+    private static async Task CompactAsync(FollowerLog log, CatalogCheckpointStore store, CatalogGenesisFile genesis, CancellationToken token)
+    {
+        var replica = new CatalogReplicaState(store, genesis, log);
+        await replica.RecoverAsync(token);
+        var (outcome, cut) = await log.CaptureCompactionAsync(14, token);
+        _ = await Assert.That(outcome).IsEqualTo(GroupCompactionOutcome.Compacted);
+        var capture = cut!.Value;
+        var initial = capture.Snapshot;
+        capture = capture with { Snapshot = replica.AttachImage(in initial)!.Value };
+        using var publication = (await log.PrepareCompactionAsync(capture, token))!;
+        _ = await Assert.That(await log.CompactPreparedAsync(capture, publication, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
     }
 
     private static async Task ReplayBeforeReplacementAsync(
@@ -128,22 +243,23 @@ public sealed class CatalogRangeConformanceTests
         {
             var revision = (await context.Log.GetStatusAsync(token)).LastLogIndex + 1;
             var previous = await context.Store.ReplayCommittedAsync(context.Log, context.Genesis, token);
-            var expected = Advance(context.Model, transfer, revision);
+            var final = CatalogTransferLedger.Find(previous!.Transfers, transfer.Slot)?.Batch?.Upper == null;
+            var expected = Advance(context.Model, transfer, revision, final);
             await CommitAsync(context.Log, Command(revision, term, CatalogOperation.Transfer) with { Transfer = transfer }, token);
             var current = await context.Store.ReplayCommittedAsync(context.Log, context.Genesis, token);
             _ = await Assert.That(context.Model.Accepts(Observe(current!))).IsTrue().Because("the committed catalog trace must match the model");
-            _ = await Assert.That(!Observe(previous!).AsSpan().SequenceEqual(Observe(current!).AsSpan())).IsEqualTo(expected);
+            _ = await Assert.That(!Observe(previous).AsSpan().SequenceEqual(Observe(current!).AsSpan())).IsEqualTo(expected);
         }
     }
 
-    private static bool Advance(SlotRangeTrace model, CatalogTransferCommand command, ulong revision) =>
+    private static bool Advance(SlotRangeTrace model, CatalogTransferCommand command, ulong revision, bool final = true) =>
         command.Action switch
         {
-            CatalogTransferAction.Claim => model.Reserve(command.Slot, command.Range!.End, command.Source, command.Target, command.Epoch, revision),
+            CatalogTransferAction.Claim => model.Reserve(command.Slot, command.Range?.End ?? command.Slot + 1, command.Source, command.Target, command.Epoch, revision),
             CatalogTransferAction.BeginBatch => model.Begin(command.Slot, command.ClaimIndex, command.CursorIndex, revision),
             CatalogTransferAction.Decide => model.Decide(command.Slot, command.ClaimIndex, command.AttemptIndex),
             CatalogTransferAction.ObserveActivation => command.Observation!.Value.Index > 33 &&
-                model.Publish(command.Slot, command.ClaimIndex, command.AttemptIndex, revision, revision != 12),
+                model.Publish(command.Slot, command.ClaimIndex, command.AttemptIndex, revision, final),
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
 

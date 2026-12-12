@@ -1,0 +1,218 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Composition;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
+
+namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+
+public sealed partial class CatalogHandoffElectionHostingTests
+{
+    /// <summary>Restarts the whole RF3 cluster after a fourth member enters joint data voting.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(155_000)]
+    public Task RestartDuringDataJointVoting(CancellationToken token) => DataJoint.RunAsync(token);
+
+    private static class DataJoint
+    {
+        private const string Probe = "bar";
+        private const string Value = "acknowledged-during-joint";
+
+        internal static async Task RunAsync(CancellationToken token)
+        {
+            ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri()), new("n4", GetNextHttpUri())];
+            ClusterIdentity? identity = null;
+            var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
+            using var owned = identity!;
+            using var directory = new TempDirectory("data-joint-restart");
+            CatalogNodeIdentity[] voters = [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3), Voter(peers[3], 4)];
+            var manifest = new GenesisManifest(1, Guid.NewGuid(), [.. voters.AsSpan(0, 3)]);
+            var path = Path.Join(directory, "genesis.json");
+            var hosts = new (ServerApplication App, Uri Address)[nodes.Length];
+            try
+            {
+                await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+                var network = (Identity: owned, Nodes: nodes, Peers: peers, Voters: voters);
+                await OpenAsync(hosts, network, (directory, path, manifest.ClusterId), token);
+                var durable = await CommitJointAsync(hosts, token);
+                await CloseAsync(hosts);
+                File.Delete(path);
+                await OpenAsync(hosts, network, (directory, null, manifest.ClusterId), token);
+                await VerifyFinalAsync(hosts, durable, token);
+            }
+            finally
+            {
+                await CloseAsync(hosts);
+                foreach (var node in nodes)
+                    ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+                foreach (var voter in voters)
+                    ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+            }
+        }
+
+        private static async Task CloseAsync((ServerApplication App, Uri Address)[] hosts)
+        {
+            for (var index = 0; index < hosts.Length; index++)
+            {
+                if (hosts[index].App != null)
+                    await hosts[index].App.DisposeAsync();
+                hosts[index] = default;
+            }
+        }
+
+        private static async Task OpenAsync(
+            (ServerApplication App, Uri Address)[] hosts,
+            (ClusterIdentity Identity, ClusterNode[] Nodes, ServerPeer[] Peers, CatalogNodeIdentity[] Voters) network,
+            (string Directory, string? Manifest, Guid Cluster) storage,
+            CancellationToken token)
+        {
+            for (var index = 0; index < hosts.Length; index++)
+            {
+                var node = network.Nodes[index];
+                var voter = network.Voters[index];
+                var initial = storage.Manifest != null;
+                SquirixServerJoinOptions? settings = null;
+                if (index == 3 && initial)
+                {
+                    var catalog = hosts[0].App.Services.Require<CatalogHostState>();
+                    await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(35), TimeProvider.System, token);
+                    settings = new SquirixServerJoinOptions
+                    {
+                        PeerAddress = voter.PeerAddress,
+                        NativeAddress = voter.NativeAddress,
+                        RespAddress = voter.RespAddress,
+                        Seeds = [JoinSeed(network.Peers[0]), JoinSeed(network.Peers[1]), JoinSeed(network.Peers[2])],
+                    };
+                }
+
+                var app = await StartVoterAsync(
+                    network.Identity,
+                    (node, network.Peers),
+                    index == 3 ? null : storage.Manifest,
+                    Path.Join(storage.Directory, voter.NodeId),
+                    token,
+                    index == 3 ? (settings, storage.Cluster) : null,
+                    (voter.RespAddress, null, null, initial ? PauseWorkers : ManualWorker.Suppress<CatalogHandoffWorker>));
+                hosts[index] = (app, node.Uri);
+            }
+        }
+
+        private static void PauseWorkers(TestServiceCollection services)
+        {
+            ManualWorker.Suppress<CatalogHandoffWorker>(services);
+            ManualWorker.Suppress<CatalogLearnerSyncService>(services);
+        }
+
+        private static async Task<DurableJoint> CommitJointAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
+        {
+            var catalog = hosts[0].App.Services.Require<CatalogHostState>();
+            var owner = catalog.Current!.Slots!.Find(RedisHashSlot.GetSlot(Probe));
+            _ = await Assert.That(owner.GroupId).IsEqualTo(catalog.Current.Slots.Ranges[0].GroupId);
+            var group = owner.GroupId.ToString("N");
+            await (hosts, group, owner.GroupId).WaitUntilValueAsync(
+                static async (state, stopping) =>
+                {
+                    foreach (var (app, _) in state.hosts)
+                    {
+                        var current = app.Services.Require<CatalogHostState>().Current;
+                        var committer = app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(state.group);
+                        if (committer?.Tenure is not { Authorized: true } leader ||
+                            current?.Groups?.FindPlacement(state.GroupId)?.Learner is not { } assignment ||
+                            !committer.Registry.TryGetLog(state.group, out var log))
+                            continue;
+                        if ((await log.GetStatusAsync(stopping)).VotingConfiguration is { IsJoint: true })
+                            return true;
+
+                        await app.Services.Require<ReplicaStateTransfers>().SyncLearnerAsync(committer, assignment, leader.Term, stopping);
+                        return (await log.GetStatusAsync(stopping)).VotingConfiguration is { IsJoint: true };
+                    }
+
+                    return false;
+                },
+                TimeSpan.FromSeconds(40),
+                token);
+            var leader = await FindLeaderAsync(hosts, group, null, token);
+            var prior = leader.App.Services.Require<CatalogHostState>().Current!;
+            var learner = prior.Groups!.FindPlacement(owner.GroupId)!.Learner!;
+            _ = await Assert.That(learner.Promotion).IsNull();
+            _ = await Assert.That(learner.Proof).IsNotNull();
+            var joint = await ConfirmJointAsync(hosts, group, token);
+            _ = await Assert.That(joint.CanVoteInNewConfiguration(learner.Plan.CandidateNodeId)).IsTrue();
+            _ = await Assert.That(joint.CanVote(learner.Plan.ReplacedNodeId)).IsTrue();
+            _ = await Assert.That(joint.CanVoteInNewConfiguration(learner.Plan.ReplacedNodeId)).IsFalse();
+            await CursorWire.WriteNativeAsync(leader, owner.Epoch, Probe, Value, token);
+            return new DurableJoint(prior.ClusterId, owner, learner, joint, leader.Term);
+        }
+
+        private static async Task<ReplicaVotingRecord> ConfirmJointAsync((ServerApplication App, Uri Address)[] hosts, string group, CancellationToken token)
+        {
+            ReplicaVotingRecord? expected = null;
+            foreach (var (app, _) in hosts)
+            {
+                var registry = app.Services.Require<ReplicaGroupRegistry>();
+                await (registry, group).WaitUntilValueAsync(
+                    static async (state, stopping) =>
+                    {
+                        if (!state.registry.TryGetLog(state.group, out var log))
+                            return false;
+                        var status = await log.GetStatusAsync(stopping);
+                        return status.VotingConfiguration is { IsJoint: true } joint && status.CommitIndex >= joint.Index;
+                    },
+                    TimeSpan.FromSeconds(25),
+                    token);
+                _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
+                var current = (await log!.GetStatusAsync(token)).VotingConfiguration!;
+                expected ??= current;
+                _ = await Assert.That(ReplicaVotingRecord.Matches(expected, current)).IsTrue();
+            }
+
+            return expected!;
+        }
+
+        private static async Task VerifyFinalAsync((ServerApplication App, Uri Address)[] hosts, DurableJoint prior, CancellationToken token)
+        {
+            var catalog = hosts[0].App.Services.Require<CatalogHostState>();
+            var id = prior.Owner.GroupId;
+            await (catalog, id).WaitUntilAsync(
+                static state => state.catalog.Current?.Groups?.FindPlacement(state.id)?.Learner?.Promotion != null,
+                TimeSpan.FromSeconds(45),
+                TimeProvider.System,
+                token);
+            var final = catalog.Current!;
+            _ = await Assert.That(final.ClusterId).IsEqualTo(prior.Cluster);
+            _ = await Assert.That(final.Slots!.Find(RedisHashSlot.GetSlot(Probe))).IsEqualTo(prior.Owner);
+            var placement = final.Groups!.FindPlacement(id)!;
+            var learner = placement.Learner!;
+            _ = await Assert.That((learner.Plan, learner.Revision, learner.Proof)).IsEqualTo((prior.Learner.Plan, prior.Learner.Revision, prior.Learner.Proof));
+            var elected = await FindLeaderAsync(hosts, placement.StorageId, null, token, TimeSpan.FromSeconds(30));
+            _ = await Assert.That(elected.Term).IsGreaterThan(prior.Term);
+            await WaitForCatalogAsync(elected, final.Revision, token);
+            _ = await Assert.That(elected.Committer.Registry.TryGetLog(placement.StorageId, out var log)).IsTrue();
+            var status = await log!.GetStatusAsync(token);
+            var voting = status.VotingConfiguration!;
+            _ = await Assert.That(voting.Follows(prior.Joint, status.CommitIndex)).IsTrue();
+            _ = await Assert.That(status.CommitIndex).IsGreaterThanOrEqualTo(voting.Index);
+            _ = await Assert.That((voting.Index, voting.Term)).IsEqualTo((learner.Promotion!.ConfigurationIndex, learner.Promotion.ConfigurationTerm));
+            await CursorWire.ReadPrefixAsync(elected, prior.Owner.Epoch, Probe, Value, false, token);
+        }
+
+        private sealed record DurableJoint(Guid Cluster, CatalogSlotRange Owner, CatalogLearnerAssignment Learner, ReplicaVotingRecord Joint, ulong Term);
+    }
+}

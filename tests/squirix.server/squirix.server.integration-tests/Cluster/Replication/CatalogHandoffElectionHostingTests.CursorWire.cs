@@ -3,6 +3,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.ProtocolModel;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
@@ -20,6 +21,21 @@ public sealed partial class CatalogHandoffElectionHostingTests
     private static class CursorWire
     {
         internal const string Cache = "resp";
+
+        internal static async Task FreezeBothAsync(
+            Authority metadata, CursorHandoff.PendingBatch held, CursorHandoff.PendingBatch moving, SlotRangeTrace model, CancellationToken token)
+        {
+            // Both independently addressed freeze RPCs are in flight before either is awaited.
+            var freezes = await Task.WhenAll(
+                SendPeerAsync(metadata, held, HandoffPeerStep.Freeze, token),
+                SendPeerAsync(metadata, moving, HandoffPeerStep.Freeze, token));
+            _ = await Assert.That(freezes[0].Position).IsNotNull();
+            _ = await Assert.That(freezes[1].Position).IsNotNull();
+            _ = await Assert.That(freezes[0].Position).IsNotEqualTo(freezes[1].Position);
+            await Console.Out.WriteLineAsync($"parallel-freezes heldSlot={held.Intent.Slot} heldClaim={held.Intent.ClaimIndex} heldAttempt={held.Intent.AttemptIndex} heldFreeze={freezes[0].Position} movingSlot={moving.Intent.Slot} movingClaim={moving.Intent.ClaimIndex} movingAttempt={moving.Intent.AttemptIndex} movingFreeze={freezes[1].Position}".AsMemory(), token);
+            _ = await Assert.That(model.Freeze(held.Intent.Slot, held.Intent.AttemptIndex)).IsTrue();
+            _ = await Assert.That(model.Freeze(moving.Intent.Slot, moving.Intent.AttemptIndex)).IsTrue();
+        }
 
         internal static async Task<HandoffPeerReceipt> SendPeerAsync(
             Authority metadata,

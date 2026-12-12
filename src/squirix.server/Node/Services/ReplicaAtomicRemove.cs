@@ -108,14 +108,23 @@ internal static class ReplicaAtomicRemove
     }
 
     internal static async ValueTask<int> CountLiveAsync(
-        ILogicalNamespacedCache<StoredValue> local, string cacheName, string[] keys, DateTime now, CancellationToken token)
+        ILogicalNamespacedCache<StoredValue> local, string cacheName, string[] keys, DateTime now, ReplicaExpiryQuorum? expiryQuorum, CancellationToken token)
     {
         var count = 0;
         foreach (var key in keys)
         {
             var entry = await local.GetEntryAsync(cacheName, key, token).ConfigureAwait(false);
-            if (entry != null && (entry.ExpiresUtc == null || entry.ExpiresUtc > now))
-                count++;
+            if (entry == null)
+                continue;
+
+            if (entry.ExpiresUtc is { } deadline)
+            {
+                expiryQuorum?.RequireAgreement(deadline, now);
+                if (deadline <= now)
+                    continue;
+            }
+
+            count++;
         }
 
         return count;

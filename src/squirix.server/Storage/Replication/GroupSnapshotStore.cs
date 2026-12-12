@@ -420,6 +420,8 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Format containing the durable metadata catalog at its Raft boundary.</summary>
         internal const byte CatalogVersion = 11;
 
+        internal const byte FloorVersion = 12;
+
         /// <summary>Length-prefix byte count for a 16-bit-prefixed UTF-8 string field.</summary>
         internal const int String16LengthPrefixByteCount = 2;
 
@@ -438,6 +440,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         internal static byte VersionFor(in GroupSnapshot snapshot) => snapshot switch
         {
             { CatalogImage.IsEmpty: false } => CatalogVersion,
+            { OperationFloorImage.IsEmpty: false } => FloorVersion,
             _ when GroupSnapshotRoutingKeys.Measure(snapshot.CommittedOutcomes) != 0 => RoutingKeyVersion,
             { TargetStageImage.IsEmpty: false } => TargetStageVersion,
             { SourceFenceImage.IsEmpty: false } => SourceFenceVersion,
@@ -493,6 +496,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             var routingLength = GroupSnapshotRoutingKeys.Measure(outcomes);
             length += routingLength;
+            length += MeasureFloors(in snapshot, routingLength);
             if (!snapshot.CatalogImage.IsEmpty)
             {
                 if (routingLength != 0 || !snapshot.SourceFenceImage.IsEmpty || !snapshot.TargetStageImage.IsEmpty)
@@ -500,7 +504,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
                 length += sizeof(int) + snapshot.CatalogImage.Length;
             }
-            else if (routingLength != 0 || !snapshot.TargetStageImage.IsEmpty)
+            else if (routingLength != 0 || !snapshot.TargetStageImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty)
             {
                 length += (2 * sizeof(int)) + snapshot.SourceFenceImage.Length + snapshot.TargetStageImage.Length;
             }
@@ -562,7 +566,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             observedVersion = fileBytes[SnapshotMagicByteCount];
             failure = "snapshot-version-unsupported";
-            if (observedVersion is not (SnapshotVersion or VotingVersion or SourceFenceVersion or TargetStageVersion or RoutingKeyVersion or CatalogVersion))
+            if (observedVersion is not (SnapshotVersion or VotingVersion or SourceFenceVersion or TargetStageVersion or RoutingKeyVersion or CatalogVersion or FloorVersion))
                 return false;
 
             failure = "snapshot-payload-undecodable";
@@ -571,6 +575,17 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             failure = null;
             return true;
+        }
+
+        private static long MeasureFloors(in GroupSnapshot snapshot, long routingLength)
+        {
+            if (snapshot.OperationFloorImage.IsEmpty)
+                return 0;
+
+            var prefix = routingLength == 0 ? sizeof(int) : 0;
+            return !snapshot.CatalogImage.IsEmpty || !OperationFloors.IsValid(snapshot.OperationFloorImage.Span)
+                ? throw new InvalidDataException("Invalid operation floors in data snapshot.")
+                : sizeof(int) + snapshot.OperationFloorImage.Length + prefix;
         }
 
         /// <summary>Computes the exact encoded length of one committed idempotency outcome.</summary>
@@ -625,7 +640,11 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             if (!TryReadOutcomes(buffer, ref offset, outcomeCount, in header, materialize, out var outcomes))
                 return false;
 
-            if (version == GroupSnapshotCodec.RoutingKeyVersion && !GroupSnapshotRoutingKeys.TryRead(buffer, ref offset, outcomeCount, outcomes))
+            if (!TryReadRouting(buffer, ref offset, outcomeCount, outcomes, version))
+                return false;
+
+            ReadOnlySpan<byte> floors = default;
+            if (version == GroupSnapshotCodec.FloorVersion && !TryReadFloors(buffer, ref offset, out floors))
                 return false;
 
             if (!TryDecodeTail(buffer[offset..], version, in header, groupId, out var tail))
@@ -642,12 +661,36 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 outcomes ?? [],
                 header.CapturedUtc)
             {
+                OperationFloorImage = materialize ? BufferEx.CopyToOwned(floors) : default,
                 VotingConfiguration = tail.Voting,
                 SourceFenceImage = materialize ? BufferEx.CopyToOwned(tail.SourceFences) : default,
                 TargetStageImage = materialize ? BufferEx.CopyToOwned(tail.TargetStages) : default,
                 CatalogImage = materialize ? BufferEx.CopyToOwned(tail.Catalog) : default,
             };
             return true;
+        }
+
+        private static bool TryReadRouting(ReadOnlySpan<byte> buffer, scoped ref int offset, int count, List<GroupIdempotencyRecord>? outcomes, byte version)
+        {
+            var hasFloors = version == GroupSnapshotCodec.FloorVersion;
+            return (!hasFloors && version != GroupSnapshotCodec.RoutingKeyVersion) ||
+                GroupSnapshotRoutingKeys.TryRead(buffer, ref offset, count, outcomes, hasFloors);
+        }
+
+        private static bool TryReadFloors(ReadOnlySpan<byte> buffer, scoped ref int offset, out ReadOnlySpan<byte> floors)
+        {
+            floors = default;
+            if (buffer.Length - offset < sizeof(int))
+                return false;
+
+            var length = BinaryPrimitives.ReadInt32LittleEndian(buffer[offset..]);
+            offset += sizeof(int);
+            if (length <= 0 || length > buffer.Length - offset)
+                return false;
+
+            floors = buffer.Slice(offset, length);
+            offset += length;
+            return OperationFloors.IsValid(floors);
         }
 
         private static bool TryDecodeTail(ReadOnlySpan<byte> tail, byte version, in SnapshotHeader header, string group, out SnapshotTail decoded)
@@ -663,7 +706,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
                 tail = tail[..^(catalog.Length + sizeof(int))];
             }
-            else if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion)
+            else if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
             {
                 if (!TryReadStageImages(tail, in header, group, version, out fences, out stages))
                     return false;
@@ -916,8 +959,16 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 WriteOutcome(buffer, in outcome, ref offset);
             }
 
-            if (version == GroupSnapshotCodec.RoutingKeyVersion)
+            if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
                 GroupSnapshotRoutingKeys.Write(buffer, ref offset, outcomes);
+
+            if (version == GroupSnapshotCodec.FloorVersion)
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], snapshot.OperationFloorImage.Length);
+                offset += sizeof(int);
+                snapshot.OperationFloorImage.Span.CopyTo(buffer[offset..]);
+                offset += snapshot.OperationFloorImage.Length;
+            }
 
             if (snapshot.VotingConfiguration is { } voting)
             {
@@ -955,7 +1006,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         private static void WriteHandoffImages(Span<byte> buffer, ReadOnlySpan<byte> source, ReadOnlySpan<byte> target, byte version)
         {
             source.CopyTo(buffer);
-            if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion)
+            if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
             {
                 target.CopyTo(buffer[source.Length..]);
                 BinaryPrimitives.WriteInt32LittleEndian(buffer[^(2 * sizeof(int))..], source.Length);

@@ -1,0 +1,82 @@
+using System;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Attributes;
+using Squirix.Server.Core;
+using Squirix.Server.Errors;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>Validates the same serving generation on both sides of a local lookup, including misses.</summary>
+[Immutable]
+internal readonly struct ReplicaReadLookup
+{
+    private readonly ILogicalNamespacedCache<StoredValue> _inner;
+    private readonly string _cacheName;
+    private readonly string _key;
+    private readonly ReplicaGroupCommitter? _leader;
+    private readonly ReplicaGroupCommitPipeline? _pipeline;
+    private readonly ReplicaSourceHandoffSlot? _generation;
+    private readonly int _slot;
+
+    internal ReplicaReadLookup(ILogicalNamespacedCache<StoredValue> inner, string cacheName, string key, ReplicaGroupCommitter? leader)
+    {
+        _inner = inner;
+        _cacheName = cacheName;
+        _key = key;
+        _pipeline = leader?.RunningPipeline;
+        if (leader?.Applier.SourceAuthority is { } authority)
+        {
+            _leader = leader;
+            _slot = RedisHashSlot.GetSlot(key);
+            _generation = authority.Read(_slot);
+        }
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    internal async ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CancellationToken token)
+    {
+        RequireCurrent();
+        var entry = await _inner.GetEntryAsync(_cacheName, _key, token).ConfigureAwait(false);
+        RequireCurrent();
+        return entry;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    internal async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(CancellationToken token)
+    {
+        RequireCurrent();
+        var read = await _inner.GetValueWithDeadlineAsync(_cacheName, _key, token).ConfigureAwait(false);
+        RequireCurrent();
+        return read;
+    }
+
+    internal bool IsExpired(DateTime? deadline, TimeProvider clock)
+    {
+        if (deadline == null)
+            return false;
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        _pipeline?.ExpiryQuorum?.RequireAgreement(deadline, now);
+        return deadline <= now;
+    }
+
+    private void RequireCurrent()
+    {
+        if (_leader?.Applier.SourceAuthority is not { } authority)
+            return;
+
+        // A return to this group can make Blocks false again. It never restores a previous slot generation.
+        if (!ReferenceEquals(authority.Read(_slot), _generation))
+            throw ServerOpContract.SlotTransferInProgress();
+
+        authority.RequireServing(_cacheName, _key);
+        if (_pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
+            _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term)
+            throw ServerOpContract.ReadQuorumUnconfirmed();
+    }
+}

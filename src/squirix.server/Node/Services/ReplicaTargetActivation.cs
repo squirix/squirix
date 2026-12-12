@@ -35,6 +35,8 @@ internal sealed class ReplicaTargetActivation
         _epochs = epochs;
     }
 
+    internal Func<string, ulong, CancellationToken, Task>? PersistSource { get; init; }
+
     internal static GroupIdempotencyRecord AtTarget(in GroupIdempotencyRecord source, HandoffLogPosition target) =>
         source with { LogIndex = target.Index, Term = target.Term };
 
@@ -45,10 +47,7 @@ internal sealed class ReplicaTargetActivation
         if (stage?.AcceptsActivation(command) != true)
             return;
 
-        var collocatedSource = _sourceApplied(command.Intent.Source.ToString("N"));
-        if (collocatedSource < command.SourceFreeze!.Value.Index)
-            throw new InvalidOperationException("The collocated source has not yet applied the freeze.");
-
+        await PersistFreezeAsync(command, token).ConfigureAwait(false);
         if (stage.ChunkCount == 0)
         {
             await RemoveAbsentAsync(command, null, retirements, token).ConfigureAwait(false);
@@ -72,6 +71,10 @@ internal sealed class ReplicaTargetActivation
                 await WriteAsync(entry, key, new ReplicaEntryOrigin(command.Intent.Target, command.Position.Index), token).ConfigureAwait(false);
                 _ = keys.Add((entry.CacheName, key));
             }
+            else if (item.Floor is { } floor)
+            {
+                log.Idempotency.Floors.Advance(command.Intent.Slot, floor);
+            }
             else if (item.Outcome is { } outcome && log.Idempotency.OutcomesRebuilt)
             {
                 var restored = AtTarget(in outcome, command.Position);
@@ -80,6 +83,20 @@ internal sealed class ReplicaTargetActivation
         }
 
         await RemoveAbsentAsync(command, keys, retirements, token).ConfigureAwait(false);
+    }
+
+    private async Task PersistFreezeAsync(ReplicaTargetStageRecord command, CancellationToken token)
+    {
+        var source = command.Intent.Source.ToString("N");
+        if (_sourceApplied(source) is { } applied)
+        {
+            var freeze = command.SourceFreeze!.Value.Index;
+            if (applied < freeze || PersistSource == null)
+                throw new InvalidOperationException("The collocated source cannot persist the applied freeze.");
+
+            // Otherwise source replay could overwrite a durable activation before retirement removes the old origin.
+            await PersistSource(source, freeze, token).ConfigureAwait(false);
+        }
     }
 
     private bool CanApply(ReplicaTargetStageRecord command, string cache, string key) =>

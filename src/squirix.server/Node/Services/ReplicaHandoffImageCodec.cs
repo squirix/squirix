@@ -16,6 +16,7 @@ internal static class ReplicaHandoffImageCodec
 
     private const byte Entry = 1;
     private const byte Outcome = 2;
+    private const byte Floor = 3;
 
     internal static byte[] Encode(in ReplicaHandoffImageItem item)
     {
@@ -41,6 +42,14 @@ internal static class ReplicaHandoffImageCodec
     {
         var reader = new WireReader(body.Span, body);
         var kind = reader.Byte();
+        if (kind == Floor)
+        {
+            var floor = reader.Signed();
+            return floor is >= 0 and <= OperationFloors.Maximum && reader.Remaining == 0
+                ? new ReplicaHandoffImageItem(Floor: floor)
+                : throw new InvalidDataException("Invalid interval operation floor.");
+        }
+
         var cache = reader.Text();
         var key = reader.Bytes(out _);
         if (string.IsNullOrWhiteSpace(cache) || key.IsEmpty || !System.Text.Unicode.Utf8.IsValid(key.Span))
@@ -57,6 +66,16 @@ internal static class ReplicaHandoffImageCodec
 
     private static void Write(ref WireWriter writer, in ReplicaHandoffImageItem item)
     {
+        if (item.Floor is { } floor)
+        {
+            if (item.Entry != null || item.Outcome != null || floor is < 0 or > OperationFloors.Maximum)
+                throw new InvalidDataException("Invalid interval operation floor.");
+
+            writer.Byte(Floor);
+            writer.Signed(floor);
+            return;
+        }
+
         if (item.Entry is { } entry && item.Outcome == null)
         {
             writer.Byte(Entry);

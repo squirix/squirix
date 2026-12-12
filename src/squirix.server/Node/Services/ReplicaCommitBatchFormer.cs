@@ -6,6 +6,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Errors;
 using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
@@ -139,7 +140,7 @@ internal sealed class ReplicaCommitBatchFormer
             return false;
         }
 
-        if (retained && candidate.ReplayBeforePrepare && _committer.TryReplayRetained(candidate))
+        if (ReplayOrRefuse(candidate, retained))
         {
             if (queued)
                 _committer.Combiner.RemoveHead(candidate);
@@ -165,6 +166,21 @@ internal sealed class ReplicaCommitBatchFormer
             _committer.Combiner.RemoveHead(candidate);
 
         return more;
+    }
+
+    private bool ReplayOrRefuse(ReplicaCommitRequestBase candidate, bool retained)
+    {
+        var dynamicGroup = _committer.Registry.EntryPolicy.IsDynamic;
+        if (retained && (dynamicGroup || candidate.ReplayBeforePrepare) && _committer.TryReplayRetained(candidate))
+            return true;
+
+        // A miss can mean collection on a previous owner. Only a fresh identity can start a new effect.
+        if (!dynamicGroup || (_log != null && ReplicaOperationWindow.CanStart(
+            candidate.OperationId, _committer.Clock.GetUtcNow(), _log.Idempotency.Floors.Read(RedisHashSlot.GetSlot(candidate.Key)))))
+            return false;
+
+        candidate.Fail(ServerOpContract.CommitOutcomeUnknown());
+        return true;
     }
 
     private bool Fits(long charge, int payloadBytes) =>

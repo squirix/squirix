@@ -24,11 +24,11 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 /// <summary>Checks the provisional lane, pinned source history and final image across Raft term changes.</summary>
 public sealed class HandoffPrecopyTests
 {
-    private const int Slot = 12_739;
-    private static readonly Guid Cluster = new(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly Guid Source = new(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly Guid Target = new(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly HandoffInterval Intent = new(Slot, Source, Target, 1, 7, 8, null, null);
+    internal const int Slot = 12_739;
+    internal static readonly Guid Cluster = new(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    internal static readonly Guid Source = new(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    internal static readonly Guid Target = new(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    internal static readonly HandoffInterval Intent = new(Slot, Source, Target, 1, 7, 8, null, null);
 
     /// <summary>A sealed generation stays pinned across reopen and cannot certify an unapplied or replaced fence.</summary>
     /// <param name="token">The test cancellation token.</param>
@@ -180,7 +180,7 @@ public sealed class HandoffPrecopyTests
         _ = await Assert.That((decoded.ForSource, decoded.Step, decoded.Digest)).IsEqualTo((false, request.Step, request.Digest));
     }
 
-    private static async Task VerifyReplayedStateAsync(
+    internal static async Task VerifyReplayedStateAsync(
         ReplicaPrecopyReplay replay, FollowerLogEntry[] history, CancellationToken token)
     {
         var cache = new PhysicalCache<StoredValue>(TimeProvider.System, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: true);
@@ -203,7 +203,7 @@ public sealed class HandoffPrecopyTests
         _ = await Assert.That(values[new CacheKey("alpha", "{123456789}e")]).IsEqualTo(50L);
     }
 
-    private static FollowerLogEntry[] Precopy(HandoffLogPosition anchor, ulong first, byte[] image, bool sourceImage)
+    internal static FollowerLogEntry[] Precopy(HandoffLogPosition anchor, ulong first, byte[] image, bool sourceImage)
     {
         var open = Stage(new(first, 1), ReplicaTargetStageAction.BeginPrecopy, anchor) with { SourceImage = sourceImage };
         return
@@ -214,17 +214,17 @@ public sealed class HandoffPrecopyTests
         ];
     }
 
-    private static HandoffPeerRequest ReuseRequest(HandoffLogPosition fence, byte[] image) =>
+    internal static HandoffPeerRequest ReuseRequest(HandoffLogPosition fence, byte[] image) =>
         new() { Cluster = Cluster, Intent = Intent, Step = HandoffPeerStep.StagePrecopiedChunk, Freeze = fence, Digest = ReplicaTargetStageDigest.Hash(image) };
 
-    private static byte[] ImageBytes(long value, long version, string key = "{123456789}a")
+    internal static byte[] ImageBytes(long value, long version, string key = "{123456789}a")
     {
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(value), version);
         var item = new ReplicaHandoffImageItem(new ReplicaStateEntry("alpha", Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(entry), 0));
         return ReplicaHandoffImageCodec.Encode(in item);
     }
 
-    private static FollowerLogEntry Mutation(ulong index, ulong term, long value, string key = "{123456789}a")
+    internal static FollowerLogEntry Mutation(ulong index, ulong term, long value, string key = "{123456789}a")
     {
         var name = index.ToString(CultureInfo.InvariantCulture);
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(value), long.CreateChecked(index));
@@ -233,14 +233,14 @@ public sealed class HandoffPrecopyTests
         return new FollowerLogEntry(index, term, ReplicaLogCodec.Encode(in record));
     }
 
-    private static FollowerLogEntry Expiration(ulong index, ulong term)
+    internal static FollowerLogEntry Expiration(ulong index, ulong term)
     {
         var record = new ReplicaLogRecord(
             index, term, "expire", "alpha", new byte[] { 2 }, GroupRecordKinds.Expiration, "alpha", Encoding.UTF8.GetBytes("{123456789}b"), ReplicaMutationKinds.Expire, default, ReplicaOutcomeCodec.NotApplied, 1, 0, 0);
         return new FollowerLogEntry(index, term, ReplicaLogCodec.Encode(in record));
     }
 
-    private static FollowerLogEntry DeletePair(ulong index, ulong term)
+    internal static FollowerLogEntry DeletePair(ulong index, ulong term)
     {
         string[] keys = ["{123456789}c", "{123456789}d"];
         var record = new ReplicaLogRecord(
@@ -248,22 +248,22 @@ public sealed class HandoffPrecopyTests
         return new FollowerLogEntry(index, term, ReplicaLogCodec.Encode(in record));
     }
 
-    private static ReplicaTargetStageRecord Stage(HandoffLogPosition position, ReplicaTargetStageAction action, HandoffLogPosition? basis) =>
+    internal static ReplicaTargetStageRecord Stage(HandoffLogPosition position, ReplicaTargetStageAction action, HandoffLogPosition? basis) =>
         new(1, Cluster, position, action, Intent, basis);
 
-    private static string Digest(byte[] payload) =>
+    internal static string Digest(byte[] payload) =>
         ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, ReplicaTargetStageDigest.Hash(payload));
 
-    private static FollowerLogEntry Entry(ReplicaTargetStageRecord stage) =>
+    internal static FollowerLogEntry Entry(ReplicaTargetStageRecord stage) =>
         new(stage.Position.Index, stage.Position.Term, ReplicaTargetStageCodec.Encode(stage));
 
-    private static FollowerLog Open(string directory, Guid id)
+    internal static FollowerLog Open(string directory, Guid id)
     {
         var group = id.ToString("N");
         return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
     }
 
-    private static async Task AppendAsync(FollowerLog log, FollowerLogEntry[] entries, CancellationToken token)
+    internal static async Task AppendAsync(FollowerLog log, FollowerLogEntry[] entries, CancellationToken token)
     {
         var status = await log.GetStatusAsync(token);
         var term = entries[0].Term;

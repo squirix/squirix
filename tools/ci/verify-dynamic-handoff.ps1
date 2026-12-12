@@ -16,6 +16,31 @@ function Read-Evidence([string]$Path) {
     Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
 }
 
+function Assert-ClockEvidence([string]$Path, [int]$Replicas) {
+    $clock = Read-Evidence $Path
+    if ($clock.replicas -ne $Replicas -or [string]::IsNullOrWhiteSpace($clock.group) -or $clock.epoch -lt 2 -or
+        [string]::IsNullOrWhiteSpace($clock.victim) -or [string]::IsNullOrWhiteSpace($clock.replacement) -or
+        $clock.victim -eq $clock.replacement -or $clock.victimTerm -lt 2 -or $clock.replacementTerm -le $clock.victimTerm) {
+        throw "RF$Replicas has incomplete clock-fault election evidence."
+    }
+    if ($clock.refusalStatus -cne 'Unavailable' -or $clock.refusalDetail -cne 'replica_expiration_pending' -or $clock.recoveredValue -cne 'before-expiry' -or
+        $clock.removed -isnot [bool] -or !$clock.removed -or $clock.recreatedValue -cne 'fresh-after-delete') {
+        throw "RF$Replicas did not preserve the pre-deadline value through refusal, election and explicit recreation."
+    }
+    $refused = [datetimeoffset]$clock.refusedUnskewedUtc
+    $recovered = [datetimeoffset]$clock.recoveredUnskewedUtc
+    $deleted = [datetimeoffset]$clock.missAfterDeleteUtc
+    $recreated = [datetimeoffset]$clock.recreatedUnskewedUtc
+    $deadline = [datetimeoffset]$clock.originalDeadlineUtc
+    $margin = $clock.referenceMarginSeconds
+    if ($margin -ne 1 -or $clock.stepSeconds -ne 240 -or $refused -gt $recovered -or $recovered -gt $deleted -or
+        $deleted -gt $recreated -or $recreated.AddSeconds($margin) -ge $deadline -or
+        $refused.AddSeconds($clock.stepSeconds - $margin) -le $deadline -or
+        [math]::Abs((([datetimeoffset]$clock.recoveredDeadlineUtc) - $deadline).TotalSeconds) -ge $margin) {
+        throw "RF$Replicas has inconsistent clock-fault timestamps or a changed deadline."
+    }
+}
+
 $revision = Read-Evidence $RevisionFile
 if ($revision.tested -cne $TestedRevision) {
     throw "The handoff report names $($revision.tested), expected $TestedRevision."
@@ -59,6 +84,12 @@ $cases = foreach ($replicas in 3, 5) {
         }
     }
 
+    $clockFile = $null
+    if ($revision['runtime'] -ceq 'linux' -and $revision['workload'] -ceq 'dynamic-correctness-rf3-rf5') {
+        $clockFile = "rf$replicas-clock-expiry.json"
+        Assert-ClockEvidence (Join-Path $Results $clockFile) $replicas
+    }
+
     $electionFile = $null
     if ($RequireElection) {
         $electionFile = "$replicas-replicas-joined-follower.json"
@@ -67,7 +98,8 @@ $cases = foreach ($replicas in 3, 5) {
             $election.electedJoiner -eq $election.killedIncumbent -or @($election.staleVotersRestarted).Count -eq 0 -or
             $election.joinerTermAtStop -lt $election.joinedTerm -or $election.successor -eq $election.electedJoiner -or
             $election.successorTerm -le $election.joinerTermAtStop -or
-            $election.recoveredReadAt -le $election.joinerStoppedAt) {
+            $election.recoveredReadAt -le $election.joinerStoppedAt -or $election.successorWriteAt -lt $election.recoveredReadAt -or
+            $election.successorReadback -cne 'written-after-promoted-exit') {
             throw "RF$replicas has incomplete promoted follower evidence."
         }
     }
@@ -82,6 +114,7 @@ $cases = foreach ($replicas in 3, 5) {
         nativeHistories = $histories
         respTiming = "$replicas-replicas-resp-handoff.json"
         promotedFollower = $electionFile
+        clockExpiry = $clockFile
     }
 }
 

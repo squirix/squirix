@@ -31,9 +31,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
     [Arguments(5)]
     [Timeout(200_000)]
     public Task CursorSurvivesBothLeaderExits(int replicas, CancellationToken token) =>
-        RunHandoffAsync(default, token, replicas: replicas, cursorHandoff: true);
+        RunHandoffAsync(default, token, replicas: replicas, cursor: CursorSchedule.AfterPublication);
 
-    private static class CursorHandoff
+    private static partial class CursorHandoff
     {
         private const string Prefix = "a{cursor-elections}";
         private const string NativeTail = "x{cursor-elections}";
@@ -48,16 +48,20 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         internal static async Task RunAsync(
             (ServerApplication App, Uri Address)[] hosts,
-            (ReplicaNetworkFaults Faults, Func<Uri, CancellationToken, Task> Restart) control,
-            CancellationToken token)
+            (ReplicaNetworkFaults Faults, CursorHosts Nodes) control,
+            CursorSchedule cursor,
+            CancellationToken token,
+            Guid? selectedTarget = null)
         {
             var initial = hosts[0].App.Services.Require<CatalogHostState>();
             await initial.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(35), TimeProvider.System, token);
             var view = initial.Current!;
             var slot = RedisHashSlot.GetSlot(Prefix);
             var region = view.Slots!.Find(slot);
-            var groups = (Source: region.GroupId.ToString("N"), Target: Other(view.Groups!, region.GroupId).ToString("N"));
-            var pair = await CreateRace.FindAsync(hosts, groups, null, token);
+            var groups = (Source: region.GroupId.ToString("N"), Target: (selectedTarget ?? Other(view.Groups!, region.GroupId)).ToString("N"));
+            var pair = cursor == CursorSchedule.AfterPublication
+                ? await CreateRace.FindAsync(hosts, groups, null, token)
+                : await SeparateAsync(hosts, groups, control.Faults, token);
             await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var prefix = await FinishPrefixAsync(metadata, pair, (slot, region, Guid.ParseExact(groups.Target, "N")), token);
@@ -68,13 +72,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var barrier = await CursorWire.SendPeerAsync(metadata, tail, HandoffPeerStep.Freeze, token);
             _ = await Assert.That(barrier.Position).IsNotNull();
 
+            if (cursor != CursorSchedule.AfterPublication)
+            {
+                if (cursor != CursorSchedule.RestartFrozen)
+                    await VerifyBoundariesAsync(metadata, pair, (prefix, tail, barrier.Position.GetValueOrDefault()), token);
+                if (cursor is CursorSchedule.RestartFrozen or CursorSchedule.RestartDecided)
+                    await RestartCursorAsync((hosts, control.Nodes), metadata, pair, tail, token);
+                else
+                    await ReplaceBeforePublicationAsync((hosts, control.Nodes.RestartAsync), pair, metadata, tail, cursor == CursorSchedule.TargetFirst, token);
+                return;
+            }
+
             await pair.Source.App.DisposeAsync();
             var electedSource = await FindLeaderAsync(hosts, groups.Source, pair.Source.App, token);
             _ = await Assert.That(electedSource.Term).IsGreaterThan(pair.Source.Term);
             var newMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, pair.Source.App, token);
             await WaitForCatalogAsync(newMetadata, tail.View.Revision, token);
             VerifyCursor(newMetadata, tail);
-            await control.Restart(pair.Source.Address, token);
+            await control.Nodes.RestartAsync(pair.Source.Address, token);
 
             var separated = await SeparateAsync(hosts, groups, control.Faults, token);
             await CreateRace.WaitForViewsAsync(separated, tail.View.Revision, token);
@@ -260,6 +275,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _settings = settings;
         }
 
+        internal TimeProvider? Clock { get; set; }
+
         internal void EnableWorker(int slot, Action<TestServiceCollection> configure)
         {
             _diagnosticSlot = slot;
@@ -275,7 +292,20 @@ public sealed partial class CatalogHandoffElectionHostingTests
         internal Task RestartAsync(Uri endpoint, CancellationToken token) =>
             OpenNodeAsync(Array.FindIndex(_network.Nodes, node => node.Uri == endpoint), token);
 
-        private async Task OpenNodeAsync(int slot, CancellationToken token)
+        internal async Task RestartWithoutGenesisAsync(CancellationToken token)
+        {
+            for (var index = 0; index < _settings.Hosts.Length; index++)
+            {
+                await _settings.Hosts[index].App.DisposeAsync();
+                _settings.Hosts[index] = default;
+            }
+
+            File.Delete(_paths.Manifest);
+            for (var index = 0; index < _network.Nodes.Length; index++)
+                await OpenNodeAsync(index, token, true);
+        }
+
+        private async Task OpenNodeAsync(int slot, CancellationToken token, bool recovering = false)
         {
             var node = _network.Nodes[slot];
             var disk = Path.Join(_paths.Directory, node.NodeId);
@@ -283,10 +313,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var app = await VoterHost.StartDataVoterAsync(
                 _network.Identity,
                 (node, _network.Peers, _network.Nodes.Length),
-                _paths.Manifest,
+                recovering ? null : _paths.Manifest,
                 disk,
                 token,
-                configuration: (resp, null, null, _settings.Faults?.Bind(node.NodeId, _schedule) ?? _schedule, _diagnosticSlot));
+                configuration: (resp, null, Clock, _settings.Faults?.Bind(node.NodeId, _schedule) ?? _schedule, _diagnosticSlot));
             _settings.Hosts[slot] = (app, node.Uri);
         }
     }

@@ -20,6 +20,8 @@ internal sealed class GroupOutcomeTable
     private readonly Dictionary<GroupOperationKey, GroupStoredOutcome> _records = [];
     private SlotInventory<GroupOperationKey>? _inventory;
 
+    internal OperationFloors Floors { get; } = new();
+
     /// <summary>Gets the number of records, unresolved ones included.</summary>
     internal int Count => _records.Count;
 
@@ -174,6 +176,8 @@ internal sealed class GroupOutcomeTable
             age = age > TimeSpan.Zero ? age : TimeSpan.Zero;
             if (limits.Retention == TimeSpan.MaxValue || age < limits.Retention)
                 Put(GroupOperationKey.Of(in record), new GroupStoredOutcome(record, anchor, age, order.NextSequence(), SizeOf(in record)));
+            else
+                Floors.Observe(in record);
         }
 
         for (var i = 0; i < retained.Count; i++)
@@ -192,6 +196,7 @@ internal sealed class GroupOutcomeTable
         if (!_records.Remove(key, out stored))
             return false;
 
+        Floors.Observe(stored.Record);
         DropFromInventory(key, in stored);
         Charge(in stored, -1);
         return true;

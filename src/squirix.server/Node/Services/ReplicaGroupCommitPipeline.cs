@@ -89,6 +89,8 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
     internal ReplicaVotingRecord? VotingConfiguration { get; }
 
+    internal ReplicaExpiryQuorum? ExpiryQuorum { get; init; }
+
     /// <summary>Initializes the read-index rounds of an elected leader, which observe every follower reply; none for a static leader.</summary>
     /// <remarks>The pipeline closes them together with its senders.</remarks>
     internal ReplicaReadIndexRound? ReadIndex { private get; init; }

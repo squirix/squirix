@@ -120,7 +120,10 @@ internal sealed class ReplicaHandoffImageReader
 
     private async ValueTask<bool> NextChunkAsync(CancellationToken token)
     {
-        if (_sequence >= _stage.ChunkIndexes.Count)
+        if (_stage.ChunkIndexes.Count != _stage.ChunkCount)
+            throw new InvalidDataException("The interval manifest does not have all its retained WAL chunks.");
+
+        if (_sequence >= _stage.ChunkCount)
             return false;
 
         _chunk = await ReadChunkAsync(_log, _stage, _sequence, token).ConfigureAwait(false);

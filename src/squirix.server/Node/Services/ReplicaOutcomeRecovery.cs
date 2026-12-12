@@ -36,7 +36,7 @@ internal static class ReplicaOutcomeRecovery
     ///     committed the entry, so a rebuilt outcome may leave its window that much sooner than it would have without the restart.
     ///     </para>
     ///     <para>
-    ///     The read stops at the first entry decided at least the retention plus <see cref="PolicyOptions.RfIdempotencyClockSkewAllowance" /> ago: no
+    ///     Dynamic recovery scans the retained suffix for discarded operation identities. For other groups the read stops at the first entry decided at least the retention plus <see cref="PolicyOptions.RfIdempotencyClockSkewAllowance" /> ago: no
     ///     outcome of it or of an older entry can be restored, so a log that retains hours of entries is not read back for an outcome table
     ///     that holds seconds. The allowance keeps the read going past entries between the retention and the stop, whose decision times a
     ///     leader with a skewed clock may have stamped out of order with younger entries below them.
@@ -84,6 +84,9 @@ internal static class ReplicaOutcomeRecovery
             var reader = new ReplicaHandoffImageReader(log, stage);
             while (await reader.ReadAsync(token).ConfigureAwait(false) is { } item)
             {
+                if (item.Floor is { } floor)
+                    log.Idempotency.Floors.Advance(stage.Intent.Slot, floor);
+
                 if (item.Outcome is not { } outcome)
                     continue;
 
@@ -160,26 +163,7 @@ internal static class ReplicaOutcomeRecovery
             }
 
             var decoded = DecodeCommitted(logIndex, term, payload);
-            var decidedUtc = ReadDecisionTime(in decoded);
-            var age = _now - decidedUtc;
-            if (age >= _readHorizon)
-                return false;
-
-            var kind = GroupRecordKinds.FromScope(decoded.OperationScope);
-            if (kind is GroupRecordKind.Expiration or GroupRecordKind.LeaderTerm)
-                return true;
-
-            var outcomeAge = age > TimeSpan.Zero ? age : TimeSpan.Zero;
-            if (_retention != TimeSpan.MaxValue && outcomeAge >= _retention && !_state.OutcomesRebuilt)
-                return ++_clientOutcomes < _state.Capacity;
-
-            var record = CopyOutcome(in decoded, kind, decidedUtc, _trackRoutingKey);
-            var result = _state.RestoreOutcome(in record, outcomeAge);
-            if (result == GroupOutcomeRestoreResult.Restored)
-                Restored++;
-
-            // Full at this index: no resolved outcome older than it remains, so the older frames would only be read to be refused.
-            return result != GroupOutcomeRestoreResult.Full && ++_clientOutcomes < _state.Capacity;
+            return RestoreRecord(in decoded);
         }
 
         private static bool ValidateVotingRecord(ulong index, ulong term, ReadOnlySpan<byte> payload) =>
@@ -191,5 +175,37 @@ internal static class ReplicaOutcomeRecovery
             ReplicaLogCodec.DecodeBorrowed(payload) is { } decoded && decoded.LogIndex == logIndex && decoded.Term == term
                 ? decoded
                 : throw new InvalidDataException($"Committed group log entry {logIndex} does not carry a readable record of its position.");
+
+        private bool RestoreRecord(in ReplicaLogRecord decoded)
+        {
+            var decidedUtc = ReadDecisionTime(in decoded);
+            var age = _now - decidedUtc;
+            if (age >= _readHorizon && !_trackRoutingKey)
+                return false;
+
+            var kind = GroupRecordKinds.FromScope(decoded.OperationScope);
+            if (kind is GroupRecordKind.Expiration or GroupRecordKind.LeaderTerm)
+                return true;
+
+            var outcomeAge = age > TimeSpan.Zero ? age : TimeSpan.Zero;
+
+            // A rolled-back clock destroys the time ordering of the suffix. Account for every omitted dynamic identity.
+            if (_trackRoutingKey && (_clientOutcomes >= _state.Capacity || outcomeAge >= _retention))
+            {
+                _state.Floors.Observe(decoded.OperationId, decoded.KeyPayload.Span);
+                return true;
+            }
+
+            if (_retention != TimeSpan.MaxValue && outcomeAge >= _retention && !_state.OutcomesRebuilt)
+                return ++_clientOutcomes < _state.Capacity;
+
+            var record = CopyOutcome(in decoded, kind, decidedUtc, _trackRoutingKey);
+            var result = _state.RestoreOutcome(in record, outcomeAge);
+            if (result == GroupOutcomeRestoreResult.Restored)
+                Restored++;
+
+            // Full at this index: no resolved outcome older than it remains, so the older frames would only be read to be refused.
+            return (result != GroupOutcomeRestoreResult.Full && ++_clientOutcomes < _state.Capacity) || _trackRoutingKey;
+        }
     }
 }
