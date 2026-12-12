@@ -150,7 +150,11 @@ internal static class CatalogHosting
             sp.Require<IReplicaBootstrapGateway>(),
             sp.Require<TopologyOptions>(),
             sp.Require<TimeProvider>()));
-        _ = services.Own<IClusterDirectAuthority>(static sp => new CatalogNativeSlotAuthority(sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>()));
+        _ = services.Own<IClusterDirectAuthority>(static sp =>
+        {
+            var catalog = sp.Require<CatalogHostState>();
+            return new CatalogNativeSlotAuthority(() => catalog.Current, sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>().ObserveLeaderAsync);
+        });
         _ = services.Own<IRespSlotAuthority>(static sp => new CatalogRespSlotAuthority(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>()));
         _ = services.Own<IAtomicSlotRemove>(static sp => new AtomicSlotRemove(
