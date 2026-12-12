@@ -158,7 +158,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
 
     private static double Percentile(ReadOnlySpan<double> sorted, int percent) => sorted[(((sorted.Length * percent) + PercentBase - 1) / PercentBase) - 1];
 
-    private static string SeededKey(long index) => "seed-" + (index % SeededKeys).ToString(CultureInfo.InvariantCulture);
+    private static string SeededKey(long index) => string.Create(CultureInfo.InvariantCulture, $"seed-{index % SeededKeys}");
 
     /// <summary>Splits the operations of an iteration over the clients so that all of them run: the first clients take one more when the split is uneven.</summary>
     /// <param name="client">The client index.</param>
@@ -186,21 +186,18 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     private async Task ExecuteAsync(long sequence)
     {
         var slot = int.CreateTruncating(sequence % MixPeriod);
-        var key = "wt-" + sequence.ToString(CultureInfo.InvariantCulture);
-        if (slot < StringSetShare)
-        {
-            _ = Interlocked.Increment(ref _writes);
-            await _strings!.SetAsync(key, "v", cancellationToken: CancellationToken.None).ConfigureAwait(false);
-        }
-        else if (slot < JsonSetShare)
-        {
-            _ = Interlocked.Increment(ref _writes);
-            await _profiles!.SetAsync(key, E2EBenchmarkDataFactory.CreateUserProfile(int.CreateTruncating(sequence % int.MaxValue)), cancellationToken: CancellationToken.None).ConfigureAwait(false);
-        }
-        else
+        if (slot >= JsonSetShare)
         {
             _ = await _strings!.GetValueAsync(SeededKey(sequence), CancellationToken.None).ConfigureAwait(false);
+            return;
         }
+
+        var key = string.Create(CultureInfo.InvariantCulture, $"wt-{sequence}");
+        _ = Interlocked.Increment(ref _writes);
+        if (slot < StringSetShare)
+            await _strings!.SetAsync(key, "v", cancellationToken: CancellationToken.None).ConfigureAwait(false);
+        else
+            await _profiles!.SetAsync(key, E2EBenchmarkDataFactory.CreateUserProfile(int.CreateTruncating(sequence % int.MaxValue)), cancellationToken: CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Prints the group idempotency counters: the new operations refused for capacity, the outcomes given up to make room, and the bytes the outcomes are charged.</summary>
