@@ -187,7 +187,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
                 throttle.Observe(progress, pressure);
                 if (_catalog.Current is { Groups.Placements.Length: > 3, Slots: not null } catalog)
                 {
-                    nextSlot = ScheduleByPriority(metadata, catalog, active, nextSlot, throttle, token);
+                    nextSlot = ScheduleByPriority(metadata, catalog, active, nextSlot, throttle, retrying, token);
 
                     if (throttle.CanStart && active.Count < throttle.Limit && await TryReserveAsync(metadata, catalog, token).ConfigureAwait(false))
                         continue;
@@ -213,17 +213,20 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
     }
 
     private int ScheduleByPriority(
-        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, List<ActiveTransfer> active, int nextSlot, CatalogHandoffThrottle throttle, CancellationToken token)
+        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, List<ActiveTransfer> active, int nextSlot, CatalogHandoffThrottle throttle, bool retrying, CancellationToken token)
     {
         var lastPriority = throttle.CanStart ? 3 : 1;
-        for (var priority = 0; priority <= lastPriority; priority++)
-            nextSlot = Schedule(metadata, catalog, active, (nextSlot, priority), throttle, token);
+
+        // After a refusal, rotate over all started batches before retrying the same blocked decision.
+        // A single drain permit must not strand another frozen slot. New attempts still run last.
+        for (var priority = retrying ? 1 : 0; priority <= lastPriority; priority++)
+            nextSlot = Schedule(metadata, catalog, active, (nextSlot, priority, retrying && priority == 1), throttle, token);
 
         return nextSlot;
     }
 
     private int Schedule(
-        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, List<ActiveTransfer> active, (int Next, int Priority) scan, CatalogHandoffThrottle throttle, CancellationToken token)
+        ReplicaGroupCommitter metadata, CatalogCheckpoint catalog, List<ActiveTransfer> active, (int Next, int Priority, bool DrainTogether) scan, CatalogHandoffThrottle throttle, CancellationToken token)
     {
         var limit = throttle.DrainLimit;
         var nextSlot = scan.Next;
@@ -236,7 +239,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         for (var offset = 0; offset < transfers.Length && active.Count < limit; offset++)
         {
             var claim = transfers[(first + offset) % transfers.Length];
-            if (SchedulingPriority(claim) != scan.Priority ||
+            if ((scan.DrainTogether ? claim.Batch == null : SchedulingPriority(claim) != scan.Priority) ||
                 (claim.Batch == null && (attempts >= throttle.Limit || !CatalogTransferLedger.CanBegin(transfers, claim))) ||
                 !CanSchedule(catalog, active, claim))
                 continue;

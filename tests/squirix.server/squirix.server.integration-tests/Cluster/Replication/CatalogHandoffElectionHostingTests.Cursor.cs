@@ -247,6 +247,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private readonly (string Manifest, string Directory) _paths;
         private readonly ((ServerApplication App, Uri Address)[] Hosts, CatalogNodeIdentity[] Voters, ReplicaNetworkFaults? Faults, bool UseResp) _settings;
 
+        private Action<TestServiceCollection> _schedule = ManualWorker.Suppress<CatalogHandoffWorker>;
+        private int? _diagnosticSlot;
+
         internal CursorHosts(
             (ClusterIdentity Identity, ClusterNode[] Nodes, ServerPeer[] Peers) network,
             (string Manifest, string Directory) paths,
@@ -255,6 +258,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _network = network;
             _paths = paths;
             _settings = settings;
+        }
+
+        internal void EnableWorker(int slot, Action<TestServiceCollection> configure)
+        {
+            _diagnosticSlot = slot;
+            _schedule = configure;
         }
 
         internal async Task StartAllAsync(CancellationToken token)
@@ -271,14 +280,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var node = _network.Nodes[slot];
             var disk = Path.Join(_paths.Directory, node.NodeId);
             var resp = _settings.UseResp ? _settings.Voters[slot].RespAddress : null;
-            Action<TestServiceCollection> schedule = ManualWorker.Suppress<CatalogHandoffWorker>;
             var app = await VoterHost.StartDataVoterAsync(
                 _network.Identity,
                 (node, _network.Peers, _network.Nodes.Length),
                 _paths.Manifest,
                 disk,
                 token,
-                configuration: (resp, null, null, _settings.Faults?.Bind(node.NodeId, schedule) ?? schedule));
+                configuration: (resp, null, null, _settings.Faults?.Bind(node.NodeId, _schedule) ?? _schedule, _diagnosticSlot));
             _settings.Hosts[slot] = (app, node.Uri);
         }
     }
