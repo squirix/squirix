@@ -183,7 +183,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         CancellationToken cancellationToken,
         (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
         (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default) =>
-        VoterHost.StartDataVoterAsync(identity, (members.Node, members.Peers, 3), path, directory, cancellationToken, joining, configuration);
+        VoterHost.StartDataVoterAsync(identity, (members.Node, members.Peers, 3), path, directory, cancellationToken, joining, (configuration.Resp, configuration.Replacement, configuration.Clock, configuration.Services, null));
 
     internal static CatalogNodeIdentity Voter(ServerPeer peer, int disk) =>
         new(peer.NodeId, Id(disk), peer.InterNodeUri!, peer.Uri, new UriBuilder("rediss", peer.Uri.Host, ListenPortPool.IntegrationTests.AllocatePort()).Uri);
@@ -590,7 +590,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             string directory,
             CancellationToken cancellationToken,
             (SquirixServerJoinOptions? Settings, Guid Cluster)? joining = null,
-            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services) configuration = default)
+            (Uri? Resp, SquirixServerMetadataReplacementOptions? Replacement, TimeProvider? Clock, Action<TestServiceCollection>? Services, int? DiagnosticSlot) configuration = default)
         {
             var topology = new TopologyOptions(members.Peers) { NodeId = members.Node.NodeId, Uri = members.Node.Uri, ReplicaCount = members.Replicas };
             var (_, mtls, certificate, _, _) = await ClusterIdentity.ResolveForBindAsync(identity, topology, null, cancellationToken);
@@ -605,6 +605,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                     options.MetadataReplacement = configuration.Replacement;
                     options.ClusterId = joining?.Cluster.ToString("D") ?? "cluster";
                     options.ReplicaCount = members.Replicas;
+                    options.RebalanceDiagnosticSlot = configuration.DiagnosticSlot;
                     options.ReplicationEnabled = true;
                     options.AutomaticFailoverEnabled = true;
                     options.QuorumReadsEnabled = true;
