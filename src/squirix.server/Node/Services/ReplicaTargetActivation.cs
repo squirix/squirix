@@ -100,8 +100,9 @@ internal sealed class ReplicaTargetActivation
     }
 
     private bool CanApply(ReplicaTargetStageRecord command, string cache, string key) =>
-        _epochs.CanApplyActivation(command.Intent, command.ActivationDecisionIndex, cache, key) ??
-        ThrowHelper.Throw<bool>(new ReplicaUnseededException("Activation replay is waiting for the committed catalog decision."));
+        !_epochs.IsPublishedSource(command.Intent.Target, command.Position.Index, cache, key) &&
+        (_epochs.CanApplyActivation(command.Intent, command.ActivationDecisionIndex, cache, key) ??
+         ThrowHelper.Throw<bool>(new ReplicaUnseededException("Activation replay is waiting for the committed catalog decision.")));
 
     private async Task WriteAsync(ReplicaStateEntry entry, string key, ReplicaEntryOrigin origin, CancellationToken token)
     {

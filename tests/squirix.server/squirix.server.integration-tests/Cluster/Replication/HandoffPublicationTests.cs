@@ -162,6 +162,8 @@ public sealed class HandoffPublicationTests
     {
         internal ulong ReturnEpoch { get; set; }
 
+        public bool IsPublishedSource(Guid source, ulong index, string cache, string key) => false;
+
         public bool ServesAfter(string group, string cache, string key, int slot, ulong epoch) =>
             ReturnEpoch > epoch && string.Equals(group, Source.ToString("N"), StringComparison.Ordinal);
 

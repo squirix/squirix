@@ -190,7 +190,11 @@ internal static class CatalogTransferLedger
                 Replace(state, claim, claim with { Batch = batch with { DecisionIndex = revision } }),
             CatalogTransferAction.ObserveAbort when batch.IsAborted =>
                 Replace(state, claim, claim with { Batch = null }),
-            CatalogTransferAction.ObserveActivation when batch.Decision is { } decision && command.Observation is { } seen && seen.Follows(decision.Ready) =>
+            CatalogTransferAction.PublishActivation when batch.PublishedActivation == null && batch.Decision is { } chosen &&
+                command.Observation is { } applied && applied.Follows(chosen.Ready) && revision > batch.DecisionIndex =>
+                Replace(state, claim, claim with { Batch = batch with { PublishedActivation = applied, PublicationIndex = revision } }),
+            CatalogTransferAction.ObserveActivation when batch.Decision is { } decision && command.Observation is { } seen &&
+                seen.Follows(decision.Ready) && (batch.PublishedActivation == null || batch.PublishedActivation == seen) =>
                 Activate(state, slots, claim, batch, revision),
             _ => state,
         };
@@ -229,7 +233,7 @@ internal static class CatalogTransferLedger
             return false;
 
         var batch = previous.Batch;
-        return batch?.Decision == null || batch == successor.Batch ||
+        return batch?.Decision == null || (successor.Batch is { } pending && PreservesDecision(batch, pending, revision)) ||
                (batch.Upper is { } upper && successor.Cursor is { } cursor &&
                 successor.CursorIndex > revision && HandoffBoundary.Compare(cursor, upper) >= 0);
     }
@@ -239,10 +243,16 @@ internal static class CatalogTransferLedger
         {
             null => true,
             { AttemptIndex: var attempt } when attempt > revision => true,
-            _ when previous?.DecisionIndex > 0 => previous == next,
+            _ when previous?.DecisionIndex > 0 => PreservesDecision(previous, next, revision),
             _ => previous?.AttemptIndex == next.AttemptIndex && previous.Upper == next.Upper &&
                  (next.DecisionIndex == 0 || next.DecisionIndex > revision),
         };
+
+    private static bool PreservesDecision(CatalogTransferBatch previous, CatalogTransferBatch next, ulong revision) =>
+        previous == next ||
+        (previous.Decision != null && previous.PublishedActivation == null && next.PublishedActivation is { } applied &&
+         next.PublicationIndex > revision && applied.Follows(previous.Decision.Ready) &&
+         previous == next with { PublishedActivation = null, PublicationIndex = 0 });
 
     private static bool HasVoterChange(CatalogGroupDirectory groups, Guid group) => groups.FindPlacement(group)?.Learner is { Promotion: null };
 }

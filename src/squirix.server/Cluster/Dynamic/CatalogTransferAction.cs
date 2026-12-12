@@ -18,9 +18,12 @@ internal enum CatalogTransferAction
     /// <summary>Records that the source applied the committed abort.</summary>
     ObserveAbort = 5,
 
-    /// <summary>Records that the target applied the committed activation.</summary>
+    /// <summary>Completes an activated interval after the source has retired and released it.</summary>
     ObserveActivation = 6,
 
     /// <summary>Releases a claim after abort without an activated interval.</summary>
     Cancel = 7,
+
+    /// <summary>Publishes the activated interval while the source still owes durable cleanup.</summary>
+    PublishActivation = 8,
 }
