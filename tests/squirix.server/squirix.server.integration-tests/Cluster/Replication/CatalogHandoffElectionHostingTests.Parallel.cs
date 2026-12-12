@@ -29,31 +29,39 @@ public sealed partial class CatalogHandoffElectionHostingTests
     /// <summary>Finishes one slot while another is fenced, replacing catalog, source and target leaders before cold recovery.</summary>
     /// <param name="replicas">Voting replicas per data group.</param>
     /// <param name="reverse">Whether the second selected slot is held instead of the first.</param>
+    /// <param name="targetFirst">Whether to replace the target leader before the source leader.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
-    [Arguments(3, false)]
-    [Arguments(3, true)]
-    [Arguments(5, false)]
-    [Arguments(5, true)]
+    [Arguments(3, false, false)]
+    [Arguments(3, false, true)]
+    [Arguments(3, true, false)]
+    [Arguments(3, true, true)]
+    [Arguments(5, false, false)]
+    [Arguments(5, false, true)]
+    [Arguments(5, true, false)]
+    [Arguments(5, true, true)]
     [Timeout(300_000)]
-    public Task ParallelSlotsSurviveLeaderChanges(int replicas, bool reverse, CancellationToken token) =>
-        ParallelSlots.VerifyAsync(replicas, reverse, token);
+    public Task ParallelSlotsSurviveLeaderChanges(int replicas, bool reverse, bool targetFirst, CancellationToken token) =>
+        ParallelSlots.VerifyAsync(replicas, reverse, targetFirst, token);
 
     private sealed class ParallelSlots
     {
         private readonly string? _evidence;
+        private readonly bool _targetFirst;
 
-        private ParallelSlots(int replicas, bool reverse)
+        private ParallelSlots(int replicas, bool reverse, bool targetFirst)
         {
+            _targetFirst = targetFirst;
             var directory = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS");
             if (string.IsNullOrWhiteSpace(directory))
                 return;
             _ = Directory.CreateDirectory(directory);
-            _evidence = Path.Join(directory, $"parallel-slots-rf{replicas}-{(reverse ? "reverse" : "forward")}.jsonl");
+            var order = targetFirst ? "target" : "source";
+            _evidence = Path.Join(directory, $"parallel-slots-rf{replicas}-{(reverse ? "reverse" : "forward")}-{order}.jsonl");
         }
 
-        internal static async Task VerifyAsync(int replicas, bool reverse, CancellationToken token)
+        internal static async Task VerifyAsync(int replicas, bool reverse, bool targetFirst, CancellationToken token)
         {
             var nodes = new ClusterNode[replicas];
             for (var i = 0; i < replicas; i++)
@@ -76,7 +84,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, new ReplicaNetworkFaults(), true));
                 await control.StartAllAsync(token);
-                var scenario = new ParallelSlots(replicas, reverse);
+                var scenario = new ParallelSlots(replicas, reverse, targetFirst);
                 if (scenario._evidence != null)
                     await File.WriteAllTextAsync(scenario._evidence, string.Empty, token);
                 await scenario.RunAsync(hosts, control, reverse, token);
@@ -252,14 +260,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             metadata = await ReplaceAsync(hosts, control, metadata, token);
             await EvidenceAsync(metadata, "catalog-successor-first-still-held", keys, model, token);
-            pair = await CreateRace.FindAsync(hosts, groups, null, token);
-            _ = await ReplaceAsync(hosts, control, pair.Source, token);
-            metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            await EvidenceAsync(metadata, "source-successor-first-still-held", keys, model, token);
-            pair = await CreateRace.FindAsync(hosts, groups, null, token);
-            await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), token);
-            await VerifyActiveAsync(pair, movingKey, owner.Epoch, "target-ack", token);
-            await CursorWire.ReadAsync(pair.Source, owner.Epoch, Values(stationary, "control-ack"), token);
+            _ = await ReplaceDataLeaderAsync(cluster, groups, held, keys, model, _targetFirst, token);
+            metadata = await ReplaceDataLeaderAsync(cluster, groups, held, keys, model, !_targetFirst, token);
 
             // A stale duplicate reservation cannot replace the recovered attempt.
             var before = metadata.App.Services.Require<CatalogHostState>().Current!;
@@ -278,6 +280,28 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await VerifyFinalAsync(hosts, groups, keys, owner.Epoch, token);
 
             await ColdRestartAsync(cluster, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, groups, keys, model, owner.Epoch, token);
+        }
+
+        private async Task<Authority> ReplaceDataLeaderAsync(
+            ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, (string Source, string Target) groups, CursorHandoff.PendingBatch held, Keys[] keys, SlotRangeTrace model, bool replaceTarget, CancellationToken token)
+        {
+            var (hosts, control) = cluster;
+            var heldIndex = keys[0].Slot == held.Intent.Slot ? 0 : 1;
+            var heldKey = keys[heldIndex];
+            var movingKey = keys[1 - heldIndex];
+            var epoch = held.View.Slots!.Find(held.Intent.Slot).Epoch;
+            var pair = await CreateRace.FindAsync(hosts, groups, null, token);
+            _ = await ReplaceAsync(hosts, control, replaceTarget ? pair.Target : pair.Source, token);
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            pair = await CreateRace.FindAsync(hosts, groups, null, token);
+            await CreateRace.WaitForViewsAsync(pair, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, token);
+            await CursorWire.VerifyFencedAsync(pair, epoch, ProbeKeys(heldKey), token);
+            var phase = replaceTarget ? "target-successor-held" : "source-successor-held";
+            await CreateRace.VerifyAsync(pair, (phase, epoch, epoch), (null, null), heldKey.Native[6..], token);
+            await VerifyActiveAsync(pair, movingKey, epoch, "target-ack", token);
+            await CursorWire.ReadAsync(pair.Source, epoch, Values(keys[2], "control-ack"), token);
+            await EvidenceAsync(metadata, phase, keys, model, token);
+            return metadata;
         }
 
         private async Task ColdRestartAsync(
