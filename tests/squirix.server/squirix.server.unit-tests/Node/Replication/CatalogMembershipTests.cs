@@ -133,6 +133,28 @@ public sealed class CatalogMembershipTests
             _ = NodeExceptionAssert.For<InvalidDataException>().Throws((current, successor), static pair => pair.current.ValidateSuccessor(pair.successor));
     }
 
+    /// <summary>A reverse replacement cannot occupy the pending slot after retirement.</summary>
+    [Test]
+    public async Task RetiredVoterCannotBlockNextReplacement()
+    {
+        var manifest = new GenesisManifest(1, Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]);
+        var membership = Bootstrap().ApplyAdmission(Request(), "d", 2).Membership;
+        var next = new CatalogJoinRequest(Cluster, Id(20), CatalogMembership.AdmissionVersion, Node("e", 5));
+        var first = new CatalogLearnerPlan(Id(21), Cluster, "d", "c");
+        var state = new CatalogCheckpoint(Cluster, 8, null, membership.ApplyAdmission(next, "e", 8).Membership)
+        {
+            MetadataVoting = new CatalogMetadataVoting(7, 2, ["a", "b", "d"], new string('a', 64)),
+            MetadataLearners = [new CatalogLearnerAssignment(first, 3, Promotion: new CatalogLearnerPromotion(Cluster, first.OperationId, 7, 2), PromotionRevision: 7)],
+        };
+        var reverse = new CatalogLearnerPlan(Id(22), Cluster, "c", "d");
+        _ = await Assert.That(CatalogMetadataLearners.CanAssign(state, reverse, manifest)).IsFalse();
+        var rejected = CatalogMetadataLearners.Assign(state, reverse, manifest, 9);
+        _ = await Assert.That(CatalogMetadataLearners.Pending(rejected.MetadataLearners)).IsNull();
+        var valid = new CatalogLearnerPlan(Id(23), Cluster, "e", "d");
+        var accepted = CatalogMetadataLearners.Assign(rejected, valid, manifest, 10);
+        _ = await Assert.That(CatalogMetadataLearners.Pending(accepted.MetadataLearners)?.Plan).IsEqualTo(valid);
+    }
+
     private static CatalogMembership Bootstrap() =>
         CatalogMembership.Bootstrap(new GenesisManifest(1, Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]), 1);
 
