@@ -36,7 +36,7 @@ env:
 
 jobs:
     changes:
-        name: Detect Changes
+        name: Detect changes
         runs-on: ubuntu-latest
         timeout-minutes: 5
         outputs:
@@ -44,17 +44,17 @@ jobs:
             docs: ${{ steps.filter.outputs.docs }}
             docker: ${{ steps.filter.outputs.docker }}
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: filter
                 uses: ./.github/actions/detect-changes
 
     markdownlint:
-        name: Documentation Lint (Markdownlint)
+        name: Markdown lint
         runs-on: ubuntu-latest
         timeout-minutes: 10
         needs: changes
@@ -63,12 +63,12 @@ jobs:
             github.event_name == 'schedule' ||
             github.event_name == 'workflow_dispatch'
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Run Markdownlint
+            -   name: Lint Markdown
                 uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25
                 with:
                     config: .markdownlint-cli2.jsonc
@@ -76,7 +76,7 @@ jobs:
     # dotnet format is slow; run it once on the cheapest runner instead of every matrix cell.
     # PR fast path: skipped on pull_request; push, schedule, and workflow_dispatch check the full solution.
     verify-coding-conventions:
-        name: Verify Coding Conventions (.editorconfig)
+        name: Code style
         runs-on: ubuntu-latest
         timeout-minutes: 15
         needs: changes
@@ -87,14 +87,14 @@ jobs:
             github.event_name == 'workflow_dispatch'
             )
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
                     fetch-depth: 0
 
             # The SDK and the .NET 10 runtimes the job runs its net10.0 apps on, from a cache; see .github/actions/setup-sdk.
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
@@ -102,82 +102,82 @@ jobs:
             # The package cache is the one the build jobs write (see .github/actions/build-release) and is only read here. This job
             # used to keep a cache of its own under a key that fell back to older caches: every copy grew to three times what a
             # restore needs, and the copies filled the cache quota of the repository.
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 uses: actions/cache/restore@v6
                 with:
                     path: ~/.nuget/packages
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
-            -   name: Restore
+            -   name: Restore dependencies
                 run: dotnet restore squirix.slnx
 
-            -   name: Verify .NET 10 Baseline
+            -   name: Check .NET 10 baseline
                 run: dotnet run --file ./tools/internal/sqr-net10-verify.cs --
 
             # SquirixToolCheck keeps the analyzers on the tool files and off the projects they reference; see Directory.Build.props.
-            -   name: Verify File-Based Durability Tools (sqr-*.cs)
+            -   name: Check durability tools
                 env:
                     SquirixToolCheck: "true"
                 run: dotnet run --file ./tools/internal/sqr-tools-verify.cs --
 
-            -   name: Ensure Dev HTTPS Certificate
+            -   name: Check HTTPS certificate
                 shell: bash
                 run: bash tools/ci/ensure-dev-https-cert.sh
 
-            -   name: Verify File-Based Examples
+            -   name: Check examples
                 env:
                     SquirixToolCheck: "true"
                 run: dotnet run --file ./tools/internal/sqr-examples-verify.cs --
 
-            -   name: Verify Coding Conventions (.editorconfig)
+            -   name: Code style
                 shell: bash
                 run: bash tools/ci/verify-dotnet-format.sh
 
     # Pull requests: fail when changed text files are committed with CRLF (LF required by .editorconfig).
     verify-line-endings:
-        name: Verify Line Endings (LF)
+        name: Line endings
         runs-on: ubuntu-latest
         timeout-minutes: 5
         if: github.event_name == 'pull_request'
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
                     fetch-depth: 0
 
-            -   name: Verify Line Endings In Changed Files
+            -   name: Check line endings
                 shell: bash
                 run: bash tools/ci/verify-line-endings.sh
 
     # Pull requests, pushes, schedules and dispatches: fail when the checked-in wire messages no longer match the
     # generator schema.
     verify-generated-wire:
-        name: Verify Generated Wire Messages
+        name: Wire messages
         runs-on: ubuntu-latest
         timeout-minutes: 10
         needs: changes
         if: needs.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
 
             # The generator is the only writer of the wire contracts. Re-running it proves the checked-in messages still
             # match the schema in the tool; a stale generated file fails the diff instead of reaching review.
-            -   name: Regenerate And Compare
+            -   name: Compare generated messages
                 run: |
                     dotnet run --file ./tools/internal/generate-wire.cs
                     git diff --exit-code -- src/shared/Squirix/Networking/Scurry/CacheMessages.g.cs src/squirix.server/Adapters/Wire/Replication/ReplicaMessages.g.cs
 
     docker-build:
-        name: Docker Build
+        name: Docker build
         runs-on: ubuntu-latest
         timeout-minutes: 20
         needs: changes
@@ -186,15 +186,15 @@ jobs:
             github.event_name == 'schedule' ||
             github.event_name == 'workflow_dispatch'
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Set Up Docker Buildx
+            -   name: Set up Docker Buildx
                 uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-            -   name: Build Image
+            -   name: Build Docker image
                 uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
                 with:
                     context: .
@@ -215,7 +215,7 @@ jobs:
     # is referenced by the wait in .github/actions/download-build-outputs. A pull request into develop runs only the ubuntu
     # tests, whose jobs build their suites themselves, so nothing there needs this build.
     build-ubuntu:
-        name: Build (ubuntu-latest / net10.0)
+        name: Build (Ubuntu / net10.0)
         runs-on: ubuntu-latest
         timeout-minutes: 45
         if: github.event_name != 'pull_request' || github.base_ref == 'main'
@@ -225,25 +225,25 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Build
+            -   name: Check build scope
                 id: gate
                 run: echo "build=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
-            -   name: Build Release Outputs
+            -   name: Build release
                 if: steps.gate.outputs.build == 'true'
                 uses: ./.github/actions/build-release
                 with:
@@ -259,7 +259,7 @@ jobs:
     # Packs the libraries and benchmark tool, then checks them on both frameworks. It has a runner of its own so the jobs
     # that wait for the build outputs of build-ubuntu do not wait for it too.
     package-smoke:
-        name: Package Smoke (Ubuntu / .NET 10 and 11)
+        name: Package smoke tests
         runs-on: ubuntu-latest
         timeout-minutes: 20
         needs: changes
@@ -274,30 +274,30 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
             # The SDK and the .NET 10 runtimes the job runs its net10.0 apps on, from a cache; see .github/actions/setup-sdk.
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
 
-            -   name: Ensure Dev HTTPS Certificate
+            -   name: Check HTTPS certificate
                 shell: bash
                 run: bash tools/ci/ensure-dev-https-cert.sh
 
             # The smoke restores into a package folder of its own, so the package cache of the build jobs is of no use here.
             # `dotnet pack` builds the library and tool packages for both frameworks. SquirixToolCheck builds them without analyzers, which the
             # analysis shards already run on them (and on the sample); see Directory.Build.props.
-            -   name: Run External Package Smoke
+            -   name: Test packages
                 env:
                     SquirixToolCheck: "true"
                 run: dotnet run --file ./tools/internal/sqr-package-smoke.cs --
@@ -309,7 +309,13 @@ jobs:
     # shards analyze every project exactly once. Each shard compiles only its own projects and what those reference
     # (see .github/actions/build-release).
     analyze-ubuntu:
-        name: Analyze (ubuntu-latest / net10.0 / ${{ matrix.shard }})
+        name: >-
+            Analyze (Ubuntu / net10.0 / ${{
+            fromJSON('{"default":"default",
+            "server":"server",
+            "server-unit-tests-1":"server unit 1",
+            "server-unit-tests-2":"server unit 2",
+            "server-tests":"server tests"}')[matrix.shard] || matrix.shard }})
         runs-on: ubuntu-latest
         timeout-minutes: 45
         strategy:
@@ -321,25 +327,25 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Analyze
+            -   name: Check analysis scope
                 id: gate
                 run: echo "analyze=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
-            -   name: Analyzed Release Build
+            -   name: Analyze release build
                 if: steps.gate.outputs.analyze == 'true'
                 uses: ./.github/actions/build-release
                 with:
@@ -355,7 +361,7 @@ jobs:
             #    and the declared shards are the same set and no declared shard is left without a job.
             #  - Every project of the repository is in squirix.slnx, which the shard listing is taken from.
             #  - Every project belongs to a declared shard.
-            -   name: Verify Every Project Is Analyzed Once
+            -   name: Check project coverage
                 if: steps.gate.outputs.analyze == 'true' && matrix.shard != 'default'
                 shell: bash
                 run: |
@@ -380,7 +386,7 @@ jobs:
                     fi
 
     build-windows:
-        name: Build (windows-latest / net10.0)
+        name: Build (Windows / net10.0)
         runs-on: windows-latest
         timeout-minutes: 45
         # Heads the Windows chain, which ends push runs, so like build-ubuntu it classifies the change set itself instead of
@@ -392,7 +398,7 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
@@ -400,7 +406,7 @@ jobs:
             # On Windows actions/checkout spends 10-15 s setting up and removing credentials and, after the job, running
             # `git submodule foreach`. The repository is public, so a shallow fetch of the commit needs neither (a private
             # repository would need actions/checkout back).
-            -   name: Checkout
+            -   name: Check out code
                 shell: bash
                 run: |
                     git init -q .
@@ -413,32 +419,32 @@ jobs:
                     done
                     git checkout -q --detach FETCH_HEAD
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
             # bash, not the default PowerShell of a Windows runner: there "$GITHUB_OUTPUT" is an empty PowerShell variable, the output
             # is lost, and the build is skipped.
-            -   name: Decide Whether To Build
+            -   name: Check build scope
                 id: gate
                 shell: bash
                 run: echo "build=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
             # The system drive of the runner is slow: unpacking the package cache there takes 35 s. The SDK already lives on the
             # work drive (see .github/actions/setup-sdk).
-            -   name: Keep Packages On The Work Drive
+            -   name: Set package path
                 if: steps.gate.outputs.build == 'true'
                 shell: bash
                 run: echo "NUGET_PACKAGES=${RUNNER_TEMP}\\nuget-packages" >> "$GITHUB_ENV"
 
             # Defender scans every file the build writes (restored packages, intermediate and output assemblies). The runner is
             # disposable and builds only this repository's code, so its work folders are excluded from scanning.
-            -   name: Exclude Work Folders From Defender
+            -   name: Exclude folders from Defender
                 if: steps.gate.outputs.build == 'true'
                 shell: pwsh
                 run: Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, $env:TEMP
 
-            -   name: Build Release Outputs
+            -   name: Build release
                 if: steps.gate.outputs.build == 'true'
                 uses: ./.github/actions/build-release
                 with:
@@ -451,7 +457,7 @@ jobs:
                     upload-outputs: "false"
 
     build-macos:
-        name: Build (macos-latest / net10.0)
+        name: Build (macOS / net10.0)
         runs-on: macos-latest
         timeout-minutes: 45
         # Heads the macOS chain, which ends push runs right after the Windows one, so like build-ubuntu it classifies the change
@@ -463,25 +469,25 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Build
+            -   name: Check build scope
                 id: gate
                 run: echo "build=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
-            -   name: Build Release Outputs
+            -   name: Build release
                 if: steps.gate.outputs.build == 'true'
                 uses: ./.github/actions/build-release
                 with:
@@ -494,7 +500,7 @@ jobs:
                     upload-outputs: "false"
 
     build-arm:
-        name: Build (ubuntu-26.04-arm / net10.0)
+        name: Build (Ubuntu ARM64 / net10.0)
         runs-on: ubuntu-26.04-arm
         timeout-minutes: 60
         needs: changes
@@ -509,17 +515,17 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Build Release Outputs
+            -   name: Build release
                 uses: ./.github/actions/build-release
                 with:
                     artifact-os: ubuntu-arm
@@ -535,7 +541,15 @@ jobs:
     # outputs in a step. On a pull request, which they end, they build their suite themselves instead. The other matrices
     # start once their build has finished.
     test-ubuntu:
-        name: Test (ubuntu-latest / net10.0 / ${{ matrix.suite }})
+        name: >-
+            Test (Ubuntu / net10.0 / ${{
+            fromJSON('{"light":"light",
+            "e2e-multi-node":"multi-node E2E",
+            "e2e-failover":"failover E2E",
+            "server-unit":"server unit",
+            "server-integration":"server integration",
+            "light-e2e":"light E2E",
+            "server-unit-failover":"server unit and failover"}')[matrix.suite] || matrix.suite }})
         runs-on: ubuntu-latest
         timeout-minutes: 20
         permissions:
@@ -560,27 +574,27 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
             # The same decision build-ubuntu makes: there is something to test exactly when it builds (or would build, on a
             # pull request into develop).
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Test
+            -   name: Check test scope
                 id: gate
                 run: echo "test=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
-            -   name: Run Test Suite
+            -   name: Run test suite
                 if: steps.gate.outputs.test == 'true'
                 uses: ./.github/actions/run-test-suite
                 with:
@@ -594,7 +608,10 @@ jobs:
                     build: ${{ github.event_name == 'pull_request' }}
 
     test-windows:
-        name: Test (windows-latest / net10.0 / ${{ matrix.suite }})
+        name: >-
+            Test (Windows / net10.0 / ${{
+            fromJSON('{"desktop-integration":"desktop integration",
+            "server-unit-e2e":"server unit and E2E"}')[matrix.suite] || matrix.suite }})
         runs-on: windows-latest
         timeout-minutes: 20
         # The tests run on the outputs of build-ubuntu. They also wait for the build on their own runner kind: a system that
@@ -614,13 +631,13 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
             # A shallow fetch instead of actions/checkout; see build-windows.
-            -   name: Checkout
+            -   name: Check out code
                 shell: bash
                 run: |
                     git init -q .
@@ -635,19 +652,19 @@ jobs:
 
             # Defender scans every file a test creates (journals, snapshots, certificates), which doubles the time of storage-heavy
             # tests. The runner is disposable and runs only this repository's code, so its work folders are excluded from scanning.
-            -   name: Exclude Work Folders From Defender
+            -   name: Exclude folders from Defender
                 shell: pwsh
                 run: Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, $env:TEMP
 
             # Tests create their storage under the temp folder. The default one sits on the system drive, where a flush
             # takes 3-16 ms; on the work drive it takes 0.1-0.3 ms, which matters to every test that waits for durability.
-            -   name: Use The Runner Temp Folder
+            -   name: Set temp path
                 shell: bash
                 run: |
                     echo "TEMP=${RUNNER_TEMP}" >> "$GITHUB_ENV"
                     echo "TMP=${RUNNER_TEMP}" >> "$GITHUB_ENV"
 
-            -   name: Run Test Suite
+            -   name: Run test suite
                 uses: ./.github/actions/run-test-suite
                 with:
                     os: windows-latest
@@ -656,7 +673,11 @@ jobs:
                     collect-coverage: "false"
 
     test-macos:
-        name: Test (macos-latest / net10.0 / ${{ matrix.suite }})
+        name: >-
+            Test (macOS / net10.0 / ${{
+            fromJSON('{"desktop-integration":"desktop integration",
+            "server-unit":"server unit",
+            "e2e-cluster":"cluster E2E"}')[matrix.suite] || matrix.suite }})
         runs-on: macos-latest
         timeout-minutes: 20
         # Waits for the build on its own runner kind as well; see test-windows.
@@ -676,17 +697,17 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Run Test Suite
+            -   name: Run test suite
                 uses: ./.github/actions/run-test-suite
                 with:
                     os: macos-latest
@@ -695,7 +716,10 @@ jobs:
                     collect-coverage: "false"
 
     test-arm:
-        name: Test (ubuntu-26.04-arm / net10.0 / ${{ matrix.suite }})
+        name: >-
+            Test (Ubuntu ARM64 / net10.0 / ${{
+            fromJSON('{"arm-client":"client",
+            "arm-server":"server"}')[matrix.suite] || matrix.suite }})
         runs-on: ubuntu-26.04-arm
         timeout-minutes: 30
         # Waits for the build on its own runner kind as well; see test-windows.
@@ -714,17 +738,17 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Run Test Suite
+            -   name: Run test suite
                 uses: ./.github/actions/run-test-suite
                 with:
                     os: ubuntu-arm
@@ -734,7 +758,7 @@ jobs:
 
     # The .NET 11 compatibility pipeline follows the .NET 10 build, analysis, and suite layout.
     build-ubuntu-net11:
-        name: Build (ubuntu-latest / net11.0)
+        name: Build (Ubuntu / net11.0)
         runs-on: ubuntu-latest
         timeout-minutes: 45
         if: github.event_name != 'pull_request' || github.base_ref == 'main'
@@ -745,25 +769,25 @@ jobs:
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
             SquirixTargetFramework: net11.0
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Build
+            -   name: Check build scope
                 id: gate
                 run: echo "build=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
-            -   name: Build Release Outputs
+            -   name: Build release
                 if: steps.gate.outputs.build == 'true'
                 uses: ./.github/actions/build-release
                 with:
@@ -777,7 +801,13 @@ jobs:
                     runtime-assets: host
 
     analyze-ubuntu-net11:
-        name: Analyze (ubuntu-latest / net11.0 / ${{ matrix.shard }})
+        name: >-
+            Analyze (Ubuntu / net11.0 / ${{
+            fromJSON('{"default":"default",
+            "server":"server",
+            "server-unit-tests-1":"server unit 1",
+            "server-unit-tests-2":"server unit 2",
+            "server-tests":"server tests"}')[matrix.shard] || matrix.shard }})
         runs-on: ubuntu-latest
         timeout-minutes: 45
         strategy:
@@ -790,25 +820,25 @@ jobs:
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
             SquirixTargetFramework: net11.0
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Analyze
+            -   name: Check analysis scope
                 id: gate
                 run: echo "analyze=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
-            -   name: Analyzed Release Build
+            -   name: Analyze release build
                 if: steps.gate.outputs.analyze == 'true'
                 uses: ./.github/actions/build-release
                 with:
@@ -824,7 +854,7 @@ jobs:
             #    and the declared shards are the same set and no declared shard is left without a job.
             #  - Every project of the repository is in squirix.slnx, which the shard listing is taken from.
             #  - Every project belongs to a declared shard.
-            -   name: Verify Every Project Is Analyzed Once
+            -   name: Check project coverage
                 if: steps.gate.outputs.analyze == 'true' && matrix.shard != 'default'
                 shell: bash
                 run: |
@@ -849,7 +879,15 @@ jobs:
                     fi
 
     test-ubuntu-net11:
-        name: Test (ubuntu-latest / net11.0 / ${{ matrix.suite }})
+        name: >-
+            Test (Ubuntu / net11.0 / ${{
+            fromJSON('{"light":"light",
+            "e2e-multi-node":"multi-node E2E",
+            "e2e-failover":"failover E2E",
+            "server-unit":"server unit",
+            "server-integration":"server integration",
+            "light-e2e":"light E2E",
+            "server-unit-failover":"server unit and failover"}')[matrix.suite] || matrix.suite }})
         runs-on: ubuntu-latest
         timeout-minutes: 20
         permissions:
@@ -872,27 +910,27 @@ jobs:
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
             SquirixTargetFramework: net11.0
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
             # The same decision build-ubuntu makes: there is something to test exactly when it builds (or would build, on a
             # pull request into develop).
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Test
+            -   name: Check test scope
                 id: gate
                 run: echo "test=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
-            -   name: Run Test Suite
+            -   name: Run test suite
                 if: steps.gate.outputs.test == 'true'
                 uses: ./.github/actions/run-test-suite
                 with:
@@ -909,7 +947,7 @@ jobs:
     #  - test discovery: every test project lists at least one test;
     #  - protocol model explorer, full profile: the safe run plus five required broken-rule counterexamples.
     post-build-checks:
-        name: Post-Build Checks (Ubuntu / Net10.0)
+        name: Postbuild checks
         runs-on: ubuntu-latest
         timeout-minutes: 20
         permissions:
@@ -921,25 +959,25 @@ jobs:
             DOTNET_ENVIRONMENT: Production
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
             # The checks below run the built hosts on the .NET 10 runtime of the runner image; only the benchmarks need the SDK.
-            -   name: Download Build Outputs
+            -   name: Download build outputs
                 uses: actions/download-artifact@v8
                 with:
                     name: build-output-ubuntu-latest-net10.0
                     path: .
 
             # The hosts list their tests in parallel; each output goes to a file of its own and is printed in order.
-            -   name: Verify Test Discovery Per Project (Fail On Zero Tests)
+            -   name: Check test discovery
                 shell: bash
                 run: |
                     set -euo pipefail
@@ -976,7 +1014,7 @@ jobs:
                     exit "$failed"
 
             # The six cases run in parallel; each output goes to a file of its own and is printed in order.
-            -   name: Run Full-Profile Explorer
+            -   name: Run full explorer
                 if: ${{ !cancelled() }}
                 shell: bash
                 run: |
@@ -1049,7 +1087,7 @@ jobs:
                     done
                     exit "$failed"
 
-            -   name: Upload Explorer Summaries
+            -   name: Upload explorer results
                 if: always()
                 uses: actions/upload-artifact@v7
                 with:
@@ -1066,7 +1104,7 @@ jobs:
     # The job builds the benchmarks itself and, like build-ubuntu, classifies the change set itself, so it starts with the
     # workflow instead of after the Detect Changes job.
     alloc-guard:
-        name: Allocation Guard (Ubuntu / Net10.0)
+        name: Allocation guard
         runs-on: ubuntu-latest
         timeout-minutes: 20
         # The guard covers develop: its pushes, pull requests into it, schedule and dispatch.
@@ -1078,33 +1116,33 @@ jobs:
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
             BDN_ARTIFACTS: ${{ github.workspace }}/BenchmarkDotNet.Artifacts
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Guard
+            -   name: Check guard scope
                 id: gate
                 run: echo "guard=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
             # The SDK and the .NET 10 runtimes the job runs its net10.0 apps on, from a cache; see .github/actions/setup-sdk.
-            -   name: Setup .NET
+            -   name: Set up .NET
                 if: steps.gate.outputs.guard == 'true'
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
 
             # Reads the package cache of the build jobs; see verify-coding-conventions.
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 if: steps.gate.outputs.guard == 'true'
                 uses: actions/cache/restore@v6
                 with:
@@ -1112,15 +1150,15 @@ jobs:
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
             # Analyzers only report diagnostics, and the analysis shards run them on these projects.
-            -   name: Build E2E Benchmarks
+            -   name: Build E2E benchmarks
                 if: steps.gate.outputs.guard == 'true'
                 run: dotnet build benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj --configuration Release -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false
 
-            -   name: Build Server Benchmarks
+            -   name: Build server benchmarks
                 if: steps.gate.outputs.guard == 'true'
                 run: dotnet build benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj --configuration Release -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false
 
-            -   name: Ensure Dev HTTPS Certificate
+            -   name: Check HTTPS certificate
                 if: steps.gate.outputs.guard == 'true'
                 shell: bash
                 run: bash tools/ci/ensure-dev-https-cert.sh
@@ -1134,7 +1172,7 @@ jobs:
             # one warmup: each invocation creates new keys, so extra warmups would change the measured store size.
             # In process, BenchmarkDotNet does not build a project of its own (about 110 s here, since it recompiled the
             # benchmarks with analyzers) or start a process per case.
-            -   name: Run Wire Allocation Benchmarks
+            -   name: Measure wire allocations
                 if: steps.gate.outputs.guard == 'true'
                 shell: bash
                 env:
@@ -1168,13 +1206,13 @@ jobs:
                       --artifacts "$BDN_ARTIFACTS" 2>&1 | tee -a benchmark-wire-alloc.log
 
             # BenchmarkDotNet exits 0 when a case fails or the filter selects nothing, so the check also fails on a missing result.
-            -   name: Compare Allocations With The Baseline
+            -   name: Compare wire allocations
                 if: ${{ !cancelled() && steps.gate.outputs.guard == 'true' }}
                 run: dotnet run --file tools/ci/check-wire-alloc.cs -- benchmarks/baselines/wire-alloc-ci-baseline.json "$BDN_ARTIFACTS"
 
             # Same fixed invocation count as the wire cases; each invocation already runs 100 000 reads. The step runs after a
             # failed wire check too, so one run reports both guards.
-            -   name: Run Server Allocation Benchmarks
+            -   name: Measure server allocations
                 if: ${{ !cancelled() && steps.gate.outputs.guard == 'true' }}
                 shell: bash
                 run: |
@@ -1182,11 +1220,11 @@ jobs:
                     mkdir -p "$BDN_ARTIFACTS/server"
                     dotnet run --project benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj                       --configuration Release                       --no-build                       --                       --filter '*PhysicalCacheValueReadBenchmarks.*' '*ReplicatedCacheValueReadBenchmarks.*'                       --inProcess                       --warmupCount 1                       --iterationCount 1                       --invocationCount 8                       --unrollFactor 1                       --exporters json                       --artifacts "$BDN_ARTIFACTS/server" 2>&1 | tee benchmark-server-alloc.log
 
-            -   name: Compare Server Allocations With The Baseline
+            -   name: Compare server allocations
                 if: ${{ !cancelled() && steps.gate.outputs.guard == 'true' }}
                 run: dotnet run --file tools/ci/check-wire-alloc.cs -- benchmarks/baselines/alloc-ci-baseline.json "$BDN_ARTIFACTS/server"
 
-            -   name: Check Physical Cache Table
+            -   name: Check cache table
                 if: ${{ !cancelled() && steps.gate.outputs.guard == 'true' }}
                 timeout-minutes: 2
                 shell: bash
@@ -1203,7 +1241,7 @@ jobs:
                       | tee "$results/retained-memory.md" >> "$GITHUB_STEP_SUMMARY"
                     dotnet run --file tools/ci/check-wire-alloc.cs -- benchmarks/baselines/table-alloc-ci-baseline.json "$results"
 
-            -   name: Check idle SDK connections and pipelined fill allocations
+            -   name: Check SDK allocations
                 if: steps.gate.outputs.guard == 'true'
                 shell: bash
                 env:
@@ -1218,7 +1256,7 @@ jobs:
                       --invocationCount 1 --unrollFactor 1 --exporters json --artifacts "$results"
                     dotnet run --file tools/ci/check-wire-alloc.cs -- benchmarks/baselines/pipelined-fill-alloc.json "$results"
 
-            -   name: Upload Benchmark Artifacts
+            -   name: Upload benchmark results
                 if: ${{ always() && steps.gate.outputs.guard == 'true' }}
                 uses: actions/upload-artifact@v7
                 with:
@@ -1232,7 +1270,7 @@ jobs:
 
     # The comparator/runner tests are fast; the native release comparison runs only in performance-nightly.yml.
     performance-tools-tests:
-        name: Performance Guard Tools
+        name: Performance tools
         runs-on: ubuntu-latest
         timeout-minutes: 5
         permissions:
@@ -1243,28 +1281,28 @@ jobs:
             github.event_name == 'schedule' ||
             github.event_name == 'workflow_dispatch'
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: 'true'
 
-            -   name: Test Performance Guard
+            -   name: Test performance guard
                 run: dotnet run --file tools/ci/test-performance-guard.cs --
 
-            -   name: Test Docker Failover Controller
+            -   name: Test failover controller
                 run: dotnet run --file tools/internal/test-docker-failover.cs --
 
-            -   name: Test Rider File Layout Sync
+            -   name: Test Rider layout sync
                 run: dotnet run --file tools/internal/test-sync-rider-file-layout.cs --
 
     # Checks benchmark setup and execution separately from allocation regression limits.
     benchmark-smoke:
-        name: Benchmark Smoke (Ubuntu / Net10.0)
+        name: Benchmark smoke tests
         runs-on: ubuntu-latest
         timeout-minutes: 10
         # Smoke runs cover develop: its pushes, pull requests into it, schedule and dispatch.
@@ -1276,33 +1314,33 @@ jobs:
             DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
             BDN_ARTIFACTS: ${{ github.workspace }}/BenchmarkDotNet.Artifacts
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Detect Changes
+            -   name: Detect changes
                 id: changes
                 uses: ./.github/actions/detect-changes
 
-            -   name: Decide Whether To Run
+            -   name: Check run scope
                 id: gate
                 run: echo "smoke=${{ steps.changes.outputs.code == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
 
             # The SDK and the .NET 10 runtimes the job runs its net10.0 apps on, from a cache; see .github/actions/setup-sdk.
-            -   name: Setup .NET
+            -   name: Set up .NET
                 if: steps.gate.outputs.smoke == 'true'
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
 
             # Reads the package cache of the build jobs; see verify-coding-conventions.
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 if: steps.gate.outputs.smoke == 'true'
                 uses: actions/cache/restore@v6
                 with:
@@ -1310,22 +1348,22 @@ jobs:
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
             # Analyzers only report diagnostics, and the analysis shards run them on these projects.
-            -   name: Build E2E Benchmarks
+            -   name: Build E2E benchmarks
                 if: steps.gate.outputs.smoke == 'true'
                 run: dotnet build benchmarks/squirix.e2e.benchmarks/Squirix.E2EBenchmarks.csproj --configuration Release -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false
 
-            -   name: Build Server Benchmarks
+            -   name: Build server benchmarks
                 if: steps.gate.outputs.smoke == 'true'
                 run: dotnet build benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj --configuration Release -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false
 
-            -   name: Ensure Dev HTTPS Certificate
+            -   name: Check HTTPS certificate
                 if: steps.gate.outputs.smoke == 'true'
                 shell: bash
                 run: bash tools/ci/ensure-dev-https-cert.sh
 
             # Run the required replication scenarios once, including every placement RF case. These runs
             # check that benchmarks execute; their timings are not performance regression thresholds.
-            -   name: Smoke Server Replication Benchmarks
+            -   name: Test replication benchmarks
                 if: ${{ !cancelled() && steps.gate.outputs.smoke == 'true' }}
                 shell: bash
                 env:
@@ -1349,7 +1387,7 @@ jobs:
                       --exporters json --artifacts "$artifacts" 2>&1 | tee benchmark-smoke-server.log
                     dotnet run --file tools/ci/check-benchmark-smoke.cs -- "$artifacts" "${filters[@]}"
 
-            -   name: Smoke E2E Benchmarks
+            -   name: Test E2E benchmarks
                 if: ${{ !cancelled() && steps.gate.outputs.smoke == 'true' }}
                 shell: bash
                 env:
@@ -1373,7 +1411,7 @@ jobs:
                       --exporters json --artifacts "$artifacts" 2>&1 | tee benchmark-smoke-e2e.log
                     dotnet run --file tools/ci/check-benchmark-smoke.cs -- "$artifacts" "${filters[@]}"
 
-            -   name: Upload Benchmark Smoke Artifacts
+            -   name: Upload benchmark results
                 if: ${{ always() && steps.gate.outputs.smoke == 'true' }}
                 uses: actions/upload-artifact@v7
                 with:
@@ -1385,7 +1423,7 @@ jobs:
                     if-no-files-found: warn
 
     coverage:
-        name: Coverage Report
+        name: Coverage report
         runs-on: ubuntu-latest
         timeout-minutes: 20
         # The report reads only the coverage of the ubuntu tests, so it waits neither for the conventions check nor for the post-build checks.
@@ -1403,21 +1441,21 @@ jobs:
         steps:
             # The coverage files name the sources by absolute path; the report shows their code only when they are checked out there.
             # Non-cone mode keeps the root files out: a root global.json would pin an SDK this job does not install.
-            -   name: Checkout Sources
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
                     sparse-checkout: /src/
                     sparse-checkout-cone-mode: false
 
-            -   name: Download Raw Coverage Files
+            -   name: Download raw coverage
                 uses: actions/download-artifact@v8
                 with:
                     pattern: coverage-raw-net10.0-*
                     merge-multiple: true
                     path: coverage
 
-            -   name: Check Coverage Files Exist
+            -   name: Check coverage files
                 id: covcheck
                 shell: bash
                 run: |
@@ -1431,7 +1469,7 @@ jobs:
                     echo "found=true" >> "$GITHUB_OUTPUT"
 
             # One ReportGenerator run writes the merged Cobertura file the gate reads and the report that is uploaded.
-            -   name: Merge Coverage Reports
+            -   name: Merge coverage reports
                 if: steps.covcheck.outputs.found == 'true'
                 uses: danielpalme/ReportGenerator-GitHub-Action@a003c8fb9ac008fd0fffd5faa4f7d3ecb52e0675
                 with:
@@ -1441,7 +1479,7 @@ jobs:
                     assemblyfilters: '+Squirix;+Squirix.Server;-Squirix.TestKit;-Squirix.Server.TestKit'
                     classfilters: '+*;-JetBrains.Annotations.*'
 
-            -   name: Enforce Coverage Gate
+            -   name: Check coverage threshold
                 if: steps.covcheck.outputs.found == 'true'
                 shell: pwsh
                 run: |
@@ -1464,7 +1502,7 @@ jobs:
                         throw "Line coverage is below the configured threshold."
                     }
 
-            -   name: Upload Coverage Artifact
+            -   name: Upload coverage report
                 if: steps.covcheck.outputs.found == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
                 uses: actions/upload-artifact@v7
                 with:
@@ -1472,7 +1510,7 @@ jobs:
                     retention-days: 30
                     path: coverage/report
 
-            -   name: Write Coverage Summary
+            -   name: Summarize coverage
                 if: always()
                 shell: bash
                 run: |
@@ -1486,30 +1524,30 @@ jobs:
                     fi
 
     test-duration-summary:
-        name: Test Duration Summary
+        name: Test durations
         runs-on: ubuntu-latest
         timeout-minutes: 10
         needs: [ test-ubuntu, test-arm, test-windows, test-macos ]
         if: always()
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Download TRX Artifacts
+            -   name: Download test results
                 uses: actions/download-artifact@v8
                 with:
                     pattern: test-results-*
                     merge-multiple: true
                     path: test-results
 
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: 'true'
 
-            -   name: Write Top 5 Slowest Tests To Summary
+            -   name: List slowest tests
                 run: dotnet run --file tools/ci/report-slowest-tests.cs -- test-results "$GITHUB_STEP_SUMMARY"
 
     # Free SonarCloud for public OSS. Create project + SONAR_TOKEN before first green run:
@@ -1551,7 +1589,7 @@ jobs:
             SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION || 'squirix' }}
             SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY || 'squirix' }}
         steps:
-            -   name: Require SONAR_TOKEN
+            -   name: Check SonarCloud token
                 shell: bash
                 run: |
                     if [[ -z "${SONAR_TOKEN}" ]]; then
@@ -1562,7 +1600,7 @@ jobs:
                       exit 1
                     fi
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     fetch-depth: 0
@@ -1570,24 +1608,24 @@ jobs:
 
             # The SDK from a cache; see .github/actions/setup-sdk. The scanner targets netcoreapp3.1 with rollForward LatestMajor,
             # so it runs on the runtime of that SDK.
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
 
             # Reads the package cache of the build jobs; see verify-coding-conventions.
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 uses: actions/cache/restore@v6
                 with:
                     path: ~/.nuget/packages
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
             # Holds what the scanner downloads from SonarCloud. Java is not part of it: the scanner uses the one of the runner image.
-            -   name: Cache SonarCloud Packages
+            -   name: Cache SonarCloud packages
                 uses: actions/cache@v6
                 with:
                     path: ~/.sonar/cache
                     key: ${{ runner.os }}-sonar-engine
 
-            -   name: Cache SonarCloud Scanner
+            -   name: Cache SonarCloud scanner
                 id: cache-sonar-scanner
                 uses: actions/cache@v6
                 with:
@@ -1596,14 +1634,14 @@ jobs:
                     restore-keys: |
                         ${{ runner.os }}-sonar-scanner
 
-            -   name: Install SonarCloud Scanner
+            -   name: Install SonarCloud scanner
                 if: steps.cache-sonar-scanner.outputs.cache-hit != 'true'
                 shell: bash
                 run: |
                     mkdir -p .sonar/scanner
                     dotnet tool update dotnet-sonarscanner --tool-path .sonar/scanner
 
-            -   name: Ensure SonarCloud Scanner Present
+            -   name: Check SonarCloud scanner
                 shell: bash
                 run: |
                     if [[ ! -x .sonar/scanner/dotnet-sonarscanner ]]; then
@@ -1614,12 +1652,12 @@ jobs:
             # SquirixSonarAnalysis leaves only the Sonar analyzers in this build; see Directory.Build.props. Sonar excludes
             # benchmarks/ and samples/ from the analysis (sonar.exclusions below), so the build leaves them out too, as the
             # test outputs of build-release do: every project entry of squirix.slnx is a single line.
-            -   name: Restore
+            -   name: Restore dependencies
                 run: |
                     grep -vE '<Project Path="(benchmarks|samples)/' squirix.slnx > squirix.sonar.slnx
                     dotnet restore squirix.sonar.slnx -p:SquirixSonarAnalysis=true
 
-            -   name: Begin Analysis And Build
+            -   name: Start analysis and build
                 shell: bash
                 env:
                     GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -1666,7 +1704,7 @@ jobs:
 
             # The build above does not need the tests, so it runs while they do. The analysis is published only after the
             # ubuntu test jobs of this run have all succeeded, because it imports their coverage.
-            -   name: Wait For The Ubuntu Tests
+            -   name: Wait for Ubuntu tests
                 shell: bash
                 env:
                     GH_TOKEN: ${{ github.token }}
@@ -1679,7 +1717,7 @@ jobs:
                     while true; do
                       # The matrix jobs are listed once the run has created them.
                       mapfile -t rows < <(gh api --paginate "${jobs_url}" \
-                        --jq '.jobs[] | select(.name | startswith("Test (ubuntu-latest /")) | [.status, (.conclusion // "none"), .name] | @tsv')
+                        --jq '.jobs[] | select(.name | startswith("Test (Ubuntu /")) | [.status, (.conclusion // "none"), .name] | @tsv')
                       pending=0
                       for row in "${rows[@]}"; do
                         IFS=$'\t' read -r status conclusion name <<< "${row}"
@@ -1715,14 +1753,14 @@ jobs:
                       fi
                     done
 
-            -   name: Download Coverage Reports
+            -   name: Download coverage reports
                 uses: actions/download-artifact@v8
                 with:
                     pattern: coverage-raw-net10.0-*
                     merge-multiple: true
                     path: coverage
 
-            -   name: Verify Cobertura Reports For Sonar
+            -   name: Check Cobertura reports
                 shell: bash
                 run: |
                     mapfile -t files < <(find coverage -name coverage.cobertura.xml -type f 2>/dev/null || true)
@@ -1734,7 +1772,7 @@ jobs:
                     fi
                     echo "Found ${#files[@]} Cobertura report(s) for SonarCloud."
 
-            -   name: Publish Analysis To SonarCloud
+            -   name: Publish SonarCloud analysis
                 shell: bash
                 run: .sonar/scanner/dotnet-sonarscanner end "/d:sonar.token=${SONAR_TOKEN}"
 
@@ -1767,7 +1805,7 @@ jobs:
         # change-detection condition when re-enabling.
         if: false
         steps:
-            -   name: Require PVS_STUDIO_CREDENTIALS
+            -   name: Check PVS-Studio credentials
                 shell: bash
                 env:
                     PVS_STUDIO_CREDENTIALS: ${{ secrets.PVS_STUDIO_CREDENTIALS }}
@@ -1778,13 +1816,13 @@ jobs:
                       exit 1
                     fi
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
             # Reads the package cache of the build jobs; see verify-coding-conventions.
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 uses: actions/cache/restore@v6
                 with:
                     path: ~/.nuget/packages
@@ -1800,7 +1838,7 @@ jobs:
                       dotnet restore "$p"
                     done
 
-            -   name: Configure PVS-Studio License
+            -   name: Configure PVS-Studio license
                 shell: bash
                 env:
                     PVS_STUDIO_CREDENTIALS: ${{ secrets.PVS_STUDIO_CREDENTIALS }}
@@ -1810,7 +1848,7 @@ jobs:
                     # shellcheck disable=SC2086
                     pvs-studio-analyzer credentials ${PVS_STUDIO_CREDENTIALS}
 
-            -   name: Analyze With PVS-Studio
+            -   name: Run PVS-Studio
                 id: analyze
                 shell: bash
                 timeout-minutes: 20
@@ -1922,7 +1960,7 @@ jobs:
                       exit 1
                     fi
 
-            -   name: Convert Report To HTML
+            -   name: Convert report to HTML
                 if: always() && steps.analyze.outputs.report == 'true'
                 shell: bash
                 run: |
@@ -1937,7 +1975,7 @@ jobs:
                       -o pvs-studio-out \
                       -n html
 
-            -   name: Upload PVS-Studio Report
+            -   name: Upload PVS-Studio report
                 if: always() && steps.analyze.outputs.report == 'true'
                 uses: actions/upload-artifact@v7
                 with:
@@ -1987,7 +2025,7 @@ jobs:
         # a change set outside every filter would both make a pull request mergeable with nothing verified.
         if: always()
         steps:
-            -   name: Verify Required Checks For This Change Set
+            -   name: Check required jobs
                 shell: bash
                 env:
                     RESULT_CHANGES: ${{ needs.changes.result }}
@@ -2140,47 +2178,47 @@ jobs:
                     fi
 
     stability-stress:
-        name: Stability Stress (Manual)
+        name: Stability tests
         if: github.event_name == 'workflow_dispatch' && inputs.run_stress
         runs-on: windows-latest
         timeout-minutes: 60
         steps:
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
 
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
                 with:
                     global-json-file: global.json
 
             # Defender scans every file a test creates (journals, snapshots, certificates), which doubles the time of storage-heavy
             # tests. The runner is disposable and runs only this repository's code, so its work folders are excluded from scanning.
-            -   name: Exclude Work Folders From Defender
+            -   name: Exclude folders from Defender
                 shell: pwsh
                 run: Add-MpPreference -ExclusionPath $env:RUNNER_TEMP, $env:GITHUB_WORKSPACE, $env:TEMP
 
             # The stress tests create their storage under the temp folder; see test-windows: a flush on the system drive takes
             # milliseconds and stalls for seconds, on the work drive it takes 0.1-0.3 ms.
-            -   name: Use The Runner Temp Folder
+            -   name: Set temp path
                 shell: bash
                 run: |
                     echo "TEMP=${RUNNER_TEMP}" >> "$GITHUB_ENV"
                     echo "TMP=${RUNNER_TEMP}" >> "$GITHUB_ENV"
 
-            -   name: Restore And Build
+            -   name: Restore and build
                 run: dotnet build squirix.slnx --configuration Release
 
-            -   name: Ensure Dev HTTPS Certificate
+            -   name: Check HTTPS certificate
                 shell: bash
                 run: bash tools/ci/ensure-dev-https-cert.sh
 
-            -   name: Run Selected Resiliency Stress Checks
+            -   name: Run resilience tests
                 run: dotnet run --file ./tools/internal/sqr-resiliency-repeat.cs -- -Iterations 5 -Configuration Release -NoBuild
 
             # The failover stress tests write their timing evidence (JSON) into this folder; the artifact step below uploads it.
-            -   name: Run E2E Stress Suite
+            -   name: Run E2E stress tests
                 shell: bash
                 env:
                     SQUIRIX_STRESS_SCALE: "0.5"
@@ -2198,7 +2236,7 @@ jobs:
                       exit 1
                     fi
 
-            -   name: Upload Failover Timing Evidence
+            -   name: Upload failover timings
                 if: always()
                 uses: actions/upload-artifact@v7
                 with:

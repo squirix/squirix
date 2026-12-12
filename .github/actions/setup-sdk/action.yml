@@ -1,4 +1,4 @@
-name: Setup .NET SDK
+name: Set up .NET SDK
 description: >-
   Put the SDK pinned in global.json on the path, restored from a cache of the installed SDK (3-6 s against 7-14 s for
   actions/setup-dotnet). The folder holds that SDK alone unless net10-runtime adds the .NET 10 runtime that net10.0 apps
@@ -14,7 +14,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Restore SDK Cache
+    - name: Restore SDK cache
       id: sdk-cache
       uses: actions/cache/restore@v6
       with:
@@ -32,7 +32,7 @@ runs:
         global-json-file: global.json
 
     # actions/setup-dotnet installs whole SDKs only; the runtimes alone come from the official install script.
-    - name: Install .NET 10 Runtime
+    - name: Install .NET 10 runtime
       if: steps.sdk-cache.outputs.cache-hit != 'true' && inputs.net10-runtime == 'true' && runner.os != 'Windows'
       shell: bash
       run: |
@@ -41,7 +41,7 @@ runs:
         curl -sSfL --proto '=https' --proto-redir '=https' --retry 3 https://dot.net/v1/dotnet-install.sh -o "$script"
         bash "$script" --version 10.0.15 --runtime dotnet --install-dir "${RUNNER_TEMP}/dotnet-sdk" --no-path
 
-    - name: Install .NET 10 Runtime On Windows
+    - name: Install Windows runtime
       if: steps.sdk-cache.outputs.cache-hit != 'true' && inputs.net10-runtime == 'true' && runner.os == 'Windows'
       shell: pwsh
       run: |
@@ -50,14 +50,14 @@ runs:
         & $script -Version 10.0.15 -Runtime dotnet -InstallDir (Join-Path $env:RUNNER_TEMP dotnet-sdk) -NoPath
 
     # Jobs that miss at the same time each try to save; the first one wins and the others only log that the key exists.
-    - name: Save SDK Cache
+    - name: Save SDK cache
       if: steps.sdk-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/dotnet-sdk
         key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
-    - name: Put SDK On The Path
+    - name: Add SDK to PATH
       if: steps.sdk-cache.outputs.cache-hit == 'true'
       shell: bash
       run: |

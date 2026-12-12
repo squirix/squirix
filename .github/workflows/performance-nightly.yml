@@ -1,4 +1,4 @@
-name: Nightly Performance
+name: Nightly performance
 
 on:
     schedule:
@@ -24,17 +24,18 @@ env:
 
 jobs:
     revision:
-        name: Select performance candidate
+        name: Select revision
         runs-on: ubuntu-latest
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
         steps:
-            -   id: checkout
+            -   name: Check out code
+                id: checkout
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     ref: ${{ github.event_name == 'schedule' && 'develop' || github.sha }}
                     persist-credentials: false
-            -   name: Record candidate and baseline revisions
+            -   name: Record revisions
                 run: |
                     echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
                     for manifest in performance-ci-baseline journal-batching-baseline pipelined-fill-baseline; do
@@ -44,15 +45,17 @@ jobs:
 
     resp-pipelines:
         needs: revision
-        name: RESP pipelines (Ubuntu / Net10.0)
+        name: RESP pipelines
         runs-on: ubuntu-latest
         timeout-minutes: 30
         steps:
-            -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            -   name: Check out code
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
-            -   uses: ./.github/actions/setup-sdk
+            -   name: Set up .NET
+                uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
             -   name: Measure RESP commands
@@ -64,7 +67,8 @@ jobs:
                       --exporters json --artifacts BenchmarkDotNet.Artifacts/resp
                     dotnet run --file tools/ci/check-benchmark-smoke.cs -- BenchmarkDotNet.Artifacts/resp \
                       '*RespPipelineBenchmarks.SingleAsync' '*RespPipelineBenchmarks.PipelineAsync'
-            -   uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+            -   name: Upload RESP results
+                uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
                 if: always()
                 with:
                     name: resp-pipeline-performance
@@ -73,52 +77,52 @@ jobs:
 
     performance-guard:
         needs: revision
-        name: Nightly Performance Guard (Ubuntu / Net10.0)
+        name: Performance guard
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
                     fetch-depth: 0
 
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
 
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
                 with:
                     path: ~/.nuget/packages
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
-            -   name: Test Performance Guard
+            -   name: Test performance guard
                 run: dotnet run --file tools/ci/test-performance-guard.cs --
 
-            -   name: Check Disabled Request Scope Allocations
+            -   name: Check request allocations
                 run: |
                     dotnet test --project tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj -c Release \
                       --treenode-filter '/*/*/ServerLoggerFactoryTests/DisabledRequestScopeAllocatesNothing' \
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
-            -   name: Check grouped journal segment writes
+            -   name: Check journal writes
                 run: |
                     dotnet test --project tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj -c Release --no-build \
                       --treenode-filter '/*/*/DurableMutationWriteAckStallTests/QueuedFramesShareSegmentWrites' \
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
-            -   name: Compare Hot Paths With Pinned Sources
+            -   name: Compare hot paths
                 run: dotnet run --file tools/ci/run-performance-guard.cs -- benchmarks/baselines/performance-ci-baseline.json "${{ runner.temp }}/performance-guard"
 
-            -   name: Upload Performance Comparison
+            -   name: Upload comparison
                 if: always()
                 uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
                 with:
@@ -138,10 +142,10 @@ jobs:
             fail-fast: false
             matrix:
                 include:
-                    - name: Concurrent durable journal writes
+                    - name: Concurrent journal writes
                       manifest: journal-batching-baseline
                       artifact: journal-performance
-                    - name: Pipelined SDK cache fill
+                    - name: Pipelined SDK fill
                       manifest: pipelined-fill-baseline
                       artifact: pipelined-fill-performance
                     - name: JSON wire performance
@@ -150,34 +154,34 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     ref: ${{ needs.revision.outputs.commit }}
                     persist-credentials: false
                     fetch-depth: 0
 
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
 
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
                 with:
                     path: ~/.nuget/packages
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
-            -   name: Ensure dev HTTPS certificate
+            -   name: Check HTTPS certificate
                 if: matrix.manifest == 'pipelined-fill-baseline'
                 run: bash tools/ci/ensure-dev-https-cert.sh
 
-            -   name: Compare with the pinned implementation
+            -   name: Compare with baseline
                 env:
                     MANIFEST: benchmarks/baselines/${{ matrix.manifest }}.json
                 run: |
@@ -185,7 +189,7 @@ jobs:
                     git cat-file -e "$ref^{commit}" || git fetch --no-tags origin "$ref"
                     dotnet run --file tools/ci/run-performance-guard.cs -- "$MANIFEST" "$RUNNER_TEMP/performance-guard"
 
-            -   name: Upload Performance Comparison
+            -   name: Upload comparison
                 if: always()
                 uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
                 with:
@@ -199,25 +203,26 @@ jobs:
                     if-no-files-found: error
 
     graceful-failover:
+        name: Graceful failover
         needs: revision
         runs-on: ubuntu-latest
         timeout-minutes: 150
         steps:
-            - name: Checkout
+            - name: Check out code
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with:
                   ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
 
-            - name: Setup .NET
+            - name: Set up .NET
               uses: ./.github/actions/setup-sdk
               with:
                   net10-runtime: 'true'
 
-            - name: Ensure dev HTTPS certificate
+            - name: Check HTTPS certificate
               run: bash tools/ci/ensure-dev-https-cert.sh
 
-            - name: Measure client recovery after repeated leader stops
+            - name: Measure client recovery
               env:
                   SQUIRIX_EVIDENCE_DIR: ${{ runner.temp }}/failover-evidence
               run: |
@@ -246,6 +251,7 @@ jobs:
                   if-no-files-found: error
 
     dynamic-routing-performance:
+        name: Routing (${{ matrix.keys }})
         needs: revision
         runs-on: ubuntu-latest
         timeout-minutes: 45
@@ -260,21 +266,21 @@ jobs:
             SQUIRIX_E2E_BENCHMARK_IN_PROCESS: '1'
             SQUIRIX_BENCH_ROUTING_ONLY: '1'
         steps:
-            - name: Checkout the measured revision
+            - name: Check out code
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
 
-            - name: Setup .NET
+            - name: Set up .NET
               uses: ./.github/actions/setup-sdk
               with:
                   net10-runtime: 'true'
 
-            - name: Ensure dev HTTPS certificate
+            - name: Check HTTPS certificate
               run: bash tools/ci/ensure-dev-https-cert.sh
 
-            - name: Record the revision and compared routing modes
+            - name: Record routing modes
               shell: bash
               run: |
                   set -euo pipefail
@@ -284,7 +290,7 @@ jobs:
                     --arg workload "$SQUIRIX_BENCH_KEY_FORMAT" --arg baseline "$BASELINE_MODE" --arg candidate "$CANDIDATE_MODE" \
                     '{workflow: $workflow, tested: $tested, workload: $workload, baselineMode: $baseline, candidateMode: $candidate}' > "$root/revision.json"
 
-            - name: Measure durable RF3 native GET and SET
+            - name: Measure Native GET and SET
               shell: bash
               run: |
                   set -euo pipefail
@@ -297,7 +303,7 @@ jobs:
                     tee "$root/candidate.log"
                   grep 'Replicated write throughput' "$root/candidate.log" >> "$GITHUB_STEP_SUMMARY"
 
-            - name: Measure durable RF3 RESP GET and SET
+            - name: Measure RESP GET and SET
               shell: bash
               run: |
                   set -euo pipefail
@@ -310,7 +316,7 @@ jobs:
                     tee "$root/resp-candidate.log"
                   grep 'Replicated RESP throughput' "$root/resp-candidate.log" >> "$GITHUB_STEP_SUMMARY"
 
-            - name: Verify paired routing measurements
+            - name: Check paired measurements
               shell: pwsh
               run: |
                   $root = Join-Path $env:RUNNER_TEMP 'dynamic-routing-performance'
@@ -318,7 +324,7 @@ jobs:
                     -Workload $env:SQUIRIX_BENCH_KEY_FORMAT `
                     -OutputPath (Join-Path $root 'routing-comparison.json')
 
-            - name: Upload routing measurements and provenance
+            - name: Upload routing results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
@@ -329,21 +335,23 @@ jobs:
 
     slot-handoff-performance:
         needs: revision
-        name: Slot handoff and abrupt recovery (Windows / Net10.0)
+        name: Handoff and recovery
         runs-on: windows-latest
         timeout-minutes: 25
         env:
             SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/slot-handoff
             SQUIRIX_RESP_JOIN_PACE_MS: '0'
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Check out code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
-            - uses: ./.github/actions/setup-sdk
+            - name: Set up .NET
+              uses: ./.github/actions/setup-sdk
               with:
                   net10-runtime: "true"
-            - name: Measure live join, slot movement and abrupt leader exit
+            - name: Measure join and failover
               shell: pwsh
               run: |
                   New-Item -ItemType Directory -Force $env:SQUIRIX_DYNAMIC_TEST_RESULTS | Out-Null
@@ -389,7 +397,7 @@ jobs:
                     }
                     "RF$replicas RESP completed $($result.joinObservation.movingWrites) moving-key writes during join. After leader exit, a new authority was observed at $([int]$result.recovery.authorityObservedMs) ms and the first client read succeeded at $([int]$result.recovery.firstSuccessfulReadMs) ms." >> $env:GITHUB_STEP_SUMMARY
                   }
-            - name: Measure the independent native SDK history
+            - name: Record Native history
               shell: pwsh
               run: |
                   dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build `
@@ -408,7 +416,7 @@ jobs:
                     }
                     "RF$replicas Native authority was observed at $([int]$result.authorityObservedMs) ms after leader exit. The first SDK read succeeded at $([int]$result.firstSuccessfulReadMs) ms." >> $env:GITHUB_STEP_SUMMARY
                   }
-            - name: Validate and replay the measured histories
+            - name: Replay histories
               shell: pwsh
               run: |
                   $results = $env:SQUIRIX_DYNAMIC_TEST_RESULTS
@@ -426,7 +434,7 @@ jobs:
                       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
                     }
                   }
-            - name: Upload slot handoff measurements
+            - name: Upload handoff results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
@@ -436,7 +444,7 @@ jobs:
 
 
     rebalance-performance:
-        name: Rebalance phases (${{ matrix.workload }} / Native / Net10.0)
+        name: Rebalance (${{ matrix.workload }})
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebalance_measurements }}
         needs: revision
         runs-on: ubuntu-latest
@@ -449,18 +457,18 @@ jobs:
             SQUIRIX_REBALANCE_WORKLOAD: ${{ matrix.workload }}
             SQUIRIX_REBALANCE_REVISION: ${{ needs.revision.outputs.commit }}
         steps:
-            - name: Checkout the candidate and workload fixture
+            - name: Check out code
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
 
-            - name: Setup .NET
+            - name: Set up .NET
               uses: ./.github/actions/setup-sdk
               with:
                   net10-runtime: 'true'
 
-            - name: Measure one populated slot on the selected revision
+            - name: Measure slot transfer
               shell: bash
               run: |
                   set -euo pipefail
@@ -477,13 +485,13 @@ jobs:
                     --minimum-expected-tests 1 --zero-tests-policy strict \
                     --results-directory "$SQUIRIX_DYNAMIC_TEST_RESULTS" --report-trx --report-trx-filename rebalance.trx
 
-            - name: Verify and summarize rebalance phases
+            - name: Summarize rebalance phases
               shell: pwsh
               run: >-
                   ./tools/ci/report-dynamic-rebalance.ps1 -Results (Join-Path $env:RUNNER_TEMP 'rebalance-performance')
                   -Revision $env:SQUIRIX_REBALANCE_REVISION -Workload $env:SQUIRIX_REBALANCE_WORKLOAD
 
-            - name: Upload rebalance measurements
+            - name: Upload rebalance results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:

@@ -1,4 +1,4 @@
-name: Download Build Outputs
+name: Download build outputs
 description: Download the outputs build-ubuntu uploads, after waiting for them when the job started with the workflow.
 
 inputs:
@@ -22,13 +22,13 @@ runs:
     # most about 70 requests, as the GITHUB_TOKEN limit of about 1000 requests an hour is shared by all jobs and runs of the
     # repository. A failed request counts as "not ready yet"; the deadline stays below the timeout of the job. BUILD_JOB is
     # the name of build-ubuntu.
-    - name: Wait For Build Outputs
+    - name: Wait for build outputs
       if: inputs.wait-for-build == 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         ARTIFACT: build-output-ubuntu-latest-${{ inputs.framework }}
-        BUILD_JOB: Build (ubuntu-latest / ${{ inputs.framework }})
+        BUILD_JOB: Build (Ubuntu / ${{ inputs.framework }})
       run: |
         set -uo pipefail
         run="repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
@@ -79,7 +79,7 @@ runs:
           fi
         done
 
-    - name: Download Build Outputs
+    - name: Download build outputs
       id: download
       continue-on-error: ${{ inputs.wait-for-build == 'true' }}
       uses: actions/download-artifact@v8
@@ -91,12 +91,12 @@ runs:
         run-id: ${{ github.run_id }}
 
     # A newly listed artifact can still return 404 from the REST download endpoint.
-    - name: Wait Before Retrying Download
+    - name: Wait before retry
       if: steps.download.outcome == 'failure' && inputs.wait-for-build == 'true'
       shell: bash
       run: sleep 10
 
-    - name: Retry Build Output Download
+    - name: Retry download
       if: steps.download.outcome == 'failure' && inputs.wait-for-build == 'true'
       uses: actions/download-artifact@v8
       with:
