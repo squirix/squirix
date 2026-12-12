@@ -80,7 +80,7 @@ internal sealed class CatalogJoinService
         if (current?.Membership == null)
             return Unavailable;
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is not { } committer)
-            return Unavailable with { Manifest = manifest };
+            return CatalogJoinReply.Redirect(manifest, current);
 
         try
         {
@@ -92,11 +92,11 @@ internal sealed class CatalogJoinService
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
         {
-            return Unavailable with { Manifest = manifest };
+            return CatalogJoinReply.Redirect(manifest, current);
         }
         catch (SquirixException error) when (error.Code is SquirixErrorCode.CommitOutcomeUnknown or SquirixErrorCode.TooManyRequests)
         {
-            return Unavailable with { Manifest = manifest };
+            return CatalogJoinReply.Redirect(manifest, current);
         }
     }
 }
