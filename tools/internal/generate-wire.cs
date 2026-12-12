@@ -54,7 +54,7 @@ string[] cache =
 ];
 string[] replication =
 [
-    "AppendReplicaEntriesResponse UInt64:Term UInt64:LastLogIndex Bool:Success String:RefusalCode Bool:MemoryPressure",
+    "AppendReplicaEntriesResponse UInt64:Term UInt64:LastLogIndex Bool:Success String:RefusalCode Bool:MemoryPressure UInt64:ObservedUtcTicks",
     "GetReplicaStatusRequest ?EnvelopeHeader:Header",
     "GetReplicaStatusResponse UInt64:Term String:Role UInt64:LastLogIndex UInt64:CommitIndex String:Readiness Bytes:TopologyFingerprint UInt64:ConfigurationGeneration String:RefusalCode UInt64:LastLogTerm UInt64:AppliedIndex String:MemberState OptionalTrailingBytes:CommittedVoting",
     "OfferReplicaBootstrapRequest ?EnvelopeHeader:Header",

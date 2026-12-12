@@ -31,14 +31,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
     [Arguments(true)]
     [Arguments(false)]
     [Timeout(155_000)]
-    public Task CompetingDecisionsSurviveElection(bool abortFirst, CancellationToken token) => CompetingDecision.VerifyAsync(abortFirst, token);
+    public Task CompetingDecisionsSurviveElection(bool abortFirst, CancellationToken token) => CompetingDecision.VerifyAsync(abortFirst, DecisionFault.Partition, token);
 
-    private static class CompetingDecision
+    private static partial class CompetingDecision
     {
-        private const string Tag = "{catalog-decision-race}";
+        internal const string Tag = "{catalog-decision-race}";
         private const string Key = "data" + Tag;
 
-        internal static async Task VerifyAsync(bool abortFirst, CancellationToken token)
+        internal static async Task VerifyAsync(bool abortFirst, DecisionFault fault, CancellationToken token)
         {
             ClusterNode[] nodes = [new("n1", GetNextHttpUri()), new("n2", GetNextHttpUri()), new("n3", GetNextHttpUri())];
             ClusterIdentity? identity = null;
@@ -56,7 +56,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await using (var a = await StartVoterAsync(owned, (nodes[0], peers), path, diskA, token, configuration: (null, null, null, network.Bind("n1"))))
                 await using (var b = await StartVoterAsync(owned, (nodes[1], peers), path, diskB, token, configuration: (null, null, null, network.Bind("n2"))))
                 await using (var c = await StartVoterAsync(owned, (nodes[2], peers), path, diskC, token, configuration: (null, null, null, network.Bind("n3"))))
-                    expected = await RaceAsync([(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)], network, abortFirst, token);
+                    expected = await RaceAsync([(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)], network, abortFirst, fault, token);
 
                 network.Heal();
                 File.Delete(path);
@@ -75,7 +75,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private static async Task<DecisionState> RaceAsync(
-            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, bool abortFirst, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, bool abortFirst, DecisionFault fault, CancellationToken token)
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var state = metadata.App.Services.Require<CatalogHostState>();
@@ -106,16 +106,15 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var delayed = DeliverAsync(released.Task, lost, token);
             try
             {
-                var next = await ReplaceMetadataAsync(hosts, network, metadata, pending.Revision, token);
+                var next = fault == DecisionFault.Partition
+                    ? await ReplaceMetadataAsync(hosts, network, metadata, pending.Revision, token)
+                    : await StoppedLeader.ReplaceAsync(hosts, (metadata, authorities.Source, authorities.Target), fault, (pending, proof), token);
                 var challenged = await next.Committer.CommitCatalogAsync(Command(starting.ClusterId, rival), token);
                 _ = await Assert.That(challenged.Transfers[0]).IsEqualTo(claim);
                 var result = await next.Committer.CommitCatalogAsync(winning, token);
                 _ = released.TrySetResult(next.Committer);
                 var afterRace = await delayed;
-                var terminal = result.Transfers[0].Batch!;
-                _ = await Assert.That(terminal.DecisionIndex).IsGreaterThan(attempt);
-                _ = await Assert.That(terminal.IsAborted).IsEqualTo(abortFirst);
-                _ = await Assert.That(afterRace.Transfers[0].Batch).IsEqualTo(terminal);
+                await StoppedLeader.VerifyDecisionAsync(result, afterRace, proof, abortFirst, token);
                 return new DecisionState(owner, afterRace.Transfers[0], afterRace.Revision, next.Term, lost, rival, proof);
             }
             finally
@@ -247,6 +246,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await RejectRivalAsync(hosts, metadata, expected, repeated, token);
             if (expected.Claim.Batch!.IsAborted)
             {
+                await VerifyDelayedInvalidationAsync(metadata, hosts, repeated, token);
+                var restored = await FindLeaderAsync(hosts, expected.Claim.Source.ToString("N"), null, token);
+                await VerifyValueAsync(restored.Address, "before" + Tag, "source", token);
                 _ = await VerifyNewAttemptAsync(metadata, repeated, expected, token);
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 var abandoned = await RejectMismatchedTargetAsync(metadata, catalog.Current!, token);
@@ -255,6 +257,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var pair = await CreateRace.FindAsync(hosts, groups, null, token);
                 await CreateRace.VerifyAsync(pair, ("resized-attempt", expected.Owner.Epoch, expected.Owner.Epoch), (true, null), Tag, token);
                 await VerifyValueAsync(pair.Source.Address, Key, "catalog-ready", token);
+                await VerifyResizedProofAsync(metadata, hosts, expected.Proof, boundary, token);
                 await VerifyStaleAbortAfterActivationAsync((metadata, hosts, network), abandoned, boundary, token);
                 return;
             }

@@ -42,11 +42,44 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     [Test]
     public async Task AppendReplyCarriesMemoryPressure()
     {
-        var flagged = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9, MemoryPressure = true });
-        var plain = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9 });
+        var flagged = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9, MemoryPressure = true }, 1);
+        var plain = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9 }, 1);
 
         _ = await Assert.That((flagged.Success, flagged.CurrentTerm, flagged.LastLogIndex, flagged.MemoryPressure)).IsEqualTo((true, 3UL, 9UL, true));
         _ = await Assert.That(plain.MemoryPressure).IsFalse();
+    }
+
+    /// <summary>The time sample survives serialization only for an accepted append with usable clocks.</summary>
+    /// <param name="success">Whether the follower accepted the append.</param>
+    /// <param name="ticks">The UTC ticks supplied by the follower.</param>
+    /// <param name="sent">Local monotonic timestamp before the request.</param>
+    /// <param name="sampled">Whether the response can supply a clock observation.</param>
+    [Test]
+    [Arguments(true, 638700000000000000UL, 123L, true)]
+    [Arguments(false, 638700000000000000UL, 123L, false)]
+    [Arguments(true, 638700000000000000UL, 0L, false)]
+    [Arguments(true, 0UL, 123L, false)]
+    [Arguments(true, 3155378976000000000UL, 123L, false)]
+    [Arguments(true, ulong.MaxValue, 123L, false)]
+    public async Task AppendClockSampleRoundTrips(bool success, ulong ticks, long sent, bool sampled)
+    {
+        var refusal = success ? string.Empty : FollowerLogRefusal.LogMismatch;
+        var response = new AppendReplicaEntriesResponse
+        {
+            Success = success,
+            Term = 7,
+            LastLogIndex = 23,
+            MemoryPressure = true,
+            RefusalCode = refusal,
+            ObservedUtcTicks = ticks,
+        };
+        var decoded = AppendReplicaEntriesResponse.Parser.ParseBorrowed(response.ToByteArray());
+        _ = await Assert.That(decoded.ObservedUtcTicks).IsEqualTo(ticks);
+        var result = ReplicaRpcGateway.MapAppendResponse(decoded, sent);
+        _ = await Assert.That((result.Success, result.CurrentTerm, result.LastLogIndex, result.RefusalCode)).IsEqualTo((success, 7UL, 23UL, refusal));
+        _ = await Assert.That(result.MemoryPressure).IsTrue();
+        _ = await Assert.That(result.ObservedUtcTicks).IsEqualTo(sampled ? long.CreateChecked(ticks) : 0);
+        _ = await Assert.That(result.SentTimestamp).IsEqualTo(sampled ? sent : 0);
     }
 
     /// <summary>The request of a batch carries each entry as its position and the bytes of the entry, which are the very buffer of the entry.</summary>

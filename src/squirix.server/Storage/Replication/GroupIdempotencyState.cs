@@ -146,6 +146,8 @@ internal sealed class GroupIdempotencyState
         _order = new GroupOutcomeOrder<GroupOperationKey>(timeProvider, retention, floor, IsLiveRecord);
     }
 
+    internal OperationFloors Floors => _records.Floors;
+
     /// <summary>Gets the maximum number of retained idempotency records.</summary>
     internal int Capacity => _limits.Capacity;
 
@@ -434,9 +436,13 @@ internal sealed class GroupIdempotencyState
         // No sweep here: a start restores many outcomes in a row, and the next lookup or reservation sweeps anyway.
         lock (_sync)
         {
-            return OutcomesRebuilt
+            var result = OutcomesRebuilt
                 ? ThrowHelper.Throw<GroupOutcomeRestoreResult>(new InvalidOperationException("The outcomes of the committed log entries are already rebuilt."))
                 : (_rebuild ??= new GroupOutcomeRebuild()).Restore(_records, _order, in record, age, in _limits);
+            if (result is GroupOutcomeRestoreResult.Expired or GroupOutcomeRestoreResult.Full)
+                Floors.Observe(in record);
+
+            return result;
         }
     }
 

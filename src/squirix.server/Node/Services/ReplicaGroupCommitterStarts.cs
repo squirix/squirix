@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
@@ -76,10 +77,9 @@ internal static class ReplicaGroupCommitterStarts
             // followers that hold it; the entry commits like a recovered tail.
             var term = tenure?.TermFor(in status, committer.GroupId)
                        ?? (StaticLeaderTerm.TryResolve(in status, out var staticTerm) ? staticTerm : throw StaticTermExceeded(committer.GroupId, status.CurrentTerm));
-            var factory = committer.CreateMutationFactory(term);
             if (tenure != null)
             {
-                read = await tenure.AppendNoopAsync(log, read, factory, committer.Probe.SelfId, cancellationToken).ConfigureAwait(false);
+                read = await tenure.AppendNoopAsync(log, read, committer.CreateMutationFactory(term, null), committer.Probe.SelfId, cancellationToken).ConfigureAwait(false);
                 status = read.Status;
             }
 
@@ -106,16 +106,18 @@ internal static class ReplicaGroupCommitterStarts
 
             // An elected leader under quorum reads confirms the read index of a leader read with the replies its senders get in the led term;
             // otherwise the senders use the follower transport as it is.
-            var rounds = committer is { Election: not null, Registry.QuorumReads: true } ? new ReplicaReadIndexRound(term, in voting, leaderIndex) : null;
+            var expiry = committer.CreateExpiryQuorum(term, in voting, leaderIndex);
+            var rounds = committer.CreateReadRounds(term, in voting, leaderIndex, expiry);
             var pipeline = new ReplicaGroupCommitPipeline(committer.Applier, log, committer.CreateSenders(members, leaderIndex, in status, in header, rounds), (header.LeaderNodeId, leaderIndex), lagging, in status, term)
             {
                 ReadIndex = rounds,
+                ExpiryQuorum = expiry,
                 EntryPolicy = committer.Registry.EntryPolicy,
                 LocalAppends = committer.LocalAppends,
                 AllowEarlyReplication = tenure is { Term: > 1 },
                 Tenure = tenure,
             };
-            return (pipeline, factory, read, term, eligibility, results);
+            return (pipeline, committer.CreateMutationFactory(term, expiry), read, term, eligibility, results);
         }
 
         /// <summary>Rebuilds the outcomes of the committed log entries once, after the coordinator of the first start pinned the recovered tail.</summary>
@@ -210,9 +212,20 @@ internal static class ReplicaGroupCommitterStarts
                 budget => ReplicaFollowerLog.ReplicaFollowerSenderLeakedOnShutdown(log, budget));
         }
 
-        private ReplicaMutationFactory CreateMutationFactory(ulong term) =>
+        private ReplicaReadIndexRound? CreateReadRounds(ulong term, in ReplicaVotingConfiguration voting, int leaderIndex, ReplicaExpiryQuorum? expiry) =>
+            committer is { Election: not null, Registry.QuorumReads: true } || expiry != null
+                ? new ReplicaReadIndexRound(term, in voting, leaderIndex) { ExpiryQuorum = expiry }
+                : null;
+
+        private ReplicaExpiryQuorum? CreateExpiryQuorum(ulong term, in ReplicaVotingConfiguration voting, int leaderIndex) =>
+            committer.Registry.EntryPolicy.IsDynamic && committer.Election is { } election && !string.Equals(committer.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
+                ? new ReplicaExpiryQuorum(term, in voting, leaderIndex, TimeProvider.System, election.Options.ElectionTimeout)
+                : null;
+
+        private ReplicaMutationFactory CreateMutationFactory(ulong term, ReplicaExpiryQuorum? expiry) =>
             new(committer.Local, committer.GroupId, term, committer.Clock, committer.Log, committer.SelectCapacityVictim)
             {
+                ExpiryQuorum = expiry,
                 ReplacementAdmission = committer.ReplacementAdmission,
                 EntryPolicy = committer.Registry.EntryPolicy,
                 SourceAuthority = committer.Applier.SourceAuthority,

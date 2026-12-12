@@ -30,6 +30,8 @@ internal readonly record struct GroupSnapshot(
     /// <summary>Gets the latest voting configuration at or below the snapshot boundary, when present.</summary>
     internal ReplicaVotingRecord? VotingConfiguration { get; init; }
 
+    internal ReadOnlyMemory<byte> OperationFloorImage { get; init; }
+
     internal ReadOnlyMemory<byte> SourceFenceImage { get; init; }
 
     internal ReadOnlyMemory<byte> TargetStageImage { get; init; }

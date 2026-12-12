@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -72,11 +73,14 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
     public Task HandoffResumesAfterSeedlessRestart(bool decided, CancellationToken token) => FullRestart.VerifyAsync(decided, token);
 
     /// <summary>Delivers two previously successful replication replies after both participant groups elect new leaders.</summary>
+    /// <param name="replicas">Data group size.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Arguments(3)]
+    [Arguments(5)]
     [Timeout(130_000)]
-    public Task LatePeerRepliesCannotRestoreAuthority(CancellationToken token) =>
-        RunHandoffAsync((false, true, false, false), token, new ReplicaNetworkFaults());
+    public Task LatePeerRepliesCannotRestoreAuthority(int replicas, CancellationToken token) =>
+        RunHandoffAsync((false, true, false, false), token, new ReplicaNetworkFaults(), replicas);
 
     /// <summary>Replays the original activation and chunk against the recovered target after a later acknowledged overwrite.</summary>
     /// <param name="token">The test cancellation token.</param>
@@ -95,7 +99,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         RunHandoffAsync((!both, both, false, false), token, replicas: 5);
 
     private static async Task RunHandoffAsync(
-        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token, ReplicaNetworkFaults? network = null, int replicas = 3, bool cursorHandoff = false)
+        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token, ReplicaNetworkFaults? network = null, int replicas = 3, CursorSchedule cursor = CursorSchedule.None, RestartPoint restart = RestartPoint.None)
     {
         var nodes = new ClusterNode[replicas];
         for (var i = 0; i < nodes.Length; i++)
@@ -116,13 +120,19 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+            var cursorHandoff = cursor != CursorSchedule.None;
             var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
-            var useResp = cursorHandoff || (scenario.LoseBoth && network == null);
-            var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, useResp));
+            var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, cursorHandoff || scenario.LoseBoth));
             await control.StartAllAsync(token);
-            if (cursorHandoff)
+            if (restart != RestartPoint.None || cursorHandoff)
             {
-                await CursorHandoff.RunAsync(hosts, (setup!, control.RestartAsync), token);
+                await (restart switch
+                {
+                    RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, address => LargeStage.ParkVolume(directory, nodes, address), token),
+                    RestartPoint.Activated => FullRestart.ActivatedAsync(hosts, (owned, nodes, peers), (path, directory), token),
+                    RestartPoint.None => CursorHandoff.RunAsync(hosts, (setup!, control), cursor, token),
+                    _ => throw new ArgumentOutOfRangeException(nameof(restart)),
+                });
                 return;
             }
 
@@ -140,18 +150,23 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         }
         finally
         {
-            foreach (var (app, _) in hosts)
-            {
-                if (app != null)
-                    await app.DisposeAsync();
-            }
-
-            foreach (var node in nodes)
-                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-
-            foreach (var voter in manifest.Members)
-                ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+            await DisposeHostsAsync(hosts, nodes, manifest);
         }
+    }
+
+    private static async Task DisposeHostsAsync((ServerApplication App, Uri Address)[] hosts, ClusterNode[] nodes, GenesisManifest manifest)
+    {
+        foreach (var (app, _) in hosts)
+        {
+            if (app != null)
+                await app.DisposeAsync();
+        }
+
+        foreach (var node in nodes)
+            ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+
+        foreach (var voter in manifest.Members)
+            ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
     }
 
     private static async Task<RecoveryTarget?> ExerciseAsync(
@@ -173,7 +188,8 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         var before = await CreateRace.FindAsync(hosts, groups, null, token);
         await Task.WhenAll(
             CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), tag, token),
-            loss.LoseBoth && network.LateReplies == null ? RespRace.VerifyAsync(hosts, before, null, RespRace.Before, token) : Task.CompletedTask);
+            loss.LoseBoth && network.LateReplies == null ? RespRace.VerifyAsync(hosts, before, null, RespRace.Before, token) : Task.CompletedTask,
+            network.LateReplies != null ? FreshReads.SeedAsync(before.Source, original.Epoch, token) : Task.CompletedTask);
 
         var beforeDecision = loss.LoseSource || loss.ParkVolume != null;
         var staged = loss.ParkVolume != null ? await LargeStage.WriteAsync(before.Source, tag, token) : null;
@@ -346,7 +362,11 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
     }
 
     private static async Task<CatalogCheckpoint> StartAsync(
-        Authority metadata, (int Slot, CatalogSlotRange Owner, Guid Target) placement, Authority? compactSource, CancellationToken token)
+        Authority metadata,
+        (int Slot, CatalogSlotRange Owner, Guid Target) placement,
+        Authority? compactSource,
+        CancellationToken token,
+        Action<HandoffPeerRequest>? captureFreeze = null)
     {
         var (slot, owner, target) = placement;
         var cluster = metadata.App.Services.Require<CatalogHostState>();
@@ -366,6 +386,8 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 var freeze = new HandoffPeerRequest { Cluster = state.Id, Intent = state.Intent, Step = HandoffPeerStep.Freeze };
                 var frozen = await state.Peer.SendAsync(state.Groups, freeze, stopping);
                 freezePoint = frozen?.Position;
+                if (freezePoint != null)
+                    captureFreeze?.Invoke(freeze);
                 return freezePoint != null;
             },
             token);
@@ -524,10 +546,17 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var before = await AlignLeadersAsync(hosts, groups, network, token);
             _ = await Assert.That(before.Source.Address).IsEqualTo(before.Target.Address);
             await CreateRace.WaitForViewsAsync(before, transfer.Revision, token);
+            await using var stale = await FreshReads.OpenAsync(before.Source, state.Epoch, token);
+            await stale.VerifyRefusalAsync(token);
             var nodeId = before.Source.App.Services.Require<CatalogHostState>().LocalNodeId;
-            using var held = network.Arm(nodeId, (groups.Source, before.Source.Term), (groups.Target, before.Target.Term));
-            await Task.WhenAll(before.Source.Committer.ConfirmReadAsync(token), before.Target.Committer.ConfirmReadAsync(token));
+            using var held = network.Arm(
+                nodeId,
+                (groups.Source, before.Source.Term),
+                (groups.Target, before.Target.Term),
+                hosts.Length,
+                () => (before.Source.Committer.ConfirmReadAsync(token), before.Target.Committer.ConfirmReadAsync(token)));
             await held.WaitForRepliesAsync(token);
+            _ = await Assert.That(held.Confirmations.Source.IsCompleted || held.Confirmations.Target.IsCompleted).IsFalse();
             held.Isolate();
 
             var replaced = await CreateRace.FindAsync(hosts, groups, before.Source.App, token);
@@ -540,27 +569,36 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var owner = active.Slots!.Find(state.Slot);
             _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((claim.Target, state.Epoch + 1));
             await CreateRace.VerifyActivatedAsync(replaced, (state.Epoch, owner.Epoch, active.Revision), (state.Key, state.Tag), token);
-            using var writer = CreateBinaryChannel(replaced.Target.Address);
-            var overwrite = CreateWrite(state.Key);
-            overwrite.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "after-takeover" } };
-            _ = await new CacheWireClient(writer).SetEntryAsync(overwrite, cancellationToken: token);
-            await VerifyValueAsync(replaced.Target.Address, state.Key, "after-takeover", token);
+            await OverwriteAsync(replaced.Target, state.Key, token);
 
+            await using var current = await FreshReads.OpenAsync(replaced.Target, owner.Epoch, token);
+            await current.VerifyValuesAsync(false, token);
+            await FreshReads.ChangeAsync(replaced.Target, owner.Epoch, token);
+            var acknowledged = Stopwatch.GetTimestamp();
+            var reads = FreshReads.AfterAckAsync(stale, current, acknowledged, token);
             var fresh = DynamicMinorityNativeProbe.VerifyAsync(
                 before.Source.Address, (groups.Source, state.Epoch, before.Source.Term), "default", [state.Key, "absent" + state.Tag], token);
             var confirmation = before.Source.Committer.ConfirmReadAsync(token);
             held.Release();
             await held.WaitForDeliveryAsync(token);
-            await fresh;
-            var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(confirmation, TimeSpan.FromSeconds(10), TimeProvider.System, token);
-            _ = await Assert.That(refusal.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue();
+            await Task.WhenAll(fresh, reads);
+            await FreshReads.VerifyRetiredAsync(held.Confirmations, confirmation, token);
             await CreateRace.VerifyAsync(before, ("after-peer-delay", state.Epoch, owner.Epoch), (null, null), state.Tag, token);
             await VerifyValueAsync(replaced.Target.Address, "active" + state.Tag, "target", token);
             await VerifyValueAsync(replaced.Target.Address, state.Key, "after-takeover", token);
         }
+
+        private static async Task OverwriteAsync(Authority target, string key, CancellationToken token)
+        {
+            using var writer = CreateBinaryChannel(target.Address);
+            var overwrite = CreateWrite(key);
+            overwrite.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "after-takeover" } };
+            _ = await new CacheWireClient(writer).SetEntryAsync(overwrite, cancellationToken: token);
+            await VerifyValueAsync(target.Address, key, "after-takeover", token);
+        }
     }
 
-    private static class FullRestart
+    private static partial class FullRestart
     {
         private const string Tag = "{seedless-handoff}";
         private const string Key = "preserved" + Tag;

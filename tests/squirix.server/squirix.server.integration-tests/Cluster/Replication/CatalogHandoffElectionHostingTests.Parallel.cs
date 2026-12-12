@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using Squirix.ProtocolModel;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -32,6 +31,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
         Groups = 1,
         Proofs = 2,
         Worker = 3,
+        CompareRetry = 4,
+        Collection = 5,
+        Overlap = 6,
+        RevokedRead = 7,
+        DelayedPublish = 8,
     }
 
     /// <summary>Finishes one slot while another is fenced, replacing catalog, source and target leaders before cold recovery.</summary>
@@ -70,6 +74,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var direction = reverse ? "reverse" : "forward";
             var file = schedule switch
             {
+                ParallelSchedule.DelayedPublish => $"delayed-publish-rf{replicas}-{direction}.jsonl",
+                ParallelSchedule.RevokedRead => $"revoked-read-rf{replicas}.jsonl",
+                ParallelSchedule.Overlap => $"overlap-rf{replicas}.jsonl",
+                ParallelSchedule.Collection => $"collection-rf{replicas}.jsonl",
+                ParallelSchedule.CompareRetry => $"compare-retry-rf{replicas}.jsonl",
                 ParallelSchedule.Worker => $"parallel-worker-rf{replicas}.jsonl",
                 ParallelSchedule.Groups => $"parallel-groups-rf{replicas}.jsonl",
                 ParallelSchedule.Proofs => $"parallel-proofs-rf{replicas}.jsonl",
@@ -105,7 +114,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var scenario = new ParallelSlots(replicas, reverse, targetFirst, schedule);
                 if (scenario._evidence != null)
                     await File.WriteAllTextAsync(scenario._evidence, string.Empty, token);
-                if (schedule == ParallelSchedule.Groups)
+                if (schedule == ParallelSchedule.RevokedRead)
+                    await RevokedRead.RunAsync(scenario, hosts, control, token);
+                else if (schedule == ParallelSchedule.Overlap)
+                    await Overlap.RunAsync(scenario, hosts, control, token);
+                else if (schedule == ParallelSchedule.Groups)
                     await new GroupMoves(scenario).RunAsync(hosts, control, token);
                 else
                     await scenario.RunAsync(hosts, control, reverse, schedule, token);
@@ -191,7 +204,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(model.Accepts(invalid)).IsFalse();
         }
 
-        private static Keys[] Select(CatalogCheckpoint view)
+        private static Keys[] Select(CatalogCheckpoint view, bool targetControl = false)
         {
             var candidates = new Keys?[16_384];
             for (var i = 0; i < 200_000; i++)
@@ -208,9 +221,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var source = view.Slots!.Find(slot).GroupId;
                 if (source != view.Slots.Find(slot + 1).GroupId)
                     continue;
+                var controlOwner = targetControl ? Other(view.Groups!, source) : source;
                 for (var control = slot + 2; control < candidates.Length; control++)
                 {
-                    if (candidates[control] is { } stationary && view.Slots.Find(control).GroupId == source)
+                    if (candidates[control] is { } stationary && view.Slots.Find(control).GroupId == controlOwner)
                         return [first, second, stationary];
                 }
             }
@@ -228,7 +242,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var state = hosts[0].App.Services.Require<CatalogHostState>();
             await state.WaitUntilAsync(static value => value.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
             var initial = state.Current!;
-            var keys = Select(initial);
+            var keys = Select(initial, schedule == ParallelSchedule.DelayedPublish);
             var heldKey = keys[reverse ? 1 : 0];
             var movingKey = keys[reverse ? 0 : 1];
 
@@ -239,7 +253,17 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await CreateRace.WaitForViewsAsync(pair, initial.Revision, token);
             var model = Keys.Bind(this, initial, keys);
             foreach (var key in keys)
-                await CursorWire.WriteAsync(pair.Source, owner.Epoch, Values(key, "before"), key.History, token);
+            {
+                var region = initial.Slots.Find(key.Slot);
+                await CursorWire.WriteAsync(region.GroupId == target ? pair.Target : pair.Source, region.Epoch, Values(key, "before"), key.History, token);
+            }
+
+            var compare = schedule == ParallelSchedule.CompareRetry
+                ? await CompareRetry.LoseReplyAsync(pair.Source.Address, "cas" + movingKey.Native[6..], token)
+                : null;
+            var creates = schedule == ParallelSchedule.Collection
+                ? await Collection.SeedAsync(pair.Source, movingKey.Native[6..], token)
+                : null;
             await CheckProjectionAsync(initial, keys, model);
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var range = new CatalogTransferRange(keys[0].Slot, keys[1].Slot + 1);
@@ -248,16 +272,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var held = reverse ? second : first;
             var moving = reverse ? first : second;
 
-            // Both independently addressed freeze RPCs are in flight before either is awaited.
-            var freezes = await Task.WhenAll(
-                CursorWire.SendPeerAsync(metadata, held, HandoffPeerStep.Freeze, token),
-                CursorWire.SendPeerAsync(metadata, moving, HandoffPeerStep.Freeze, token));
-            _ = await Assert.That(freezes[0].Position).IsNotNull();
-            _ = await Assert.That(freezes[1].Position).IsNotNull();
-            _ = await Assert.That(freezes[0].Position).IsNotEqualTo(freezes[1].Position);
-            await Console.Out.WriteLineAsync($"parallel-freezes heldSlot={held.Intent.Slot} heldClaim={held.Intent.ClaimIndex} heldAttempt={held.Intent.AttemptIndex} heldFreeze={freezes[0].Position} movingSlot={moving.Intent.Slot} movingClaim={moving.Intent.ClaimIndex} movingAttempt={moving.Intent.AttemptIndex} movingFreeze={freezes[1].Position}".AsMemory(), token);
-            _ = await Assert.That(model.Freeze(held.Intent.Slot, held.Intent.AttemptIndex)).IsTrue();
-            _ = await Assert.That(model.Freeze(moving.Intent.Slot, moving.Intent.AttemptIndex)).IsTrue();
+            await CursorWire.FreezeBothAsync(metadata, held, moving, model, token);
             await CreateRace.WaitForViewsAsync(pair, second.View.Revision, token);
             await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), heldKey.History, token);
             await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(movingKey), movingKey.History, token);
@@ -265,12 +280,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), movingKey.Native[6..], movingKey.History, token);
             await EvidenceAsync(metadata, "both-frozen", keys, model, token);
 
-            if (schedule == ParallelSchedule.Worker)
-                await new WorkerRecovery(this, first.Intent.Slot).RunAsync((hosts, control), metadata, first, second, keys, model, token);
-            else if (schedule == ParallelSchedule.Proofs)
-                await new MixedProofs(this).RunAsync((hosts, control), metadata, first, second, keys, model, token);
-            else
-                await ContinueAsync((hosts, control), metadata, held, moving, keys, model, token);
+            await (schedule switch
+            {
+                ParallelSchedule.Collection => Collection.RunAsync((hosts, control), metadata, (held, moving), keys, model, (this, creates!), token),
+                ParallelSchedule.CompareRetry => CompareRetry.RunAsync((hosts, control), metadata, (held, moving), keys, model, (this, compare!), token),
+                ParallelSchedule.Worker => new WorkerRecovery(this, first.Intent.Slot).RunAsync((hosts, control), metadata, first, second, keys, model, token),
+                ParallelSchedule.Proofs => new MixedProofs(this).RunAsync((hosts, control), metadata, first, second, keys, model, token),
+                ParallelSchedule.DelayedPublish => DelayedPublish.RunAsync((hosts, control), metadata, (held, moving), keys, model, this, token),
+                ParallelSchedule.Slots => ContinueAsync((hosts, control), metadata, held, moving, keys, model, token),
+                _ => throw new ArgumentOutOfRangeException(nameof(schedule)),
+            });
         }
 
         private async Task ContinueAsync(
@@ -294,6 +313,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             metadata = await ReplaceAsync(hosts, control, metadata, token);
             await EvidenceAsync(metadata, "catalog-successor-first-still-held", keys, model, token);
+            await RecoveredRange.RejectStaleMapAsync(metadata, hosts, held, moving, heldKey, token);
+            await EvidenceAsync(metadata, "rejected-duplicate-activation-and-overlap", keys, model, token);
             _ = await ReplaceDataLeaderAsync(cluster, groups, held, keys, model, _targetFirst, token);
             metadata = await ReplaceDataLeaderAsync(cluster, groups, held, keys, model, !_targetFirst, token);
 
