@@ -64,6 +64,8 @@ internal sealed class ReplicaReadIndexRound
         _leaderSlot = leaderSlot;
     }
 
+    internal ReplicaExpiryQuorum? ExpiryQuorum { private get; init; }
+
     /// <summary>Gets a value indicating whether a foreground read has waited on this round for at least ten milliseconds.</summary>
     internal bool HasSlowRead
     {
@@ -141,6 +143,8 @@ internal sealed class ReplicaReadIndexRound
         if (!IsFollowerContact(slot, in reply))
             return;
 
+        // Publish the clock sample before a quorum can wake a TTL reader on another thread.
+        ExpiryQuorum?.Observe(slot, in reply);
         Round confirmed;
         TaskCompletionSource? idle;
         lock (_sync)

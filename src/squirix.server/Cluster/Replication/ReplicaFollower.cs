@@ -44,6 +44,8 @@ internal sealed class ReplicaFollower
         _members = members;
     }
 
+    internal long ObservedUtcTicks => _groups.ElectionClock.GetUtcNow().UtcTicks;
+
     /// <summary>Records the offer of the owner of a group to take part in the first start of the group.</summary>
     /// <param name="groupId">Replica group identifier, which is the identifier of the owner.</param>
     /// <param name="senderNodeId">The sender node identifier, which the transport binds to the peer certificate; it must be the owner of the group.</param>

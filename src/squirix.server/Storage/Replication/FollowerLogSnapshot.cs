@@ -27,6 +27,7 @@ internal static class FollowerLogSnapshot
             capturedUtc)
         {
             VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+            OperationFloorImage = owner.Idempotency.Floors.Capture(),
             SourceFenceImage = CaptureSourceFences(journal, lastIncludedIndex),
             TargetStageImage = CaptureTargetStages(journal, lastIncludedIndex),
         };
@@ -242,6 +243,7 @@ internal static class FollowerLogSnapshot
             capturedUtc)
         {
             VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+            OperationFloorImage = owner.Idempotency.Floors.Capture(),
             SourceFenceImage = CaptureSourceFences(journal, lastIncludedIndex),
             TargetStageImage = CaptureTargetStages(journal, lastIncludedIndex),
         };
@@ -333,6 +335,7 @@ internal static class FollowerLogSnapshot
         try
         {
             owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, snapshot.LastIncludedIndex, owner.LastLogIndex);
+            owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
         }
         catch
         {

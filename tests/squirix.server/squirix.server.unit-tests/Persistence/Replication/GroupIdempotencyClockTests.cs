@@ -11,6 +11,7 @@ using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -28,6 +29,48 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
     private static readonly TimeSpan AgeAtCapture = TimeSpan.FromMinutes(10);
 
     private static readonly DateTimeOffset Epoch = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    /// <summary>Collection leaves an inclusive slot fence even across compaction, installation and a clock rollback.</summary>
+    /// <param name="token">Test cancellation token.</param>
+    [Test]
+    public async Task CollectedFloorSurvivesInstallation(CancellationToken token)
+    {
+        using var sourceDir = new TempDirectory("floor-source");
+        using var targetDir = new TempDirectory("floor-target");
+        var composition = GroupComposition.Create(GroupId);
+        var leader = new FakeTimeProvider(Epoch);
+        var follower = new FakeTimeProvider(Epoch);
+        var id = Guid.CreateVersion7(Epoch).ToString("N");
+        var slot = RedisHashSlot.GetSlot("key");
+        var record = new GroupIdempotencyRecord("cache", id, new byte[] { 1 }, new byte[] { 2 }, GroupRecordKind.UserMutation, Epoch.UtcDateTime, Epoch.UtcDateTime, 1, 1)
+        {
+            RoutingKey = new byte[] { 107, 101, 121 },
+        };
+        await using var source = new FollowerLog(sourceDir, GroupId, composition, NullLogger<FollowerLog>.Instance, Options(leader));
+        await source.OpenSeededAsync(token);
+        _ = await source.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 1UL, "a"), token);
+        _ = await source.AdvanceCommitAsync(1UL, token);
+        source.Idempotency.RestoreFromSnapshot([record], Epoch.UtcDateTime, []);
+        leader.Advance(Retention);
+        source.Idempotency.Expire();
+        var snapshot = await FollowerSnapshotScenario.CompactThroughAsync(source, sourceDir, 1UL, token);
+        _ = await Assert.That(snapshot.CommittedOutcomes.Count).IsEqualTo(0);
+        await using (var target = new FollowerLog(targetDir, GroupId, composition, NullLogger<FollowerLog>.Instance, Options(follower)))
+        {
+            await target.OpenSeededAsync(token);
+            _ = await target.AppendAsync(FollowerFoundationScenario.Append("leader", 1UL, 1UL, "a"), token);
+            _ = await target.AdvanceCommitAsync(1UL, token);
+            _ = await target.AdvanceAppliedAsync(1UL, token);
+            _ = await Assert.That((await FollowerSnapshotScenario.InstallAsync(target, snapshot, 1UL, token)).Success).IsTrue();
+            _ = await Assert.That(target.Idempotency.Floors.Read(slot)).IsEqualTo(Epoch.ToUnixTimeMilliseconds());
+        }
+
+        await using var reopened = new FollowerLog(targetDir, GroupId, composition, NullLogger<FollowerLog>.Instance, Options(follower));
+        await reopened.OpenAsync(token);
+        var floor = reopened.Idempotency.Floors.Read(slot);
+        _ = await Assert.That(floor).IsEqualTo(Epoch.ToUnixTimeMilliseconds());
+        _ = await Assert.That(reopened.Idempotency.Floors.Read(slot ^ 1)).IsEqualTo(-1L);
+    }
 
     /// <summary>A node whose clock is hours ahead of or behind the capturing node keeps an outcome for exactly the rest of its window.</summary>
     /// <param name="skewHours">How far the restoring node's clock is from the capturing node's, in hours.</param>
