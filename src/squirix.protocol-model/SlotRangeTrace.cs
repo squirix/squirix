@@ -31,6 +31,14 @@ public sealed class SlotRangeTrace
         if (start >= end || source == target || claim == 0)
             return false;
 
+        // A new range cannot use either participant of an unfinished reservation.
+        foreach (var (slot, destination) in _destinations)
+        {
+            var owner = _slots[slot].Owner;
+            if (owner == source || owner == target || destination == source || destination == target)
+                return false;
+        }
+
         for (var slot = start; slot < end; slot++)
         {
             if (!_slots.TryGetValue(slot, out var current) || current.Owner != source || current.Epoch != epoch || current.Claim != 0)
