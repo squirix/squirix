@@ -47,7 +47,8 @@ internal sealed record CatalogTransferCommand(
         CatalogTransferAction.Cancel => CursorIndex == 0 && AttemptIndex == 0 && Upper == null && Decision == null && Observation == null,
         CatalogTransferAction.Decide => NamesAttempt() && Decision?.IsValid() == true && Observation == null,
         CatalogTransferAction.AbortBatch => NamesAttempt() && Decision == null && Observation == null,
-        CatalogTransferAction.ObserveAbort or CatalogTransferAction.ObserveActivation => NamesAttempt() && Decision == null && Observation?.IsValid() == true,
+        CatalogTransferAction.ObserveAbort or CatalogTransferAction.ObserveActivation or CatalogTransferAction.PublishActivation =>
+            NamesAttempt() && Decision == null && Observation?.IsValid() == true,
         _ => false,
     };
 

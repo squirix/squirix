@@ -2,11 +2,13 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;
@@ -27,16 +29,27 @@ public sealed partial class CatalogHandoffElectionHostingTests
     public Task RestartBeforeActivationPublication(CancellationToken token) =>
         RunHandoffAsync(default, token, replicas: 5, restart: RestartPoint.Activated);
 
+    /// <summary>Recovers an acknowledged target write when every voter restarts before source retirement.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(155_000)]
+    public Task RestartWithPublishedCleanup(CancellationToken token) =>
+        RunHandoffAsync(default, token, replicas: 5, restart: RestartPoint.Published);
+
     private static partial class FullRestart
     {
         internal static async Task ActivatedAsync(
             (ServerApplication App, Uri Address)[] hosts,
             (ClusterIdentity Identity, ClusterNode[] Nodes, ServerPeer[] Peers) network,
             (string Manifest, string Directory) storage,
+            RestartPoint restart,
             CancellationToken token)
         {
             var paused = await PauseAsync(hosts, true, token);
             var pending = await ActivateOnlyAsync(hosts, paused, token);
+            if (restart == RestartPoint.Published)
+                pending = await PublishAndWriteAsync(hosts, paused.Claim, pending, token);
+
             for (var index = 0; index < hosts.Length; index++)
             {
                 await hosts[index].App.DisposeAsync();
@@ -139,6 +152,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
         }
 
+        private static async Task<PendingPublication> PublishAndWriteAsync(
+            (ServerApplication App, Uri Address)[] hosts, CatalogTransferClaim claim, PendingPublication pending, CancellationToken token)
+        {
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            var command = new CatalogTransferCommand(CatalogTransferAction.PublishActivation, claim.Slot, claim.ClaimIndex, claim.Batch!.AttemptIndex, Observation: pending.Applied);
+            _ = await Assert.That(await metadata.Committer.CommitTransferAsync(pending.Before.ClusterId, command, token)).IsTrue();
+            var revision = metadata.App.Services.Require<CatalogHostState>().Current!.Revision;
+            var target = await FindLeaderAsync(hosts, claim.Target.ToString("N"), null, token);
+            await WaitForCatalogAsync(target, revision, token);
+            using var channel = CreateBinaryChannel(target.Address);
+            var hint = new ClusterDirectHint(target.Committer.GroupId, claim.Epoch, target.Term, true);
+            var write = CreateWrite(Key);
+            const string updated = "published-before-restart";
+            write.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = updated } };
+            _ = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.SetEntry, write, SetAsyncResponse.Parser, token);
+            return pending with { Expected = updated };
+        }
+
         private static async Task VerifyPublicationAsync(
             (ServerApplication App, Uri Address)[] hosts, Paused paused, PendingPublication pending, CancellationToken token)
         {
@@ -163,10 +194,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var restored = (await log.ReadTargetStageAsync(claim.Slot, status.CommitIndex, token))!;
             _ = await Assert.That((restored.LastPosition, restored.ActivationDecisionIndex)).IsEqualTo((pending.Applied, claim.Batch!.DecisionIndex));
             _ = await Assert.That(restored.Ready).IsEqualTo(claim.Batch.Decision!.Ready);
-            await VerifyValueAsync(pair.Target.Address, Key, "catalog-ready", token);
+            await VerifyValueAsync(pair.Target.Address, Key, pending.Expected, token);
             await CreateRace.VerifyAsync(pair, ("activated-unpublished", claim.Epoch, owner.Epoch), (null, true), Tag, token);
         }
 
-        private sealed record PendingPublication(CatalogCheckpoint Before, HandoffLogPosition Applied);
+        private sealed record PendingPublication(CatalogCheckpoint Before, HandoffLogPosition Applied, string Expected = "catalog-ready");
     }
 }

@@ -239,6 +239,15 @@ internal sealed class CatalogHandoffBatch
 
     private async Task<bool> FinishCommitAsync(CatalogTransferDecision decision, CancellationToken token)
     {
+        if (_batch.PublishedActivation is { } published)
+            return await FinishSourceAsync(decision, published, null, token).ConfigureAwait(false);
+
+        var activation = await ActivateAsync(decision, token).ConfigureAwait(false);
+        return activation is { } result && await FinishSourceAsync(decision, result.Applied, result.Chunks, token).ConfigureAwait(false);
+    }
+
+    private async Task<(HandoffLogPosition Applied, int Chunks)?> ActivateAsync(CatalogTransferDecision decision, CancellationToken token)
+    {
         // A decided image is recoverable on the target even while the source cannot elect a leader.
         var chunks = 0;
         if (!EmptyHandoffCertificate.HasEmptyDigest(decision.ManifestDigest))
@@ -246,7 +255,7 @@ internal sealed class CatalogHandoffBatch
             var stage = await SendAsync(HandoffPeerStep.InspectTarget, token).ConfigureAwait(false);
             if (stage?.Ready != decision.Ready || stage.Freeze != decision.Freeze || stage.Chunks <= 0 ||
                 !string.Equals(stage.Digest, decision.ManifestDigest, StringComparison.Ordinal))
-                return false;
+                return null;
 
             chunks = stage.Chunks;
         }
@@ -254,21 +263,36 @@ internal sealed class CatalogHandoffBatch
         var target = await SendAsync(
             HandoffPeerStep.Activate, token, (decision.Freeze, decision.Ready, null), chunks, decision.ManifestDigest).ConfigureAwait(false);
         if (target?.Position is not { } applied || !applied.Follows(decision.Ready))
-            return false;
+            return null;
 
+        return (applied, chunks);
+    }
+
+    private async Task<bool> FinishSourceAsync(CatalogTransferDecision decision, HandoffLogPosition applied, int? chunks, CancellationToken token)
+    {
         var source = await SendAsync(HandoffPeerStep.InspectSource, token).ConfigureAwait(false);
-        if (source?.Ready == null || source.Freeze != decision.Freeze || source.Chunks != chunks ||
+        if (source == null)
+            return await PublishPendingAsync(applied, token).ConfigureAwait(false);
+
+        if (source.Ready == null || source.Freeze != decision.Freeze || (chunks != null && source.Chunks != chunks) ||
             !string.Equals(source.Digest, decision.ManifestDigest, StringComparison.Ordinal))
             return false;
 
         var retired = await SendAsync(HandoffPeerStep.Retire, token, (decision.Freeze, decision.Ready, applied)).ConfigureAwait(false);
         if (retired?.Position == null)
-            return false;
+            return await PublishPendingAsync(applied, token).ConfigureAwait(false);
 
         var released = await SendAsync(
             HandoffPeerStep.Release, token, (decision.Freeze, source.Ready, null), source.Chunks, source.Digest).ConfigureAwait(false);
-        return released?.Position != null && await RecordAsync(CatalogTransferAction.ObserveActivation, token, observation: applied).ConfigureAwait(false);
+        return released?.Position == null
+            ? await PublishPendingAsync(applied, token).ConfigureAwait(false)
+            : await RecordAsync(CatalogTransferAction.ObserveActivation, token, observation: applied).ConfigureAwait(false);
     }
+
+    private Task<bool> PublishPendingAsync(HandoffLogPosition applied, CancellationToken token) =>
+        _batch.PublishedActivation == null
+            ? RecordAsync(CatalogTransferAction.PublishActivation, token, observation: applied)
+            : Task.FromResult(false);
 
     private async Task<bool> FinishAbortAsync(CancellationToken token)
     {
