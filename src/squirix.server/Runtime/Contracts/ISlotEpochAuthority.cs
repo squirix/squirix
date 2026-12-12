@@ -12,6 +12,12 @@ internal interface ISlotEpochAuthority
     /// <returns>Whether the current committed catalog assigns this exact key to the group at a later epoch.</returns>
     bool ServesAfter(string group, string cache, string key, int slot, ulong epoch);
 
+    /// <summary>Checks whether the published key map covers an activated interval or a newer generation.</summary>
+    /// <param name="intent">The interval activated by the target log.</param>
+    /// <param name="decisionIndex">The catalog decision authorizing activation.</param>
+    /// <returns>Whether a snapshot walk can use the published ownership map.</returns>
+    bool HasPublishedActivation(HandoffInterval intent, ulong decisionIndex);
+
     /// <summary>Checks the pending activation decision or the resulting generation of the exact key.</summary>
     /// <param name="intent">The interval being activated.</param>
     /// <param name="decisionIndex">The catalog index authorizing the activation.</param>

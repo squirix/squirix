@@ -36,6 +36,9 @@ internal sealed class CatalogOwnerLocator : INodeLocator, ISlotEpochAuthority
         return currentEpoch > epoch && string.Equals(groups.StorageIdFor(owner), group, StringComparison.Ordinal);
     }
 
+    public bool HasPublishedActivation(HandoffInterval intent, ulong decisionIndex) =>
+        _catalog.Current is { } catalog && CoversActivation(catalog, intent, decisionIndex);
+
     public bool? CanApplyActivation(HandoffInterval intent, ulong decisionIndex, string cache, string key)
     {
         if (_catalog.Current is not { Slots: not null } catalog || catalog.Revision < decisionIndex)
@@ -51,6 +54,21 @@ internal sealed class CatalogOwnerLocator : INodeLocator, ISlotEpochAuthority
             return false;
 
         return owner == intent.Target && epoch >= intent.Epoch ? true : null;
+    }
+
+    internal static bool CoversActivation(CatalogCheckpoint catalog, HandoffInterval intent, ulong decisionIndex)
+    {
+        if (catalog.Revision <= decisionIndex || catalog.Slots == null)
+            return false;
+
+        var advertised = catalog.Slots.Find(intent.Slot);
+        if (advertised.Epoch > intent.Epoch)
+            return advertised.Epoch > intent.Epoch + 1 || advertised.GroupId == intent.Target;
+
+        var move = CatalogTransferLedger.Find(catalog.Transfers, intent.Slot);
+        return intent.Upper != null && move?.Cursor is { } cursor && move.ClaimIndex == intent.ClaimIndex &&
+               move.Target == intent.Target && move.Source == intent.Source && move.Epoch == intent.Epoch &&
+               move.CursorIndex > decisionIndex && HandoffBoundary.Compare(cursor, intent.Upper) >= 0;
     }
 
     private static (Guid Group, ulong Epoch) Resolve(CatalogCheckpoint catalog, string cache, string key, int slot)

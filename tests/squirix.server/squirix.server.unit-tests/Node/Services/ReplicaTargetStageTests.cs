@@ -2,9 +2,11 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
+using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -117,6 +119,25 @@ public sealed class ReplicaTargetStageTests
         _ = await Assert.That((restarted.Intent, restarted.FirstIndex, restarted.IsAborted)).IsEqualTo((retry, 7UL, false));
     }
 
+    /// <summary>A later catalog revision alone cannot authorize a transfer until the published cursor includes the whole interval.</summary>
+    [Test]
+    public async Task SnapshotWaitsForPublishedCursor()
+    {
+        var bound = HandoffBoundary.FromKey("cache", "b"u8);
+        var intent = Intent with { Upper = bound };
+        var slots = new CatalogSlotMap(1, [new CatalogSlotRange(0, RedisHashSlot.Count, Source, 1)]);
+        var claim = new CatalogTransferClaim(Intent.Slot, Source, Target, 1, Intent.ClaimIndex);
+        var catalog = new CatalogCheckpoint(Cluster, 14, slots, null) { Transfers = [claim] };
+        _ = await Assert.That(CatalogOwnerLocator.CoversActivation(catalog, intent, 12)).IsFalse();
+        var behind = claim with { CursorIndex = 13, Cursor = HandoffBoundary.FromKey("cache", "a"u8) };
+        _ = await Assert.That(CatalogOwnerLocator.CoversActivation(catalog with { Transfers = [behind] }, intent, 12)).IsFalse();
+        var published = catalog with { Transfers = [behind with { Cursor = bound }] };
+        _ = await Assert.That(CatalogOwnerLocator.CoversActivation(published, intent, 12)).IsTrue();
+        _ = await Assert.That(CatalogOwnerLocator.CoversActivation(published, Intent, 12)).IsFalse();
+        var final = new CatalogCheckpoint(Cluster, 15, slots.Move(Intent.Slot, slots.Find(Intent.Slot), Target, 15), null);
+        _ = await Assert.That(CatalogOwnerLocator.CoversActivation(final, Intent, 12)).IsTrue();
+    }
+
     /// <summary>The exact applied activation can discard its chunk prefix and refuses replay after reopening.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -149,6 +170,14 @@ public sealed class ReplicaTargetStageTests
             _ = await Assert.That((await written.AdvanceCommitAsync(4, token)).Success).IsTrue();
             _ = await Assert.That((await written.CaptureSnapshotAsync(token)).Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.NotReady);
             await ApplyThroughAsync(written, 4, token);
+            var capture = await written.CaptureSnapshotAsync(token);
+            _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
+            var pending = ISlotEpochAuthority.Mock(MockBehavior.Strict);
+            _ = pending.HasPublishedActivation(Intent, 12).Returns(false);
+            _ = await Assert.That(ReplicaGroupCommitterTransfer.CanTransfer(capture.Snapshot, pending.Object)).IsFalse();
+            var published = ISlotEpochAuthority.Mock(MockBehavior.Strict);
+            _ = published.HasPublishedActivation(Intent, 12).Returns(true);
+            _ = await Assert.That(ReplicaGroupCommitterTransfer.CanTransfer(capture.Snapshot, published.Object)).IsTrue();
             _ = await Assert.That(await written.CompactThroughAsync(4, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
         }
 
