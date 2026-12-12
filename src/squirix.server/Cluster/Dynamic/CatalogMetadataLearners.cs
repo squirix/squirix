@@ -23,7 +23,9 @@ internal static class CatalogMetadataLearners
 
         foreach (var assignment in previous)
         {
-            if (assignment.Plan.OperationId == plan.OperationId)
+            // A retired metadata log cannot be reattached to the same admitted identity.
+            if (assignment.Plan.OperationId == plan.OperationId ||
+                string.Equals(assignment.Plan.ReplacedNodeId, plan.CandidateNodeId, StringComparison.Ordinal))
                 return false;
         }
 
