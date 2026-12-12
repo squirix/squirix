@@ -43,14 +43,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
     [Arguments(5, true, true)]
     [Timeout(300_000)]
     public Task ParallelSlotsSurviveLeaderChanges(int replicas, bool reverse, bool targetFirst, CancellationToken token) =>
-        ParallelSlots.VerifyAsync(replicas, reverse, targetFirst, token);
+        ParallelSlots.VerifyAsync(replicas, reverse, targetFirst, false, token);
 
-    private sealed class ParallelSlots
+    private sealed partial class ParallelSlots
     {
         private readonly string? _evidence;
         private readonly bool _targetFirst;
 
-        private ParallelSlots(int replicas, bool reverse, bool targetFirst)
+        private ParallelSlots(int replicas, bool reverse, bool targetFirst, bool crossGroups)
         {
             _targetFirst = targetFirst;
             var directory = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS");
@@ -58,10 +58,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 return;
             _ = Directory.CreateDirectory(directory);
             var order = targetFirst ? "target" : "source";
-            _evidence = Path.Join(directory, $"parallel-slots-rf{replicas}-{(reverse ? "reverse" : "forward")}-{order}.jsonl");
+            var direction = reverse ? "reverse" : "forward";
+            _evidence = crossGroups
+                ? Path.Join(directory, $"parallel-groups-rf{replicas}.jsonl")
+                : Path.Join(directory, $"parallel-slots-rf{replicas}-{direction}-{order}.jsonl");
         }
 
-        internal static async Task VerifyAsync(int replicas, bool reverse, bool targetFirst, CancellationToken token)
+        internal static async Task VerifyAsync(int replicas, bool reverse, bool targetFirst, bool crossGroups, CancellationToken token)
         {
             var nodes = new ClusterNode[replicas];
             for (var i = 0; i < replicas; i++)
@@ -84,10 +87,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, new ReplicaNetworkFaults(), true));
                 await control.StartAllAsync(token);
-                var scenario = new ParallelSlots(replicas, reverse, targetFirst);
+                var scenario = new ParallelSlots(replicas, reverse, targetFirst, crossGroups);
                 if (scenario._evidence != null)
                     await File.WriteAllTextAsync(scenario._evidence, string.Empty, token);
-                await scenario.RunAsync(hosts, control, reverse, token);
+                if (crossGroups)
+                    await new GroupMoves(scenario).RunAsync(hosts, control, token);
+                else
+                    await scenario.RunAsync(hosts, control, reverse, token);
             }
             finally
             {
@@ -105,14 +111,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private static async Task<CursorHandoff.PendingBatch> BeginAsync(
-            Authority metadata, int slot, CatalogSlotRange owner, Guid target, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+            Authority metadata, (int Slot, CatalogTransferRange Range) reservation, CatalogSlotRange owner, Guid target, SlotRangeTrace model, Keys[] keys, CancellationToken token)
         {
+            var (slot, range) = reservation;
             var cluster = metadata.App.Services.Require<CatalogHostState>().Current!.ClusterId;
             var claimed = metadata.App.Services.Require<CatalogHostState>().Current!;
             var claim = CatalogTransferLedger.Find(claimed.Transfers, slot);
             if (claim == null)
             {
-                var range = new CatalogTransferRange(keys[0].Slot, keys[1].Slot + 1);
                 claimed = await metadata.Committer.CommitCatalogAsync(Command(cluster, new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, target, owner.Epoch, Range: range)), token);
                 claim = CatalogTransferLedger.Find(claimed.Transfers, slot)!;
                 _ = await Assert.That(model.Reserve(range.Start, range.End, owner.GroupId, target, owner.Epoch, claim.ClaimIndex)).IsTrue();
@@ -216,8 +222,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             invalid[2] = invalid[2] with { Epoch = invalid[2].Epoch + 1 };
             _ = await Assert.That(model.Accepts(invalid)).IsFalse();
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var first = await BeginAsync(metadata, keys[0].Slot, owner, target, model, keys, token);
-            var second = await BeginAsync(metadata, keys[1].Slot, owner, target, model, keys, token);
+            var range = new CatalogTransferRange(keys[0].Slot, keys[1].Slot + 1);
+            var first = await BeginAsync(metadata, (keys[0].Slot, range), owner, target, model, keys, token);
+            var second = await BeginAsync(metadata, (keys[1].Slot, range), owner, target, model, keys, token);
             var held = reverse ? second : first;
             var moving = reverse ? first : second;
 
@@ -391,6 +398,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     writer.WriteNumber("attempt", slot.Attempt);
                     writer.WriteBoolean("decided", slot.Decided);
                     var claim = CatalogTransferLedger.Find(view.Transfers, slot.Slot);
+                    if (claim != null)
+                        writer.WriteString("target", claim.Target);
                     if (claim?.Batch?.Decision is { } proof)
                     {
                         writer.WriteString("freeze", proof.Freeze.ToString());
