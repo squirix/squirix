@@ -338,7 +338,7 @@ jobs:
                       $expected = @('reverse-refused', 'election', 'reverse-refused-after-election', 'decision', 'published',
                           'reverse-frozen', 'election', 'reverse-successor', 'decision', 'published')
                       if ($rf -eq 5) { $expected += @('decision', 'published') }
-                      $expected += 'verified-cold-restart'
+                      $expected += @('cold-restart', 'verified-cold-restart')
                       if (($trace.phase -join ',') -ne ($expected -join ',')) { throw "Unexpected group transfer order in $path." }
                       $initial = $trace[0].slots
                       $reverse = $trace[5].slots[1]
@@ -399,6 +399,15 @@ jobs:
                       $held.digest -ne $resumed.digest -or $held.ready -ne $resumed.ready -or $held.freeze -ne $resumed.freeze -or
                       $trace[-1].slots[0].owner -ne $held.target -or $trace[-1].slots[0].claim -ne 0) {
                       throw "Worker lost the held decision in $path."
+                  }
+
+            - name: Check client histories
+              shell: pwsh
+              run: |
+                  $files = @(Get-ChildItem -LiteralPath $env:SQUIRIX_DYNAMIC_TEST_RESULTS -Filter 'parallel-*.jsonl' -File)
+                  if ($files.Count -ne 13) { throw 'Expected thirteen client histories.' }
+                  foreach ($file in $files) {
+                      ./tools/ci/verify-parallel-clients.ps1 -Path $file.FullName
                   }
 
             - name: Upload handoff results

@@ -57,6 +57,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
     {
         private readonly string? _evidence;
         private readonly bool _targetFirst;
+        private ClientHistory? _history;
 
         private ParallelSlots(int replicas, bool reverse, bool targetFirst, ParallelSchedule schedule)
         {
@@ -151,7 +152,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await VerifyActiveAsync(pair, keys[0], epoch, "target-ack", token);
             await VerifyActiveAsync(pair, keys[1], epoch, "target-ack", token);
-            await CursorWire.ReadAsync(pair.Source, epoch, Values(keys[2], "control-ack"), token);
+            await CursorWire.ReadAsync(pair.Source, epoch, Values(keys[2], "control-ack"), keys[2].History, token);
         }
 
         private static async Task VerifyActiveAsync((Authority Source, Authority Target) pair, Keys key, ulong epoch, string phase, CancellationToken token)
@@ -164,9 +165,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token);
             var revision = mirror.Current!.Revision;
             await CreateRace.WaitForViewsAsync(pair, revision, token);
-            await CursorWire.ReadAsync(pair.Target, epoch + 1, Values(key, phase), token);
-            await CursorWire.VerifyRefusedAsync(pair.Source, epoch, ProbeKeys(key), false, token);
-            await CreateRace.VerifyAsync(pair, ("parallel-active-" + Guid.NewGuid().ToString("N"), epoch, epoch + 1), (null, true), key.Native[6..], token);
+            await CursorWire.ReadAsync(pair.Target, epoch + 1, Values(key, phase), key.History, token);
+            await CursorWire.VerifyRefusedAsync(pair.Source, epoch, ProbeKeys(key), false, key.History, token);
+            await CreateRace.VerifyAsync(pair, ("parallel-active-" + Guid.NewGuid().ToString("N"), epoch, epoch + 1), (null, true), key.Native[6..], key.History, token);
         }
 
         private static SlotRangeObservation[] Project(CatalogCheckpoint view, Keys[] keys)
@@ -181,6 +182,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
 
             return result;
+        }
+
+        private static async Task CheckProjectionAsync(CatalogCheckpoint initial, Keys[] keys, SlotRangeTrace model)
+        {
+            var invalid = Project(initial, keys);
+            invalid[2] = invalid[2] with { Epoch = invalid[2].Epoch + 1 };
+            _ = await Assert.That(model.Accepts(invalid)).IsFalse();
         }
 
         private static Keys[] Select(CatalogCheckpoint view)
@@ -229,12 +237,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var groups = (Source: owner.GroupId.ToString("N"), Target: target.ToString("N"));
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await CreateRace.WaitForViewsAsync(pair, initial.Revision, token);
+            var model = Keys.Bind(this, initial, keys);
             foreach (var key in keys)
-                await CursorWire.WriteAsync(pair.Source, owner.Epoch, Values(key, "before"), token);
-            var model = new SlotRangeTrace(Project(initial, keys));
-            var invalid = Project(initial, keys);
-            invalid[2] = invalid[2] with { Epoch = invalid[2].Epoch + 1 };
-            _ = await Assert.That(model.Accepts(invalid)).IsFalse();
+                await CursorWire.WriteAsync(pair.Source, owner.Epoch, Values(key, "before"), key.History, token);
+            await CheckProjectionAsync(initial, keys, model);
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var range = new CatalogTransferRange(keys[0].Slot, keys[1].Slot + 1);
             var first = await BeginAsync(metadata, (keys[0].Slot, range), owner, target, model, keys, token);
@@ -250,11 +256,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(freezes[1].Position).IsNotNull();
             _ = await Assert.That(freezes[0].Position).IsNotEqualTo(freezes[1].Position);
             await Console.Out.WriteLineAsync($"parallel-freezes heldSlot={held.Intent.Slot} heldClaim={held.Intent.ClaimIndex} heldAttempt={held.Intent.AttemptIndex} heldFreeze={freezes[0].Position} movingSlot={moving.Intent.Slot} movingClaim={moving.Intent.ClaimIndex} movingAttempt={moving.Intent.AttemptIndex} movingFreeze={freezes[1].Position}".AsMemory(), token);
+            _ = await Assert.That(model.Freeze(held.Intent.Slot, held.Intent.AttemptIndex)).IsTrue();
+            _ = await Assert.That(model.Freeze(moving.Intent.Slot, moving.Intent.AttemptIndex)).IsTrue();
             await CreateRace.WaitForViewsAsync(pair, second.View.Revision, token);
-            await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), token);
-            await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(movingKey), token);
-            await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), heldKey.Native[6..], token);
-            await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), movingKey.Native[6..], token);
+            await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), heldKey.History, token);
+            await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(movingKey), movingKey.History, token);
+            await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), heldKey.Native[6..], heldKey.History, token);
+            await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), movingKey.Native[6..], movingKey.History, token);
             await EvidenceAsync(metadata, "both-frozen", keys, model, token);
 
             if (schedule == ParallelSchedule.Worker)
@@ -278,10 +286,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await FinishAsync(metadata, moving, model, keys, token);
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await VerifyActiveAsync(pair, movingKey, owner.Epoch, "before", token);
-            await CursorWire.WriteAsync(pair.Target, owner.Epoch + 1, Values(movingKey, "target-ack"), token);
-            await CursorWire.ReadAsync(pair.Target, owner.Epoch + 1, Values(movingKey, "target-ack"), token);
-            await CursorWire.WriteAsync(pair.Source, owner.Epoch, Values(stationary, "control-ack"), token);
-            await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), token);
+            await CursorWire.WriteAsync(pair.Target, owner.Epoch + 1, Values(movingKey, "target-ack"), movingKey.History, token);
+            await CursorWire.ReadAsync(pair.Target, owner.Epoch + 1, Values(movingKey, "target-ack"), movingKey.History, token);
+            await CursorWire.WriteAsync(pair.Source, owner.Epoch, Values(stationary, "control-ack"), stationary.History, token);
+            await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), heldKey.History, token);
             await EvidenceAsync(metadata, "second-complete-first-held", keys, model, token);
 
             metadata = await ReplaceAsync(hosts, control, metadata, token);
@@ -299,7 +307,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await FinishAsync(metadata, held, model, keys, token);
             pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await VerifyActiveAsync(pair, heldKey, owner.Epoch, "before", token);
-            await CursorWire.WriteAsync(pair.Target, owner.Epoch + 1, Values(heldKey, "target-ack"), token);
+            await CursorWire.WriteAsync(pair.Target, owner.Epoch + 1, Values(heldKey, "target-ack"), heldKey.History, token);
             _ = await ReplaceAsync(hosts, control, pair.Target, token);
             metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             await EvidenceAsync(metadata, "target-successor", keys, model, token);
@@ -321,11 +329,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await CreateRace.WaitForViewsAsync(pair, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, token);
-            await CursorWire.VerifyFencedAsync(pair, epoch, ProbeKeys(heldKey), token);
+            await CursorWire.VerifyFencedAsync(pair, epoch, ProbeKeys(heldKey), heldKey.History, token);
             var phase = replaceTarget ? "target-successor-held" : "source-successor-held";
-            await CreateRace.VerifyAsync(pair, (phase, epoch, epoch), (null, null), heldKey.Native[6..], token);
+            await CreateRace.VerifyAsync(pair, (phase, epoch, epoch), (null, null), heldKey.Native[6..], heldKey.History, token);
             await VerifyActiveAsync(pair, movingKey, epoch, "target-ack", token);
-            await CursorWire.ReadAsync(pair.Source, epoch, Values(keys[2], "control-ack"), token);
+            await CursorWire.ReadAsync(pair.Source, epoch, Values(keys[2], "control-ack"), keys[2].History, token);
             await EvidenceAsync(metadata, phase, keys, model, token);
             return metadata;
         }
@@ -418,6 +426,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 writer.WriteBoolean("modelAccepted", true);
                 writer.WriteNumber("revision", view.Revision);
                 writer.WriteNumber("catalogTerm", metadata.Term);
+                keys[0].Drain(writer);
                 writer.WriteStartArray("slots");
                 foreach (var slot in projection)
                 {
@@ -466,6 +475,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 writer.WriteStartObject();
                 writer.WriteString("phase", "election");
+                _history?.Drain(writer);
                 writer.WriteString("group", victim.Committer.GroupId);
                 writer.WriteString("victim", victim.Address.ToString());
                 writer.WriteNumber("oldTerm", victim.Term);
@@ -484,6 +494,26 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await File.AppendAllTextAsync(_evidence, Encoding.UTF8.GetString(encoded) + "\n", token);
         }
 
-        private sealed record Keys(int Slot, string Native, string Resp, string Missing);
+        private sealed record Keys(int Slot, string Native, string Resp, string Missing)
+        {
+            internal ClientHistory? History { get; private set; }
+
+            internal static SlotRangeTrace Bind(ParallelSlots scenario, CatalogCheckpoint view, Keys[] keys)
+            {
+                var model = new SlotRangeTrace(Project(view, keys));
+                var history = new ClientHistory(model);
+                scenario._history = history;
+                foreach (var key in keys)
+                    key.History = history;
+                return model;
+            }
+
+            internal void Drain(Utf8JsonWriter writer)
+            {
+                if (History == null)
+                    throw new InvalidOperationException("Missing client history.");
+                History.Drain(writer);
+            }
+        }
     }
 }

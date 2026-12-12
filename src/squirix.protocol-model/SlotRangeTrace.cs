@@ -4,7 +4,7 @@ using System.Collections.Generic;
 namespace Squirix.ProtocolModel;
 
 /// <summary>Checks the catalog projection for a bounded contiguous reservation and its per-slot progress.</summary>
-public sealed class SlotRangeTrace
+public sealed partial class SlotRangeTrace
 {
     private readonly Dictionary<int, SlotRangeObservation> _slots = [];
     private readonly Dictionary<int, Guid> _destinations = [];
@@ -98,6 +98,7 @@ public sealed class SlotRangeTrace
         if (!current.Decided || current.Claim != claim || current.Attempt != attempt)
             return false;
 
+        _ = _frozen.Remove(slot);
         _slots[slot] = final
             ? new SlotRangeObservation(slot, _destinations[slot], current.Epoch + 1, 0, 0, 0, false)
             : current with { Cursor = revision, Attempt = 0, Decided = false };

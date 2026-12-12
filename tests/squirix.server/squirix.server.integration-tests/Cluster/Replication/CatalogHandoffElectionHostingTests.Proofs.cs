@@ -55,18 +55,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await _scenario.DecideAsync(metadata, first, model, keys, token);
                 pair = await CreateRace.FindAsync(hosts, groups, null, token);
                 await RejectMixedAsync(metadata, pair, first, (a, b), keys[0], token);
-                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[1]), token);
+                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[1]), keys[1].History, token);
                 await _scenario.EvidenceAsync(metadata, "mixed-proofs-refused", keys, model, token);
                 await _scenario.PublishAsync(metadata, first, model, keys, token);
                 await VerifyActiveAsync(pair, keys[0], intent.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[0], "target-ack"), token);
+                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[0], "target-ack"), keys[0].History, token);
                 await _scenario.DecideAsync(metadata, second, model, keys, token);
                 await RejectMixedAsync(metadata, pair, second, (b, a), keys[1], token);
                 await _scenario.EvidenceAsync(metadata, "stale-proofs-refused", keys, model, token);
                 await _scenario.PublishAsync(metadata, second, model, keys, token);
                 await VerifyActiveAsync(pair, keys[1], intent.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[1], "target-ack"), token);
-                await CursorWire.WriteAsync(pair.Source, intent.Epoch, Values(keys[2], "control-ack"), token);
+                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[1], "target-ack"), keys[1].History, token);
+                await CursorWire.WriteAsync(pair.Source, intent.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
                 var revision = metadata.App.Services.Require<CatalogHostState>().Current!.Revision;
                 await _scenario.ColdRestartAsync(cluster, revision, groups, keys, model, intent.Epoch, token);
             }
@@ -115,7 +115,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                         Decision = batch.DecisionIndex,
                     };
                     _ = await Assert.That(await handler.ExecuteAsync(catalog.LocalNodeId, request, token)).IsNull();
-                    await CursorWire.VerifyFencedAsync(pair, pending.Intent.Epoch, ProbeKeys(key), token);
+                    await CursorWire.VerifyFencedAsync(pair, pending.Intent.Epoch, ProbeKeys(key), key.History, token);
                 }
 
                 _ = await Assert.That(CatalogTransferLedger.Find(catalog.Current!.Transfers, key.Slot)!.Batch).IsEqualTo(batch);

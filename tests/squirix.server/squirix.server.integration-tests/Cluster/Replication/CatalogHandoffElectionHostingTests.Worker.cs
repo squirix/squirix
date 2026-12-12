@@ -68,9 +68,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await PublishedAsync(metadata, second, model, keys, token);
                 var pair = await CreateRace.FindAsync(hosts, groups, null, token);
                 await VerifyActiveAsync(pair, keys[1], intent.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[1], "target-ack"), token);
-                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[0]), token);
-                await CursorWire.WriteAsync(pair.Source, intent.Epoch, Values(keys[2], "control-ack"), token);
+                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[1], "target-ack"), keys[1].History, token);
+                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[0]), keys[0].History, token);
+                await CursorWire.WriteAsync(pair.Source, intent.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
                 Volatile.Write(ref _former, catalog.LocalNodeId);
                 await _waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), metadata.Committer.Clock, token);
                 metadata = await _scenario.ReplaceAsync(hosts, control, metadata, token);
@@ -78,12 +78,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(successor).IsEqualTo(metadata.App.Services.Require<CatalogHostState>().LocalNodeId);
                 await _scenario.EvidenceAsync(metadata, "worker-resumed", keys, model, token);
                 pair = await CreateRace.FindAsync(hosts, groups, null, token);
-                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[0]), token);
+                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[0]), keys[0].History, token);
                 await VerifyActiveAsync(pair, keys[1], intent.Epoch, "target-ack", token);
                 _release.SetResult();
                 await PublishedAsync(metadata, first, model, keys, token);
                 await VerifyActiveAsync(pair, keys[0], intent.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[0], "target-ack"), token);
+                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[0], "target-ack"), keys[0].History, token);
                 var revision = metadata.App.Services.Require<CatalogHostState>().Current!.Revision;
                 await _scenario.ColdRestartAsync(cluster, revision, groups, keys, model, intent.Epoch, token);
             }
