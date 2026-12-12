@@ -76,12 +76,17 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         internal static async Task WriteAsync(
-            Authority leader, ulong epoch, (string Native, string NativeValue, string Resp, string RespValue) keys, CancellationToken token)
+            Authority leader, ulong epoch, (string Native, string NativeValue, string Resp, string RespValue) keys, ClientHistory? history, CancellationToken token)
         {
+            var native = history?.Begin(leader, epoch, "Native", "SET", keys.Native);
             await WriteNativeAsync(leader, epoch, keys.Native, keys.NativeValue, token);
+            native?.Complete("ack", keys.NativeValue);
             await using var redis = await RespSocketProbe.ConnectAsync(RespEndpoint(leader.App), token);
-            _ = await Assert.That(await redis.SendAsync(token, "SET", keys.Resp, keys.RespValue)).IsEqualTo("+OK");
-            await ReadAsync(leader, epoch, keys, token);
+            var resp = history?.Begin(leader, epoch, "RESP", "SET", keys.Resp);
+            var reply = await redis.SendAsync(token, "SET", keys.Resp, keys.RespValue);
+            resp?.Complete(string.Equals(reply, "+OK", StringComparison.Ordinal) ? "ack" : "error", keys.RespValue);
+            _ = await Assert.That(reply).IsEqualTo("+OK");
+            await ReadAsync(leader, epoch, keys, history, token);
         }
 
         internal static async Task WriteNativeAsync(Authority leader, ulong epoch, string key, string value, CancellationToken token)
@@ -94,16 +99,19 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         internal static async Task ReadAsync(
-            Authority leader, ulong epoch, (string Native, string NativeValue, string Resp, string RespValue) keys, CancellationToken token)
+            Authority leader, ulong epoch, (string Native, string NativeValue, string Resp, string RespValue) keys, ClientHistory? history, CancellationToken token)
         {
-            await VerifyNativeValueAsync(leader, epoch, keys.Native, keys.NativeValue, false, token);
+            await VerifyNativeValueAsync(leader, epoch, keys.Native, keys.NativeValue, false, history, token);
             await using var redis = await RespSocketProbe.ConnectAsync(RespEndpoint(leader.App), token);
-            _ = await Assert.That(await redis.SendAsync(token, "GET", keys.Resp)).IsEqualTo(keys.RespValue);
+            var resp = history?.Begin(leader, epoch, "RESP", "GET", keys.Resp);
+            var reply = await redis.SendAsync(token, "GET", keys.Resp);
+            resp?.Complete(reply == null ? "miss" : "value", reply);
+            _ = await Assert.That(reply).IsEqualTo(keys.RespValue);
         }
 
         internal static async Task ReadPrefixAsync(Authority target, ulong epoch, string key, string value, bool asking, CancellationToken token)
         {
-            await VerifyNativeValueAsync(target, epoch, key, value, asking, token);
+            await VerifyNativeValueAsync(target, epoch, key, value, asking, null, token);
             await using var redis = await RespSocketProbe.ConnectAsync(RespEndpoint(target.App), token);
             if (asking)
                 _ = await Assert.That(await redis.SendAsync(token, "ASKING")).IsEqualTo("+OK");
@@ -111,26 +119,26 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(await redis.SendAsync(token, "GET", key)).IsEqualTo(value);
         }
 
-        internal static Task VerifyFencedAsync((Authority Source, Authority Target) pair, ulong epoch, string[] keys, CancellationToken token) =>
+        internal static Task VerifyFencedAsync((Authority Source, Authority Target) pair, ulong epoch, string[] keys, ClientHistory? history, CancellationToken token) =>
             Task.WhenAll(
-                VerifyRefusedAsync(pair.Source, epoch, keys, false, token),
-                VerifyRefusedAsync(pair.Target, epoch, keys, true, token),
-                VerifyRespRefusedAsync(pair.Source.App, keys, false, token),
-                VerifyRespRefusedAsync(pair.Target.App, keys, true, token));
+                VerifyRefusedAsync(pair.Source, epoch, keys, false, history, token),
+                VerifyRefusedAsync(pair.Target, epoch, keys, true, history, token),
+                VerifyRespRefusedAsync(pair.Source.App, keys, false, (history, pair.Source, epoch), token),
+                VerifyRespRefusedAsync(pair.Target.App, keys, true, (history, pair.Target, epoch), token));
 
-        internal static async Task VerifyRefusedAsync(Authority endpoint, ulong epoch, string[] keys, bool asking, CancellationToken token)
+        internal static async Task VerifyRefusedAsync(Authority endpoint, ulong epoch, string[] keys, bool asking, ClientHistory? history, CancellationToken token)
         {
             using var channel = CreateBinaryChannel(endpoint.Address);
             var hint = new ClusterDirectHint(endpoint.Committer.GroupId, epoch, endpoint.Term) { Asking = asking };
             foreach (var key in keys)
             {
                 var get = new GetValueAsyncRequest { CacheName = Cache, Key = key };
-                await VerifyNativeRefusalAsync(channel, hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
-                await VerifyNativeRefusalAsync(channel, hint, BinaryOperation.SetEntry, CreateRespWrite(key), SetAsyncResponse.Parser, token);
+                await VerifyNativeRefusalAsync(channel, hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, history?.Begin(endpoint, epoch, "Native", "GET", key), token);
+                await VerifyNativeRefusalAsync(channel, hint, BinaryOperation.SetEntry, CreateRespWrite(key), SetAsyncResponse.Parser, history?.Begin(endpoint, epoch, "Native", "SET", key), token);
             }
         }
 
-        internal static async Task VerifyRespRefusedAsync(ServerApplication app, string[] keys, bool asking, CancellationToken token)
+        internal static async Task VerifyRespRefusedAsync(ServerApplication app, string[] keys, bool asking, (ClientHistory? History, Authority Leader, ulong Epoch) trace, CancellationToken token)
         {
             await using var endpoint = await RespSocketProbe.ConnectAsync(RespEndpoint(app), token);
             var read = new[] { "GET", string.Empty };
@@ -143,22 +151,26 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 if (asking)
                     _ = await Assert.That(await endpoint.SendAsync(token, allow)).IsEqualTo("+OK");
 
-                await VerifyRespRefusalAsync(endpoint.SendAsync(token, read));
+                await VerifyRespRefusalAsync(trace.History?.Begin(trace.Leader, trace.Epoch, "RESP", "GET", key), endpoint.SendAsync(token, read));
                 if (asking)
                     _ = await Assert.That(await endpoint.SendAsync(token, allow)).IsEqualTo("+OK");
 
-                await VerifyRespRefusalAsync(endpoint.SendAsync(token, write));
+                await VerifyRespRefusalAsync(trace.History?.Begin(trace.Leader, trace.Epoch, "RESP", "SET", key), endpoint.SendAsync(token, write));
             }
         }
 
-        private static async Task VerifyNativeValueAsync(Authority endpoint, ulong epoch, string key, string expected, bool asking, CancellationToken token)
+        internal static Uri RespEndpoint(ServerApplication app) => app.Services.Require<NativeClientService>().RespUri!;
+
+        private static async Task VerifyNativeValueAsync(Authority endpoint, ulong epoch, string key, string expected, bool asking, ClientHistory? history, CancellationToken token)
         {
             using var channel = CreateBinaryChannel(endpoint.Address);
             var hint = new ClusterDirectHint(endpoint.Committer.GroupId, epoch, endpoint.Term) { Asking = asking };
             var get = new GetValueAsyncRequest { CacheName = Cache, Key = key };
+            var call = history?.Begin(endpoint, epoch, "Native", "GET", key);
             var answer = await ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
-            _ = await Assert.That(answer.Found).IsTrue();
-            _ = await Assert.That(Encoding.UTF8.GetString(answer.Value!.BinaryValue.Span)).IsEqualTo(expected);
+            var actual = answer.Found ? Encoding.UTF8.GetString(answer.Value!.BinaryValue.Span) : null;
+            call?.Complete(answer.Found ? "value" : "miss", actual);
+            _ = await Assert.That(actual).IsEqualTo(expected);
         }
 
         private static Task<T> ExchangeAsync<T>(
@@ -167,7 +179,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             channel.ExchangeAsync(BinaryOperation.ClusterCall, new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request }, parser, null, token);
 
         private static async Task VerifyNativeRefusalAsync<T>(
-            PublicBinaryChannel channel, ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> parser, CancellationToken token)
+            PublicBinaryChannel channel, ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> parser, ClientHistory.Call? call, CancellationToken token)
             where T : WireMessage
         {
             try
@@ -176,18 +188,20 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
             catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
             {
+                call?.Complete("refused", error.StatusCode == FrameStatus.Unavailable ? nameof(FrameStatus.Unavailable) : nameof(FrameStatus.FailedPrecondition));
                 return;
             }
 
             throw new InvalidOperationException($"The frozen Native route served {operation}.");
         }
 
-        private static async Task VerifyRespRefusalAsync(Task<string?> attempt)
+        private static async Task VerifyRespRefusalAsync(ClientHistory.Call? call, Task<string?> attempt)
         {
             var reply = await attempt;
             _ = await Assert.That(reply?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true ||
                                   reply?.StartsWith("-MOVED ", StringComparison.Ordinal) == true ||
                                   reply?.StartsWith("-ASK ", StringComparison.Ordinal) == true).IsTrue().Because(reply ?? "<null>");
+            call?.Complete("refused", reply);
         }
 
         private static SetEntryAsyncRequest CreateRespWrite(string key)
@@ -196,7 +210,5 @@ public sealed partial class CatalogHandoffElectionHostingTests
             write.CacheName = Cache;
             return write;
         }
-
-        private static Uri RespEndpoint(ServerApplication app) => app.Services.Require<NativeClientService>().RespUri!;
     }
 }

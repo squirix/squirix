@@ -1001,13 +1001,17 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         internal static Task WaitForViewsAsync((Authority Source, Authority Target) pair, ulong revision, CancellationToken token) =>
             Task.WhenAll(WaitForCatalogAsync(pair.Source, revision, token), WaitForCatalogAsync(pair.Target, revision, token));
 
+        internal static Task VerifyAsync(
+            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string tag, CancellationToken token) =>
+            VerifyAsync(pair, route, expected, tag, null, token);
+
         internal static async Task VerifyAsync(
-            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string tag, CancellationToken token)
+            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string tag, ClientHistory? history, CancellationToken token)
         {
             var key = route.Phase + tag;
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var source = AddAsync(pair.Source, (key, route.SourceEpoch, "source"), gate.Task, token);
-            var target = AddAsync(pair.Target, (key, route.TargetEpoch, "target"), gate.Task, token);
+            var source = AddAsync(pair.Source, (key, route.SourceEpoch, "source"), gate.Task, history, token);
+            var target = AddAsync(pair.Target, (key, route.TargetEpoch, "target"), gate.Task, history, token);
             gate.SetResult();
             var outcomes = await Task.WhenAll(source, target);
             _ = await Assert.That((outcomes[0], outcomes[1])).IsEqualTo(expected).Because(route.Phase);
@@ -1048,7 +1052,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             await VerifyStoredAsync(reader, keys.Tag, token);
         }
 
-        private static async Task<bool?> AddAsync(Authority authority, (string Key, ulong Epoch, string Value) write, Task gate, CancellationToken token)
+        private static async Task<bool?> AddAsync(Authority authority, (string Key, ulong Epoch, string Value) write, Task gate, ClientHistory? history, CancellationToken token)
         {
             using var channel = CreateBinaryChannel(authority.Address);
             var add = new TryAddEntryAsyncRequest
@@ -1066,13 +1070,16 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             };
 
             await gate.WaitAsync(token);
+            var call = history?.Begin(authority, write.Epoch, "Native", "ADD", write.Key);
             try
             {
                 var response = await channel.ExchangeAsync(BinaryOperation.ClusterCall, direct, TryAddAsyncResponse.Parser, null, token);
+                call?.Complete(response.Added ? "ack" : "exists", write.Value);
                 return response.Added;
             }
             catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
             {
+                call?.Complete("refused");
                 return null;
             }
         }
