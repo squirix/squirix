@@ -31,6 +31,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         Slots = 0,
         Groups = 1,
         Proofs = 2,
+        Worker = 3,
     }
 
     /// <summary>Finishes one slot while another is fenced, replacing catalog, source and target leaders before cold recovery.</summary>
@@ -68,6 +69,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var direction = reverse ? "reverse" : "forward";
             var file = schedule switch
             {
+                ParallelSchedule.Worker => $"parallel-worker-rf{replicas}.jsonl",
                 ParallelSchedule.Groups => $"parallel-groups-rf{replicas}.jsonl",
                 ParallelSchedule.Proofs => $"parallel-proofs-rf{replicas}.jsonl",
                 ParallelSchedule.Slots => $"parallel-slots-rf{replicas}-{direction}-{order}.jsonl",
@@ -255,7 +257,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), movingKey.Native[6..], token);
             await EvidenceAsync(metadata, "both-frozen", keys, model, token);
 
-            if (schedule == ParallelSchedule.Proofs)
+            if (schedule == ParallelSchedule.Worker)
+                await new WorkerRecovery(this, first.Intent.Slot).RunAsync((hosts, control), metadata, first, second, keys, model, token);
+            else if (schedule == ParallelSchedule.Proofs)
                 await new MixedProofs(this).RunAsync((hosts, control), metadata, first, second, keys, model, token);
             else
                 await ContinueAsync((hosts, control), metadata, held, moving, keys, model, token);
