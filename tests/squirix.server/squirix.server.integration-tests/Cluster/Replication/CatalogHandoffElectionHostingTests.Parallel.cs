@@ -26,6 +26,13 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
+    private enum ParallelSchedule
+    {
+        Slots = 0,
+        Groups = 1,
+        Proofs = 2,
+    }
+
     /// <summary>Finishes one slot while another is fenced, replacing catalog, source and target leaders before cold recovery.</summary>
     /// <param name="replicas">Voting replicas per data group.</param>
     /// <param name="reverse">Whether the second selected slot is held instead of the first.</param>
@@ -43,14 +50,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
     [Arguments(5, true, true)]
     [Timeout(300_000)]
     public Task ParallelSlotsSurviveLeaderChanges(int replicas, bool reverse, bool targetFirst, CancellationToken token) =>
-        ParallelSlots.VerifyAsync(replicas, reverse, targetFirst, false, token);
+        ParallelSlots.VerifyAsync(replicas, reverse, targetFirst, ParallelSchedule.Slots, token);
 
     private sealed partial class ParallelSlots
     {
         private readonly string? _evidence;
         private readonly bool _targetFirst;
 
-        private ParallelSlots(int replicas, bool reverse, bool targetFirst, bool crossGroups)
+        private ParallelSlots(int replicas, bool reverse, bool targetFirst, ParallelSchedule schedule)
         {
             _targetFirst = targetFirst;
             var directory = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS");
@@ -59,12 +66,17 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = Directory.CreateDirectory(directory);
             var order = targetFirst ? "target" : "source";
             var direction = reverse ? "reverse" : "forward";
-            _evidence = crossGroups
-                ? Path.Join(directory, $"parallel-groups-rf{replicas}.jsonl")
-                : Path.Join(directory, $"parallel-slots-rf{replicas}-{direction}-{order}.jsonl");
+            var file = schedule switch
+            {
+                ParallelSchedule.Groups => $"parallel-groups-rf{replicas}.jsonl",
+                ParallelSchedule.Proofs => $"parallel-proofs-rf{replicas}.jsonl",
+                ParallelSchedule.Slots => $"parallel-slots-rf{replicas}-{direction}-{order}.jsonl",
+                _ => throw new ArgumentOutOfRangeException(nameof(schedule)),
+            };
+            _evidence = Path.Join(directory, file);
         }
 
-        internal static async Task VerifyAsync(int replicas, bool reverse, bool targetFirst, bool crossGroups, CancellationToken token)
+        internal static async Task VerifyAsync(int replicas, bool reverse, bool targetFirst, ParallelSchedule schedule, CancellationToken token)
         {
             var nodes = new ClusterNode[replicas];
             for (var i = 0; i < replicas; i++)
@@ -87,13 +99,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, new ReplicaNetworkFaults(), true));
                 await control.StartAllAsync(token);
-                var scenario = new ParallelSlots(replicas, reverse, targetFirst, crossGroups);
+                var scenario = new ParallelSlots(replicas, reverse, targetFirst, schedule);
                 if (scenario._evidence != null)
                     await File.WriteAllTextAsync(scenario._evidence, string.Empty, token);
-                if (crossGroups)
+                if (schedule == ParallelSchedule.Groups)
                     await new GroupMoves(scenario).RunAsync(hosts, control, token);
                 else
-                    await scenario.RunAsync(hosts, control, reverse, token);
+                    await scenario.RunAsync(hosts, control, reverse, schedule, token);
             }
             finally
             {
@@ -201,7 +213,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private static string[] ProbeKeys(Keys key) => [key.Native, key.Resp, key.Missing];
 
-        private async Task RunAsync((ServerApplication App, Uri Address)[] hosts, CursorHosts control, bool reverse, CancellationToken token)
+        private async Task RunAsync((ServerApplication App, Uri Address)[] hosts, CursorHosts control, bool reverse, ParallelSchedule schedule, CancellationToken token)
         {
             var state = hosts[0].App.Services.Require<CatalogHostState>();
             await state.WaitUntilAsync(static value => value.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
@@ -243,7 +255,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), movingKey.Native[6..], token);
             await EvidenceAsync(metadata, "both-frozen", keys, model, token);
 
-            await ContinueAsync((hosts, control), metadata, held, moving, keys, model, token);
+            if (schedule == ParallelSchedule.Proofs)
+                await new MixedProofs(this).RunAsync((hosts, control), metadata, first, second, keys, model, token);
+            else
+                await ContinueAsync((hosts, control), metadata, held, moving, keys, model, token);
         }
 
         private async Task ContinueAsync(
@@ -326,6 +341,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private async Task FinishAsync(Authority metadata, CursorHandoff.PendingBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
         {
+            await DecideAsync(metadata, pending, model, keys, token);
+            await PublishAsync(metadata, pending, model, keys, token);
+        }
+
+        private async Task DecideAsync(Authority metadata, CursorHandoff.PendingBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+        {
             var intent = pending.Intent;
             var catalog = metadata.App.Services.Require<CatalogHostState>();
             var peers = ConnectParticipants(metadata.App.Services);
@@ -343,6 +364,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token);
             _ = await Assert.That(model.Decide(intent.Slot, intent.ClaimIndex, intent.AttemptIndex)).IsTrue();
             await EvidenceAsync(metadata, "decision", keys, model, token);
+        }
+
+        private async Task PublishAsync(Authority metadata, CursorHandoff.PendingBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+        {
+            var intent = pending.Intent;
+            var catalog = metadata.App.Services.Require<CatalogHostState>();
+            var peers = ConnectParticipants(metadata.App.Services);
             await (catalog, peers, metadata, intent).WaitUntilValueAsync(
                 static async (stage, stopping) =>
                 {

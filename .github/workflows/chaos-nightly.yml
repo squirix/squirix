@@ -301,12 +301,12 @@ jobs:
                     ConvertTo-Json | Set-Content (Join-Path $results 'revision.json')
                   dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj -c Release `
                     --treenode-filter '/*/*/CatalogHandoffElectionHostingTests/Parallel*SurviveLeaderChanges' `
-                    --maximum-parallel-tests 1 --minimum-expected-tests 10 --zero-tests-policy strict `
+                    --maximum-parallel-tests 1 --minimum-expected-tests 12 --zero-tests-policy strict `
                     --results-directory $results --report-trx --report-trx-filename parallel-slots.trx
                   if ($LASTEXITCODE -ne 0) { throw "Parallel handoff failed with exit code $LASTEXITCODE." }
                   [xml]$report = Get-Content -Raw (Join-Path $results 'parallel-slots.trx')
                   $passed = @($report.TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Passed')
-                  if ($passed.Count -ne 10) { throw 'Expected all ten parallel handoff cases to pass.' }
+                  if ($passed.Count -ne 12) { throw 'Expected all twelve parallel handoff cases to pass.' }
                   foreach ($rf in @(3, 5)) {
                       foreach ($order in @('forward', 'reverse')) {
                           foreach ($first in @('source', 'target')) {
@@ -358,6 +358,26 @@ jobs:
                           if (@($groups | Sort-Object -Unique).Count -ne 4 -or $held.attempt -le 0 -or
                               $trace[9].slots[2].attempt -ne $held.attempt -or $final[2].owner -ne $held.target) {
                               throw "Missing independent handoff in $path."
+                          }
+                      }
+                  }
+
+                  foreach ($rf in @(3, 5)) {
+                      $path = Join-Path $results "parallel-proofs-rf$rf.jsonl"
+                      $trace = @(Get-Content -LiteralPath $path | ForEach-Object { $_ | ConvertFrom-Json })
+                      $expected = @('both-frozen', 'both-sealed', 'election', 'decision', 'mixed-proofs-refused', 'published',
+                          'decision', 'stale-proofs-refused', 'published', 'cold-restart', 'verified-cold-restart')
+                      if (($trace.phase -join ',') -ne ($expected -join ',')) { throw "Unexpected proof order in $path." }
+                      $a = $trace[3].slots[0]
+                      $b = $trace[6].slots[1]
+                      if ($trace[2].group -ne ([guid]$a.target).ToString('N') -or $trace[2].newTerm -le $trace[2].oldTerm -or
+                          $a.target -ne $b.target -or !$a.decided -or !$b.decided -or $a.attempt -eq $b.attempt) {
+                          throw "Missing target election or distinct decisions in $path."
+                      }
+                      foreach ($field in @('freeze', 'ready', 'digest')) {
+                          if (!$a.$field -or !$b.$field -or $a.$field -eq $b.$field -or
+                              $a.$field -ne $trace[4].slots[0].$field -or $b.$field -ne $trace[7].slots[1].$field) {
+                              throw "Missing or changed $field in $path."
                           }
                       }
                   }
