@@ -72,7 +72,7 @@ internal sealed class CatalogSeedClient
             var reply = await ContactSeedAsync(seed, request, cancellationToken).ConfigureAwait(false);
             if (reply is { Status: CatalogJoinStatus.Unavailable, Manifest: { } manifest } && request.KnownRevision == 0 &&
                 referred == null && manifest.ClusterId == request.ClusterId)
-                referred = ReadReferrals(seeds, request.Node.NodeId, manifest);
+                referred = ReadReferrals(seeds, request.Node.NodeId, manifest, reply);
             if (reply?.Status == CatalogJoinStatus.Accepted)
             {
                 if (reply.Checkpoint is { Length: > 0 } || request.KnownRevision == 0)
@@ -110,7 +110,7 @@ internal sealed class CatalogSeedClient
     }
 
     private static List<(string NodeId, Uri Address)> ReadReferrals(
-        IReadOnlyList<(string NodeId, Uri Address)> configured, string localNodeId, GenesisManifest manifest)
+        IReadOnlyList<(string NodeId, Uri Address)> configured, string localNodeId, GenesisManifest manifest, CatalogJoinReply reply)
     {
         var alternatives = new List<(string NodeId, Uri Address)>(GenesisManifest.MetadataVoters);
         try
@@ -120,7 +120,19 @@ internal sealed class CatalogSeedClient
             foreach (var (nodeId, _) in configured)
                 _ = tried.Add(nodeId);
 
-            foreach (var voter in canonical.Voters)
+            var voters = reply.Referrals.IsDefaultOrEmpty ? canonical.Voters : reply.Referrals;
+            if (voters.Length is < GenesisManifest.MetadataVoters or > GenesisManifest.MetadataVoters + 1)
+                return alternatives;
+
+            var addresses = new HashSet<(string Host, int Port)>();
+            var identities = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var voter in voters)
+            {
+                if (voter == null || !identities.Add(voter.NodeId) || !voter.TryAddAddresses(addresses))
+                    return [];
+            }
+
+            foreach (var voter in voters)
             {
                 if (tried.Add(voter.NodeId))
                     alternatives.Add((voter.NodeId, voter.PeerAddress));

@@ -101,12 +101,12 @@ public sealed class DynamicMetadataReplacementTests
         CancellationToken token)
     {
         var lead = await DynamicRouteMetrics.FindMetadataLeaderAsync(processes, token);
-        var seed = lead == 0 ? voters.Original : voters.Candidate;
+        var seed = lead == 0 ? voters.Candidate : voters.Original;
         using var applicant = new DynamicProcessNode(nodeId);
         await WriteCertificateAsync(settings.Directory, applicant, token);
         await DynamicAdmissionProbe.JoinAsync(settings.Directory, settings.Cluster, applicant, seed, Replicas, token);
         _ = await Assert.That(await DynamicProcessTests.HasLocalGroupAsync(processes[1], CatalogGroup, token)).IsTrue();
-        return seed.NodeId;
+        return lead == 0 ? voters.Original.NodeId : voters.Candidate.NodeId;
     }
 
     private static Task WriteCertificateAsync(string directory, DynamicProcessNode node, CancellationToken token) =>
