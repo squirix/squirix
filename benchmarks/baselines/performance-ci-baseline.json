@@ -201,7 +201,9 @@
         "*SnapshotLoadBenchmarks.LoadSmall100KAsync",
         "*SnapshotLoadBenchmarks.LoadJson100KAsync",
         "*JournalRecoveryScanBenchmarks.DetermineNextSequence",
-        "*KeyValidationBenchmarks.ValidateKey*",
+        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 16)",
+        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 128)",
+        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 1024)",
         "*KeyValidationBenchmarks.ForCacheRepeatedName(KeyLength: 16)"
       ],
       "cases": [
