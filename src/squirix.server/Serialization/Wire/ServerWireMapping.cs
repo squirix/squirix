@@ -48,11 +48,12 @@ internal static class ServerWireMapping
 
     internal static NodeCacheEntry<T> MapFromWire<T>(this RpcEntry? entry) => entry.GetValueOrDefault().MapFromWire<T>();
 
-    internal static NodeCacheEntry<T> MapFromWire<T>(this in RpcEntry entry) => new()
+    internal static NodeCacheEntry<T> MapFromWire<T>(this in RpcEntry entry, ReplicaEntryVersion? expectedVersion = null) => new()
     {
         Value = MapCacheValue<T>(entry.Value),
         ExpiresUtc = entry.ExpiresUtc,
         Expiration = entry.Expiration,
+        ExpectedVersion = expectedVersion,
     };
 
     internal static RpcEntry MapToWire<T>(this NodeCacheEntry<T> e, bool includeDeadline = true) => new()

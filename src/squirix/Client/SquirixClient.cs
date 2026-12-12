@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Net.Security;
 using System.Threading;
 using System.Threading.Tasks;
@@ -95,8 +97,8 @@ public sealed class SquirixClient : ISquirixClient
         ArgumentNullException.ThrowIfNull(options);
 
         RegisterSerializerContexts(options);
-        var session = await RemoteClientSessionFactory.ConnectAsync(options.Endpoints, options.BearerTokenProvider, options.Serializer, tlsOptions, cancellationToken)
-                                                      .ConfigureAwait(false);
+        var session = await RemoteClientSessionFactory.ConnectAsync(options.Endpoints, options.BearerTokenProvider, options.Serializer, tlsOptions, cancellationToken, options.ClusterRoutingEnabled)
+                                                       .ConfigureAwait(false);
         return new SquirixClient(session);
     }
 
@@ -203,6 +205,51 @@ public sealed class SquirixClient : ISquirixClient
         {
             _throwIfDisposed();
             return _inner.UpdateAsync(key, value, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<bool> TryUpdateAsync(string key, T? value, string versionToken, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.TryUpdateAsync(key, value, versionToken, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.GetManyAsync(keys, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.RemoveManyAtomicAsync(keys, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<CacheScanPage> ScanAsync(int pageSize, string? cursor = null, CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.ScanAsync(pageSize, cursor, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<ImmutableArray<CacheClearGroupResult>> ClearAsync(CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.ClearAsync(cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<CacheBatchItemResult<bool>>> SetManyAsync(
+            IReadOnlyList<KeyValuePair<string, T?>> entries,
+            CacheEntryOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            _throwIfDisposed();
+            return _inner.SetManyAsync(entries, options, cancellationToken);
         }
     }
 }

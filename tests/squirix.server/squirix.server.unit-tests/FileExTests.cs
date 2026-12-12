@@ -119,6 +119,30 @@ public sealed class FileExTests : ServerUnitTestBase
         _ = await Assert.That(File.Exists(finalPath)).IsFalse();
     }
 
+    /// <summary>A checkpoint keeps the existing temp file untouched while another Windows handle has it open.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task CheckpointOpenWaitsForSharingViolation(CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var dir = new TempDirectory("squirix-fileex-checkpoint");
+        var path = Path.Join(dir, "checkpoint.tmp");
+        await File.WriteAllBytesAsync(path, ReadOnlyMemory<byte>.Of(1, 2, 3), cancellationToken);
+        using var holder = File.OpenHandle(path);
+        var clock = new DueTimerClock(FileEx.PublishRetryDelay);
+        var opening = FileEx.OpenCheckpointTempAsync(path, clock, cancellationToken).AsTask();
+        _ = await Assert.That(opening.IsCompleted).IsFalse();
+        _ = await Assert.That(RandomAccess.GetLength(holder)).IsEqualTo(3L);
+        await clock.TimerCreated.WaitAsync(cancellationToken);
+        holder.Dispose();
+        clock.Advance(FileEx.PublishRetryDelay);
+
+        using var opened = await opening.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(RandomAccess.GetLength(opened)).IsEqualTo(0L);
+    }
+
     /// <summary>PublishFile moves a temp file to its final location and flushes the directory.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

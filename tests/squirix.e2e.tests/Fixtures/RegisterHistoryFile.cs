@@ -1,3 +1,4 @@
+using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
@@ -67,6 +68,22 @@ internal static class RegisterHistoryFile
         json.WriteEndArray();
         json.WriteEndObject();
         _ = await FlushAsync(json, buffer, handle, offset, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task SaveAfterAsync(Task running, bool ignoreCancellation, (string Path, RegisterHistory History) artifact)
+    {
+        try
+        {
+            await running.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ignoreCancellation)
+        {
+            // Preserve the original failure when cleanup cancels the workload.
+        }
+        finally
+        {
+            await SaveAsync(artifact.Path, artifact.History, CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Rechecks the exact captured history, independently of scheduler timing on a rerun.</summary>

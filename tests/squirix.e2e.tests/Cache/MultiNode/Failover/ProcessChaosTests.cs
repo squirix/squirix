@@ -8,7 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures;
-using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Networking;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -29,12 +29,13 @@ public sealed class ProcessChaosTests
     {
         var control = Required("SQUIRIX_CHAOS_CONTROL");
         var endpoints = Required("SQUIRIX_CHAOS_ENDPOINTS").Split(';');
-        var keys = DiskKeys(endpoints.Length);
+        var tags = await ReadGroupTagsAsync(control, endpoints, cancellationToken);
+        var keys = DiskKeys(tags[0]);
         var confirmed = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 0; i < 4; i++)
             confirmed.Add(keys[i], DiskPayload(i + 1));
 
-        await using (var client = await ConnectAsync([endpoints[1]], cancellationToken))
+        await using (var client = await ConnectAsync(endpoints, cancellationToken))
         {
             var cache = await client.GetCacheAsync<string>("disk-recovery", cancellationToken);
             foreach (var (key, value) in confirmed)
@@ -48,7 +49,7 @@ public sealed class ProcessChaosTests
         }
 
         await WaitForFileAsync(Path.Join(control, "owner-restarted"), cancellationToken);
-        await using (var client = await ConnectAsync([endpoints[1]], cancellationToken))
+        await using (var client = await ConnectAsync(endpoints, cancellationToken))
         {
             var cache = await client.GetCacheAsync<string>("disk-recovery", cancellationToken);
             await AssertConfirmedAsync(cache, confirmed, cancellationToken);
@@ -79,6 +80,7 @@ public sealed class ProcessChaosTests
         var endpoints = Required("SQUIRIX_CHAOS_ENDPOINTS").Split(';');
         var steps = int.Parse(Required("SQUIRIX_CHAOS_STEPS"), CultureInfo.InvariantCulture);
         var probeStep = int.Parse(Required("SQUIRIX_CHAOS_PROBE_STEP"), CultureInfo.InvariantCulture);
+        var tags = await ReadGroupTagsAsync(control, endpoints, cancellationToken);
         await using var writer = await ConnectAsync(endpoints, cancellationToken);
         await using var reader = await ConnectAsync(endpoints, cancellationToken);
         var writeCache = await writer.GetCacheAsync<long>("process-chaos", cancellationToken);
@@ -87,7 +89,7 @@ public sealed class ProcessChaosTests
         for (var step = 0; step < steps; step++)
         {
             var prefix = Path.Join(control, step.ToString(CultureInfo.InvariantCulture));
-            var keys = KeysForStep(endpoints.Length, step);
+            var keys = KeysForStep(tags, step);
             var workload = new RegisterWorkload(writeCache, readCache, keys) { Pace = TimeSpan.FromMilliseconds(100) };
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             long recoveredAt;
@@ -101,7 +103,7 @@ public sealed class ProcessChaosTests
                 {
                     await WaitForProgressAsync(workload.History, running, control, cancellationToken);
                     await File.WriteAllTextAsync(prefix + ".ready", "ready", cancellationToken);
-                    var probeKey = step == probeStep ? KeysForStep(endpoints.Length, steps + 1)[0] : null;
+                    var probeKey = step == probeStep ? KeysForStep(tags, steps + 1)[0] : null;
                     await WaitForFaultRecoveryAsync(prefix, writeCache, probeKey, cancellationToken);
                     recoveredAt = Stopwatch.GetTimestamp();
                     await WaitForRecoveredWritesAsync(workload.History, keys, recoveredAt, running, control, cancellationToken);
@@ -115,7 +117,7 @@ public sealed class ProcessChaosTests
                 finally
                 {
                     _ = done.TrySetResult();
-                    await FinishWorkloadAsync(running, failed && stop.IsCancellationRequested, (prefix + ".history.json", workload.History));
+                    await RegisterHistoryFile.SaveAfterAsync(running, failed && stop.IsCancellationRequested, (prefix + ".history.json", workload.History));
                 }
             }
             finally
@@ -130,7 +132,7 @@ public sealed class ProcessChaosTests
             _ = await Assert.That(workload.History.Check(cancellationToken)).IsEmpty().Because(prefix);
         }
 
-        await VerifyRestartAsync(control, endpoints, histories, cancellationToken);
+        await VerifyRestartAsync(control, endpoints, tags, histories, cancellationToken);
     }
 
     /// <summary>Replays a saved artifact without starting any server.</summary>
@@ -139,22 +141,6 @@ public sealed class ProcessChaosTests
     [Explicit]
     public async Task SavedHistoryHasLegalOrder(CancellationToken cancellationToken) =>
         _ = await Assert.That(await RegisterHistoryFile.CheckAsync(Required("SQUIRIX_CHAOS_HISTORY"), cancellationToken)).IsEmpty();
-
-    internal static async Task FinishWorkloadAsync(Task running, bool ignoreCancellation, (string Path, RegisterHistory History) artifact)
-    {
-        try
-        {
-            await running;
-        }
-        catch (OperationCanceledException) when (ignoreCancellation)
-        {
-            // Preserve the original failure when cleanup cancels the workload.
-        }
-        finally
-        {
-            await RegisterHistoryFile.SaveAsync(artifact.Path, artifact.History, CancellationToken.None);
-        }
-    }
 
     private static async Task AssertConfirmedAsync(ICache<string> cache, Dictionary<string, string> confirmed, CancellationToken cancellationToken)
     {
@@ -182,15 +168,11 @@ public sealed class ProcessChaosTests
         },
         cancellationToken);
 
-    private static string[] DiskKeys(int replicas)
+    private static string[] DiskKeys(string tag)
     {
-        var nodes = new string[replicas];
-        for (var i = 0; i < nodes.Length; i++)
-            nodes[i] = "n" + i.ToString(CultureInfo.InvariantCulture);
-        var ring = new TestKeyOwnerHelper(nodes);
         var keys = new string[6];
         for (var i = 0; i < keys.Length; i++)
-            keys[i] = ring.FindKeyOwnedBy("disk-recovery", "n1", $"confirmed-{i}-");
+            keys[i] = string.Create(CultureInfo.InvariantCulture, $"confirmed-{i}:{{{tag}}}");
         return keys;
     }
 
@@ -202,16 +184,29 @@ public sealed class ProcessChaosTests
         return Convert.ToBase64String(value);
     }
 
-    private static string[] KeysForStep(int replicas, int step)
+    private static string[] KeysForStep(string[] tags, int step)
     {
-        var nodes = new string[replicas];
-        for (var i = 0; i < nodes.Length; i++)
-            nodes[i] = "n" + i.ToString(CultureInfo.InvariantCulture);
-        var ring = new TestKeyOwnerHelper(nodes);
-        var keys = new string[replicas];
+        var keys = new string[tags.Length];
         for (var i = 0; i < keys.Length; i++)
-            keys[i] = ring.FindKeyOwnedBy("process-chaos", nodes[i], $"step-{step}-{i}-");
+            keys[i] = string.Create(CultureInfo.InvariantCulture, $"step-{step}-{i}:{{{tags[i]}}}");
         return keys;
+    }
+
+    private static async Task<string[]> ReadGroupTagsAsync(string control, string[] endpoints, CancellationToken cancellationToken)
+    {
+        var groups = await DynamicTopologyProbe.ReadGroupKeysAsync(
+            new Uri(endpoints[0]), endpoints.Length, cancellationToken, Required("SQUIRIX_CHAOS_TOKEN"));
+        var ordered = new List<KeyValuePair<string, string>>(groups);
+        ordered.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.Value, right.Value));
+
+        var path = Path.Join(control, "target-group");
+        await File.WriteAllTextAsync(path + ".tmp", ordered[0].Key, cancellationToken);
+        File.Move(path + ".tmp", path);
+        var tags = new string[ordered.Count];
+        for (var index = 0; index < tags.Length; index++)
+            tags[index] = ordered[index].Value;
+
+        return tags;
     }
 
     private static string Missing(string name) => throw new InvalidOperationException($"{name} must be set by the process chaos runner.");
@@ -276,6 +271,7 @@ public sealed class ProcessChaosTests
     private static async Task VerifyRestartAsync(
         string control,
         string[] endpoints,
+        string[] tags,
         List<(RegisterHistory History, string[] Keys, string Path)> histories,
         CancellationToken cancellationToken)
     {
@@ -291,7 +287,7 @@ public sealed class ProcessChaosTests
 
         await using var restarted = await ConnectAsync(endpoints, cancellationToken);
         var restartedCache = await restarted.GetCacheAsync<long>("process-chaos", cancellationToken);
-        foreach (var key in KeysForStep(endpoints.Length, histories.Count))
+        foreach (var key in KeysForStep(tags, histories.Count))
             await restartedCache.SetAsync(key, 1L, cancellationToken: cancellationToken);
     }
 

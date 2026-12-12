@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
@@ -18,6 +19,7 @@ namespace Squirix.Server.Adapters.Wire.Replication;
 internal sealed class SquirixReplicationServiceAdapter
 {
     private readonly ulong _configurationGeneration;
+    private readonly bool _dynamic;
     private readonly ReplicaFollower? _follower;
     private readonly MtlsOptions _mtlsOptions;
     private readonly ICriticalMemoryPressureReader? _memoryPressure;
@@ -62,7 +64,10 @@ internal sealed class SquirixReplicationServiceAdapter
         _votesEnabled = cluster.AutomaticFailoverEnabled;
         _nodeId = cluster.NodeId;
 
-        _topologyFingerprint = TopologyFingerprint.CreateFromTopology(cluster, _mtlsOptions);
+        _dynamic = groups is { ExplicitMetadataGenesis: true };
+        _topologyFingerprint = _dynamic
+            ? TopologyFingerprint.FromDigest(groups!.TopologyFingerprint.Span)
+            : TopologyFingerprint.CreateFromTopology(cluster, _mtlsOptions);
         _configurationGeneration = cluster.ConfigurationGeneration;
     }
 
@@ -72,8 +77,18 @@ internal sealed class SquirixReplicationServiceAdapter
     /// <param name="request">The append request.</param>
     /// <param name="header">Validated replication envelope identity.</param>
     /// <returns>The follower batch to append.</returns>
-    internal static FollowerBatch BuildFollowerBatch(AppendReplicaEntriesRequest request, EnvelopeHeader header) =>
-        new(request.Entries, header.LeaderNodeId, header.Term, request.PrevLogIndex, request.PrevLogTerm, request.LeaderCommitIndex);
+    /// <exception cref="ServerCallException">The request has a malformed voting configuration.</exception>
+    internal static FollowerBatch BuildFollowerBatch(AppendReplicaEntriesRequest request, EnvelopeHeader header)
+    {
+        ReplicaVotingRecord? voting = null;
+        var parsed = request.EffectiveVoting.IsEmpty || ReplicaVotingRecordCodec.TryDecode(request.EffectiveVoting.Span, out voting);
+        return parsed
+            ? new FollowerBatch(request.Entries, header.LeaderNodeId, header.Term, request.PrevLogIndex, request.PrevLogTerm, request.LeaderCommitIndex)
+            {
+                EffectiveVoting = voting,
+            }
+            : throw new ServerCallException(FrameStatus.InvalidArgument, "Append carries an invalid voting configuration.");
+    }
 
     internal async Task<AppendReplicaEntriesResponse> AppendReplicaEntriesAsync(AppendReplicaEntriesRequest request, PeerCallContext context)
     {
@@ -82,6 +97,9 @@ internal sealed class SquirixReplicationServiceAdapter
             return StubAppendRefusal(header);
 
         var batch = BuildFollowerBatch(request, header);
+        if (_dynamic && batch.EffectiveVoting == null)
+            throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic append requires the effective voting configuration.");
+
         var result = await _follower.AppendAsync(header.GroupId, header.TopologyFingerprint, header.ConfigurationGeneration, batch, context.RequestAborted)
                                     .ConfigureAwait(false);
         return new AppendReplicaEntriesResponse
@@ -91,6 +109,7 @@ internal sealed class SquirixReplicationServiceAdapter
             Success = result.Success,
             RefusalCode = result.RefusalCode,
             MemoryPressure = _memoryPressure?.IsCritical() == true,
+            ObservedUtcTicks = result.Success ? ulong.CreateChecked(_follower.ObservedUtcTicks) : 0,
         };
     }
 
@@ -121,7 +140,7 @@ internal sealed class SquirixReplicationServiceAdapter
         return new GetReplicaStatusResponse
         {
             Term = current.CurrentTerm,
-            Role = _follower?.RoleOf(header.GroupId) ?? "follower",
+            Role = _follower?.RoleOf(header.GroupId, current.CurrentTerm) ?? "follower",
             LastLogIndex = current.LastLogIndex,
             CommitIndex = current.CommitIndex,
             Readiness = ReplicaReadinessNames.Of(current.Readiness),
@@ -131,6 +150,7 @@ internal sealed class SquirixReplicationServiceAdapter
             LastLogTerm = current.LastLogTerm,
             AppliedIndex = current.LastAppliedIndex,
             MemberState = GroupMemberStateNames.Of(current.MemberState),
+            CommittedVoting = current.VotingConfiguration is { } voting && voting.Index <= current.CommitIndex ? ReplicaVotingRecordCodec.Encode(voting) : default,
         };
     }
 
@@ -152,10 +172,20 @@ internal sealed class SquirixReplicationServiceAdapter
     internal async Task<ReplicaVoteResponse> TransferLeadershipAsync(LeadershipTransferRequest request, PeerCallContext context)
     {
         var h = EnsureHeader(request.Header, context, true);
-        if (RefusesVotes(h.GroupId) || !TransferTopologyMatches(h) || !string.Equals(request.Target, _nodeId, StringComparison.Ordinal) || string.Equals(h.SenderNodeId, _nodeId, StringComparison.Ordinal))
+        if (RefusesVotes(h.GroupId) || !string.Equals(request.Target, _nodeId, StringComparison.Ordinal) || string.Equals(h.SenderNodeId, _nodeId, StringComparison.Ordinal))
             return StubVoteRefusal();
 
-        var header = new ReplicaRpcHeader(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, h.Term, h.LeaderNodeId, h.SenderNodeId);
+        if (!await CanTransferAsync(h, _nodeId, h.Term, context.RequestAborted).ConfigureAwait(false))
+            return StubVoteRefusal();
+
+        ReplicaVotingRecord? voting = null;
+        if (!request.EffectiveVoting.IsEmpty && !ReplicaVotingRecordCodec.TryDecode(request.EffectiveVoting.Span, out voting))
+            return StubVoteRefusal();
+
+        var header = new ReplicaRpcHeader(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, h.Term, h.LeaderNodeId, h.SenderNodeId)
+        {
+            EffectiveVoting = voting,
+        };
         var accepted = await _follower.AcceptTransferAsync(header, context.RequestAborted).ConfigureAwait(false);
         return new ReplicaVoteResponse { Granted = accepted };
     }
@@ -168,7 +198,8 @@ internal sealed class SquirixReplicationServiceAdapter
 
         // Graceful leadership transfer ADR, D4: the authenticated candidate forwards a hint it accepted from the retiring leader.
         // Under the crash-fault model, voters trust that candidate and independently check their known leader, term and configuration.
-        var transferred = transfer && TransferTopologyMatches(h) && !string.Equals(h.SenderNodeId, h.LeaderNodeId, StringComparison.Ordinal);
+        var transferred = transfer && h.Term > 1 && !string.Equals(h.SenderNodeId, h.LeaderNodeId, StringComparison.Ordinal) &&
+                          await CanTransferAsync(h, h.SenderNodeId, h.Term - 1, context.RequestAborted).ConfigureAwait(false);
         var result = await _follower.PreVoteAsync(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, Ballot(h, request), context.RequestAborted, transferred ? h.LeaderNodeId : null)
                                     .ConfigureAwait(false);
         return MapVote(in result);
@@ -188,8 +219,13 @@ internal sealed class SquirixReplicationServiceAdapter
     internal async Task<TransferReplicaStateResponse> TransferReplicaStateAsync(TransferReplicaStateRequest request, PeerCallContext context)
     {
         _ = EnsureHeader(request.Header, context, true);
-        return _transfers == null
-            ? new TransferReplicaStateResponse { Term = 0, Success = false, RefusalCode = RefusalCodes.NotReady }
+        if (_transfers == null)
+            return new TransferReplicaStateResponse { Term = 0, Success = false, RefusalCode = RefusalCodes.NotReady };
+
+        var missingVoting = _dynamic && request.StepCase == TransferReplicaStateRequest.StepOneofCase.Begin &&
+                            request.Begin.EffectiveVoting == null;
+        return missingVoting
+            ? throw new ServerCallException(FrameStatus.InvalidArgument, "A dynamic transfer requires the effective voting configuration.")
             : await ReplicaTransferWire.ApplyAsync(_transfers, request, context.RequestAborted).ConfigureAwait(false);
     }
 
@@ -197,8 +233,15 @@ internal sealed class SquirixReplicationServiceAdapter
     /// <param name="header">Validated replication envelope identity.</param>
     /// <param name="request">The vote request.</param>
     /// <returns>The ballot for the follower.</returns>
-    private static ElectionVoteRequest Ballot(EnvelopeHeader header, ReplicaVoteRequest request) =>
-        new(header.SenderNodeId, header.Term, request.LastLogIndex, request.LastLogTerm);
+    /// <exception cref="ServerCallException">The supplied voting configuration cannot be decoded.</exception>
+    private static ElectionVoteRequest Ballot(EnvelopeHeader header, ReplicaVoteRequest request)
+    {
+        ReplicaVotingRecord? voting = null;
+        var parsed = request.EffectiveVoting.IsEmpty || ReplicaVotingRecordCodec.TryDecode(request.EffectiveVoting.Span, out voting);
+        return parsed
+            ? new ElectionVoteRequest(header.SenderNodeId, header.Term, request.LastLogIndex, request.LastLogTerm) { EffectiveVoting = voting }
+            : throw new ServerCallException(FrameStatus.InvalidArgument, "Ballot carries an invalid voting configuration.");
+    }
 
     private static ReplicaVoteResponse MapVote(in FollowerLogVoteResult result) => new()
     {
@@ -227,8 +270,12 @@ internal sealed class SquirixReplicationServiceAdapter
         RefusalCode = RefusalCodes.NotReady,
     };
 
-    private bool TransferTopologyMatches(EnvelopeHeader h) =>
-        TransferEnabled && h.ConfigurationGeneration == _configurationGeneration && h.TopologyFingerprint.Span.SequenceEqual(_topologyFingerprint.Bytes);
+    private async ValueTask<bool> CanTransferAsync(EnvelopeHeader header, string candidate, ulong sourceTerm, CancellationToken token) =>
+        TopologyIdentityMatches(header) && (TransferEnabled ||
+            (_follower != null && await _follower.AllowsStartupTransferAsync(header.GroupId, candidate, sourceTerm, token).ConfigureAwait(false)));
+
+    private bool TopologyIdentityMatches(EnvelopeHeader header) =>
+        header.ConfigurationGeneration == _configurationGeneration && header.TopologyFingerprint.Span.SequenceEqual(_topologyFingerprint.Bytes);
 
     /// <summary>Checks whether votes for a group are refused before storage is reached.</summary>
     /// <param name="groupId">Replica group identifier of the vote.</param>
@@ -250,8 +297,11 @@ internal sealed class SquirixReplicationServiceAdapter
 
         _ = PeerAuth.EnsureTrustedPeer(context, _mtlsOptions, _peers, header.SenderNodeId, requireLeader ? header.LeaderNodeId : null);
 
-        const string m = "Unsupported replication envelope schema version.";
-        return header.SchemaVersion != EnvelopeSchema.Version ? throw new ServerCallException(FrameStatus.InvalidArgument, m) : header;
+        const string unsupported = "Unsupported replication envelope schema version.";
+        var checkedHeader = header.SchemaVersion == EnvelopeSchema.Version ? header : throw new ServerCallException(FrameStatus.InvalidArgument, unsupported);
+        return !_dynamic || TopologyIdentityMatches(checkedHeader)
+            ? checkedHeader
+            : throw new ServerCallException(FrameStatus.FailedPrecondition, "Replication envelope does not match the configured dynamic cluster identity.");
     }
 
     /// <summary>Enforces internal-listener + mTLS NodeId binding for closed replication RPCs.</summary>

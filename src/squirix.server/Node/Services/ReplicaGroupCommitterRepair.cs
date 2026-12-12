@@ -193,7 +193,10 @@ internal static class ReplicaGroupCommitterRepair
                 (lease, guard) = await committer.AcquireCatchUpAsync(target.Sender, catchUpToken).ConfigureAwait(false);
                 if (lease == null)
                     return (new ReplicaCatchUpResult(ReplicaCatchUpOutcome.Yielded, 0, 0, 0, 0, 0), false, false);
-                var session = new ReplicaEntryCatchUpSession(target.Log, committer.Probe.SelfId, target.Term);
+                var session = new ReplicaEntryCatchUpSession(target.Log, committer.Probe.SelfId, target.Term)
+                {
+                    EntryPolicy = committer.Registry.EntryPolicy,
+                };
 
                 var result = await session.FinalizeAsync(lease, (ReplicaVerificationProbe.ProbeTimeout, committer.BudgetTimeProvider), catchUpToken).ConfigureAwait(false);
                 if (result.Outcome == ReplicaCatchUpOutcome.CaughtUp)

@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -38,6 +39,19 @@ public sealed class LeadershipTransferTests : ServerUnitTestBase
         _ = await Assert.That(state.Transfers.AcceptTransfer("leader", 7)).IsTrue();
         state.ObserveHigherTerm(8);
         _ = await Assert.That(state.Transfers.TakeTransfer(7)).IsNull();
+    }
+
+    /// <summary>A hint that was valid when queued cannot trigger a campaign after the configuration changes in its term.</summary>
+    [Test]
+    public async Task ConfigChangeDiscardsQueuedHint()
+    {
+        var state = Following();
+        var voting = ReplicaVotingConfiguration.Stable(3);
+        var original = new ReplicaVotingRecord(2, 7, ["leader", "local", "third"], in voting);
+        var after = new ReplicaVotingRecord(3, 7, ["leader", "local", "replacement"], in voting);
+        _ = await Assert.That(state.Transfers.AcceptTransfer("leader", 7, original)).IsTrue();
+
+        _ = await Assert.That(state.Transfers.TakeTransfer(7, after)).IsNull();
     }
 
     /// <summary>Recent contact still protects ordinary and mismatched pre-votes.</summary>

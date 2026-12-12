@@ -104,13 +104,14 @@ internal sealed class PeerHandshakeVerifier
     /// <summary>Gets the time after which a repeated refusal is logged again, by default.</summary>
     private static TimeSpan DefaultRelogInterval => TimeSpan.FromHours(DefaultRelogHours);
 
-    /// <summary>Checks the certificate of an inbound peer connection: it must chain to the trust root and name a configured peer.</summary>
+    /// <summary>Checks the certificate of an inbound peer connection: it must chain to the trust root and name a configured peer unless the listener offers restricted admission.</summary>
     /// <param name="certificate">The client certificate of the connection.</param>
     /// <param name="nodeIds">Configured remote peer node identifiers.</param>
     /// <param name="remoteEndpoint">The remote endpoint of the connection for the refusal log line, formatted only when a refusal is written; <see langword="null" /> when it is not known.</param>
-    /// <returns><see langword="true" /> when the certificate is trusted and names a configured peer.</returns>
+    /// <param name="allowsCatalogJoin">Allows a chain-trusted candidate onto the TLS connection so it can use the catalog admission protocol.</param>
+    /// <returns><see langword="true" /> when the certificate is trusted and names a peer or a candidate for restricted admission.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="certificate" /> or <paramref name="nodeIds" /> is <see langword="null" />.</exception>
-    internal bool VerifyConfiguredPeer(X509Certificate2 certificate, string[] nodeIds, EndPoint? remoteEndpoint = null)
+    internal bool VerifyConfiguredPeer(X509Certificate2 certificate, string[] nodeIds, EndPoint? remoteEndpoint = null, bool allowsCatalogJoin = false)
     {
         ArgumentNullException.ThrowIfNull(certificate);
         ArgumentNullException.ThrowIfNull(nodeIds);
@@ -121,7 +122,7 @@ internal sealed class PeerHandshakeVerifier
             return false;
         }
 
-        if (MtlsTopology.IsRemotePeer(nodeIds, verdict.NodeId))
+        if (allowsCatalogJoin || MtlsTopology.IsRemotePeer(nodeIds, verdict.NodeId))
             return true;
 
         Refuse(certificate, RefusalReason.NotConfiguredPeer, X509ChainStatusFlags.NoError, null, verdict.NodeId, remoteEndpoint, now);

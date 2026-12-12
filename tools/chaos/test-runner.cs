@@ -26,6 +26,7 @@ var scratch = Directory.CreateTempSubdirectory("squirix-chaos-controls-");
 try
 {
     ReplaySchedule();
+    CheckDynamicSettings();
     ParseEvidence();
     await InspectFaultsAsync(scratch.FullName).ConfigureAwait(false);
     await PreserveFailureAfterCleanupAsync(scratch.FullName).ConfigureAwait(false);
@@ -60,7 +61,46 @@ static void ReplaySchedule()
         exit.Count == 2 && exit[0].Nodes.AsSpan().SequenceEqual(rf3[3].Nodes) && exit[1].Nodes.AsSpan().SequenceEqual(rf3[4].Nodes),
         "Exit-only scenarios retain the original two exit faults and their order.");
     var disk = ChaosSchedule.Build(0, 3, "disk-recovery");
-    Check(disk.Count == 1 && disk[0].Nodes[0] == 1, "The disk recovery scenario targets the fixed owner.");
+    Check(
+        disk.Count == 1 && disk[0].Nodes.AsSpan().SequenceEqual([1, 0, 2]),
+        "The RF3 disk recovery plan keeps the original node order before choosing the current leader.");
+}
+
+static void CheckDynamicSettings()
+{
+    var clusterId = Guid.NewGuid();
+    string[] nodes = ["c-n0", "c-n1", "c-n2", "c-n3", "c-n4"];
+    foreach (var replicas in new[] { 3, 5 })
+    {
+        var addresses = nodes[..replicas];
+        var genesis = ChaosClusterSetup.CreateGenesis(clusterId, addresses);
+        var voters = genesis["Voters"]!.AsArray();
+        var members = genesis["DataMembers"]?.AsArray();
+        Check(voters.Count == 3 && (members?.Count ?? 0) == replicas - 3, "Genesis must separate metadata voters from additional data members.");
+
+        var incarnations = new HashSet<Guid>();
+        for (var index = 0; index < replicas; index++)
+        {
+            var member = index < voters.Count ? voters[index]! : members![index - voters.Count]!;
+            var settings = ChaosClusterSetup.CreateSettings(clusterId, addresses[index], index, replicas)["Squirix"]!["Cluster"]!.AsObject();
+            Check(
+                string.Equals(member["NodeId"]!.GetValue<string>(), settings["NodeId"]!.GetValue<string>(), StringComparison.Ordinal)
+                && string.Equals(member["NativeAddress"]!.GetValue<string>(), settings["Uri"]!.GetValue<string>(), StringComparison.Ordinal)
+                && string.Equals(member["PeerAddress"]!.GetValue<string>(), $"https://{addresses[index]}:5001/", StringComparison.Ordinal)
+                && incarnations.Add(Guid.Parse(member["Incarnation"]!.GetValue<string>())),
+                "Every process must have a distinct durable identity and use its advertised genesis endpoints.");
+            Check(
+                string.Equals(settings["ClusterId"]!.GetValue<string>(), genesis["ClusterId"]!.GetValue<string>(), StringComparison.Ordinal)
+                && string.Equals(settings["GenesisManifestPath"]!.GetValue<string>(), "genesis.json", StringComparison.Ordinal)
+                && settings["ReplicaCount"]!.GetValue<int>() == replicas
+                && settings["PersistenceEnabled"]!.GetValue<bool>()
+                && settings["ReplicationEnabled"]!.GetValue<bool>()
+                && settings["AutomaticFailoverEnabled"]!.GetValue<bool>()
+                && settings["QuorumReadsEnabled"]!.GetValue<bool>()
+                && !settings.ContainsKey("Peers"),
+                "All process scenarios must use the same genesis catalog, quorum reads and automatic failover.");
+        }
+    }
 }
 
 static void ParseEvidence()
@@ -85,7 +125,8 @@ static async Task InspectFaultsAsync(string output)
 {
     var calls = new List<string[]>();
     var options = new ChaosOptions(3, "test", output, "synthetic", 1478, "chaos", 15);
-    var session = new ChaosSession(options, CommandAsync) { Started = Stopwatch.GetTimestamp() };
+    const string targetGroup = "1234567890ab8000a000112233445566";
+    var session = new ChaosSession(options, CommandAsync) { Started = Stopwatch.GetTimestamp(), TargetGroup = targetGroup };
     var faults = new ChaosClusterFaults(session);
     await faults.FaultAsync("bridge", [0, 1, 2]).ConfigureAwait(false);
     Check(
@@ -100,7 +141,8 @@ static async Task InspectFaultsAsync(string output)
     var (selected, leader) = await faults.TargetLeaderAsync("pause", planned).ConfigureAwait(false);
     Check(
         selected.AsSpan().SequenceEqual([2, 0, 1]) && planned.AsSpan().SequenceEqual([0, 1, 2])
-        && leader?["term"]?.GetValue<long>() == 4,
+        && leader?["term"]?.GetValue<long>() == 4
+        && string.Equals(leader?["group"]?.GetValue<string>(), targetGroup, StringComparison.Ordinal),
         "Pause must target the unique observed leader and leave the recorded plan intact.");
     _ = await MustFailAsync(
         async () => _ = await faults.AwaitReplacementAsync(2, leader, Stopwatch.GetTimestamp() - (31 * Stopwatch.Frequency)).ConfigureAwait(false),
@@ -120,7 +162,7 @@ static async Task InspectFaultsAsync(string output)
             "exec" when args[^1].Contains("dd if=", StringComparison.Ordinal) => "No space left on device",
             "exec" when args[^1].Contains("/health/ready", StringComparison.Ordinal) => "HTTP/1.1 200 OK",
             "exec" when args[^1].Contains("/metrics", StringComparison.Ordinal) && args[2].EndsWith("-n2", StringComparison.Ordinal)
-                => "HTTP/1.1 200 OK\nsquirix_replication_leader_authority{group=\"n0\"} 1\nsquirix_replication_term{group=\"n0\"} 4",
+                => $"HTTP/1.1 200 OK\nsquirix_replication_leader_authority{{group=\"{targetGroup}\"}} 1\nsquirix_replication_term{{group=\"{targetGroup}\"}} 4",
             "exec" when args[^1].Contains("/metrics", StringComparison.Ordinal) => "HTTP/1.1 503 Unavailable",
             _ => string.Empty,
         };

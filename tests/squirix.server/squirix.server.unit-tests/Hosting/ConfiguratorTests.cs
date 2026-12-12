@@ -256,7 +256,7 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     public async Task ValidateFileFlagsInvalidMemoryPressure(CancellationToken cancellationToken)
     {
         const string json =
-            """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001","Peers":[{"NodeId":"node-a","Uri":"https://localhost:5001"}]},"MemoryPressure":{"highPressureThresholdPercent":95,"criticalPressureThresholdPercent":80}}}""";
+            """{"Squirix":{"Cluster":{"NodeId":"node-a","Uri":"https://localhost:5001"},"MemoryPressure":{"highPressureThresholdPercent":95,"criticalPressureThresholdPercent":80}}}""";
         var path = PathKit.Combine(Dir, "strict.json");
         await File.WriteAllTextAsync(path, json, cancellationToken);
         var (success, error) = await Configurator.ValidateSettingsFileAsync(path, true, cancellationToken);

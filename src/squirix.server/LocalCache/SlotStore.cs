@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Utils;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.LocalCache;
 
@@ -34,14 +37,26 @@ internal sealed class SlotStore<T>
 
     private const long MaximumBuckets = 1L << 31;
     private const int TransferBudget = 8;
+    private readonly SlotInventory<CacheKey>? _inventory;
     private readonly SlotMap _slots = new();
     private BucketTable _table = new(InitialBucketCount);
     private BucketTable? _previous;
     private int _cursor;
     private long _topologyVersion;
 
+    internal SlotStore(bool indexRedisSlots = false)
+    {
+        if (indexRedisSlots)
+        {
+            _inventory = new SlotInventory<CacheKey>();
+            ScanKeys = new ScanKeyInventory();
+        }
+    }
+
     /// <summary>Gets the number of stored nodes; read under the cache lock.</summary>
     internal int Count { get; private set; }
+
+    internal ScanKeyInventory? ScanKeys { get; }
 
     /// <summary>Links a node whose key is not stored; call under the cache lock.</summary>
     /// <param name="key">The key.</param>
@@ -52,6 +67,7 @@ internal sealed class SlotStore<T>
     /// <returns>The published occupant.</returns>
     internal CacheSlot<T> AddLocked(CacheKey key, int hash, NodeCacheEntry<T> entry, EvictionNode<T>? policy, long? bytes)
     {
+        var redisSlot = _inventory == null ? 0 : RedisHashSlot.GetSlot(key.Key);
         if (_previous == null && _table.NeedsRebuild(Count))
         {
             var length = Count >= _table.Length / 2 && _table.Length < MaximumBuckets ? _table.Length * 2 : _table.Length;
@@ -64,6 +80,8 @@ internal sealed class SlotStore<T>
         var node = _slots.Add(key, hash, entry, policy, bytes, out var slot);
         if (head == 0)
             _table.Used++;
+        _inventory?.Add(redisSlot, key);
+        ScanKeys?.Add(key);
         Volatile.Write(ref head, slot);
         Count++;
         return node;
@@ -83,6 +101,26 @@ internal sealed class SlotStore<T>
             keys[index++] = nodes.Current.Key;
 
         return keys;
+    }
+
+    /// <summary>Copies the keys of one Redis slot under the cache lock.</summary>
+    /// <param name="slot">The Redis slot to read.</param>
+    /// <returns>A copy of the slot's resident keys.</returns>
+    internal CacheKey[] CopySlotKeysLocked(int slot)
+    {
+        if (_inventory != null)
+            return _inventory.TryGetKeys(slot, out var keys) ? [.. keys] : [];
+
+        var selected = new List<CacheKey>();
+        var nodes = _slots.GetEnumerator();
+        while (nodes.MoveNext())
+        {
+            var key = nodes.Current.Key;
+            if (RedisHashSlot.GetSlot(key.Key) == slot)
+                selected.Add(key);
+        }
+
+        return [.. selected];
     }
 
     /// <summary>Reads the stored entry of a key without the cache lock.</summary>
@@ -136,6 +174,13 @@ internal sealed class SlotStore<T>
         var slots = _slots.PageFor(node.Slot);
         var offset = SlotPageBase.OffsetOf(node.Slot);
         slots.PrepareRemove(offset);
+        if (_inventory != null)
+        {
+            var key = node.Key;
+            _inventory.Remove(RedisHashSlot.GetSlot(key.Key), key);
+            ScanKeys?.Remove(key);
+        }
+
         _ = Interlocked.Increment(ref _topologyVersion);
         if (link.Previous)
             Volatile.Write(ref _previous!.WritableBucket(link.Index), -1);
@@ -479,6 +524,7 @@ internal sealed class SlotStore<T>
             if (bytes is { } charge)
                 page.SetCharge(offset, charge);
             page.PrepareMetadata(entry.ExpiresUtc, entry.Tags, policy);
+            page.PrepareOrigin(entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
             page.StorePayload(offset, new SlotPayload<T>(key, entry.Value), space.Used + 1 == page.Length);
             space = space.Free == 0
                 ? space with { Created = space.Created + 1, Used = space.Used + 1 }
@@ -492,6 +538,7 @@ internal sealed class SlotStore<T>
             page.SetVersion(offset, entry.Version);
             page.SetDeadline(offset, entry.ExpiresUtc);
             page.SetTags(offset, entry.Tags);
+            page.SetOrigin(offset, entry.ReplicaOrigin, entry.InheritedVersion);
             page.SetPolicy(offset, policy);
 
             // Publish the identity last so readers cannot see a partially initialized occupant.

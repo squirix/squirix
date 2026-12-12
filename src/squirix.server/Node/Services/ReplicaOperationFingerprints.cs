@@ -42,6 +42,9 @@ internal static class ReplicaOperationFingerprints
 
     internal static byte[] Remove(string operationId, string cacheName, string key) => Compute(operationId, cacheName, key, ReplicaMutationKinds.Remove, []);
 
+    internal static byte[] RemoveMany(string operationId, string cacheName, string[] keys, ReadOnlySpan<byte> encoded) =>
+        Compute(operationId, cacheName, keys[0], ReplicaAtomicRemove.Kind, encoded);
+
     internal static byte[] RemoveExpiration(string operationId, string cacheName, string key) =>
         Compute(operationId, cacheName, key, ReplicaMutationKinds.RemoveExpiration, []);
 
@@ -65,7 +68,9 @@ internal static class ReplicaOperationFingerprints
         Compute(operationId, cacheName, key, ReplicaMutationKinds.TryAdd, entry.MapToWire());
 
     internal static byte[] ReplaceEntry(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry) =>
-        Compute(operationId, cacheName, key, "replace-entry", entry.MapToWire());
+        entry.ExpectedVersion is { } expected
+            ? Compute(operationId, cacheName, key, "compare-update/" + EntryVersionWire.ToToken(ServerCacheVersion.Encode(expected.Origin).GetValueOrDefault()), ServerWireMapping.CacheValueToWire(entry.Value))
+            : Compute(operationId, cacheName, key, "replace-entry", entry.MapToWire());
 
     internal static byte[] Update(string operationId, string cacheName, string key, in StoredValue value) =>
         Compute(operationId, cacheName, key, ReplicaMutationKinds.Update, ServerWireMapping.CacheValueToWire(value));

@@ -89,7 +89,13 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         Pipeline = pipeline;
         FaultHooks = faultHooks;
         Idempotency = idempotency;
-        Quorum = new ReplicaCommitQuorum(options.ReplicaCount, options.InitialCommitIndex, eligibility);
+        Eligibility = eligibility;
+        if (options.Voting is { } voting && voting.SlotCount != options.ReplicaCount)
+            throw new ArgumentException("The configured voter slots must match the replica table.", nameof(options));
+
+        Quorum = options.Voting is { } configuration
+            ? new ReplicaCommitQuorum(in configuration, options.InitialCommitIndex, eligibility)
+            : new ReplicaCommitQuorum(options.ReplicaCount, options.InitialCommitIndex, eligibility);
 
         // The leader durably holds its whole log: its own slot counts through the recovered tail, followers only once verified.
         LeaderReplicaIndex = options.LeaderReplicaIndex;
@@ -113,6 +119,9 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
 
     /// <summary>Gets the task source completed when disposal starts: admission then refuses new commits and background follower observation stops waiting.</summary>
     internal TaskCompletionSource Disposing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Gets the participation gate for this coordinator's exact replica slot table.</summary>
+    internal ReplicaEligibility? Eligibility { get; }
 
     /// <summary>Gets the fault-injection hooks.</summary>
     internal IReplicaCommitFaultHooks FaultHooks { get; }
@@ -158,6 +167,9 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
 
     /// <summary>Gets the quorum that records acknowledgements.</summary>
     internal ReplicaCommitQuorum Quorum { get; }
+
+    /// <summary>Gets the identities of the durable replica slot table of a dynamic coordinator.</summary>
+    internal ReplicaVotingRecord? VotingRecord { get; init; }
 
     /// <summary>Initializes the total dispose wait for owned work before it is abandoned; 5 seconds unless set.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The budget is not positive.</exception>
@@ -393,7 +405,7 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
     {
         foreach (var entry in run)
         {
-            if (GroupRecordKinds.FromScope(entry.OperationScope) == GroupRecordKind.UserMutation)
+            if (!entry.IsControlRecord && GroupRecordKinds.FromScope(entry.OperationScope) == GroupRecordKind.UserMutation)
                 continue;
             await Pipeline.AdvanceCommitIndexAsync(index, cancellationToken).ConfigureAwait(false);
             return true;
@@ -476,6 +488,15 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         }
     }
 
+    private ulong RevalidateCommitIndex(ulong lastIndex)
+    {
+        // A heartbeat can demote a follower after the majority wait. Never acknowledge an unapplied suffix.
+        var index = Quorum.FindCommitIndex(_commitIndex, lastIndex);
+        return index < lastIndex
+            ? throw new InvalidOperationException("The eligible quorum no longer covers the pending write.")
+            : index;
+    }
+
     private async Task<ReadOnlyMemory<byte>> ExecuteOrderedAsync(
         PreparedReplicaMutation[] run,
         bool batch,
@@ -525,12 +546,11 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         }
 
         // Decision point: a durable majority holds the entry, so it is committed. Neither the caller nor the budget may stop
-        // the rest; it stops only when the pipeline fails (journal failure latch) or shuts down. A failure here still reports
+        // the rest. A lost quorum at revalidation, pipeline failure or shutdown still reports
         // an unknown outcome and keeps the entry in PendingApply, so ApplyCommittedAsync or the next commit applies it in order.
         var committed = CancellationToken.None;
         await FaultHooks.OnStageAsync(ReplicaCommitStage.MajorityReached, mutation, committed).ConfigureAwait(false);
-        var previousCommitIndex = _commitIndex;
-        var commitIndex = Quorum.FindCommitIndex(previousCommitIndex, mutation.LogIndex);
+        var commitIndex = RevalidateCommitIndex(mutation.LogIndex);
         var checkpointed = await AdvanceWriteCommitAsync(run, commitIndex, committed).ConfigureAwait(false);
         Volatile.Write(ref _commitIndex, commitIndex);
         await FaultHooks.OnStageAsync(checkpointed ? ReplicaCommitStage.CommitIndexDurable : ReplicaCommitStage.CommitIndexDeferred, mutation, committed).ConfigureAwait(false);

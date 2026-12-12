@@ -1,6 +1,6 @@
 using System;
 using System.Buffers;
-using System.Collections.Frozen;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -13,6 +13,7 @@ using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Journaling.Abstractions;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Services;
@@ -44,7 +45,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     private readonly IJournalCoordinator _journal;
     private readonly ILogicalNamespacedCache<StoredValue> _local;
     private readonly ISnapshotReadinessStatus _snapshots;
-    private readonly FrozenDictionary<string, GroupWork> _work;
+    private readonly ConcurrentDictionary<string, GroupWork> _work = new(StringComparer.Ordinal);
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaStateSink" /> class.</summary>
     /// <param name="appliers">The appliers of the served groups, whose driver lease the sink takes and whose applied index it reseeds.</param>
@@ -76,11 +77,6 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         _entries = entries;
         _journal = journal;
         _snapshots = snapshots;
-        var work = new Dictionary<string, GroupWork>(appliers.GroupIds.Count, StringComparer.Ordinal);
-        for (var i = 0; i < appliers.GroupIds.Count; i++)
-            work.Add(appliers.GroupIds[i], new GroupWork());
-
-        _work = work.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     /// <inheritdoc />
@@ -93,11 +89,16 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     /// <remarks>Waits for local recovery first: a journal replay that ran after the wipe could insert keys the wipe removed.</remarks>
     public async ValueTask<bool> EnterAsync(string groupId, CancellationToken cancellationToken)
     {
-        await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
-        if (_committers.Leads(groupId) || !await _appliers.For(groupId).DriverLease.TryLeadAsync(cancellationToken).ConfigureAwait(false))
+        if (_appliers.For(groupId).Catalog == null)
+            await _journal.WaitForStartupAsync(cancellationToken).ConfigureAwait(false);
+        if (_committers.Leads(groupId))
             return false;
 
-        _work[groupId].Reset();
+        var work = _work.GetOrAdd(groupId, static _ => new GroupWork());
+        if (!await _appliers.For(groupId).DriverLease.TryLeadAsync(cancellationToken).ConfigureAwait(false))
+            return false;
+
+        work.Reset();
         return true;
     }
 
@@ -110,6 +111,16 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
 
     /// <inheritdoc />
     public void ResetAppliedTo(string groupId, ulong index) => _appliers.For(groupId).ResetTo(index);
+
+    /// <inheritdoc />
+    public bool ValidatesData(in GroupSnapshot snapshot) =>
+        ReplicaGroupCommitterTransfer.CanTransfer(in snapshot, _appliers.For(snapshot.GroupId).Owners as ISlotEpochAuthority);
+
+    /// <inheritdoc />
+    public bool ValidatesCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog?.ValidatesImage(in snapshot) == true;
+
+    /// <inheritdoc />
+    public void AdoptCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog!.AdoptImage(in snapshot);
 
     /// <inheritdoc />
     public async ValueTask<ReplicaStateTotals> SealAsync(string groupId, CancellationToken cancellationToken)
@@ -127,7 +138,15 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxExamined);
         var work = _work[groupId];
-        var cursor = work.Cursor ??= _entries.EnumerateKeysAsync(groupId, CancellationToken.None).GetAsyncEnumerator(CancellationToken.None);
+        if (work.Cursor == null)
+        {
+            await _appliers.WaitForReplayEffectsAsync(cancellationToken).ConfigureAwait(false);
+            work.Cursor = _entries.EnumerateKeysAsync(groupId, CancellationToken.None).GetAsyncEnumerator(CancellationToken.None);
+        }
+
+        // Never wait for other groups while holding our gate. Opposite snapshot installs can run concurrently.
+        using var replay = await _appliers.For(groupId).ReplayEffectGate.LockAsync(cancellationToken).ConfigureAwait(false);
+        var cursor = work.Cursor;
         for (var examined = 0; examined < maxExamined; examined++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -141,6 +160,12 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
 
                 pending = cursor.Current;
                 work.PendingKey = pending;
+            }
+            else if (!string.Equals(_entries.OwnerOf(pending.Namespace, pending.Key), groupId, StringComparison.Ordinal))
+            {
+                // A busy journal deferred this removal across a change of owner.
+                work.PendingKey = null;
+                continue;
             }
 
             if (_journal.AtHighWater || !await TryRemoveAsync(pending).ConfigureAwait(false))
@@ -162,6 +187,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         if (entries.IsEmpty || _journal.AtHighWater)
             return 0;
 
+        // A target wipe must drain writes admitted under a previous catalog view before it replaces the interval.
+        using var replay = await _appliers.For(groupId).ReplayEffectGate.LockAsync(cancellationToken).ConfigureAwait(false);
         var keys = ArrayPool<string>.Shared.Rent(entries.Length);
         try
         {

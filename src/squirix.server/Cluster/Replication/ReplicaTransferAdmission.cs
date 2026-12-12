@@ -30,6 +30,9 @@ internal static class ReplicaTransferAdmission
     internal static string? Refusal(in ReplicaTransferHeader header, in ReplicaTransferBaseline baseline, in FollowerLogStatus status, in GroupLeaderView view) => true switch
     {
         _ when status.IsTopologyMismatch(baseline.Fingerprint, baseline.Generation) => RefusalCodes.TopologyMismatch,
+        _ when baseline.EffectiveVoting is { } voting &&
+               (voting.Term > header.LeaderTerm || !voting.CanVote(header.LeaderNodeId) ||
+                status.VotingConfiguration?.ConflictsWith(voting, status.EffectiveCommitIndex) == true) => RefusalCodes.TopologyMismatch,
         _ when header.LeaderTerm < status.CurrentTerm || view.Known.LeadsTermInstead(header.LeaderNodeId, header.LeaderTerm) => RefusalCodes.StaleTerm,
         _ when baseline.IndexTerm == 0UL || baseline.IndexTerm > header.LeaderTerm => RefusalCodes.ChecksumMismatch,
         _ when status.MemberState == GroupMemberState.Unseeded && !baseline.CeilingChecked => RefusalCodes.Unseeded,

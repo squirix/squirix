@@ -35,6 +35,7 @@ internal static class FollowerLogStateInstall
         {
             (false, _) => FollowerLogRefusal.NotReady,
             (true, true) => FollowerLogRefusal.TopologyMismatch,
+            _ when RefusesLeaderVoting(journal, owner, in transfer.Leader) => FollowerLogRefusal.TopologyMismatch,
             _ => RefuseTransfer(in meta, in transfer.Leader, (transfer.Index, FollowerLogAppend.EffectiveCommitIndex(owner))) ?? RefuseSnapshot(journal, owner, in transfer.Snapshot),
         };
         if (refusal != null || meta.MemberState == GroupMemberState.Unseeded)
@@ -55,6 +56,7 @@ internal static class FollowerLogStateInstall
             (false, _, _) => GroupSnapshotCaptureOutcome.NotReady,
             (true, false, _) => GroupSnapshotCaptureOutcome.NotComplete,
             (true, true, true) => GroupSnapshotCaptureOutcome.NothingApplied,
+            _ when journal.TargetStages.Pins(index) => GroupSnapshotCaptureOutcome.NotReady,
             _ when owner.Idempotency.HasUnresolvedThrough(index) => GroupSnapshotCaptureOutcome.UnresolvedOutcome,
             _ => GroupSnapshotCaptureOutcome.Captured,
         };
@@ -71,7 +73,7 @@ internal static class FollowerLogStateInstall
         StateInstallLeader leader,
         CancellationToken cancellationToken)
     {
-        var refusal = open ? RefuseCompletion(owner, in snapshot, in leader) : FollowerLogRefusal.NotReady;
+        var refusal = open ? RefuseCompletion(journal, owner, in snapshot, in leader) : FollowerLogRefusal.NotReady;
         if (refusal != null)
             return GroupSnapshotInstallResult.Refused(refusal);
 
@@ -107,8 +109,9 @@ internal static class FollowerLogStateInstall
     {
         // Both restores precede the log replacement, so a fault during it cannot leave the in-memory map holding entries the transfer
         // discarded. The restore keeps every committed outcome whatever the idempotency capacity, which bounds new reservations only.
-        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm));
+        owner.RestoreBaseline(SnapshotBaseline.From(in snapshot));
         owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, []);
+        owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
 
         // The log holds nothing above the baseline: the transferred state is the committed prefix, and the leader sends what follows.
         var length = await FollowerLogDurable.ReplaceLogAsync(journal, owner, default, null, cancellationToken).ConfigureAwait(false);
@@ -159,12 +162,12 @@ internal static class FollowerLogStateInstall
         {
             _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
             _ when topologyMismatch != null => topologyMismatch,
-            _ when IsMalformed(owner, in snapshot) || !journal.Snapshot.Fits(snapshot) => FollowerLogRefusal.NotReady,
+            _ when IsMalformed(journal, owner, in snapshot) || !journal.Snapshot.Fits(snapshot) => FollowerLogRefusal.NotReady,
             _ => null,
         };
     }
 
-    private static string? RefuseCompletion(IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
+    private static string? RefuseCompletion(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
     {
         var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
         var state = owner.Meta.MemberState;
@@ -174,18 +177,20 @@ internal static class FollowerLogStateInstall
             _ when state == GroupMemberState.Complete => FollowerLogRefusal.NotReady,
             _ when !string.Equals(snapshot.GroupId, owner.GroupId, StringComparison.Ordinal) => FollowerLogRefusal.NotMember,
             _ when topologyMismatch != null => topologyMismatch,
+            _ when RefusesLeaderVoting(journal, owner, in leader) => FollowerLogRefusal.TopologyMismatch,
             _ when leader.Term < owner.Meta.CurrentTerm => FollowerLogRefusal.StaleTerm,
-            _ when IsMalformed(owner, in snapshot) => FollowerLogRefusal.NotReady,
+            _ when IsMalformed(journal, owner, in snapshot) => FollowerLogRefusal.NotReady,
             _ => null,
         };
     }
 
-    private static bool IsMalformed(IFollowerLogContext owner, in GroupSnapshot snapshot)
+    private static bool IsMalformed(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
     {
         // Terms start at 1, and a zero baseline collides with the "unverifiable term" sentinel and would make recovery discard the whole
         // durable suffix. The transferred state is authoritative for the covered prefix, so one below the durable commit index is refused:
         // durable watermarks never move back. A commit index below the included index is internally inconsistent.
-        var baselineInvalid = snapshot.LastIncludedIndex == 0UL || snapshot.LastIncludedTerm == 0UL || snapshot.CommitIndex < snapshot.LastIncludedIndex;
+        var baselineInvalid = snapshot.LastIncludedIndex == 0UL || snapshot.LastIncludedTerm == 0UL || snapshot.CommitIndex < snapshot.LastIncludedIndex ||
+                              RefusesVotingRestore(journal.Voting.At(FollowerLogAppend.EffectiveCommitIndex(owner)), in snapshot);
         var belowCommit = snapshot.LastIncludedIndex < FollowerLogAppend.EffectiveCommitIndex(owner);
 
         // A snapshot with an unresolved outcome would write invalid idempotency state to disk and poison the next recovery, and so would
@@ -214,6 +219,21 @@ internal static class FollowerLogStateInstall
         }
 
         return false;
+    }
+
+    private static bool RefusesLeaderVoting(FollowerLogJournal journal, IFollowerLogContext owner, in StateInstallLeader leader) =>
+        leader.EffectiveVoting is { } voting &&
+        (voting.Term > leader.Term || !voting.CanVote(leader.NodeId) ||
+         journal.Voting.ConflictsWith(voting, FollowerLogAppend.EffectiveCommitIndex(owner)));
+
+    private static bool RefusesVotingRestore(ReplicaVotingRecord? current, in GroupSnapshot snapshot)
+    {
+        var incoming = snapshot.VotingConfiguration;
+        return incoming == null
+            ? current != null
+            : !incoming.IsAtOrBefore(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm) ||
+              (current != null && (incoming.Index < current.Index || incoming.Term < current.Term ||
+                                   (incoming.Index == current.Index && !incoming.SameConfiguration(current))));
     }
 
     private static async Task StoreAsync(FollowerLogJournal journal, IFollowerLogContext owner, GroupLogMetadata candidate, CancellationToken cancellationToken)

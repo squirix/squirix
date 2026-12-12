@@ -34,6 +34,13 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\EntryVersionWire.cs" Link="Networking\Scurry\EntryVersionWire.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\RedisHashSlot.cs" Link="Transport\Wire\RedisHashSlot.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterNativeRedirect.cs" Link="Networking\Scurry\ClusterNativeRedirect.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterDirectHint.cs" Link="Networking\Scurry\ClusterDirectHint.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\ClusterScanContract.cs" Link="Transport\Wire\ClusterScanContract.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\AtomicSlotContract.cs" Link="Transport\Wire\AtomicSlotContract.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterDirectCall.cs" Link="Networking\Scurry\ClusterDirectCall.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\CacheMessages.g.cs" Link="Networking\Scurry\CacheMessages.g.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\CacheWritePayload.cs" Link="Networking\Scurry\CacheWritePayload.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\GetDistributedAsyncResponse.cs" Link="Networking\Scurry\GetDistributedAsyncResponse.cs"/>

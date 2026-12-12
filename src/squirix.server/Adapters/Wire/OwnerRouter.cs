@@ -89,6 +89,8 @@ internal sealed class OwnerRouter
     internal bool HasSoleOwner => _soleOwner != null;
 
     internal IRoutedKeyContext? KeyContext { get; init; }
+    internal IClusterDirectAuthority? ClusterDirectAuthority { get; init; }
+    internal OwnerRouteMetrics? Routes { get; init; }
 
     internal void EnsureNotFenced() => _ringAgreement.EnsureNotFenced();
 
@@ -134,18 +136,40 @@ internal sealed class OwnerRouter
 
         var groupId = _soleOwner ?? _ownershipResolver.GetOwner(canonicalName, key);
         (request ?? KeyContext)?.RecordRoute(canonicalName, key, null, groupId);
+        var native = request?.ClusterDirectHint;
+        if (native is { } hint)
+        {
+            if (ClusterDirectAuthority == null)
+                throw new ServerCallException(FrameStatus.Unimplemented, "Direct cluster routing is disabled.");
+
+            Routes?.DirectRequests?.Add(1);
+            return DirectRoute.ExecuteAsync(
+                this,
+                ClusterDirectAuthority.EnsureLocalAsync(canonicalName, key, groupId, hint, cancellationToken),
+                (groupId, request?.RequiredLocalGroup, hint.Term),
+                state,
+                local,
+                cancellationToken);
+        }
+
         if (_soleOwner != null)
             return local(state, cancellationToken);
+
+        var expected = request?.RequiredLocalGroup;
+        if (expected != null && !string.Equals(expected, groupId, StringComparison.Ordinal))
+            throw ServerOpContract.SlotTransferInProgress();
 
         var route = ResolveNow(groupId);
 
         // An internal call is itself the single hop: it runs here or is refused. Elected right before it, this node may still wait for its own
         // authority. A static table never refutes a route, so a reroute could only repeat the refused attempt: one attempt, its refusal relayed.
-        return (Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
+        return (Direct: expected != null, Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
         {
-            (true, false) when !IsSelf(in route) && AwaitsAuthority(groupId) => AwaitAuthorityAsync(groupId, route, StartCall(deadlineBudget), state, local, cancellationToken),
-            (true, _) when !IsSelf(in route) => throw RefuseInternal(groupId, in route),
-            (true, _) or (_, true) => AttemptAsync(in route, state, forward, local, deadlineBudget, cancellationToken),
+            (true, _, _) when IsSelf(in route) => local(state, cancellationToken),
+            (true, _, _) => throw RefuseInternal(groupId, in route),
+            (_, true, false) when !IsSelf(in route) && AwaitsAuthority(groupId) => AwaitAuthorityAsync(groupId, route, StartCall(deadlineBudget), state, local, cancellationToken),
+            (_, true, _) when !IsSelf(in route) => throw RefuseInternal(groupId, in route),
+            (_, true, _) or (_, _, true) => AttemptAsync(in route, state, forward, local, deadlineBudget, cancellationToken),
             _ => RouteAsync(groupId, route, StartCall(deadlineBudget), state, forward, local, cancellationToken),
         };
     }
@@ -169,7 +193,14 @@ internal sealed class OwnerRouter
         Func<TState, string, ServerDeadlineBudget?, CancellationToken, Task<TResponse>> forward,
         Func<TState, CancellationToken, ValueTask<TResponse>> local,
         ServerDeadlineBudget? deadlineBudget,
-        CancellationToken cancellationToken) => IsSelf(in route) ? local(state, cancellationToken) : new ValueTask<TResponse>(forward(state, route.NodeId, deadlineBudget, cancellationToken));
+        CancellationToken cancellationToken)
+    {
+        if (IsSelf(in route))
+            return local(state, cancellationToken);
+
+        Routes?.OwnerForwards?.Add(1);
+        return new ValueTask<TResponse>(forward(state, route.NodeId, deadlineBudget, cancellationToken));
+    }
 
     /// <summary>Tells whether this node leads a group without authority yet and has seen no higher term, so it may still get the authority.</summary>
     /// <param name="groupId">The group.</param>
@@ -242,7 +273,11 @@ internal sealed class OwnerRouter
     {
         var known = _table.TryGetLeader(groupId, out var route) || _table.Read(groupId).Served;
         if (!known && !_table.TryGetLearnedLeader(groupId, out route))
-            route = new LeaderRoute(groupId, 0);
+        {
+            route = _replicaGroups is CatalogReplicaLocator catalog
+                ? new LeaderRoute(catalog.PreferredCandidate(groupId) ?? string.Empty, 0)
+                : new LeaderRoute(groupId, 0);
+        }
 
         return route;
     }
@@ -262,8 +297,7 @@ internal sealed class OwnerRouter
             return learned;
 
         // Only a failed connect or a member without a leader reaches here, so the replica set is resolved off the common path.
-        var members = new string[_replicaGroups.ReplicaCount];
-        _replicaGroups.GetReplicaGroup(groupId, members);
+        var members = _replicaGroups.GetReplicaMembers(groupId);
         var at = Array.IndexOf(members, unreachable.NodeId);
         for (var i = 1; i <= members.Length; i++)
         {
@@ -338,8 +372,7 @@ internal sealed class OwnerRouter
             return false;
 
         // Only a stale answer reaches here, so the replica set is resolved off the common path.
-        var members = new string[_replicaGroups.ReplicaCount];
-        _replicaGroups.GetReplicaGroup(groupId, members);
+        var members = _replicaGroups.GetReplicaMembers(groupId);
         return Array.IndexOf(members, hint.NodeId) >= 0;
     }
 
@@ -457,6 +490,27 @@ internal sealed class OwnerRouter
 
                 (route, fromTable, fellBack) = next;
             }
+        }
+    }
+
+    private static class DirectRoute
+    {
+        internal static async ValueTask<TResponse> ExecuteAsync<TState, TResponse>(
+            OwnerRouter router,
+            ValueTask authority,
+            (string Group, string? Expected, ulong Term) target,
+            TState input,
+            Func<TState, CancellationToken, ValueTask<TResponse>> execute,
+            CancellationToken token)
+        {
+            await authority.ConfigureAwait(false);
+            if (target.Expected != null && !string.Equals(target.Expected, target.Group, StringComparison.Ordinal))
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var current = router.ResolveNow(target.Group);
+            return router.IsSelf(in current) && current.Term == target.Term
+                ? await execute(input, token).ConfigureAwait(false)
+                : throw router.RefuseInternal(target.Group, in current);
         }
     }
 }

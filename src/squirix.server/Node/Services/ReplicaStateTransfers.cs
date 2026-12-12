@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
@@ -84,12 +85,13 @@ internal sealed class ReplicaStateTransfers
     /// <param name="election">The election state of the group.</param>
     /// <param name="replicaIndex">The slot of the follower.</param>
     /// <param name="reply">The reply.</param>
+    /// <param name="sent">The term and configuration of the transfer.</param>
     /// <remarks>
     /// An accepted reply is a contact of the follower in the led term and proves the transfer makes progress; a refusal posts the term it
     /// carries, which the election state observes when it is higher. A journal-busy refusal is also a contact, and the transfer is alive while
     /// it lasts; the stall budget of the stream bounds it. None counts toward a commit or a read index confirmation.
     /// </remarks>
-    internal static void Post(ReplicaGroupState election, int replicaIndex, in ReplicaTransferReply reply)
+    internal static void Post(ReplicaGroupState election, int replicaIndex, in ReplicaTransferReply reply, (ulong Term, ReplicaVotingRecord? Voting) sent)
     {
         if (!reply.Success)
         {
@@ -98,8 +100,7 @@ internal sealed class ReplicaStateTransfers
                 return;
         }
 
-        _ = election.RecordFollowerContact(replicaIndex, reply.Term);
-        election.TransferProgress.Record();
+        _ = election.RecordFollowerContact(replicaIndex, reply.Term, sent.Term, sent.Voting, transferProgress: true);
     }
 
     /// <summary>Captures and sends the state of the group to a follower, allowing writes during the stream.</summary>
@@ -136,7 +137,7 @@ internal sealed class ReplicaStateTransfers
 
         var ceiling = unseeded ? await CheckCeilingAsync(committer, target, cancellationToken).ConfigureAwait(false) : ReplicaTransferOutcome.Transferred;
         var (captured, snapshot) = ceiling == ReplicaTransferOutcome.Transferred
-            ? await committer.CaptureForTransferAsync(target, _durability, pin, cancellationToken).ConfigureAwait(false)
+            ? await committer.CaptureForTransferAsync((target.Pipeline, target.Term), _durability, pin, cancellationToken).ConfigureAwait(false)
             : (ceiling, default);
         if (captured != ReplicaTransferOutcome.Transferred)
         {
@@ -148,6 +149,94 @@ internal sealed class ReplicaStateTransfers
         catchUpGate.Dispose();
         var sent = await SendStateAsync(committer, (target, lease), (snapshot, unseeded, othersWait), cancellationToken).ConfigureAwait(false);
         return sent == ReplicaTransferOutcome.Transferred;
+    }
+
+    /// <summary>Repairs a nonvoter outside the voting pipeline and reconciles a catalog-authorized promotion.</summary>
+    /// <param name="committer">The current leader of the group.</param>
+    /// <param name="assignment">The catalog authorization for the nonvoting copy and its promotion.</param>
+    /// <param name="term">The current leader term.</param>
+    /// <param name="token">Cancellation for the attempt and its leadership.</param>
+    /// <returns>A task completing when the repair and any promotion attempt end.</returns>
+    internal async Task SyncLearnerAsync(ReplicaGroupCommitter committer, CatalogLearnerAssignment assignment, ulong term, CancellationToken token)
+    {
+        if (committer.RunningPipeline is not { } pipeline || !committer.Registry.TryGetLog(committer.GroupId, out var log))
+            return;
+
+        var (members, header) = committer.Probe.BuildMembership(term);
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        if (status.CurrentTerm != term || status.VotingConfiguration is not { } voting)
+            return;
+
+        if (voting.IsJoint)
+        {
+            await committer.ReconcileVotingAsync(assignment, null, term, token).ConfigureAwait(false);
+            return;
+        }
+
+        var learner = assignment.Plan.CandidateNodeId;
+        if (!voting.Members.AsSpan().SequenceEqual(members) || voting.CanVote(learner))
+            return;
+
+        var clock = committer.BudgetTimeProvider;
+        var sender = new ReplicaFollowerSender(committer.Gateway, learner, in header, status.LastLogIndex, status.LastLogTerm, committer.CommitBudget)
+        {
+            TimeProvider = clock,
+            ReplyObserver = (_, reply) => committer.Election?.ObserveHigherTerm(reply.CurrentTerm),
+        };
+        await using var close = sender.ConfigureAwait(false);
+        using var lease = await sender.BeginCatchUpAsync(token).ConfigureAwait(false);
+        if (lease == null)
+            return;
+
+        using var pin = committer.TransferPin.Begin();
+        var session = new ReplicaEntryCatchUpSession(log, committer.Probe.SelfId, term) { EntryPolicy = committer.Registry.EntryPolicy };
+        var copied = await session.RunAsync(lease, token).ConfigureAwait(false);
+        if (copied.Outcome is ReplicaCatchUpOutcome.Unseeded or ReplicaCatchUpOutcome.Incomplete or ReplicaCatchUpOutcome.Compacted)
+        {
+            if (!await InstallLearnerAsync(committer, (pipeline, header), learner, pin, token).ConfigureAwait(false))
+                return;
+
+            copied = await session.RunAsync(lease, token).ConfigureAwait(false);
+        }
+
+        if (copied.Outcome == ReplicaCatchUpOutcome.CaughtUp)
+            await committer.ReconcileVotingAsync(assignment, (session, lease, copied.HeldThrough), term, token).ConfigureAwait(false);
+    }
+
+    private async Task<bool> InstallLearnerAsync(
+        ReplicaGroupCommitter committer,
+        (IReplicaCommitPipeline Pipeline, ReplicaRpcHeader Header) source,
+        string learner,
+        ReplicaTransferPin.Session pin,
+        CancellationToken token)
+    {
+        if (TermCeiling == null)
+            return false;
+
+        var header = source.Header;
+        var (members, _) = committer.Probe.BuildMembership(header.Term);
+        var ceiling = await TermCeiling.ReadAsync(members, header, -1, committer.Probe.LeaderReplicaIndex, token).ConfigureAwait(false);
+        committer.Election?.ObserveHigherTerm(ceiling.Highest);
+        if (!ceiling.Suffices || ceiling.Highest > header.Term)
+            return false;
+
+        var (outcome, snapshot) = await committer.CaptureForTransferAsync((source.Pipeline, header.Term), _durability, pin, token).ConfigureAwait(false);
+        if (outcome != ReplicaTransferOutcome.Transferred)
+            return false;
+
+        var clock = committer.BudgetTimeProvider;
+        if (IsCoolingDown(committer.GroupId, learner, clock))
+            return false;
+
+        var stream = new ReplicaTransferStream(_gateway, _options, in header, learner, clock)
+        {
+            CeilingChecked = true,
+            Replies = reply => committer.Election?.ObserveHigherTerm(reply.Term),
+        };
+        var result = await stream.RunAsync(snapshot, _entries, token).ConfigureAwait(false);
+        UpdateCooldown(committer.GroupId, learner, in result, clock);
+        _metrics?.ReportTransfer(committer.Probe.SelfId, committer.GroupId, ReplicaTransferOutcomeNames.Of(result.Outcome), result.Reason);
+        return result.Outcome == ReplicaTransferOutcome.Transferred;
     }
 
     /// <summary>Reads the term ceiling before a follower that lost its disk is repaired.</summary>
@@ -242,7 +331,7 @@ internal sealed class ReplicaStateTransfers
         {
             Draining = replicaFollowerSender.DrainStarted,
             CeilingChecked = ceilingChecked,
-            Replies = election == null ? null : reply => Post(election, slot, in reply),
+            Replies = election == null ? null : reply => Post(election, slot, in reply, (term, snapshot.VotingConfiguration)),
             Paused = () => ReplicaTransferLog.Paused(_log, committer.GroupId, lease.NodeId),
             OthersWait = othersWait ? static () => true : null,
         };

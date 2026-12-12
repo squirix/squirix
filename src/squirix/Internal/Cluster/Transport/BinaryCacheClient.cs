@@ -128,13 +128,13 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         RefreshDistributedAsyncResponse.Parser,
         in options);
 
-    private static T ThrowUnexpectedResponse<T>() => throw new InvalidDataException("Unexpected cache response type.");
-
-    private ValueTask<T> CallAsync<T>(BinaryOperation operation, WireMessage request, WireParser<T> parser, in BinaryCallOptions options)
+    internal ValueTask<T> CallAsync<T>(BinaryOperation operation, WireMessage request, WireParser<T> parser, in BinaryCallOptions options)
         where T : WireMessage =>
         Volatile.Read(ref _disposed) == 0 && _invoke == null && Volatile.Read(ref _connection) is { IsAvailable: true } ready
             ? ready.SubmitOperationAsync(operation, request, parser, in options)
             : ConnectAndCallAsync(operation, request, parser, options);
+
+    private static T ThrowUnexpectedResponse<T>() => throw new InvalidDataException("Unexpected cache response type.");
 
     private async ValueTask<T> ConnectAndCallAsync<T>(BinaryOperation operation, WireMessage request, WireParser<T> parser, BinaryCallOptions options)
         where T : WireMessage
@@ -295,7 +295,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             BinaryClientRequest request;
             try
             {
-                request = PrepareOperation(operation, message, available, id);
+                request = PrepareOperation(operation, message, available, id, options.Direct);
                 if (BinaryCallAlarm.HasExpired(options.Expires) || options.CancellationToken.IsCancellationRequested)
                     return ValueTask.FromCanceled<T>(ValidateCanceledRequest(in request, options.CancellationToken));
                 submitted = true;
@@ -315,8 +315,7 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
                     _slots.Release(id);
             }
 
-            var preventReplay = !SupportsMutationReplay &&
-                                operation is not (BinaryOperation.GetEntry or BinaryOperation.GetValue or BinaryOperation.GetExpiration or BinaryOperation.GetDistributed);
+            var preventReplay = BinaryClientProtocol.RequiresConfirmedOutcome(operation, SupportsMutationReplay, options.Direct != null);
             return available
                 ? SubmitAsync(id, in request, parser, in options, preventReplay)
                 : WaitForSlotAndSendAsync(request, parser, options, preventReplay);
@@ -337,13 +336,13 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             return item.CancellationToken.IsCancellationRequested || BinaryCallAlarm.HasExpired(item.Expires) ? 0 : Convert.ToInt32(Math.Max(0, Math.Ceiling(remaining)));
         }
 
-        private BinaryClientRequest PrepareOperation(BinaryOperation operation, WireMessage message, bool slotAvailable, int id)
+        private BinaryClientRequest PrepareOperation(BinaryOperation operation, WireMessage message, bool slotAvailable, int id, ClusterDirectHint? direct)
         {
             var senderBusy = _sending;
             var capture = senderBusy && slotAvailable ? _prefixes[id] ??= new byte[128] : null;
             return slotAvailable && !senderBusy
-                ? BinaryClientProtocol.Capture(operation, message, SupportsMutationReplay)
-                : BinaryClientProtocol.PrepareRequest(operation, message, SupportsMutationReplay, SupportsExtendedFrames, capture);
+                ? BinaryClientProtocol.Capture(operation, message, SupportsMutationReplay, direct)
+                : BinaryClientProtocol.PrepareRequest(operation, message, SupportsMutationReplay, SupportsExtendedFrames, capture, direct);
         }
 
         private CancellationToken ValidateCanceledRequest(in BinaryClientRequest request, CancellationToken token)

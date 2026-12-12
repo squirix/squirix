@@ -10,4 +10,7 @@ namespace Squirix.Server.Storage.Replication;
 /// own. Only then may an unseeded copy take the transfer, and its completion records a vote for the leader in its term.
 /// </param>
 [Immutable]
-internal readonly record struct StateInstallLeader(ulong Term, string NodeId, bool CeilingChecked);
+internal readonly record struct StateInstallLeader(ulong Term, string NodeId, bool CeilingChecked)
+{
+    internal ReplicaVotingRecord? EffectiveVoting { get; init; }
+}

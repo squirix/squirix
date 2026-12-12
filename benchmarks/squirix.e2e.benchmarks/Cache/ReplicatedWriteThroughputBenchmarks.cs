@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +9,7 @@ using Squirix.E2EBenchmarks.Fixtures;
 using Squirix.E2EBenchmarks.Support.Client;
 using Squirix.E2EBenchmarks.Support.Harness;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Benchmarks;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Networking;
@@ -40,26 +40,33 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     private const int LatencyIterations = 3;
     private const int SeedParallelism = 32;
     private const int P50Percent = 50;
+    private const int P95Percent = 95;
+    private const int TaggedTenants = 16;
     private const int P99Percent = 99;
     private const int PercentBase = 100;
-    private const string RefusalsInstrument = "squirix_replication_idempotency_refusals_total";
 
     private readonly Queue<double[]> _latenciesMs = new();
+    private readonly ReplicatedRoutingSamples _routing = new();
     private E2EBenchmarkClientLease? _client;
     private TestCluster<ClusterStartOptions>? _cluster;
     private long _counter;
+    private bool _quorum;
+    private bool _tagged;
     private TempDirectory? _dir;
     private long _flushesAtStart;
-    private MeterListener? _refusalListener;
-    private long _refusals;
     private (long Rounds, long Entries) _roundsAtStart;
     private double[][] _iterationLatenciesMs = [];
     private ICache<BenchmarkUserProfile>? _profiles;
     private ICache<string>? _strings;
     private long _writes;
 
+    /// <summary>Gets the eviction modes for the existing suite or for the matched routing measurements.</summary>
+    public static IReadOnlyList<string> EvictionModes => string.Equals(Environment.GetEnvironmentVariable("SQUIRIX_BENCH_ROUTING_ONLY"), "1", StringComparison.Ordinal)
+        ? ["default"]
+        : ["default", "bounded", "memory"];
+
     /// <summary>Gets or sets the eviction mode exercised by the workload.</summary>
-    [Params("default", "bounded", "memory")]
+    [ParamsSource(nameof(EvictionModes))]
     public string Eviction { get; set; } = "default";
 
     /// <summary>Gets or sets the number of concurrent clients; each runs its share of the operations one after another.</summary>
@@ -69,11 +76,19 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     /// <summary>Stops the benchmark cluster and prints the latency percentiles and the flushes per write of the whole run.</summary>
     /// <returns>A task that completes after cleanup.</returns>
     [GlobalCleanup]
-    public Task CleanupAsync()
+    public async Task CleanupAsync()
     {
         PrintReport();
         PrintIdempotency("run end");
-        return DisposeClusterAsync();
+        try
+        {
+            await DisposeClusterAsync().ConfigureAwait(false);
+        }
+        catch (AggregateException failure)
+        {
+            await Console.Error.WriteLineAsync(failure.ToString().AsMemory(), CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>Keeps the latencies of the finished iteration; only the last few iterations, which the workload stage ends with, are reported.</summary>
@@ -127,23 +142,41 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         using var heldA = ListenPortPool.EndToEndBenchmarks.HoldPort();
         using var heldB = ListenPortPool.EndToEndBenchmarks.HoldPort();
         using var heldC = ListenPortPool.EndToEndBenchmarks.HoldPort();
+        var mode = Environment.GetEnvironmentVariable("SQUIRIX_BENCH_CLUSTER_MODE");
+        var dynamic = string.Equals(mode, "dynamic", StringComparison.Ordinal);
+        _quorum = dynamic || string.Equals(mode, "quorum-static", StringComparison.Ordinal);
+        _tagged = string.Equals(Environment.GetEnvironmentVariable("SQUIRIX_BENCH_KEY_FORMAT"), "tagged", StringComparison.Ordinal);
         _dir = new TempDirectory("squirix-e2e-replica-write-throughput");
         ClusterNode[] topology = [new("nodeA", heldA.HttpUri), new("nodeB", heldB.HttpUri), new("nodeC", heldC.HttpUri)];
         try
         {
-            _cluster = TestCluster<ClusterStartOptions>.Create(topology);
+            _cluster = dynamic ? CreateDynamic(topology) : TestCluster<ClusterStartOptions>.Create(topology);
             _ = await _cluster.StartAllAsync(StartOptions, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+            if (dynamic)
+            {
+                await DynamicTopologyProbe.WaitForServingGroupsAsync(heldA.HttpUri, 3, CancellationToken.None).ConfigureAwait(false);
+            }
+            else if (_quorum)
+            {
+                var probe = new ClusterLeaderProbe<ClusterStartOptions>(_cluster);
+                string[] members = ["nodeA", "nodeB", "nodeC"];
+                foreach (var group in members)
+                    _ = await probe.WaitForStableLeaderAsync(group, members, TimeSpan.FromSeconds(30), CancellationToken.None).ConfigureAwait(false);
+            }
 
-            _client = await E2EBenchmarkClientLease.ConnectAsync(heldA.HttpUri, CancellationToken.None).ConfigureAwait(false);
+            _client = await E2EBenchmarkClientLease.ConnectAsync(heldA.HttpUri, CancellationToken.None, dynamic).ConfigureAwait(false);
             _strings = await _client.Client.GetCacheAsync<string>("write-throughput-strings", CancellationToken.None).ConfigureAwait(false);
             _profiles = await _client.Client.GetCacheAsync<BenchmarkUserProfile>("write-throughput-profiles", CancellationToken.None).ConfigureAwait(false);
             await SeedAsync().ConfigureAwait(false);
-            StartRefusalListener();
+            _routing.Start();
             _flushesAtStart = GroupLogFlushReads.Total(_cluster);
             _roundsAtStart = ReplicaCommitBatchReads.Totals(_cluster);
         }
         catch
         {
+            if (_quorum)
+                await ReplicaStatusDiagnostics.WriteAsync(_cluster).ConfigureAwait(false);
+
             await DisposeClusterAsync().ConfigureAwait(false);
             throw;
         }
@@ -158,7 +191,24 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
 
     private static double Percentile(ReadOnlySpan<double> sorted, int percent) => sorted[(((sorted.Length * percent) + PercentBase - 1) / PercentBase) - 1];
 
-    private static string SeededKey(long index) => string.Create(CultureInfo.InvariantCulture, $"seed-{index % SeededKeys}");
+    private static TestCluster<ClusterStartOptions> CreateDynamic(ClusterNode[] topology)
+    {
+        var resp = new Uri[topology.Length];
+        for (var i = 0; i < resp.Length; i++)
+        {
+            using var port = ListenPortPool.EndToEndBenchmarks.HoldPort();
+            resp[i] = new UriBuilder(port.HttpUri) { Scheme = "rediss" }.Uri;
+        }
+
+        return TestCluster<ClusterStartOptions>.CreateDynamic(topology, resp);
+    }
+
+    private string SeededKey(long index) => FormatKey("seed-", index % SeededKeys);
+
+    private string FormatKey(string prefix, long sequence) =>
+        !_tagged
+            ? string.Create(CultureInfo.InvariantCulture, $"{prefix}{sequence}")
+            : string.Create(CultureInfo.InvariantCulture, $"{{tenant-{sequence % TaggedTenants}}}{prefix}{sequence}");
 
     /// <summary>Splits the operations of an iteration over the clients so that all of them run: the first clients take one more when the split is uneven.</summary>
     /// <param name="client">The client index.</param>
@@ -167,8 +217,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
 
     private async Task DisposeClusterAsync()
     {
-        _refusalListener?.Dispose();
-        _refusalListener = null;
+        _routing.Dispose();
         if (_client != null)
             await _client.DisposeAsync().ConfigureAwait(false);
         _client = null;
@@ -192,7 +241,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
             return;
         }
 
-        var key = string.Create(CultureInfo.InvariantCulture, $"wt-{sequence}");
+        var key = FormatKey("wt-", sequence);
         _ = Interlocked.Increment(ref _writes);
         if (slot < StringSetShare)
             await _strings!.SetAsync(key, "v", cancellationToken: CancellationToken.None).ConfigureAwait(false);
@@ -211,7 +260,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"// Group idempotency ({stage}, Clients={Clients}): capacityRefusals={Interlocked.Read(ref _refusals)} capacityEvictions={evictions} outcomeBytes={outcomeBytes}"));
+                $"// Group idempotency ({stage}, Clients={Clients}): capacityRefusals={_routing.Refusals} capacityEvictions={evictions} outcomeBytes={outcomeBytes}"));
     }
 
     private void PrintReport()
@@ -237,7 +286,7 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
         Console.WriteLine(
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"// Replicated write throughput (Clients={Clients}): latencySamples={samples.Length} writes={writes} p50={Percentile(samples, P50Percent):F2} ms p99={Percentile(samples, P99Percent):F2} ms flushes={flushes} flushesPerWrite={double.CreateChecked(flushes) / double.CreateChecked(Math.Max(1L, writes)):F2} averageBatchSize={batchSize}"));
+                $"// Replicated write throughput (Clients={Clients}): latencySamples={samples.Length} writes={writes} p50={Percentile(samples, P50Percent):F2} ms p95={Percentile(samples, P95Percent):F2} ms p99={Percentile(samples, P99Percent):F2} ms flushes={flushes} flushesPerWrite={double.CreateChecked(flushes) / double.CreateChecked(Math.Max(1L, writes)):F2} averageBatchSize={batchSize} operations={Interlocked.Read(ref _counter)} directRequests={_routing.Direct} forwards={_routing.Forwards}"));
     }
 
     private async Task RunClientAsync(int client, int operations)
@@ -251,21 +300,6 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
             await ExecuteAsync(sequence).ConfigureAwait(false);
             samples[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         }
-    }
-
-    private void StartRefusalListener()
-    {
-        var listener = new MeterListener
-        {
-            InstrumentPublished = static (instrument, meterListener) =>
-            {
-                if (string.Equals(instrument.Name, RefusalsInstrument, StringComparison.Ordinal))
-                    meterListener.EnableMeasurementEvents(instrument);
-            },
-        };
-        listener.SetMeasurementEventCallback<long>((_, measurement, _, _) => _ = Interlocked.Add(ref _refusals, measurement));
-        listener.Start();
-        _refusalListener = listener;
     }
 
     private async Task SeedAsync()
@@ -283,6 +317,9 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     private ClusterStartOptions StartOptions(string node) => new()
     {
         ReplicaCount = 3,
+        AutomaticFailoverEnabled = _quorum,
+        QuorumReadsEnabled = _quorum,
+        MetricsEnabled = _quorum,
         EvictionBudgetBytes = string.Equals(Eviction, "memory", StringComparison.Ordinal) ? 2 * 1024 * 1024 : null,
         ServicesConfigure = string.Equals(Eviction, "bounded", StringComparison.Ordinal) ? static services => services.UseLruCapacity(64) : null,
         DataDir = PathKit.Combine(_dir!, node),

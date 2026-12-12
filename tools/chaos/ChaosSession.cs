@@ -39,6 +39,8 @@ internal sealed class ChaosSession
 
     internal ChaosOptions Options { get; }
 
+    internal Guid ClusterId { get; } = Guid.NewGuid();
+    internal string TargetGroup { get; set; } = string.Empty;
     internal string Name { get; }
 
     internal string[] Nodes { get; }
@@ -121,6 +123,7 @@ internal sealed class ChaosSession
         var run = new JsonObject
         {
             ["seed"] = JsonNode.Parse(this.Options.Seed.ToString(CultureInfo.InvariantCulture)),
+            ["cluster_id"] = this.ClusterId.ToString("D"),
             ["replicas"] = this.Options.Replicas,
             ["scenario"] = this.Options.Scenario,
             ["schedule"] = schedule,

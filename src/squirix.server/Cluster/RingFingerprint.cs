@@ -54,6 +54,8 @@ internal sealed class RingFingerprint
         return new RingFingerprint(hasher.GetHashAndReset());
     }
 
+    internal static RingFingerprint FromCatalogDigest(string canonicalDigest) => new(Convert.FromHexString(canonicalDigest));
+
     private static void AppendInt32(IncrementalHash hasher, int value)
     {
         Span<byte> buffer = stackalloc byte[sizeof(int)];

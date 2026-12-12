@@ -1,4 +1,4 @@
-name: Run Test Suite
+name: Run test suite
 description: Download or build the outputs and run one CI test suite or suite group, with coverage when asked.
 
 inputs:
@@ -32,12 +32,12 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Setup .NET
+    - name: Set up .NET
       uses: ./.github/actions/setup-sdk
       with:
         net10-runtime: "true"
 
-    - name: Select Test Suite
+    - name: Select test suite
       id: select
       shell: bash
       env:
@@ -47,20 +47,20 @@ runs:
       run: dotnet run --file tools/ci/select-test-suite.cs -- "$SUITE" >> "$GITHUB_OUTPUT"
 
     # Creating and trusting the certificate costs 1-13 s of SDK start-up per job, so suites that cannot host a server skip it.
-    - name: Ensure Dev HTTPS Certificate
+    - name: Check HTTPS certificate
       if: steps.select.outputs.https_cert == 'true'
       shell: bash
       run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
 
     # The build outputs are portable and include native assets for every test platform.
-    - name: Download Build Outputs
+    - name: Download build outputs
       if: inputs.build != 'true'
       uses: ./.github/actions/download-build-outputs
       with:
         framework: ${{ inputs.framework }}
         wait-for-build: ${{ inputs.wait-for-build }}
 
-    - name: List Suite Projects
+    - name: List test projects
       id: projects
       if: inputs.build == 'true'
       shell: bash
@@ -74,7 +74,7 @@ runs:
         fi
         echo "list=$list" >> "$GITHUB_OUTPUT"
 
-    - name: Build Suite Projects
+    - name: Build test projects
       if: inputs.build == 'true'
       uses: ./.github/actions/build-release
       with:
@@ -87,7 +87,7 @@ runs:
 
     # A suite id selects one test host run, or for a group several runs back to back. Every run keeps its own name for the
     # log, the TRX file and the coverage directory, so a single suite produces the same files whether it runs alone or in a group.
-    - name: Run Test Suite
+    - name: Run test suite
       shell: bash
       env:
         RUNS: ${{ steps.select.outputs.runs }}
@@ -119,6 +119,12 @@ runs:
             fi
           fi
 
+          # Each Windows dynamic fault schedule needs the runner for its own real cluster.
+          schedule_args=()
+          if [ "$RUNNER_OS" = "Windows" ] && { [ "$name" = "dynamic-process" ] || [ "$name" = "dynamic-hosting" ]; }; then
+            schedule_args=(--maximum-parallel-tests 1)
+          fi
+
           # Server unit tests must observe failures of every task they start, including work released during teardown.
           exception_args=()
           if [ "$name" = "server-unit" ]; then
@@ -128,7 +134,7 @@ runs:
           # A test host that finishes no test for 10 minutes leaves a heap dump in the results directory before it is stopped.
           status=0
           dotnet "$host" \
-            "${filter_args[@]}" \
+            "${filter_args[@]}" "${schedule_args[@]}" \
             "${exception_args[@]}" \
             --detailed-stacktrace \
             --report-trx --report-trx-filename "$name.trx" \
@@ -149,7 +155,7 @@ runs:
           exit 1
         fi
 
-    - name: Fail On Empty Test Selection
+    - name: Check test selection
       shell: bash
       env:
         RUNS: ${{ steps.select.outputs.runs }}
@@ -162,7 +168,7 @@ runs:
           fi
         done <<< "$RUNS"
 
-    - name: Verify Suite Coverage Was Collected
+    - name: Check coverage
       if: inputs.collect-coverage == 'true'
       shell: bash
       env:
@@ -180,7 +186,7 @@ runs:
           fi
         done <<< "$RUNS"
 
-    - name: Upload Raw Coverage Files
+    - name: Upload raw coverage
       if: always() && inputs.collect-coverage == 'true'
       uses: actions/upload-artifact@v7
       with:
@@ -190,7 +196,7 @@ runs:
           coverage/**/coverage.cobertura.xml
         if-no-files-found: error
 
-    - name: Upload Hang Dumps
+    - name: Upload hang dumps
       if: failure()
       uses: actions/upload-artifact@v7
       with:
@@ -203,7 +209,7 @@ runs:
           coverage/**/*_hang.log
         if-no-files-found: ignore
 
-    - name: Upload Test Results (TRX)
+    - name: Upload test results
       if: always()
       uses: actions/upload-artifact@v7
       with:

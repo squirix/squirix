@@ -37,6 +37,35 @@ public sealed class ReplicaTransferValidationTests : ServerUnitTestBase
         _ = await Assert.That((retried, retryOverflow)).IsEqualTo((true, false));
     }
 
+    /// <summary>An empty entry stream cannot publish a false miss when the receiver lacks the target's ownership proof.</summary>
+    /// <param name="beforeWipe">Whether the proof is missing before the wipe or at final installation.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ReceiverRequiresPublishedImage(bool beforeWipe, CancellationToken token)
+    {
+        using var dir = new TempDirectory("transfer-publication");
+        await using var harness = await OpenAsync(dir, token);
+        var sequence = await harness.BeginAndUploadAsync(Transfer, 1UL, token);
+        harness.Sink.Keys = 1;
+        if (!beforeWipe)
+            sequence = await harness.WipeAllAsync(Transfer, sequence, token);
+
+        harness.Sink.CoversImage = false;
+        var header = harness.HeaderFor(Transfer);
+        var reply = beforeWipe
+            ? await harness.Receiver.WipeAsync(in header, sequence, token)
+            : await harness.Receiver.EndAsync(in header, sequence, 0, 0, token);
+
+        _ = await Assert.That((reply.Success, reply.RefusalCode)).IsEqualTo((false, RefusalCodes.TransferStale));
+        _ = await Assert.That(harness.Sink.Keys).IsEqualTo(beforeWipe ? 1 : 0);
+        _ = await Assert.That(harness.Sink.ResetIndex).IsNull();
+        _ = await Assert.That(harness.Sink.Held).IsFalse();
+        _ = await Assert.That(harness.Registry.TryGetLog(GroupId, out var log)).IsTrue();
+        _ = await Assert.That(log!.IsComplete).IsEqualTo(beforeWipe);
+    }
+
     /// <summary>Malformed declarations are diagnosed before any data is changed.</summary>
     /// <param name="reason">The invalid declaration and expected diagnostic.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -84,7 +113,10 @@ public sealed class ReplicaTransferValidationTests : ServerUnitTestBase
         var image = TransferFixtures.Image();
         var header = HeaderOf(Transfer, 1UL);
         _ = await harness.Receiver.BeginAsync(header, BaselineOf(image), cancellationToken);
-        image[offset < 0 ? image.Length - 1 : offset] ^= 1;
+        if (offset == 4)
+            image[offset] = byte.MaxValue;
+        else
+            image[offset < 0 ? image.Length - 1 : offset] ^= 1;
 
         var reply = await harness.Receiver.SnapshotAsync(in header, 1, 0, image, cancellationToken);
 

@@ -1,0 +1,210 @@
+using System;
+using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.ProtocolModel;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Composition;
+using Squirix.Server.Errors;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+
+public sealed partial class CatalogHandoffElectionHostingTests
+{
+    /// <summary>Neither observed nor lost replies allow a deleted conditional create to be replayed as a fresh mutation.</summary>
+    /// <param name="replicas">Number of data voters.</param>
+    /// <param name="token">Test cancellation token.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(120_000)]
+    public Task DeletedCreateSurvivesReceiptCollection(int replicas, CancellationToken token) =>
+        ParallelSlots.VerifyAsync(replicas, false, true, ParallelSchedule.Collection, token);
+
+    private sealed partial class ParallelSlots
+    {
+        private static class Collection
+        {
+            internal static async Task<TryAddEntryAsyncRequest[]> SeedAsync(Authority leader, string tag, CancellationToken token)
+            {
+                var source = leader.Address;
+                using var channel = CreateBinaryChannel(source);
+                var client = new CacheWireClient(channel);
+                TryAddEntryAsyncRequest[] requests = [Create("lost" + tag), Create("observed" + tag)];
+
+                // Older clients emitted unversioned random bytes. Even a plausible timestamp cannot make a v4 ID fresh.
+                var legacy = Create(requests[0].Key);
+                legacy.OperationId = requests[0].OperationId[..12] + "4" + requests[0].OperationId[13..];
+                var pending = client.AddEntryIfAbsentAsync(legacy, cancellationToken: token);
+                var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
+                _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.CommitOutcomeUnknownDetail));
+                _ = await Assert.That((await ReadAsync(client, legacy, token)).Found).IsFalse();
+                await DropReplyAsync(source, client, requests[0], token);
+                _ = await Assert.That((await client.AddEntryIfAbsentAsync(requests[1], cancellationToken: token)).Added).IsTrue();
+                foreach (var request in requests)
+                {
+                    var read = await ReadAsync(client, request, token);
+                    _ = await Assert.That(read.Value?.StringValue).IsEqualTo("first");
+                    var remove = new RemoveAsyncRequest { CacheName = request.CacheName, Key = request.Key, OperationId = RpcOperationIdentity.New() };
+                    _ = await Assert.That((await client.RemoveAsync(remove, cancellationToken: token)).Removed).IsTrue();
+                    _ = await Assert.That((await ReadAsync(client, request, token)).Found).IsFalse();
+                }
+
+                // Seed an older collected identity only on the source. A successor must learn it through the staged image.
+                _ = await Assert.That(leader.Committer.Registry.TryGetLog(leader.Committer.GroupId, out var log)).IsTrue();
+                log!.Idempotency.Floors.Advance(RedisHashSlot.GetSlot(requests[0].Key), PriorFloor(requests));
+                return requests;
+            }
+
+            internal static async Task RunAsync(
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
+                Authority metadata,
+                (CursorHandoff.PendingBatch Held, CursorHandoff.PendingBatch Moving) batches,
+                Keys[] keys,
+                SlotRangeTrace model,
+                (ParallelSlots Scenario, TryAddEntryAsyncRequest[] Requests) retry,
+                CancellationToken token)
+            {
+                var moving = batches.Moving;
+                var owner = moving.View.Slots!.Find(moving.Intent.Slot);
+                var groups = (Source: owner.GroupId.ToString("N"), Target: moving.Intent.Target.ToString("N"));
+                await retry.Scenario.DecideAsync(metadata, moving, model, keys, token);
+                var pair = await CreateRace.FindAsync(cluster.Hosts, groups, null, token);
+                await CreateRace.WaitForViewsAsync(pair, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, token);
+                foreach (var request in retry.Requests)
+                    await VerifyBlockedAsync(pair, owner.Epoch, request, token);
+
+                await retry.Scenario.PublishAsync(metadata, moving, model, keys, token);
+                var key = keys[0].Slot == moving.Intent.Slot ? keys[0] : keys[1];
+                await VerifyActiveAsync(pair, key, owner.Epoch, "before", token);
+                var successor = await retry.Scenario.ReplaceAsync(cluster.Hosts, cluster.Control, pair.Target, token);
+                await VerifyDeletedAsync(successor, retry.Requests, false, token);
+                metadata = await FindLeaderAsync(cluster.Hosts, CatalogLogCommand.GroupId, null, token);
+                await retry.Scenario.EvidenceAsync(metadata, "deleted-replayed", keys, model, token);
+                await retry.Scenario.FinishAsync(metadata, batches.Held, model, keys, token);
+
+                foreach (var (app, _) in cluster.Hosts)
+                    await app.DisposeAsync();
+                var clock = new RollbackClock();
+                cluster.Control.Clock = clock;
+                await cluster.Control.StartAllAsync(token);
+                var recovered = await FindLeaderAsync(cluster.Hosts, groups.Target, null, token);
+                clock.RollBack(retry.Requests[0].OperationId);
+                await VerifyDeletedAsync(recovered, retry.Requests, true, token);
+            }
+
+            private static long PriorFloor(TryAddEntryAsyncRequest[] requests) =>
+                OperationFloors.Issued(requests[0].OperationId) - 60_000;
+
+            private static TryAddEntryAsyncRequest Create(string key) => new()
+            {
+                CacheName = "default",
+                Key = key,
+                OperationId = RpcOperationIdentity.New(),
+                Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "first" } },
+            };
+
+            private static Task<GetValueAsyncResponse> ReadAsync(CacheWireClient client, TryAddEntryAsyncRequest request, CancellationToken token) =>
+                client.GetValueAsync(new GetValueAsyncRequest { CacheName = request.CacheName, Key = request.Key }, cancellationToken: token);
+
+            private static async Task DropReplyAsync(Uri source, CacheWireClient observer, TryAddEntryAsyncRequest request, CancellationToken token)
+            {
+                await using var proxy = TcpPartitionProxy.StartListening(new IPEndPoint(IPAddress.Loopback, source.Port), token);
+                using var channel = CreateBinaryChannel(new UriBuilder(source) { Port = proxy.ListenEndPoint.Port }.Uri);
+                var client = new CacheWireClient(channel);
+                _ = await Assert.That((await ReadAsync(client, request, token)).Found).IsFalse();
+                proxy.Hold(ProxyDirection.UpstreamToClient);
+                var pending = client.AddEntryIfAbsentAsync(request, cancellationToken: token);
+                await proxy.WaitUntilHeldAsync(ProxyDirection.UpstreamToClient, token);
+                _ = await Assert.That(pending.IsCompleted).IsFalse();
+                _ = await Assert.That((await ReadAsync(observer, request, token)).Value?.StringValue).IsEqualTo("first");
+                await proxy.PartitionAsync();
+                var lost = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
+                _ = await Assert.That(lost.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+            }
+
+            private static async Task VerifyBlockedAsync((Authority Source, Authority Target) pair, ulong epoch, TryAddEntryAsyncRequest request, CancellationToken token)
+            {
+                var target = pair.Target;
+                using var channel = CreateBinaryChannel(target.Address);
+                var direct = new ClusterDirectCall
+                {
+                    Operation = BinaryOperation.TryAddEntry,
+                    Hint = new ClusterDirectHint(target.Committer.GroupId, epoch, target.Term, true),
+                    PayloadMessage = request,
+                };
+                var pending = channel.ExchangeAsync(BinaryOperation.ClusterCall, direct, TryAddAsyncResponse.Parser, null, token);
+                var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
+                _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ClusterNativeRedirect.Detail));
+                _ = await Assert.That(refusal.Error.Trailers.Count).IsEqualTo(1);
+                var trailer = refusal.Error.Trailers[0];
+                _ = await Assert.That(trailer.Key).IsEqualTo(ClusterNativeRedirect.Trailer);
+                var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
+                var expected = new ClusterDirectHint(pair.Source.Committer.GroupId, epoch, pair.Source.Term);
+                _ = await Assert.That((redirect.Slot, redirect.Hint)).IsEqualTo((uint.CreateChecked(RedisHashSlot.GetSlot(request.Key)), expected));
+            }
+
+            private static async Task VerifyDeletedAsync(Authority target, TryAddEntryAsyncRequest[] requests, bool collected, CancellationToken token)
+            {
+                using var channel = CreateBinaryChannel(target.Address);
+                var client = new CacheWireClient(channel);
+                _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
+                if (!collected)
+                    _ = await Assert.That(log!.Idempotency.Floors.Read(RedisHashSlot.GetSlot(requests[0].Key))).IsEqualTo(PriorFloor(requests));
+
+                foreach (var request in requests)
+                {
+                    _ = await Assert.That((await ReadAsync(client, request, token)).Found).IsFalse();
+                    if (collected)
+                    {
+                        _ = await Assert.That(log!.Idempotency.Lookup(request.CacheName, request.OperationId, [], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+                        var now = target.Committer.Clock.GetUtcNow();
+                        _ = await Assert.That(ReplicaOperationWindow.CanStart(request.OperationId, now)).IsTrue();
+                        var floor = log.Idempotency.Floors.Read(RedisHashSlot.GetSlot(request.Key));
+                        _ = await Assert.That(ReplicaOperationWindow.CanStart(request.OperationId, now, floor)).IsFalse();
+                        var pending = client.AddEntryIfAbsentAsync(request, cancellationToken: token);
+                        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
+                        _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.CommitOutcomeUnknownDetail));
+                    }
+                    else
+                    {
+                        _ = await Assert.That((await client.AddEntryIfAbsentAsync(request, cancellationToken: token)).Added).IsTrue();
+                    }
+
+                    _ = await Assert.That((await ReadAsync(client, request, token)).Found).IsFalse();
+                    if (collected)
+                    {
+                        var fresh = Create(request.Key);
+                        fresh.OperationId = Guid.CreateVersion7(target.Committer.Clock.GetUtcNow()).ToString("N");
+                        _ = await Assert.That((await client.AddEntryIfAbsentAsync(fresh, cancellationToken: token)).Added).IsTrue();
+                        _ = await Assert.That((await ReadAsync(client, fresh, token)).Found).IsTrue();
+                    }
+                }
+            }
+
+            private sealed class RollbackClock : TimeProvider
+            {
+                private long _offset = (PolicyOptions.RfIdempotencyRetryWindow + TimeSpan.FromSeconds(2)).Ticks;
+
+                public override DateTimeOffset GetUtcNow() => System.GetUtcNow().AddTicks(Interlocked.Read(ref _offset));
+
+                internal void RollBack(string id)
+                {
+                    var fresh = DateTimeOffset.FromUnixTimeMilliseconds(OperationFloors.Issued(id)).AddSeconds(1);
+                    _ = Interlocked.Exchange(ref _offset, (fresh - System.GetUtcNow()).Ticks);
+                }
+            }
+        }
+    }
+}

@@ -158,10 +158,14 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
         _ = state.BecomeLeader(2UL);
         var promoting = await follower.Adapter.GetReplicaStatusAsync(request, follower.Context);
         _ = state.GrantAuthority(2UL);
+        var staleTerm = await follower.Adapter.GetReplicaStatusAsync(request, follower.Context);
+        _ = await Assert.That(follower.Registry.TryGetLog(follower.Header.GroupId, out var log)).IsTrue();
+        _ = await log!.ObserveTermAsync(2UL, cancellationToken);
 
         var leading = await follower.Adapter.GetReplicaStatusAsync(request, follower.Context);
 
-        _ = await Assert.That((before.Role, promoting.Role, leading.Role)).IsEqualTo(("follower", "candidate", "leader"));
+        _ = await Assert.That((before.Role, promoting.Role, staleTerm.Role, leading.Role)).IsEqualTo(("follower", "candidate", "candidate", "leader"));
+        _ = await Assert.That(leading.Term).IsEqualTo(2UL);
     }
 
     /// <summary>Verifies that a pre-vote on a served group answers from the log and leaves the term unchanged.</summary>
@@ -311,6 +315,7 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     /// <param name="memoryPressure">The reader of the critical memory pressure the replies report; <see langword="null" /> reports none.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="transferEnabled">Whether to use the transfer protocol with the configured topology digest.</param>
+    /// <param name="dynamic">Whether the group belongs to a dynamic cluster.</param>
     /// <returns>The follower scope owning the adapter and its storage.</returns>
     internal static async Task<FollowerScope> CreateFollowerScopeAsync(
         string groupId,
@@ -318,7 +323,8 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
         IReplicaMembership? members,
         ICriticalMemoryPressureReader? memoryPressure,
         CancellationToken cancellationToken,
-        bool transferEnabled = false)
+        bool transferEnabled = false,
+        bool dynamic = false)
     {
         var topology = CreateTopology(votesEnabled);
         var mtls = new MtlsOptions { InternalListenPort = 6001 };
@@ -327,8 +333,12 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
         var material = MtlsCertificate.Create(peerCertificate, bundle.Ca);
         var dir = new TempDirectory("squirix-replication-adapter");
         await SeededLogs.SeedGroupsAsync(dir, [groupId], cancellationToken);
-        var fingerprint = transferEnabled ? [.. TopologyFingerprint.CreateFromTopology(topology, mtls).Bytes] : Encoding.UTF8.GetBytes("\t");
-        var registry = new ReplicaGroupRegistry(dir, [groupId], transferEnabled ? 3 : 1, fingerprint, topology.ConfigurationGeneration, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = TimeProvider.System };
+        var fingerprint = transferEnabled || dynamic ? [.. TopologyFingerprint.CreateFromTopology(topology, mtls).Bytes] : Encoding.UTF8.GetBytes("\t");
+        var registry = new ReplicaGroupRegistry(dir, [groupId], transferEnabled || dynamic ? 3 : 1, fingerprint, topology.ConfigurationGeneration, NullLoggerFactory.Instance, new FollowerLogOptions { LocalNodeId = topology.NodeId, TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+        {
+            ElectionClock = TimeProvider.System,
+            ExplicitMetadataGenesis = dynamic,
+        };
         await registry.OpenAsync(cancellationToken);
         var adapter = new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, material, TimeProvider.System), registry, members ?? TestDoubles.CreateReplicaMembers(), null, memoryPressure) { TransferEnabled = transferEnabled };
         var header = new EnvelopeHeader

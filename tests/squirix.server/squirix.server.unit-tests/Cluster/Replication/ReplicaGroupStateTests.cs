@@ -229,6 +229,33 @@ public sealed class ReplicaGroupStateTests : ServerUnitTestBase
         _ = await Assert.That(state.HighestObservedTerm).IsEqualTo(3UL);
     }
 
+    /// <summary>Maintaining authority requires both voting majorities and discards contacts from earlier configurations.</summary>
+    [Test]
+    public async Task JointContactRequiresBothVoterSets()
+    {
+        var time = new FakeTimeProvider();
+        var state = new ReplicaGroupState(3, Options, time, 5);
+        state.SetElectionDriven(true);
+        _ = state.BecomeLeader(2);
+        var stable = ReplicaVotingConfiguration.Stable(3);
+        var prior = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], in stable);
+        state.Voting.UpdateVoting(prior, 0);
+        _ = await Assert.That(state.GrantAuthority(2)).IsTrue();
+
+        var joint = new ReplicaVotingConfiguration(5, 0b00111, 0b01011);
+        var proposed = new ReplicaVotingRecord(2, 2, ["a", "b", "c", "d", "e"], in joint);
+        state.Voting.UpdateVoting(proposed, 0);
+        time.Advance(Options.ElectionTimeout);
+
+        _ = await Assert.That(state.HasAuthority).IsFalse();
+        _ = await Assert.That(state.RecordFollowerContact(1, 2, 2, prior)).IsFalse();
+        _ = await Assert.That(state.RecordFollowerContact(2, 2, 2, proposed)).IsTrue();
+        _ = await Assert.That(state.RecordFollowerContact(4, 2, 2, proposed)).IsFalse();
+        _ = await Assert.That(state.HasQuorumContact(0, Options.ElectionTimeout)).IsFalse();
+        _ = await Assert.That(state.RecordFollowerContact(3, 2, 2, proposed)).IsTrue();
+        _ = await Assert.That(state.HasQuorumContact(0, Options.ElectionTimeout)).IsTrue();
+    }
+
     /// <summary>A higher term from any source revokes the authority of a leader at once, before its driver even wakes.</summary>
     [Test]
     public async Task HigherTermRevokesAuthorityAtOnce()

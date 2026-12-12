@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Observability.Metrics;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server;
 
@@ -32,7 +35,7 @@ public sealed class SquirixServerOptions
     public string ClusterId { get; set; } = "cluster";
 
     /// <summary>
-    /// Gets or sets the configuration generation of the cluster topology.
+    /// Gets or sets the legacy topology generation for offline diagnostics.
     /// Default is <c language="csharp">1</c>; must be greater than zero.
     /// </summary>
     /// <remarks>
@@ -62,6 +65,16 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public TimeSpan ForwardConnectTimeout { get; set; } = TopologyOptions.DefaultForwardConnectTimeout;
 
+    /// <summary>Gets or sets the file authorizing a fresh metadata voter. A returning voter can restore its manifest from disk.</summary>
+    public string? GenesisManifestPath { get; set; }
+
+    /// <summary>Gets or sets settings for joining an existing dynamic cluster. Fresh candidates require a cluster UUID and reachable seed.</summary>
+    public SquirixServerJoinOptions? Join { get; set; }
+
+    /// <summary>Gets or sets an optional metadata voter replacement for the elected coordinator to authorize.</summary>
+    /// <remarks>Apply the same request on eligible coordinators. A committed request resumes without this option.</remarks>
+    public SquirixServerMetadataReplacementOptions? MetadataReplacement { get; set; }
+
     /// <summary>Gets or sets the node journal options, including journal group commit.</summary>
     /// <remarks>Must not be <see langword="null" />. Requires persistence for group commit. Changes apply on the next host start.</remarks>
     public SquirixServerJournalOptions Journal { get; set; } = new();
@@ -73,7 +86,7 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the local node identifier.</summary>
     public string NodeId { get; set; } = "node";
 
-    /// <summary>Gets or sets the configured cluster peers. When empty, the local node is added automatically at runtime.</summary>
+    /// <summary>Gets or sets legacy peers for offline diagnostics. Server startup rejects configured peers.</summary>
     public IReadOnlyList<SquirixServerPeerOptions> Peers { get; set; } = Array.Empty<SquirixServerPeerOptions>();
 
     /// <summary>Gets or sets the memory accounting override. <see langword="null" /> uses startup configuration, which defaults to disabled.</summary>
@@ -107,9 +120,15 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public bool QuorumReadsEnabled { get; set; }
 
+    /// <summary>Gets or sets the maximum number of simultaneous dynamic slot transfers. Zero drains active intervals and pauses new work.</summary>
+    public int RebalanceConcurrency { get; set; } = 1;
+
+    /// <summary>Gets or sets the only Redis slot eligible for a diagnostic rebalance on its initial ownership epoch.</summary>
+    public int? RebalanceDiagnosticSlot { get; set; }
+
     /// <summary>
-    /// Gets or sets the replica factor including the original owner.
-    /// Default is <c language="csharp">1</c>; must be between 1 and 5 and cannot exceed the number of configured peers.
+    /// Gets or sets the replica factor. The default <c language="csharp">1</c> is for standalone startup.
+    /// A dynamic cluster uses three to five data replicas and must match its genesis manifest.
     /// </summary>
     /// <remarks>
     /// A value greater than one activates replication. It requires persistence (see <see cref="UsePersistence" />), which
@@ -128,7 +147,7 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the binary cache endpoint. Use tcp for plain TCP or https for TLS.</summary>
     public Uri Uri { get; set; } = new("tcp://localhost:5001");
 
-    /// <summary>Gets or sets the number of consistent-hash virtual nodes.</summary>
+    /// <summary>Gets or sets the legacy virtual-node count for offline diagnostics.</summary>
     public int VirtualNodes { get; set; } = 128;
 
     /// <summary>Gets or sets a value indicating whether startup waits for journal recovery before serving traffic.</summary>
@@ -137,6 +156,20 @@ public sealed class SquirixServerOptions
     internal EvictionOptions? Eviction { get; set; }
 
     internal string? SettingsFilePath { get; set; }
+
+    internal bool LegacyRingKeysPresent { get; set; }
+
+    internal string? LegacyStartupFailure => HasLegacyRingConfiguration
+        ? "Static cluster topology is not supported. Remove Peers, VirtualNodes and ConfigurationGeneration. To run a cluster, configure GenesisManifestPath or Join and a fresh data directory."
+        : null;
+
+    /// <summary>Gets a value indicating whether startup requires the cluster catalog.</summary>
+    internal bool UsesClusterCatalog =>
+        GenesisManifestPath != null || Join != null || MetadataReplacement != null ||
+        (!HasLegacyRingConfiguration && (ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled));
+
+    private bool HasLegacyRingConfiguration =>
+        LegacyRingKeysPresent || Peers is { Count: > 0 } || VirtualNodes != 128 || ConfigurationGeneration != 1;
 
     /// <summary>Validates the current configuration without throwing.</summary>
     /// <param name="errors">Validation errors when the method returns <see langword="false" />.</param>
@@ -192,8 +225,31 @@ public sealed class SquirixServerOptions
             ConfigurationGeneration = options.ConfigurationGeneration,
             AutomaticFailoverEnabled = options.AutomaticFailoverEnabled,
             QuorumReadsEnabled = options.QuorumReadsEnabled,
+            RebalanceConcurrency = options.RebalanceConcurrency,
+            RebalanceDiagnosticSlot = options.RebalanceDiagnosticSlot,
             ForwardConnectTimeout = options.ForwardConnectTimeout,
         };
+    }
+
+    internal static bool ContainsLegacyRingKeys(JsonElement cluster)
+    {
+        foreach (var property in cluster.EnumerateObject())
+        {
+            if (string.Equals(property.Name, nameof(Peers), StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(property.Name, nameof(VirtualNodes), StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(property.Name, nameof(ConfigurationGeneration), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static void ValidateStartup(SquirixServerOptions options)
+    {
+        if (options.LegacyStartupFailure is { } failure)
+            throw new ArgumentException(failure, nameof(options));
+
+        Validate(options);
     }
 
     private static bool TryValidateOptions(SquirixServerOptions options, out IReadOnlyList<string> errors)
@@ -201,8 +257,22 @@ public sealed class SquirixServerOptions
         ArgumentNullException.ThrowIfNull(options);
 
         var topology = BuildTopology(options);
+        if (options.RebalanceConcurrency is < 0 or > CatalogTransferLedger.MaximumAttempts ||
+            options.RebalanceDiagnosticSlot is < 0 or >= RedisHashSlot.Count)
+        {
+            errors = ["RebalanceConcurrency must be between 0 and 16 and RebalanceDiagnosticSlot must be between 0 and 16383."];
+            return false;
+        }
 
-        if (!TopologyValidator.TryValidate(topology, options.PersistenceEnabled, options.DataDirectory, out errors))
+        var dynamicFailure = ValidateDynamicOptions(options);
+        if (dynamicFailure != null)
+        {
+            errors = [dynamicFailure];
+            return false;
+        }
+
+        var validated = options.UsesClusterCatalog ? LocalTopology(topology) : topology;
+        if (!TopologyValidator.TryValidate(validated, options.PersistenceEnabled, options.DataDirectory, out errors))
             return false;
 
         var groupIdFailures = new List<string>();
@@ -230,6 +300,32 @@ public sealed class SquirixServerOptions
         errors = activationFailures;
         return false;
     }
+
+    private static TopologyOptions LocalTopology(TopologyOptions topology) =>
+        new(new ServerPeer { NodeId = topology.NodeId, Uri = topology.Uri })
+        {
+            ClusterId = topology.ClusterId,
+            NodeId = topology.NodeId,
+            Uri = topology.Uri,
+            ForwardConnectTimeout = topology.ForwardConnectTimeout,
+        };
+
+    private static string? ValidateDynamicOptions(SquirixServerOptions options) => options switch
+    {
+        { UsesClusterCatalog: false } => null,
+        { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
+        { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
+            "Dynamic clustering requires replication, automatic failover and quorum reads.",
+        { ReplicaCount: < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount } => "Dynamic data replicas require ReplicaCount between 3 and 5.",
+        { HasLegacyRingConfiguration: true } =>
+            "Dynamic clustering takes peer addresses and voting identities from the genesis manifest. Remove static Peers, VirtualNodes and ConfigurationGeneration.",
+        { GenesisManifestPath: not null, Join: not null } => "Choose explicit genesis or an existing cluster to join.",
+        { Join: not null } when !Guid.TryParse(options.ClusterId, out var clusterId) || clusterId == Guid.Empty =>
+            "Joining an existing cluster requires its nonempty ClusterId UUID.",
+        { GenesisManifestPath.Length: 0 } => "GenesisManifestPath must identify the explicit genesis file when supplied.",
+        { MetadataReplacement: { } replacement } when !replacement.IsValid() => "MetadataReplacement requires an operation ID and distinct node IDs.",
+        _ => null,
+    };
 
     private static string? ValidateSections(SquirixServerOptions options)
     {

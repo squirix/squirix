@@ -45,6 +45,7 @@ internal sealed class RemoteDistributedCache : IAsyncDisposable
     {
         var request = new GetDistributedAsyncRequest { CacheName = _cacheName, Key = key };
         var reply = await _rpc.ExecuteAsync(
+            key,
             static (client, wire, options) => client.GetDistributedAsync(wire, in options),
             request,
             cancellationToken).ConfigureAwait(false);
@@ -63,6 +64,7 @@ internal sealed class RemoteDistributedCache : IAsyncDisposable
     {
         var request = BinaryClientProtocol.CreateSetRequest(_cacheName, key, ownedValue, expiresAtUnixMs, ttlTicks, slidingTicks);
         _ = await _rpc.ExecuteAsync(
+            key,
             static (client, wire, options) => client.SetDistributedAsync(wire, in options),
             request,
             cancellationToken).ConfigureAwait(false);
@@ -72,6 +74,7 @@ internal sealed class RemoteDistributedCache : IAsyncDisposable
     {
         var request = new RefreshDistributedAsyncRequest { CacheName = _cacheName, Key = key };
         _ = await _rpc.ExecuteAsync(
+            key,
             static (client, wire, options) => client.RefreshDistributedAsync(wire, in options),
             request,
             cancellationToken).ConfigureAwait(false);
@@ -81,6 +84,7 @@ internal sealed class RemoteDistributedCache : IAsyncDisposable
     {
         var request = new RemoveAsyncRequest { CacheName = _cacheName, Key = key };
         _ = await _rpc.ExecuteAsync(
+            key,
             static (client, wire, options) => client.RemoveAsync(wire, in options),
             request,
             cancellationToken).ConfigureAwait(false);

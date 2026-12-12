@@ -25,10 +25,11 @@ internal static class ReplicaReadinessProbe
     /// <param name="replicaIndex">The slot of the replying follower.</param>
     /// <param name="requestTerm">The leader term in the probe request.</param>
     /// <param name="reply">The reply from the follower.</param>
-    internal static void RecordReply(ReplicaGroupState election, int replicaIndex, ulong requestTerm, in FollowerLogAppendResult reply)
+    /// <param name="configuration">The configuration of the leader that sent the probe.</param>
+    internal static void RecordReply(ReplicaGroupState election, int replicaIndex, ulong requestTerm, in FollowerLogAppendResult reply, ReplicaVotingRecord? configuration = null)
     {
         if (reply.ShowsLeader(requestTerm))
-            _ = election.RecordFollowerContact(replicaIndex, reply.CurrentTerm, requestTerm);
+            _ = election.RecordFollowerContact(replicaIndex, reply.CurrentTerm, requestTerm, configuration);
         else
             election.ObserveHigherTerm(reply.CurrentTerm);
     }
@@ -175,36 +176,38 @@ internal static class ReplicaReadinessProbe
         ArgumentOutOfRangeException.ThrowIfLessThan(budget.AnswersNeeded, 1);
         var batch = new FollowerBatch([], header.LeaderNodeId, header.Term, leader.LastLogIndex, leader.LastLogTerm, leader.CommitIndex);
         var results = new ReplicaProbeResult[candidates.Length];
-        var slots = new List<int>(candidates.Length);
-        var probes = new List<Task<ReplicaProbeResult>>(candidates.Length);
+        var probes = new List<Task<(int Slot, ReplicaProbeResult Result)>>(candidates.Length);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         for (var i = 0; i < candidates.Length; i++)
         {
             if (!candidates[i])
                 continue;
 
-            slots.Add(i);
-            probes.Add(SendAsync(gateway, (members[i], i), header, batch, budget.Timeout, election, (cancellationToken, linked.Token)));
+            probes.Add(SendAsync(gateway, (members[i], i), header, batch, budget.Timeout, (election, leader.VotingConfiguration), (cancellationToken, linked.Token)));
         }
 
-        var pending = new List<Task<ReplicaProbeResult>>(probes);
+        var pending = new List<Task<(int Slot, ReplicaProbeResult Result)>>(probes);
         var answers = 0;
-        while (pending.Count > 0 && answers < budget.AnswersNeeded)
+        var voters = budget.AlreadyAnswered;
+        while (pending.Count > 0 && !budget.IsComplete(answers, voters))
         {
             var finished = await Task.WhenAny(pending).ConfigureAwait(false);
             _ = pending.Remove(finished);
             if (finished.IsFaulted)
                 break;
 
-            if (finished.IsCompletedSuccessfully && await finished.ConfigureAwait(false) is { Kind: ReplicaProbeKind.Accepted or ReplicaProbeKind.LogMismatch })
+            if (finished.IsCompletedSuccessfully && await finished.ConfigureAwait(false) is (var slot, { Kind: ReplicaProbeKind.Accepted or ReplicaProbeKind.LogMismatch }))
+            {
                 answers++;
+                voters |= 1UL << slot;
+            }
         }
 
         // Probes given up are canceled and awaited, so none outlives the call; a faulted one rethrows here.
         await linked.CancelAsync().ConfigureAwait(false);
         var probed = await Task.WhenAll(probes).ConfigureAwait(false);
-        for (var k = 0; k < slots.Count; k++)
-            results[slots[k]] = probed[k];
+        foreach (var (slot, result) in probed)
+            results[slot] = result;
 
         return results;
     }
@@ -276,13 +279,13 @@ internal static class ReplicaReadinessProbe
             _ => new ReplicaProbeResult(ReplicaProbeKind.Refused, 0),
         };
 
-    private static async Task<ReplicaProbeResult> SendAsync(
+    private static async Task<(int Slot, ReplicaProbeResult Result)> SendAsync(
         IReplicaRpcGateway gateway,
         (string NodeId, int Slot) target,
         ReplicaRpcHeader header,
         FollowerBatch batch,
         TimeSpan timeout,
-        ReplicaGroupState? election,
+        (ReplicaGroupState? Election, ReplicaVotingRecord? Voting) observer,
         (CancellationToken Caller, CancellationToken GiveUp) cancellation)
     {
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellation.GiveUp);
@@ -294,18 +297,18 @@ internal static class ReplicaReadinessProbe
         }
         catch (OperationCanceledException) when (!cancellation.Caller.IsCancellationRequested)
         {
-            return new ReplicaProbeResult(ReplicaProbeKind.Unreachable, 0);
+            return (target.Slot, new ReplicaProbeResult(ReplicaProbeKind.Unreachable, 0));
         }
         catch (Exception exception) when (exception is ServerCallException or IOException or HttpRequestException or TimeoutException or InvalidOperationException)
         {
             // A dead or slow follower is not a fault of the leader: the slot simply stays out of the quorum.
-            return new ReplicaProbeResult(ReplicaProbeKind.Unreachable, 0);
+            return (target.Slot, new ReplicaProbeResult(ReplicaProbeKind.Unreachable, 0));
         }
 
-        if (election != null)
-            RecordReply(election, target.Slot, header.Term, in response);
+        if (observer.Election is { } election)
+            RecordReply(election, target.Slot, header.Term, in response, observer.Voting);
 
-        return Classify(in response);
+        return (target.Slot, Classify(in response));
     }
 
     private static ReplicaProgress TailProgress(in FollowerLogStatus leader, ReadOnlyMemory<byte> fingerprint, ulong generation) =>

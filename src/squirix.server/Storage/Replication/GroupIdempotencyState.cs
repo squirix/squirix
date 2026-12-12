@@ -146,6 +146,8 @@ internal sealed class GroupIdempotencyState
         _order = new GroupOutcomeOrder<GroupOperationKey>(timeProvider, retention, floor, IsLiveRecord);
     }
 
+    internal OperationFloors Floors => _records.Floors;
+
     /// <summary>Gets the maximum number of retained idempotency records.</summary>
     internal int Capacity => _limits.Capacity;
 
@@ -188,9 +190,10 @@ internal sealed class GroupIdempotencyState
     /// <param name="operationId">The operation identifier.</param>
     /// <param name="fingerprintLength">The length of the operation fingerprint.</param>
     /// <param name="outcomeLength">The length of the outcome the operation will resolve with.</param>
+    /// <param name="routingKeyLength">The encoded routing key size, zero for operations without a transferred outcome.</param>
     /// <returns>The charged outcome bytes; zero for a record kind that answers no retry, which takes no record slot either.</returns>
-    internal static long ReservationCharge(GroupRecordKind kind, string scope, string operationId, int fingerprintLength, int outcomeLength) =>
-        GroupOutcomeTable.AnswersRetries(kind) ? GroupSnapshotStore.OutcomeEncodedLength(scope, operationId, fingerprintLength, outcomeLength) : 0L;
+    internal static long ReservationCharge(GroupRecordKind kind, string scope, string operationId, int fingerprintLength, int outcomeLength, int routingKeyLength = 0) =>
+        GroupOutcomeTable.AnswersRetries(kind) ? GroupSnapshotStore.OutcomeEncodedLength(scope, operationId, fingerprintLength, outcomeLength, routingKeyLength) : 0L;
 
     /// <summary>Records that the outcomes of the committed log entries are rebuilt, so a miss now means no outcome is retained.</summary>
     /// <remarks>Pins admitted past the capacity while the rebuild ran are made up for here: the outcomes with the oldest log indexes are evicted until the store fits.</remarks>
@@ -223,11 +226,12 @@ internal sealed class GroupIdempotencyState
     /// <summary>Exports only resolved records for inclusion in a group snapshot.</summary>
     /// <param name="capturedUtc">The capture time on the clock the exported resolution times are stamped on.</param>
     /// <param name="lastIncludedIndex">The inclusive log index to export through. Defaults to all retained indexes.</param>
+    /// <param name="slot">An optional Redis slot filter for a handoff image.</param>
     /// <returns>
     /// The resolved records currently retained. Each resolution time is restated as <paramref name="capturedUtc" /> minus the age
     /// of the record on the monotonic clock, so the age a snapshot carries is unaffected by a wall-clock step on this node.
     /// </returns>
-    internal IReadOnlyList<GroupIdempotencyRecord> ExportResolved(out DateTime capturedUtc, ulong lastIncludedIndex = ulong.MaxValue)
+    internal IReadOnlyList<GroupIdempotencyRecord> ExportResolved(out DateTime capturedUtc, ulong lastIncludedIndex = ulong.MaxValue, int? slot = null)
     {
         lock (_sync)
         {
@@ -237,7 +241,9 @@ internal sealed class GroupIdempotencyState
             // snapshot carries is never shorter than the true age.
             var now = _timeProvider.GetUtcNow().UtcDateTime;
             capturedUtc = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMillisecond));
-            return _records.ExportResolved(_timeProvider, capturedUtc, lastIncludedIndex);
+            return slot is { } selected
+                ? _records.ExportSlotOutcomes(_timeProvider, capturedUtc, lastIncludedIndex, selected)
+                : _records.ExportResolved(_timeProvider, capturedUtc, lastIncludedIndex);
         }
     }
 
@@ -331,7 +337,7 @@ internal sealed class GroupIdempotencyState
         GroupRecordKind kind,
         ulong logIndex,
         ulong term,
-        GroupReserveOptions options)
+        in GroupReserveOptions options)
     {
         lock (_sync)
         {
@@ -356,13 +362,16 @@ internal sealed class GroupIdempotencyState
 
             // The capacity and the byte bound bind only a new operation that answers retries, which is charged the outcome it will resolve with.
             var answers = GroupOutcomeTable.AnswersRetries(kind);
-            var charged = answers ? GroupSnapshotStore.OutcomeEncodedLength(scope, operationId, operationFingerprint.Length, options.OutcomeLength) : 0L;
+            var charged = ReservationCharge(kind, scope, operationId, operationFingerprint.Length, options.OutcomeLength, options.RoutingKey.Length);
             var admitted = options.AlreadyLogged || !answers || TryMakeRoom(1, charged);
             if (!admitted)
                 return GroupIdempotencyReserveResult.CapacityExceeded;
 
             var memory = BufferEx.CopyToOwned(operationFingerprint);
-            var record = new GroupIdempotencyRecord(scope, operationId, memory, ReadOnlyMemory<byte>.Empty, kind, _timeProvider.GetUtcNow().UtcDateTime, null, logIndex, term);
+            var record = new GroupIdempotencyRecord(scope, operationId, memory, ReadOnlyMemory<byte>.Empty, kind, _timeProvider.GetUtcNow().UtcDateTime, null, logIndex, term)
+            {
+                RoutingKey = BufferEx.CopyToOwned(options.RoutingKey.Span),
+            };
             _records.Put(key, new GroupStoredOutcome(record, 0L, TimeSpan.Zero, 0L, charged));
             return GroupIdempotencyReserveResult.Success;
         }
@@ -427,9 +436,13 @@ internal sealed class GroupIdempotencyState
         // No sweep here: a start restores many outcomes in a row, and the next lookup or reservation sweeps anyway.
         lock (_sync)
         {
-            return OutcomesRebuilt
+            var result = OutcomesRebuilt
                 ? ThrowHelper.Throw<GroupOutcomeRestoreResult>(new InvalidOperationException("The outcomes of the committed log entries are already rebuilt."))
                 : (_rebuild ??= new GroupOutcomeRebuild()).Restore(_records, _order, in record, age, in _limits);
+            if (result is GroupOutcomeRestoreResult.Expired or GroupOutcomeRestoreResult.Full)
+                Floors.Observe(in record);
+
+            return result;
         }
     }
 

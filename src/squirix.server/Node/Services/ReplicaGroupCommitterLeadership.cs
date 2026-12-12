@@ -113,7 +113,7 @@ internal static class ReplicaGroupCommitterLeadership
                 _ = tenure.ReportFault(null);
                 _ = await committer.TryApplyPendingAsync().ConfigureAwait(false);
                 return committer.Registry.TryGetLog(committer.GroupId, out var log) &&
-                       await tenure.IsAuthorizedAsync(committer.Coordinator, log, cancellationToken).ConfigureAwait(false);
+                       await tenure.IsAuthorizedAsync(committer.Coordinator, log, committer.RunningPipeline?.VotingConfiguration, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is InvalidDataException or SquirixException || ReplicaRetryableFault.Is(exception))
             {

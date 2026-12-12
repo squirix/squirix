@@ -24,7 +24,7 @@ internal static class ReplicaGroupCommitterWrites
         {
             // Read attempts have no replay identity. Allocate an internal identity only when a renewal needs serialization.
             if (!refresh)
-                operationId = Guid.NewGuid().ToString("N");
+                operationId = Guid.CreateVersion7(committer.Clock.GetUtcNow()).ToString("N");
 
             var request = new ReplicaDistributedAccessRequest(operationId, cacheName, key, refresh);
             try

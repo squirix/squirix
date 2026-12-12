@@ -182,7 +182,7 @@ public sealed class GroupIdempotencyWindowTests
             {
                 index++;
                 var id = "op-" + index.ToString("D7", CultureInfo.InvariantCulture);
-                if (state.Reserve(Scope, id, [1], GroupRecordKind.UserMutation, index, 1UL, options) != GroupIdempotencyReserveResult.Success)
+                if (state.Reserve(Scope, id, [1], GroupRecordKind.UserMutation, index, 1UL, in options) != GroupIdempotencyReserveResult.Success)
                     refused++;
                 else
                     _ = state.TryResolve(Scope, id, outcome, index, 1UL);

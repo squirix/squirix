@@ -15,6 +15,7 @@ internal sealed class AppendReplicaEntriesResponse : WireMessage
     internal bool Success { get; set; }
     internal string RefusalCode { get; set; } = string.Empty;
     internal bool MemoryPressure { get; set; }
+    internal ulong ObservedUtcTicks { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -22,6 +23,7 @@ internal sealed class AppendReplicaEntriesResponse : WireMessage
         writer.Unsigned(Term);
         writer.Unsigned(LastLogIndex);
         writer.Text(RefusalCode);
+        writer.Unsigned(ObservedUtcTicks);
     }
 
     internal static AppendReplicaEntriesResponse Read(ref WireReader reader)
@@ -33,6 +35,7 @@ internal sealed class AppendReplicaEntriesResponse : WireMessage
         message.Success = (flags & 1) != 0;
         message.RefusalCode = reader.Text();
         message.MemoryPressure = (flags & 2) != 0;
+        message.ObservedUtcTicks = reader.Unsigned();
         return message;
     }
 }
@@ -73,6 +76,7 @@ internal sealed class GetReplicaStatusResponse : WireMessage
     internal ulong LastLogTerm { get; set; }
     internal ulong AppliedIndex { get; set; }
     internal string MemberState { get; set; } = string.Empty;
+    internal ReadOnlyMemory<byte> CommittedVoting { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -87,6 +91,8 @@ internal sealed class GetReplicaStatusResponse : WireMessage
         writer.Unsigned(LastLogTerm);
         writer.Unsigned(AppliedIndex);
         writer.Text(MemberState);
+        if (!CommittedVoting.IsEmpty)
+            writer.Bytes(CommittedVoting);
     }
 
     internal static GetReplicaStatusResponse Read(ref WireReader reader)
@@ -103,6 +109,8 @@ internal sealed class GetReplicaStatusResponse : WireMessage
         message.LastLogTerm = reader.Unsigned();
         message.AppliedIndex = reader.Unsigned();
         message.MemberState = reader.Text();
+        if (reader.Remaining != 0)
+            message.CommittedVoting = reader.Bytes(out _);
         return message;
     }
 }
@@ -270,25 +278,30 @@ internal sealed class ReplicaTransferBegin : WireMessage
     internal uint SnapshotBytes { get; set; }
     internal uint SnapshotChecksum { get; set; }
     internal bool CeilingChecked { get; set; }
+    internal ReadOnlyMemory<byte>? EffectiveVoting { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
-        writer.Byte((byte)((CeilingChecked ? 1 : 0)));
+        writer.Byte((byte)((CeilingChecked ? 1 : 0) | (EffectiveVoting != null ? 2 : 0)));
         writer.Unsigned(Index);
         writer.Unsigned(IndexTerm);
         writer.UInt32(SnapshotBytes);
         writer.UInt32(SnapshotChecksum);
+        if (EffectiveVoting != null)
+            writer.Bytes(EffectiveVoting.GetValueOrDefault());
     }
 
     internal static ReplicaTransferBegin Read(ref WireReader reader)
     {
         var message = new ReplicaTransferBegin();
-        var flags = reader.Flags(1);
+        var flags = reader.Flags(3);
         message.Index = reader.Unsigned();
         message.IndexTerm = reader.Unsigned();
         message.SnapshotBytes = reader.UInt32();
         message.SnapshotChecksum = reader.UInt32();
         message.CeilingChecked = (flags & 1) != 0;
+        if ((flags & 2) != 0)
+            message.EffectiveVoting = reader.Bytes(out _);
         return message;
     }
 }
@@ -398,6 +411,7 @@ internal sealed class ReplicaVoteRequest : WireMessage
     internal EnvelopeHeader? Header { get; set; }
     internal ulong LastLogIndex { get; set; }
     internal ulong LastLogTerm { get; set; }
+    internal ReadOnlyMemory<byte> EffectiveVoting { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
@@ -406,6 +420,8 @@ internal sealed class ReplicaVoteRequest : WireMessage
             Header.Encode(ref writer);
         writer.Unsigned(LastLogIndex);
         writer.Unsigned(LastLogTerm);
+        if (!EffectiveVoting.IsEmpty)
+            writer.Bytes(EffectiveVoting);
     }
 
     internal static ReplicaVoteRequest Read(ref WireReader reader)
@@ -416,6 +432,8 @@ internal sealed class ReplicaVoteRequest : WireMessage
             message.Header = EnvelopeHeader.Read(ref reader);
         message.LastLogIndex = reader.Unsigned();
         message.LastLogTerm = reader.Unsigned();
+        if (reader.Remaining != 0)
+            message.EffectiveVoting = reader.Bytes(out _);
         return message;
     }
 }

@@ -130,6 +130,7 @@ public sealed class ComposeConfigurationTests
         await AssertContainsInBlockAsync(compose, start, end, port, service);
         await AssertContainsInBlockAsync(compose, start, end, cert, service);
         await AssertContainsInBlockAsync(compose, start, end, volume + ":/data", service);
+        await AssertContainsInBlockAsync(compose, start, end, "./dynamic-genesis.json:/app/genesis.json:ro", service);
         await AssertContainsInBlockAsync(compose, start, end, "SQUIRIX_CLUSTER_MTLS_CA_PATH=/mtls/cluster-ca.crt", service);
         await AssertPfxValueAsync(compose, start, end, service, pfx.Key, pfx.Expected, pfx.Exact);
         await AssertContainsInBlockAsync(compose, start, end, "SQUIRIX_CLUSTER_MTLS_INTERNAL_PORT=5100", service);
@@ -149,21 +150,11 @@ public sealed class ComposeConfigurationTests
 
         var uri = cluster.GetProperty("Uri").GetString();
         _ = await Assert.That(string.IsNullOrWhiteSpace(uri)).IsFalse();
-        var peers = cluster.GetProperty("Peers");
-        _ = await Assert.That(peers.GetArrayLength()).IsEqualTo(3);
-
-        var localMatch = false;
-        for (var i = 0; i < peers.GetArrayLength(); i++)
-        {
-            var peerId = peers[i].GetProperty("NodeId").GetString();
-            var peerUri = peers[i].GetProperty("Uri").GetString();
-            _ = await Assert.That(string.IsNullOrWhiteSpace(peerId)).IsFalse();
-            _ = await Assert.That(string.IsNullOrWhiteSpace(peerUri)).IsFalse();
-            if (string.Equals(peerId, nodeId, StringComparison.Ordinal) && string.Equals(peerUri, uri, StringComparison.Ordinal))
-                localMatch = true;
-        }
-
-        _ = await Assert.That(localMatch).IsTrue().Because($"Cluster.Uri must match the local peer entry in '{path}'.");
+        _ = await Assert.That(cluster.GetProperty("AutomaticFailoverEnabled").GetBoolean()).IsTrue();
+        _ = await Assert.That(cluster.GetProperty("QuorumReadsEnabled").GetBoolean()).IsTrue();
+        _ = await Assert.That(cluster.GetProperty("GenesisManifestPath").GetString()).IsEqualTo("genesis.json");
+        var (valid, error) = await Configurator.ValidateSettingsFileAsync(path, false, cancellationToken);
+        _ = await Assert.That(valid).IsTrue().Because(error ?? "The example must validate without a cluster mode flag.");
     }
 
     private static string VersionAt(string compose, int start, int length) => compose.AsSpan(start, length).Trim().ToString();
