@@ -116,7 +116,10 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         int slot, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, DeadlineBudget budget, bool readOnly, CancellationToken token)
     {
         var view = await GetViewAsync(slot, in budget, token).ConfigureAwait(false);
-        var attempt = 1;
+        const int maxRoutingAttempts = 5;
+        var routingAttempt = 1;
+        var backoffAttempt = 1;
+        long? firstFence = null;
         while (true)
         {
             try
@@ -136,14 +139,8 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             {
                 // Retry a mutation only on definite refusal, including a refusal after ASK. Reads always recheck authority.
                 var frozen = string.Equals(ex.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal);
-                if (!frozen)
-                    Volatile.Write(ref _invalidated, view);
-
-                if (!CanRetry(ex, attempt, frozen, readOnly))
-                    throw;
-
-                var delay = CallPolicyDefaults.RetryDelay(attempt++);
-                if (budget.Remaining <= delay)
+                var delay = CallPolicyDefaults.RetryDelay(backoffAttempt++);
+                if (!CanRetry(ex, frozen, delay) || budget.Remaining <= delay)
                     throw;
 
                 await Task.Delay(delay, budget.Clock, token).ConfigureAwait(false);
@@ -151,11 +148,17 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             }
         }
 
-        static bool CanRetry(SquirixTransportException error, int attempt, bool frozen, bool readOnly)
+        bool CanRetry(SquirixTransportException error, bool frozen, TimeSpan delay)
         {
-            // A fence can turn into a stale route at cutover. Share one bounded retry window across both refusals.
-            const int maxRoutingAttempts = 5;
-            return attempt < maxRoutingAttempts && (readOnly || frozen || error.Status.Redirect != null ||
+            if (frozen)
+            {
+                // Reserve routing attempts for cutover. All fences share one RPC-sized wait within the original deadline.
+                firstFence ??= budget.Clock.GetTimestamp();
+                return budget.Clock.GetElapsedTime(firstFence.Value) + delay < RpcAttemptTimeout.PerAttempt;
+            }
+
+            Volatile.Write(ref _invalidated, view);
+            return routingAttempt++ < maxRoutingAttempts && (readOnly || error.Status.Redirect != null ||
                 string.Equals(error.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal));
         }
     }

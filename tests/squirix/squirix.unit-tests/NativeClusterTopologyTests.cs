@@ -147,6 +147,59 @@ public sealed class NativeClusterTopologyTests
         _ = await Assert.That((calls[0], calls[1], calls[2], calls[3], result)).IsEqualTo((stable, stable, redirect.Hint, stable, redirect.Hint));
     }
 
+    /// <summary>A long fence leaves room for a redirect at cutover but cannot hold a call indefinitely.</summary>
+    /// <param name="release">Whether the transfer completes after five refusals.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task LongFencePreservesCutoverRetry(bool release, CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        const string key = "key{moving}";
+        var redirect = new ClusterNativeRedirect
+        {
+            Slot = Convert.ToUInt32(RedisHashSlot.GetSlot(key)),
+            Address = Second,
+            Hint = new ClusterDirectHint(Target, 3, 5, true),
+        };
+        await using var policy = new CallPolicy(clock, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create(
+            static (_, _, _, _) => Task.FromResult<WireMessage>(Describe(Source, 3, 4)),
+            policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), clock);
+        await using var client = new NativeClusterClient(pool, fallback, null, null);
+        var calls = 0;
+        var started = clock.GetTimestamp();
+        var operation = client.ExecuteAsync(
+            key,
+            (_, _, options) => ++calls switch
+            {
+                _ when calls <= 5 || !release => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, ClusterNativeRedirect.Retry)),
+                6 => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: redirect)),
+                _ => ValueTask.FromResult(options.Direct == redirect.Hint),
+            },
+            0,
+            token).AsTask();
+
+        while (!operation.IsCompleted && clock.GetElapsedTime(started) < CallPolicyDefaults.OperationDeadline)
+            clock.Advance(TimeSpan.FromMilliseconds(10));
+
+        if (release)
+        {
+            _ = await Assert.That(await operation.WaitAsync(TimeSpan.FromSeconds(2), TimeProvider.System, token)).IsTrue();
+            _ = await Assert.That(calls).IsEqualTo(7);
+        }
+        else
+        {
+            var error = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(
+                new ValueTask<bool>(operation), TimeSpan.FromSeconds(2), TimeProvider.System, token);
+            _ = await Assert.That(error.Status.Detail).IsEqualTo(ClusterNativeRedirect.Retry);
+            _ = await Assert.That(calls).IsGreaterThan(5);
+            _ = await Assert.That(clock.GetElapsedTime(started) <= RpcAttemptTimeout.PerAttempt).IsTrue();
+        }
+    }
+
     /// <summary>An uncertain write after ASK cannot be sent again even if the source route is still cached.</summary>
     /// <param name="unknown">Whether the transport classified a lost commit response.</param>
     /// <param name="token">The test cancellation token.</param>
