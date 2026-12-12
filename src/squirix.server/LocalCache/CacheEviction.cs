@@ -54,11 +54,10 @@ internal sealed class CacheEviction<T>
     {
         removed = default;
         var scopeKey = ScopeOf(key);
-        if (!_scopes!.TryGetValue(scopeKey, out var scope))
-        {
-            scope = new EvictionScope<T>(_eviction.Policy, scopeKey);
-            _scopes.Add(scopeKey, scope);
-        }
+        if (_groupForKey != null && entry.ReplicaOrigin is { IsKnown: true } origin &&
+            (!Guid.TryParseExact(scopeKey.Group, "N", out var group) || group != origin.Group))
+            scopeKey.Group = origin.Group.ToString("N");
+        var scope = GetOrAdd(scopeKey);
 
         EvictionNode<T>? victim = null;
         if (plannedVictim is { } victimKey)
@@ -88,6 +87,19 @@ internal sealed class CacheEviction<T>
         return added;
     }
 
+    internal void ReassignLocked(in CacheSlot<T> slot, in ReplicaEntryOrigin origin)
+    {
+        // Activation writes the target origin before the catalog publishes the new owner.
+        if (_groupForKey == null || !origin.IsKnown || slot.Policy is not { } old || old.Scope.ReplicaGroup == origin.Group)
+            return;
+
+        var target = GetOrAdd((old.Scope.Key.Namespace, origin.Group.ToString("N")));
+        var replacement = new EvictionNode<T>(target) { Occupant = slot };
+        target.Add(replacement);
+        slot.SetPolicy(replacement);
+        Remove(old);
+    }
+
     internal void Remove(EvictionNode<T> bounded)
     {
         bounded.Scope.Remove(bounded);
@@ -95,6 +107,17 @@ internal sealed class CacheEviction<T>
         // Ownership may have moved since the entry was added. Retire the scope that actually held it.
         if (bounded.Scope.Count == 0 && _scopes != null)
             _ = _scopes.Remove(bounded.Scope.Key);
+    }
+
+    private EvictionScope<T> GetOrAdd((string Namespace, string Group) key)
+    {
+        if (!_scopes!.TryGetValue(key, out var scope))
+        {
+            scope = new EvictionScope<T>(_eviction.Policy, key);
+            _scopes.Add(key, scope);
+        }
+
+        return scope;
     }
 
     private CacheSlot<T> Insert(

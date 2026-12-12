@@ -329,9 +329,15 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
             var previous = node.ExpiresUtc;
             node.Write(key, normalized);
+            _eviction.ReassignLocked(in node, normalized.ReplicaOrigin);
+
             _footprint?.Resize(in node, bytes.GetValueOrDefault());
             _deadlines.MovedLocked(in node, previous);
-            node.RecordAccess();
+
+            // Installing a transferred value is not a client access for LFU.
+            if (normalized.InheritedVersion == null)
+                node.RecordAccess();
+
             return writeKind == WriteKind.TryReplace;
         }
     }

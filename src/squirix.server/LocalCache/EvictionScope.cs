@@ -23,10 +23,13 @@ internal sealed class EvictionScope<T>
     {
         _policy = policy;
         Key = key;
+        ReplicaGroup = Guid.TryParseExact(key.Group, "N", out var group) ? group : Guid.Empty;
         _sample = policy == EvictionPolicyType.Lru ? [] : null;
     }
 
     internal (string Namespace, string Group) Key { get; }
+
+    internal Guid ReplicaGroup { get; }
 
     internal int Count { get; private set; }
 
