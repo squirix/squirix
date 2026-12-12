@@ -26,7 +26,7 @@ public sealed class PhysicalCacheGrowthTests : ServerUnitTestBase
     [Arguments(63)]
     public async Task SnapshotPreservesBothGenerations(int bucket, CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var keys = CollidingKeys(bucket);
         for (var i = 0; i < 49; i++)
             cache.Set(keys[i], new NodeCacheEntry<string>(keys[i].Key, i + 1), cancellationToken);
@@ -35,7 +35,7 @@ public sealed class PhysicalCacheGrowthTests : ServerUnitTestBase
         _ = await Assert.That(cache.Remove(keys[4], cancellationToken)).IsTrue();
         _ = await Assert.That(cache.Remove(keys[48], cancellationToken)).IsTrue();
         _ = await Assert.That(cache.TryAdd(keys[4], new NodeCacheEntry<string>("reinserted", 99), cancellationToken)).IsTrue();
-        var restored = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var restored = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var seen = new HashSet<CacheKey>();
         await foreach (var (key, entry) in cache.EnumerateLiveAsync(cancellationToken))
         {
@@ -62,7 +62,7 @@ public sealed class PhysicalCacheGrowthTests : ServerUnitTestBase
     [Test]
     public async Task GrowthKeepsFifoVictimOrder(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), new EvictionOptions { Capacity = 49, Policy = EvictionPolicyType.Fifo });
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), new EvictionOptions { Capacity = 49, Policy = EvictionPolicyType.Fifo });
         var keys = CollidingKeys(63);
         foreach (var key in keys)
             cache.Set(key, new NodeCacheEntry<string>(key.Key), cancellationToken);
@@ -79,7 +79,7 @@ public sealed class PhysicalCacheGrowthTests : ServerUnitTestBase
     public async Task RenewalAndExpiryDuringGrowth(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var cache = new PhysicalCache<string>(clock, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var keys = CollidingKeys(63);
         for (var i = 0; i < 49; i++)
         {
@@ -101,7 +101,7 @@ public sealed class PhysicalCacheGrowthTests : ServerUnitTestBase
     public async Task GrowthAllocatesBucketsOnDemand(CancellationToken cancellationToken)
     {
         const int threshold = 49_152;
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var value = new NodeCacheEntry<string>("value");
         for (var i = 0; i < threshold; i++)
             cache.Set(CacheKey.Default(i.ToString(CultureInfo.InvariantCulture)), value, cancellationToken);
@@ -122,7 +122,7 @@ public sealed class PhysicalCacheGrowthTests : ServerUnitTestBase
     public async Task ReclaimedSlotsListOnlyCurrentDeadlines(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var cache = new PhysicalCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var keys = new CacheKey[800];
         var entry = new NodeCacheEntry<string>("value", 1, null, TimeSpan.FromMinutes(1));
         for (var i = 0; i < keys.Length; i++)
@@ -165,7 +165,7 @@ public sealed class PhysicalCacheGrowthTests : ServerUnitTestBase
     public async Task ShrinkAndRefillPreserveCollidingKeys(CancellationToken cancellationToken)
     {
         var keys = CollidingKeys(63);
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         foreach (var key in keys)
             cache.Set(key, new NodeCacheEntry<string>(key.Key), cancellationToken);
 
@@ -192,7 +192,7 @@ public sealed class PhysicalCacheGrowthTests : ServerUnitTestBase
     public async Task ReuseKeepsOtherSlotLifetimes(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var cache = new PhysicalCache<string>(clock, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var keys = CollidingKeys(63);
         var shortLived = new NodeCacheEntry<string>("old", 1, null, TimeSpan.FromSeconds(1));
         var longLived = new NodeCacheEntry<string>("new", 1, null, TimeSpan.FromDays(1));

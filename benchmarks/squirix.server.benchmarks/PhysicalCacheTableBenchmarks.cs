@@ -19,7 +19,7 @@ public class PhysicalCacheTableBenchmarks
     private readonly NodeCacheEntry<string> _entry = new("12345678");
     private readonly NodeCacheEntry<string> _replacement = new("abcdefgh");
     private readonly CacheKey[] _keys = new CacheKey[KeyCount * 2];
-    private PhysicalCache<string> _cache = CreateCache();
+    private NodeCache<string> _cache = CreateCache();
 
     /// <summary>Prepares disjoint sets of short and long keys outside the timed region.</summary>
     [GlobalSetup(Targets = [nameof(InsertThroughGrowth), nameof(RemoveAndRefill), nameof(ReplaceOneAtATime)])]
@@ -106,7 +106,7 @@ public class PhysicalCacheTableBenchmarks
     [Benchmark(OperationsPerInvoke = Overwrites)]
     public void OverwriteAfterGrowth() => OverwriteBatch(GrowingCount);
 
-    private static PhysicalCache<string> CreateCache() => new(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+    private static NodeCache<string> CreateCache() => new(TimeProvider.System, new CacheEntrySizeEstimator<string>());
 
     private void Populate(int count)
     {

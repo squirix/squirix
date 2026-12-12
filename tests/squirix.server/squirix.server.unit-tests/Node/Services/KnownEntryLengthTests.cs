@@ -59,7 +59,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         var expectations = ICacheEntrySizeEstimator<StoredValue>.Mock(MockBehavior.Strict);
         _ = expectations.EstimateBytesForEncodedLength(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int>()).Returns(static (_, _, length) => length);
-        var leader = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var leaderCache = new ClientCache<StoredValue>(leader, leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var records = new List<ReplicaLogRecord>();
@@ -133,7 +133,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         var duplicated = JsonElement.Parse("""{"a":1,"b":"some text","a":2}""");
-        var leader = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var leaderCache = new ClientCache<StoredValue>(leader, leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var records = new List<ReplicaLogRecord>();
@@ -205,7 +205,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
     [Test]
     public async Task KnownLengthReachesEstimator(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, CreateLengthEstimator());
+        var cache = new NodeCache<string>(TimeProvider.System, CreateLengthEstimator());
         var keyA = new CacheKey(CacheName, "a");
         var keyB = new CacheKey(CacheName, "b");
 
@@ -260,7 +260,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
     [Test]
     public async Task RelativeExpirationIgnoresKnownLength(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, CreateLengthEstimator());
+        var cache = new NodeCache<string>(TimeProvider.System, CreateLengthEstimator());
         var relative = new NodeCacheEntry<string>("v", expiration: TimeSpan.FromMinutes(5));
 
         cache.Set(new CacheKey(CacheName, "a"), relative, cancellationToken, 1000);
@@ -278,7 +278,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero);
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
-        var leader = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var leaderCache = new ClientCache<StoredValue>(leader, leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var deadline = clock.GetUtcNow().UtcDateTime.AddHours(1);
@@ -342,7 +342,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
 
         var loaded = await StoreFactory.CreateReader().LoadStrictAsync<StoredValue>(path, null, cancellationToken);
 
-        var replayed = new PhysicalCache<StoredValue>(TimeProvider.System, estimator);
+        var replayed = new NodeCache<StoredValue>(TimeProvider.System, estimator);
         long expected = 0;
         for (var i = 0; i < loaded.Entries.Count; i++)
         {
@@ -406,7 +406,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
     private static FrozenDictionary<string, string> Tags() =>
         new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "t1", ["tier"] = "gold" }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    private static async Task<long> WalkedBytesAsync(PhysicalCache<StoredValue> cache, CacheEntrySizeEstimator<StoredValue> estimator, CancellationToken cancellationToken)
+    private static async Task<long> WalkedBytesAsync(NodeCache<StoredValue> cache, CacheEntrySizeEstimator<StoredValue> estimator, CancellationToken cancellationToken)
     {
         long sum = 0;
         await foreach (var (key, entry) in cache.EnumerateLiveAsync(cancellationToken))
@@ -436,7 +436,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         private readonly IJournalCoordinator _journal;
         private readonly Ledger _manifestStore;
 
-        private Chain(Ledger manifestStore, IJournalCoordinator journal, PhysicalCache<StoredValue> physical, JournalPayloadPrepareCacheDecorator<StoredValue> cache)
+        private Chain(Ledger manifestStore, IJournalCoordinator journal, NodeCache<StoredValue> physical, JournalPayloadPrepareCacheDecorator<StoredValue> cache)
         {
             _manifestStore = manifestStore;
             _journal = journal;
@@ -446,7 +446,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
 
         internal JournalPayloadPrepareCacheDecorator<StoredValue> Cache { get; }
 
-        internal PhysicalCache<StoredValue> Physical { get; }
+        internal NodeCache<StoredValue> Physical { get; }
 
         public async ValueTask DisposeAsync()
         {
@@ -469,7 +469,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
                 NullLoggerFactory.Instance,
                 clock,
                 out _);
-            var physical = new PhysicalCache<StoredValue>(clock, estimator);
+            var physical = new NodeCache<StoredValue>(clock, estimator);
             var logging = new JournalLoggingCacheDecorator<StoredValue>(
                 new ClientCache<StoredValue>(physical, physical),
                 journal,

@@ -52,11 +52,11 @@ public class PhysicalCacheValueReadBenchmarks
     [GlobalSetup]
     public async Task SetupAsync()
     {
-        var physical = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         _cache = new ClientCache<StoredValue>(physical, physical);
         await _cache.SetEntryAsync("setup", Key.Namespace, Key.Key, Entry(), CancellationToken.None).ConfigureAwait(false);
 
-        var lruPhysical = new PhysicalCache<StoredValue>(
+        var lruPhysical = new NodeCache<StoredValue>(
             TimeProvider.System,
             new CacheEntrySizeEstimator<StoredValue>(),
             new EvictionOptions { Capacity = LruCapacity, Policy = EvictionPolicyType.Lru });

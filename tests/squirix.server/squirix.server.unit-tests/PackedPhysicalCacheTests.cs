@@ -35,7 +35,7 @@ public sealed class PackedPhysicalCacheTests
     [Test]
     public async Task PublishedSlicesSurviveReclamation(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var deadline = DateTime.MaxValue;
         var key = new CacheKey("scope", "ключ-🦊");
         cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary([4, 7, 9]), 12, deadline), cancellationToken);
@@ -67,7 +67,7 @@ public sealed class PackedPhysicalCacheTests
     [Test]
     public async Task SharedKeyKeepsItsNamespaceWhenSlotsMove(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         const byte first = 1;
         const byte second = 2;
         const byte marker = 11;
@@ -108,7 +108,7 @@ public sealed class PackedPhysicalCacheTests
     public async Task RewritesPreserveSealedPageSlices(bool mixed, CancellationToken cancellationToken)
     {
         const int count = 272;
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var keys = new CacheKey[count];
         var originals = new StoredValue[count];
         var saved = new StoredValue[count];

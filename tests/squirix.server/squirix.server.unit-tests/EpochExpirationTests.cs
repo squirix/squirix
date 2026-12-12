@@ -37,7 +37,7 @@ public sealed class EpochExpirationTests : ServerUnitTestBase
     public async Task EpochMappingKeepsEntryExpiredTest(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1));
-        var cache = new PhysicalCache<string>(clock, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var entry = new NodeCacheEntry<string>("expired", expiresUtc: DateTime.UnixEpoch);
         cache.Set(CacheKey.Default("direct"), entry, cancellationToken);
         var wire = CacheEntryWire.Parser.ParseFrom(entry.MapToWire().ToByteArray());

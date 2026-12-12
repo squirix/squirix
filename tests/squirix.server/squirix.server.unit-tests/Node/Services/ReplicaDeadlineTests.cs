@@ -164,7 +164,7 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
 
     private static ClientCache<StoredValue> NewCache(TimeProvider clock)
     {
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         return new ClientCache<StoredValue>(physical, physical);
     }
 }

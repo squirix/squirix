@@ -6,31 +6,30 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.Errors;
 using Squirix.Server.Utils;
 
-namespace Squirix.Server.LocalCache;
+namespace Squirix.Server.LocalCache.Acorin;
 
-/// <summary>In-memory cache store (KV and expiration).</summary>
+/// <summary>Owns one group's cache entries, expiration and eviction state.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
 /// <remarks>
-/// Mutations serialize under the cache lock. Reads use a sequence lock and retry under the cache lock on contention or local expiry.
+/// The group lock protects the slots, eviction scopes and deadlines assigned to this group.
 /// A live read records access on the observed node. LRU publishes a timestamp, and LFU unlinks the first hit from the frequency-one
 /// candidates under the scope's own gate. Raw reads and snapshot enumeration do not affect policy order.
 /// Each namespace and original owner has its own index. Committed-record caches only apply removals selected by the leader.
 /// </remarks>
 [ThreadSafe]
-internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotReader<T>
+internal sealed class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnapshotReader<T>
 {
     private readonly DeadlineIndex _deadlines;
     private readonly CacheEviction<T> _eviction;
     private readonly CacheExpiryAuthority _expiry;
     private readonly Footprint? _footprint;
-    private readonly Lock _lock = new();
-    private readonly SlotStore<T> _store = new();
+    private readonly Lock _lock;
+    private readonly SlotStore<T> _store;
     private readonly TimeProvider _timeProvider;
 
-    /// <summary>Initializes a new instance of the <see cref="PhysicalCache{T}" /> class.</summary>
+    /// <summary>Initializes a new instance of the <see cref="CacheGroup{T}" /> class.</summary>
     /// <param name="timeProvider">The node clock.</param>
     /// <param name="estimator">Estimates the bytes of each stored entry, or <see langword="null" /> to disable memory accounting.</param>
     /// <param name="eviction">The eviction options; unbounded LRU when <see langword="null" />.</param>
@@ -39,45 +38,26 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     /// <see cref="CacheExpiryAuthority.CommittedRecords" /> keeps it present until a committed record removes it.
     /// </param>
     /// <param name="groupForKey">Original replication owner of a key for bounded caches.</param>
-    /// <param name="criticalMemoryThresholdBytes">The first critical byte count for RAM-only write admission, or <see langword="null" /> when an outer layer decides admission.</param>
-    internal PhysicalCache(
+    /// <param name="synchronization">The shared admission budget and optional physical group lock.</param>
+    /// <param name="payloads">Optional Acorin backing store.</param>
+    internal CacheGroup(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
-        EvictionOptions? eviction = null,
-        CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock,
-        Func<CacheKey, string>? groupForKey = null,
-        long? criticalMemoryThresholdBytes = null)
+        EvictionOptions eviction,
+        CacheExpiryAuthority expiry,
+        Func<CacheKey, string>? groupForKey,
+        (MemoryBudget? Budget, Lock? Gate) synchronization,
+        PayloadStore? payloads)
     {
         _timeProvider = timeProvider;
-        var options = eviction ?? new EvictionOptions { Policy = EvictionPolicyType.Lru };
+        _lock = synchronization.Gate ?? new Lock();
+        _store = new SlotStore<T>(payloads, _lock, timeProvider, false);
         if (estimator != null)
-            _footprint = new Footprint(CacheEntrySizeEstimator<T>.ForEviction(estimator, options), criticalMemoryThresholdBytes);
-        _eviction = new CacheEviction<T>(options, expiry, groupForKey, _store);
+            _footprint = new Footprint(estimator, synchronization.Budget);
+        _eviction = new CacheEviction<T>(eviction, expiry, groupForKey, _store);
         _expiry = expiry;
         _deadlines = new DeadlineIndex(this);
-        Reader = new PhysicalCacheReader(this);
-    }
-
-    /// <summary>Specifies how a write is admitted and whether its eviction is already decided.</summary>
-    internal enum WriteKind
-    {
-        /// <summary>Inserts or updates an entry.</summary>
-        Set = 0,
-
-        /// <summary>Inserts only when the entry is absent.</summary>
-        TryAdd = 1,
-
-        /// <summary>Restores a journal or snapshot entry without write admission checks.</summary>
-        Recovery = 2,
-
-        /// <summary>Updates only when the entry is live.</summary>
-        TryReplace = 3,
-
-        /// <summary>Inserts or updates using the eviction decision in the journal.</summary>
-        JournaledSet = 4,
-
-        /// <summary>Inserts only when absent, using the eviction decision in the journal.</summary>
-        JournaledTryAdd = 5,
+        Reader = new CacheReader(this);
     }
 
     int ILocalCacheStats.EntryCount
@@ -94,15 +74,24 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     /// <summary>Gets the keys past their deadline that no committed record removed yet, read from the deadline index.</summary>
     internal ILocalCacheExpiredKeys ExpiredKeys => _deadlines;
 
-    internal ILocalCacheRawReader<T> RawReader => Reader;
+    internal ILocalCacheSnapshotReader<T> Snapshot => this;
 
-    internal bool HasCapacity => _eviction.HasCapacity;
+    internal bool IsEmpty
+    {
+        get
+        {
+            lock (_lock)
+                return _store.Count == 0;
+        }
+    }
 
-    internal PhysicalCacheReader Reader { get; }
+    internal CacheReader Reader { get; }
+
+    internal KeyedSlotIndex<T>? Keyed => _store.Keyed;
 
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
-    public async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateLiveAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> ILocalCacheSnapshotReader<T>.EnumerateLiveAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         const int yieldEvery = 256;
 
@@ -129,12 +118,6 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         }
     }
 
-    public NodeCacheEntry<T>? GetEntry(CacheKey key, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Reader.TryRead(key, true, out var read) ? read.ToEntry() : null;
-    }
-
     async IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         const int yieldEvery = 256;
@@ -147,7 +130,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!Reader.TryRead(key, false, out var read) || IsExpired(read.ExpiresUtc))
+            if (!Reader.IsLiveKey(key))
                 continue;
 
             yield return key;
@@ -157,44 +140,27 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         }
     }
 
-    public NodeCacheValueResult<T> GetValue(CacheKey key, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Reader.TryRead(key, true, out var read) ? new NodeCacheValueResult<T>(true, read.Value) : new NodeCacheValueResult<T>(false, default);
-    }
-
-    NodeCacheValueRead<T> ILocalCacheReadOperations<T>.GetValueWithDeadline(CacheKey key, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Reader.TryRead(key, true, out var read) ? new NodeCacheValueRead<T>(true, read.Value, read.ExpiresUtc) : default;
-    }
-
-    public ValueTask InsertRecoveryAsync(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null)
-    {
-        _ = Upsert(key, entry, encodedLength, WriteKind.Recovery, cancellationToken);
-        return ValueTask.CompletedTask;
-    }
-
-    public bool Remove(CacheKey key, CancellationToken cancellationToken)
+    internal bool Remove(CacheKey key, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_lock)
-            return RemoveLocked(key);
+            return RemoveLocked(key, in prepared);
     }
 
-    public bool RemoveExpiration(CacheKey key, CancellationToken cancellationToken)
+    internal bool RemoveExpiration(CacheKey key, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_lock)
         {
+            using var accounting = _footprint?.Track();
             _store.AdvanceGrowthLocked();
-            if (!TryGetLiveLocked(key, false, out var node))
+            if (!TryGetLiveLocked(key, out var node, in prepared))
                 return false;
 
             var previous = node.ExpiresUtc;
             if (previous != null)
             {
-                _footprint?.ResizeForDeadline(key, in node, null);
+                _footprint?.ResizeForDeadline(this, key, in node, null);
                 node.WriteExpiresUtc(null);
                 _deadlines.MovedLocked(in node, previous);
             }
@@ -204,29 +170,20 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         }
     }
 
-    public ValueTask<bool> RemoveRecoveryAsync(CacheKey key, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_lock)
-            return ValueTask.FromResult(RemoveLocked(key));
-    }
-
-    public void Set(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
-        _ = Upsert(key, entry, encodedLength, WriteKind.Set, cancellationToken);
-
-    public bool Touch(CacheKey key, TimeSpan expiration, CancellationToken cancellationToken)
+    internal bool Touch(CacheKey key, TimeSpan expiration, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_lock)
         {
+            using var accounting = _footprint?.Track();
             _store.AdvanceGrowthLocked();
-            if (!TryGetLiveLocked(key, false, out var node))
+            if (!TryGetLiveLocked(key, out var node, in prepared))
                 return false;
 
             var expiresUtc = UtcNow.SaturatedAdd(expiration);
             var previous = node.ExpiresUtc;
             if (previous == null)
-                _footprint?.ResizeForDeadline(key, in node, expiresUtc);
+                _footprint?.ResizeForDeadline(this, key, in node, expiresUtc);
 
             node.WriteExpiresUtc(expiresUtc);
             _deadlines.MovedLocked(in node, previous);
@@ -235,25 +192,24 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         }
     }
 
-    public bool TryAdd(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
-        Upsert(key, entry, encodedLength, WriteKind.TryAdd, cancellationToken);
-
-    bool ILocalCacheMutationOperations<T>.TryReplace(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken) =>
-        Upsert(key, entry, null, WriteKind.TryReplace, cancellationToken);
-
-    public bool Update(CacheKey key, T? value, CancellationToken cancellationToken)
+    internal bool Update(CacheKey key, T? value, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var measuredValue = _footprint?.MeasureValue(value) ?? 0;
         lock (_lock)
         {
+            using var accounting = _footprint?.Track();
             _store.AdvanceGrowthLocked();
-            if (!TryGetLiveLocked(key, false, out var node))
+            if (!TryGetLiveLocked(key, out var node, in prepared))
                 return false;
 
             var bytes = _footprint?.Estimate(key, new NodeCacheEntry<T>(value, node.Version, node.ExpiresUtc, tags: node.Tags), measuredValue) ?? 0;
             _footprint?.CheckAdmission(bytes, in node);
-            node.WriteValue(key, value);
+            var keyed = _store.Keyed;
+            var retiredRevision = 0L;
+            var stored = keyed == null ? value : keyed.PrepareValue(in node, key, value, false, out retiredRevision, in prepared);
+            node.WriteValue(key, stored);
+            keyed?.CompleteWrite(in node, key, stored, retiredRevision);
             _footprint?.Resize(in node, bytes);
             node.RecordAccess();
             return true;
@@ -274,18 +230,19 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     /// <param name="refresh">Whether to omit the value from the result.</param>
     /// <param name="cancellationToken">Cancellation token before taking the cache lock.</param>
     /// <returns>The observed payload when requested and present.</returns>
-    internal ReadOnlyMemory<byte>? AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken)
+    /// <param name="prepared">The encoded key and hash for this operation.</param>
+    internal ReadOnlyMemory<byte>? AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken, scoped in PreparedAcorinKey prepared)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_lock)
         {
-            if (!TryGetLiveLocked(key, false, out var node))
+            if (!TryGetLiveLocked(key, out var node, in prepared))
                 return null;
 
-            var (payload, renewTo, expired) = DistributedCacheAccess.Decide(new NodeCacheEntry<T>(node.Value, expiresUtc: node.ExpiresUtc), UtcNow);
+            var (payload, renewTo, expired) = DistributedCacheAccess.Decide(new NodeCacheEntry<T>(Reader.ReadValueLocked(in node, in prepared), expiresUtc: node.ExpiresUtc), UtcNow);
             if (expired)
             {
-                _ = RemoveLocked(key);
+                _ = RemoveLocked(key, in prepared);
                 return null;
             }
 
@@ -308,7 +265,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
             return _eviction.SelectCapacityVictimLocked(key);
     }
 
-    internal CacheKey? SelectPressureVictim(string group)
+    internal (CacheKey Key, long Stamp)? SelectPressureVictim(string group)
     {
         lock (_lock)
             return _eviction.SelectPressureVictimLocked(group);
@@ -318,20 +275,24 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         CacheKey key,
         NodeCacheEntry<T> entry,
         int? encodedLength,
-        WriteKind writeKind,
+        (WriteKind Kind, CacheKey? Victim) write,
+        scoped in PreparedAcorinKey prepared,
         CancellationToken cancellationToken,
-        CacheKey? victim = null)
+        out bool retrySafe)
     {
+        retrySafe = false;
         cancellationToken.ThrowIfCancellationRequested();
+        var (writeKind, victim) = write;
         var normalized = WritePreparation.Prepare(entry, _timeProvider);
         var bytes = _footprint?.EstimateInsert(key, normalized, encodedLength);
+
         var insertOnly = writeKind is WriteKind.TryAdd or WriteKind.JournaledTryAdd;
-        var capacityDecided = writeKind >= WriteKind.JournaledSet;
         lock (_lock)
         {
+            using var accounting = _footprint?.Track();
             _store.AdvanceGrowthLocked();
             var hash = key.GetHashCode();
-            _ = _store.TryGetLocked(key, hash, out var node);
+            _ = _store.TryGetLocked(key, hash, out var node, in prepared);
             if (WritePreparation.ConditionFailed(this, writeKind, in node))
                 return false;
 
@@ -340,35 +301,30 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
             if (insertOnly && node.Exists)
             {
-                _store.RemoveLocked(in node);
+                _store.RemoveLocked(in node, in prepared);
                 UntrackLocked(in node);
                 node = default;
+            }
+            else
+            {
+                retrySafe = writeKind is WriteKind.Set or WriteKind.TryAdd or WriteKind.TryReplace;
             }
 
             if (!node.Exists)
             {
-                if (_eviction.Enabled)
-                {
-                    node = _eviction.Add(key, hash, normalized, bytes, out var displaced, capacityDecided, victim);
-                    if (displaced.Exists)
-                        UntrackLocked(in displaced);
-                }
-                else
-                {
-                    node = _store.AddLocked(key, hash, normalized, null, bytes);
-                }
-
-                if (!node.Exists)
-                    return true;
-
-                _footprint?.Add(bytes.GetValueOrDefault());
-                _deadlines.RecordLocked(in node);
+                WritePreparation.Insert(this, (key, hash), normalized, bytes, writeKind, victim, in prepared);
 
                 return true;
             }
 
             var previous = node.ExpiresUtc;
-            node.Write(key, normalized.Value, normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            var recovering = writeKind == WriteKind.Recovery;
+            node.PrepareWrite(normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            var keyed = _store.Keyed;
+            var retiredRevision = 0L;
+            var stored = keyed == null ? normalized.Value : keyed.PrepareValue(in node, key, normalized.Value, recovering, out retiredRevision, in prepared);
+            node.Write(key, stored, normalized.Version, normalized.ExpiresUtc, normalized.Tags);
+            keyed?.CompleteWrite(in node, key, stored, retiredRevision);
             _footprint?.Resize(in node, bytes.GetValueOrDefault());
             _deadlines.MovedLocked(in node, previous);
             node.RecordAccess();
@@ -381,21 +337,21 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     /// <returns><see langword="false" /> under <see cref="CacheExpiryAuthority.CommittedRecords" />, where only a committed record removes an entry.</returns>
     private bool IsExpired(DateTime? expiresUtc) => _expiry == CacheExpiryAuthority.LocalClock && expiresUtc is { } expires && expires <= UtcNow;
 
-    private bool RemoveLocked(CacheKey key)
+    private bool RemoveLocked(CacheKey key, scoped in PreparedAcorinKey prepared)
     {
         _store.AdvanceGrowthLocked();
-        var link = _store.FindLinkLocked(key, key.GetHashCode(), 0, out var node);
+        var link = _store.FindLinkLocked(key, key.GetHashCode(), 0, out var node, in prepared);
         if (!node.Exists)
             return false;
 
         var expired = IsExpired(node.ExpiresUtc);
-        _store.UnlinkLocked(link, in node);
+        _store.UnlinkLocked(link, in node, in prepared);
         UntrackLocked(in node);
         return !expired;
     }
 
-    private bool TryGetLiveLocked(CacheKey key, bool touchOrder, out CacheSlot<T> node) =>
-        _store.TryGetLocked(key, out node) && Reader.CheckLiveLocked(ref node, touchOrder);
+    private bool TryGetLiveLocked(CacheKey key, out CacheSlot<T> node, scoped in PreparedAcorinKey prepared) =>
+        _store.TryGetLocked(key, key.GetHashCode(), out node, in prepared) && Reader.CheckLiveLocked(ref node, false, in prepared);
 
     /// <summary>Releases an entry that left the store: its recorded bytes leave the total, it leaves the eviction order, and it drops its value and tags.</summary>
     /// <param name="node">The entry already removed from the store.</param>
@@ -411,19 +367,13 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     }
 
     [Immutable]
-    internal sealed class PhysicalCacheReader : ILocalCacheRawReader<T>
+    internal sealed class CacheReader
     {
-        private readonly PhysicalCache<T> _owner;
+        private readonly CacheGroup<T> _owner;
 
-        internal PhysicalCacheReader(PhysicalCache<T> owner)
+        internal CacheReader(CacheGroup<T> owner)
         {
             _owner = owner;
-        }
-
-        public NodeCacheEntry<T>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return TryRead(key, false, out var read) ? read.ToEntry() : null;
         }
 
         /// <summary>Reads the entry of a key, without the cache lock unless a writer gets in the way or the read must change the cache.</summary>
@@ -436,34 +386,35 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         /// <returns><see langword="true" /> when the key holds an entry to return.</returns>
         /// <remarks>Policy tracking uses the observed node. Reinserting the same key creates a different node.</remarks>
         internal bool TryRead(CacheKey key, bool live, out CacheEntryRead<T> read) =>
-            TryRead(new CacheLookupKey(key.Namespace, key.Key), key.GetHashCode(), live, out read);
+            TryRead(new CacheLookupKey(key.Namespace, key.Key), _owner._store.Keyed == null ? key.GetHashCode() : 0, live, out read);
 
-        internal bool TryRead(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read)
+        internal bool TryRead(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read, scoped in PreparedAcorinKey prepared = default)
         {
-            var outcome = _owner._store.Read(in key, hash, out read, out var observed);
+            var outcome = _owner._store.Read(in key, hash, out read, out var observed, in prepared);
             if (outcome == CacheReadOutcome.Absent)
                 return false;
 
             if (outcome != CacheReadOutcome.Present || (live && _owner.IsExpired(read.ExpiresUtc)))
-                return TryReadWithLock(in key, hash, live, out read);
+                return TryReadWithLock(in key, hash, live, out read, in prepared);
 
             if (live && _owner._eviction.Enabled)
                 observed.RecordAccess();
             return true;
         }
 
-        internal NodeCacheValueResult<T> GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken)
+        internal T? ReadValueLocked(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default) => _owner._store.Keyed is { } keyed ? keyed.ReadValue(in node, in prepared) : node.Value;
+
+        internal bool IsLiveKey(CacheKey key)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var lookup = new CacheLookupKey(cacheName, default, key.Bytes.Span);
-            return TryRead(in lookup, key.Hash, true, out var read) ? new NodeCacheValueResult<T>(true, read.Value) : default;
+            lock (_owner._lock)
+                return _owner._store.TryGetLocked(key, out var node) && !_owner.IsExpired(node.ExpiresUtc);
         }
 
-        internal bool CheckLiveLocked(ref CacheSlot<T> node, bool touchOrder)
+        internal bool CheckLiveLocked(ref CacheSlot<T> node, bool touchOrder, scoped in PreparedAcorinKey prepared)
         {
             if (_owner.IsExpired(node.ExpiresUtc))
             {
-                _owner._store.RemoveLocked(in node);
+                _owner._store.RemoveLocked(in node, in prepared);
                 _owner.UntrackLocked(in node);
                 node = default;
                 return false;
@@ -475,128 +426,20 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
             return true;
         }
 
-        private bool TryReadWithLock(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read)
+        private bool TryReadWithLock(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read, scoped in PreparedAcorinKey prepared)
         {
             lock (_owner._lock)
             {
-                if (_owner._store.TryGetLocked(in key, hash, out var node) && (!live || CheckLiveLocked(ref node, true)))
+                if (_owner._store.TryGetLocked(in key, hash, out var node, in prepared) && (!live || CheckLiveLocked(ref node, true, in prepared)))
                 {
-                    read = node.ReadLocked();
+                    var stored = node.ReadLocked();
+                    read = stored with { Value = ReadValueLocked(in node, in prepared) };
                     return true;
                 }
             }
 
             read = default;
             return false;
-        }
-    }
-
-    private static class WritePreparation
-    {
-        internal static bool ConditionFailed(PhysicalCache<T> cache, WriteKind kind, in CacheSlot<T> candidate) => kind switch
-        {
-            WriteKind.TryAdd or WriteKind.JournaledTryAdd => candidate.Exists && !cache.IsExpired(candidate.ExpiresUtc),
-            WriteKind.TryReplace => !candidate.Exists || cache.IsExpired(candidate.ExpiresUtc),
-            _ => false,
-        };
-
-        internal static NodeCacheEntry<T> Prepare(NodeCacheEntry<T> entry, TimeProvider clock)
-        {
-            if (entry.PendingWrite is { } write)
-                entry = write.Materialize<T>(clock.GetUtcNow().UtcDateTime);
-
-            return entry is { Version: > 0, Expiration: null }
-                ? entry
-                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags);
-        }
-
-        private static DateTime? ResolveDeadline(NodeCacheEntry<T> entry, TimeProvider clock)
-        {
-            if (entry.Expiration is not { } ttl)
-                return entry.ExpiresUtc;
-            var relative = clock.GetUtcNow().UtcDateTime.SaturatedAdd(ttl);
-            return entry.ExpiresUtc is { } absolute && absolute <= relative ? absolute : relative;
-        }
-    }
-
-    /// <summary>The recorded bytes of the stored entries and their running total.</summary>
-    /// <remarks>
-    /// <see cref="Resize" /> and <see cref="Release" /> run only under the cache lock, so the total always equals the sum of
-    /// <see cref="CacheSlot{T}.Bytes" /> over the stored entries; <see cref="Read" /> needs no lock. Update measures its value before the lock and
-    /// combines the measurement with the entry metadata under it. Deadline changes reuse the stored estimate when only the deadline share changes.
-    /// </remarks>
-    [ThreadSafe]
-    private sealed class Footprint
-    {
-        private readonly long? _criticalMemoryThresholdBytes;
-        private readonly ICacheEntrySizeEstimator<T> _estimator;
-        private long _total;
-
-        internal Footprint(ICacheEntrySizeEstimator<T> estimator, long? criticalMemoryThresholdBytes)
-        {
-            _estimator = estimator;
-            _criticalMemoryThresholdBytes = criticalMemoryThresholdBytes;
-        }
-
-        internal long Estimate(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) => _estimator.EstimateBytesForMeasuredValue(key, entry, measuredValue);
-
-        internal long MeasureValue(T? value) => _estimator.MeasureValue(value);
-
-        /// <summary>Estimates an entry before the cache lock is taken.</summary>
-        /// <param name="key">The key the entry is stored under.</param>
-        /// <param name="entry">The prepared entry to store.</param>
-        /// <param name="knownEncodedLength">
-        /// The journal-encoded length of <paramref name="entry" />, or <see langword="null" /> to measure. It is used only for an entry without a relative
-        /// expiration: resolving a relative expiration adds a deadline the length may not cover, so that entry is measured.
-        /// </param>
-        /// <returns>The estimated bytes.</returns>
-        internal long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength) =>
-            knownEncodedLength is { } length && entry.Expiration == null
-                ? _estimator.EstimateBytesForEncodedLength(key, entry, length)
-                : _estimator.EstimateBytes(key, entry, false);
-
-        internal long Read() => Volatile.Read(ref _total);
-
-        internal void CheckAdmission(long bytes, in CacheSlot<T> node, bool isTryAdd = false)
-        {
-            if (_criticalMemoryThresholdBytes is not { } threshold)
-                return;
-
-            var growth = bytes - (node.Exists ? node.Bytes : 0);
-            if (growth <= 0)
-                return;
-
-            var wasCritical = _total >= threshold;
-            if (wasCritical || growth >= threshold - _total)
-                throw new ResourceExhaustedException(wasCritical, isTryAdd);
-        }
-
-        internal void Release(in CacheSlot<T> node) => Add(-node.Bytes);
-
-        internal void Add(long bytes) => Volatile.Write(ref _total, _total + bytes);
-
-        internal void ResizeForDeadline(CacheKey key, in CacheSlot<T> node, DateTime? expiresUtc)
-        {
-            long bytes;
-            if (_estimator is CacheEntrySizeEstimator<T>)
-            {
-                var deadlineGrowth = expiresUtc != null ? CacheEntryDeadlineSize.IndexBytes : -CacheEntryDeadlineSize.IndexBytes;
-                bytes = node.Bytes + deadlineGrowth;
-            }
-            else
-            {
-                bytes = _estimator.EstimateBytes(key, new NodeCacheEntry<T>(node.Value, node.Version, expiresUtc, tags: node.Tags), false);
-            }
-
-            CheckAdmission(bytes, in node);
-            Resize(in node, bytes);
-        }
-
-        internal void Resize(in CacheSlot<T> node, long bytes)
-        {
-            var previous = node.Bytes;
-            node.Bytes = bytes;
-            Add(bytes - previous);
         }
     }
 
@@ -611,17 +454,17 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     /// Every member but <see cref="ListExpired" /> and <see cref="RemoveExpired" /> runs under the cache lock.
     /// </remarks>
     [ThreadSafe]
-    private sealed class DeadlineIndex : ILocalCacheExpiredKeys
+    internal sealed class DeadlineIndex : ILocalCacheExpiredKeys
     {
         private const int RemoveBatchSize = 1024;
 
         private const int CompactionBatchSize = 8;
 
-        private readonly PhysicalCache<T> _owner;
+        private readonly CacheGroup<T> _owner;
         private PriorityQueue<Deadline, long> _heap = new();
         private PriorityQueue<Deadline, long>? _draining;
 
-        internal DeadlineIndex(PhysicalCache<T> owner)
+        internal DeadlineIndex(CacheGroup<T> owner)
         {
             _owner = owner;
         }
@@ -642,7 +485,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
                 return [];
 
             lock (_owner._lock)
-                return ListDueLocked(nowUtc.Ticks, max, include);
+                return ListDue([_owner], nowUtc.Ticks, max, include);
         }
 
         /// <inheritdoc />
@@ -665,6 +508,17 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
             while (examined == RemoveBatchSize);
 
             return removed;
+        }
+
+        internal static IReadOnlyList<CacheKey> ListAcrossGroups(
+            CacheGroup<T>[] groups, DateTime nowUtc, int max, Func<CacheKey, bool> include)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
+            ArgumentNullException.ThrowIfNull(include);
+            if (groups[0]._expiry != CacheExpiryAuthority.CommittedRecords)
+                return [];
+
+            return ListDue(groups, nowUtc.Ticks, max, include);
         }
 
         /// <summary>Records the deadline just set on a stored entry only when it appeared or moved earlier: a later deadline needs no new item.</summary>
@@ -728,6 +582,78 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
             if (source.Count == 0)
                 _draining = null;
+        }
+
+        /// <summary>Lists the due keys the caller includes and pushes every due item that is still current back, as <see cref="ListExpired" /> tells.</summary>
+        /// <param name="groups">The cache groups to inspect.</param>
+        /// <param name="nowTicks">The current time, in UTC ticks.</param>
+        /// <param name="max">The most keys to list.</param>
+        /// <param name="include">Tells whether the caller can expire a key.</param>
+        /// <returns>The keys listed.</returns>
+        private static List<CacheKey> ListDue(CacheGroup<T>[] groups, long nowTicks, int max, Func<CacheKey, bool> include)
+        {
+            var budget = Math.Min(max, int.MaxValue / 4) * 4;
+            var listed = new List<CacheKey>();
+            List<(DeadlineIndex Index, Deadline Item, long Priority)>? due = null;
+            var heads = new PriorityQueue<DeadlineIndex, long>(groups.Length);
+            foreach (var group in groups)
+                EnqueueHead(group._deadlines, heads, nowTicks);
+
+            try
+            {
+                for (var popped = 0; popped < budget && listed.Count < max && heads.TryDequeue(out var index, out _); popped++)
+                    index.CollectOne(heads, nowTicks, include, listed, ref due);
+            }
+            finally
+            {
+                Requeue(due);
+            }
+
+            return listed;
+        }
+
+        private static void EnqueueHead(DeadlineIndex index, PriorityQueue<DeadlineIndex, long> heads, long nowTicks)
+        {
+            lock (index._owner._lock)
+            {
+                if (index.TryPeek(out var priority) && priority <= nowTicks)
+                    heads.Enqueue(index, priority);
+            }
+        }
+
+        private static void Requeue(List<(DeadlineIndex Index, Deadline Item, long Priority)>? due)
+        {
+            if (due == null)
+                return;
+            foreach (var (index, item, priority) in CollectionsMarshal.AsSpan(due))
+            {
+                lock (index._owner._lock)
+                    index._heap.Enqueue(item, priority);
+            }
+        }
+
+        private void CollectOne(
+            PriorityQueue<DeadlineIndex, long> heads,
+            long nowTicks,
+            Func<CacheKey, bool> include,
+            List<CacheKey> listed,
+            ref List<(DeadlineIndex Index, Deadline Item, long Priority)>? due)
+        {
+            lock (_owner._lock)
+            {
+                if (TryPopDue(nowTicks, out var item, out var priority) && TryResolve(in item, out var node))
+                {
+                    var key = node.Key;
+                    (due ??= []).Add((this, item, priority));
+                    if (include(key))
+                        listed.Add(key);
+                    else
+                        due[^1] = (this, item, nowTicks);
+                }
+
+                if (TryPeek(out var next) && next <= nowTicks)
+                    heads.Enqueue(this, next);
+            }
         }
 
         private bool TryPopDue(long nowTicks, out Deadline item, out long priority)
@@ -804,39 +730,16 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
             return (examined, removed);
         }
 
-        /// <summary>Lists the due keys the caller includes and pushes every due item that is still current back, as <see cref="ListExpired" /> tells.</summary>
-        /// <param name="nowTicks">The current time, in UTC ticks.</param>
-        /// <param name="max">The most keys to list.</param>
-        /// <param name="include">Tells whether the caller can expire a key.</param>
-        /// <returns>The keys listed.</returns>
-        private List<CacheKey> ListDueLocked(long nowTicks, int max, Func<CacheKey, bool> include)
+        private bool TryPeek(out long priority)
         {
-            var budget = Math.Min(max, int.MaxValue / 4) * 4;
-            var listed = new List<CacheKey>();
-            List<(Deadline Item, long Priority)>? due = null;
-            for (var popped = 0; popped < budget && listed.Count < max && TryPopDue(nowTicks, out var item, out var priority); popped++)
+            var current = _heap.TryPeek(out _, out priority);
+            if (_draining is { } source && source.TryPeek(out _, out var older))
             {
-                if (!TryResolve(in item, out var node))
-                    continue;
-
-                var key = node.Key;
-                var included = include(key);
-                if (included)
-                    listed.Add(key);
-
-                // A skipped item goes behind every item due before this listing.
-                (due ??= []).Add((item, included ? priority : nowTicks));
+                priority = current ? Math.Min(priority, older) : older;
+                return true;
             }
 
-            if (due != null)
-                Requeue(due);
-            return listed;
-        }
-
-        private void Requeue(List<(Deadline Item, long Priority)> due)
-        {
-            foreach (var (item, priority) in CollectionsMarshal.AsSpan(due))
-                _heap.Enqueue(item, priority);
+            return current;
         }
 
         /// <summary>An item of the heap: the entry a deadline was recorded for, and the deadline then.</summary>
@@ -847,5 +750,168 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         [Immutable]
         [StructLayout(LayoutKind.Auto)]
         private readonly record struct Deadline(long Identity, long Ticks, int Slot, int Generation);
+    }
+
+    private static class WritePreparation
+    {
+        internal static void Insert(CacheGroup<T> owner, (CacheKey Key, int Hash) target, NodeCacheEntry<T> entry, long? bytes, WriteKind kind, CacheKey? victim, scoped in PreparedAcorinKey prepared)
+        {
+            EvictionNode<T>? planned = null;
+            if (owner._eviction.Enabled && !owner._eviction.TryPlanInsert(target.Key, kind >= WriteKind.JournaledSet, victim, out planned))
+                return;
+
+            var fields = new CacheEntryRead<T>(entry.Value, entry.Version, entry.ExpiresUtc, entry.Tags);
+            var displaced = default(CacheSlot<T>);
+            var inserted = owner._eviction.Enabled
+                ? owner._eviction.Add(target, in fields, bytes, planned, out displaced, kind == WriteKind.Recovery, in prepared)
+                : owner._store.AddLocked(target.Key, target.Hash, in fields, null, bytes, kind == WriteKind.Recovery, in prepared);
+            owner._footprint?.Add(bytes.GetValueOrDefault());
+            owner._deadlines.RecordLocked(in inserted);
+            if (displaced.Exists)
+                owner.UntrackLocked(in displaced);
+        }
+
+        internal static bool ConditionFailed(CacheGroup<T> cache, WriteKind kind, in CacheSlot<T> candidate) => kind switch
+        {
+            WriteKind.TryAdd or WriteKind.JournaledTryAdd => candidate.Exists && !cache.IsExpired(candidate.ExpiresUtc),
+            WriteKind.TryReplace => !candidate.Exists || cache.IsExpired(candidate.ExpiresUtc),
+            _ => false,
+        };
+
+        internal static NodeCacheEntry<T> Prepare(NodeCacheEntry<T> entry, TimeProvider clock)
+        {
+            if (entry.PendingWrite is { } write)
+                entry = write.Materialize<T>(clock.GetUtcNow().UtcDateTime);
+
+            return entry is { Version: > 0, Expiration: null }
+                ? entry
+                : new NodeCacheEntry<T>(entry.Value, Math.Max(1, entry.Version), ResolveDeadline(entry, clock), entry.Expiration, entry.Tags);
+        }
+
+        private static DateTime? ResolveDeadline(NodeCacheEntry<T> entry, TimeProvider clock)
+        {
+            if (entry.Expiration is not { } ttl)
+                return entry.ExpiresUtc;
+            var relative = clock.GetUtcNow().UtcDateTime.SaturatedAdd(ttl);
+            return entry.ExpiresUtc is { } absolute && absolute <= relative ? absolute : relative;
+        }
+    }
+
+    /// <summary>The recorded bytes of the stored entries and their running total.</summary>
+    /// <remarks>
+    /// <see cref="Resize" /> and <see cref="Release" /> run only under the cache lock, so the total always equals the sum of
+    /// <see cref="CacheSlot{T}.Bytes" /> over the stored entries; <see cref="Read" /> needs no lock. Update measures its value before the lock and
+    /// combines the measurement with the entry metadata under it. Deadline changes reuse the stored estimate when only the deadline share changes.
+    /// </remarks>
+    [ThreadSafe]
+    private sealed class Footprint
+    {
+        private readonly MemoryBudget? _budget;
+        private readonly ICacheEntrySizeEstimator<T> _estimator;
+        private bool _tracking;
+        private long _total;
+        private long _reserved;
+
+        internal Footprint(ICacheEntrySizeEstimator<T> estimator, MemoryBudget? budget)
+        {
+            _estimator = estimator;
+            _budget = budget;
+        }
+
+        internal long Estimate(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) => _estimator.EstimateBytesForMeasuredValue(key, entry, measuredValue);
+
+        internal long MeasureValue(T? value) => _estimator.MeasureValue(value);
+
+        /// <summary>Estimates an entry before the cache lock is taken.</summary>
+        /// <param name="key">The key the entry is stored under.</param>
+        /// <param name="entry">The prepared entry to store.</param>
+        /// <param name="knownEncodedLength">
+        /// The journal-encoded length of <paramref name="entry" />, or <see langword="null" /> to measure. It is used only for an entry without a relative
+        /// expiration: resolving a relative expiration adds a deadline the length may not cover, so that entry is measured.
+        /// </param>
+        /// <returns>The estimated bytes.</returns>
+        internal long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength) =>
+            knownEncodedLength is { } length && entry.Expiration == null
+                ? _estimator.EstimateBytesForEncodedLength(key, entry, length)
+                : _estimator.EstimateBytes(key, entry, false);
+
+        internal long Read() => Volatile.Read(ref _total);
+
+        internal Accounting Track()
+        {
+            if (_budget == null)
+                return default;
+
+            _tracking = true;
+            return new Accounting(this, _total);
+        }
+
+        internal void CheckAdmission(long bytes, in CacheSlot<T> node, bool isTryAdd = false)
+        {
+            if (_budget == null)
+                return;
+
+            var growth = bytes - (node.Exists ? node.Bytes : 0);
+            if (growth <= 0)
+                return;
+
+            _budget.Reserve(growth, isTryAdd);
+            _reserved = growth;
+        }
+
+        internal void Release(in CacheSlot<T> node) => Add(-node.Bytes);
+
+        internal void Add(long bytes)
+        {
+            Volatile.Write(ref _total, _total + bytes);
+            if (!_tracking)
+                _budget?.Change(bytes);
+        }
+
+        internal void ResizeForDeadline(CacheGroup<T> owner, CacheKey key, in CacheSlot<T> node, DateTime? expiresUtc)
+        {
+            long bytes;
+            if (_estimator is CacheEntrySizeEstimator<T>)
+            {
+                var deadlineGrowth = expiresUtc != null ? CacheEntryDeadlineSize.IndexBytes : -CacheEntryDeadlineSize.IndexBytes;
+                bytes = node.Bytes + deadlineGrowth;
+            }
+            else
+            {
+                bytes = _estimator.EstimateBytes(key, new NodeCacheEntry<T>(owner.Reader.ReadValueLocked(in node), node.Version, expiresUtc, tags: node.Tags), false);
+            }
+
+            CheckAdmission(bytes, in node);
+            Resize(in node, bytes);
+        }
+
+        internal void Resize(in CacheSlot<T> node, long bytes)
+        {
+            var previous = node.Bytes;
+            node.Bytes = bytes;
+            Add(bytes - previous);
+        }
+
+        internal readonly struct Accounting : IDisposable
+        {
+            private readonly Footprint? _owner;
+            private readonly long _before;
+
+            internal Accounting(Footprint owner, long before)
+            {
+                _owner = owner;
+                _before = before;
+            }
+
+            public void Dispose()
+            {
+                if (_owner == null)
+                    return;
+
+                _owner._budget!.Change(_owner._total - _before - _owner._reserved);
+                _owner._reserved = 0;
+                _owner._tracking = false;
+            }
+        }
     }
 }

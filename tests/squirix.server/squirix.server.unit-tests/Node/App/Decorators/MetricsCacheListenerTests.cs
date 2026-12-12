@@ -35,7 +35,7 @@ public sealed class MetricsCacheListenerTests : ServerUnitTestBase
     {
         using var meter = new Meter("cache-listener-transition");
         var metrics = new CacheMetrics(meter);
-        var physical = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var cache = new MetricsCacheDecorator<string>(new ClientCache<string>(physical, physical), metrics);
         var counts = new List<(string Operation, string Result, string Cache, long Count)>();
         var durations = new List<double>();

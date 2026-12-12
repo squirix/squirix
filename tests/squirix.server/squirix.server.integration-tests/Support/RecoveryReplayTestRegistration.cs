@@ -69,7 +69,7 @@ internal static class RecoveryReplayTestRegistration
             _ = services.AddSingleton(_signal);
             ReplaceSingleton<ILocalCacheRecovery<StoredValue>>(
                 services,
-                static sp => new DelayedLocalCacheRecoveryDecorator<StoredValue>(sp.GetRequiredService<PhysicalCache<StoredValue>>(), sp.GetRequiredService<RecoveryReplayDelaySignal>()));
+                static sp => new DelayedLocalCacheRecoveryDecorator<StoredValue>(sp.GetRequiredService<NodeCache<StoredValue>>(), sp.GetRequiredService<RecoveryReplayDelaySignal>()));
         }
 
         private static void ReplaceSingleton<TService>(TestServiceCollection services, Func<IServiceProvider, TService> factory)

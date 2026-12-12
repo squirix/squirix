@@ -125,7 +125,7 @@ internal sealed class RoutedCacheOperations<T>
                 return new GetValueAsyncResponse { Found = true };
             var bytes = value.Memory;
 
-            // The value owns its bytes or references an immutable packed-page slice.
+            // RESP appends the reply before reusing the request destination.
             return bytes.Length > EntryLimits.MaxRespBulkBytes
                 ? throw new ServerCallException(FrameStatus.OutOfRange, "The cached binary value exceeds the response size limit.")
                 : new GetValueAsyncResponse { Found = true, Value = new CacheValue { BinaryValue = bytes } };

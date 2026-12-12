@@ -42,6 +42,20 @@ public sealed class RespCacheTests
         await ExchangeAsync(stream, requests, expected, cancellationToken);
     }
 
+    /// <summary>A smaller response must not expose bytes from a previous buffered read.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Timeout(30_000)]
+    public async Task BufferedRepliesPreserveLengths(CancellationToken cancellationToken)
+    {
+        await using var host = await RespTestHost.StartAsync(cancellationToken);
+        await using var stream = await host.ConnectAsync(cancellationToken);
+        var large = new string('a', 4096);
+        var requests = RespTestHost.Command("SET", "x", large) + RespTestHost.Command("SET", "y", "abc", "PX", "60000") +
+                       RespTestHost.Command("GET", "x") + RespTestHost.Command("GET", "y") + RespTestHost.Command("GET", "x");
+        await ExchangeAsync(stream, requests, $"+OK\r\n+OK\r\n$4096\r\n{large}\r\n$3\r\nabc\r\n$4096\r\n{large}\r\n", cancellationToken);
+    }
+
     /// <summary>Only the explicit RESP namespace shares bytes with the native cache route.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -72,11 +86,11 @@ public sealed class RespCacheTests
         await ExchangeAsync(stream, RespTestHost.Command("GET", "otherKind"), "-WRONGTYPE operation against a key holding the wrong kind of value\r\n", cancellationToken);
     }
 
-    /// <summary>RESP finds a native UTF-16 key in both plain and packed pages.</summary>
+    /// <summary>RESP finds a native UTF-16 key after other entries are written.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(30_000)]
-    public async Task ReadsNativeUnicodeKeyAfterPageSeal(CancellationToken cancellationToken)
+    public async Task ReadsUnicodeKeyAfterOtherWrites(CancellationToken cancellationToken)
     {
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         await using var stream = await host.ConnectAsync(cancellationToken);
@@ -85,10 +99,10 @@ public sealed class RespCacheTests
         _ = await WriteNativeAsync(native, key, new CacheValue { BinaryValue = Encoding.UTF8.GetBytes("yes") }, cancellationToken);
 
         await ExchangeAsync(stream, RespTestHost.Command("GET", key), "$3\r\nyes\r\n", cancellationToken);
-        await FillSlotPageAsync(native, cancellationToken);
+        await WriteOtherKeysAsync(native, cancellationToken);
 
-        var stored = host.Server.Services.GetRequiredService<PhysicalCache<StoredValue>>().GetValue(new CacheKey("resp", key), cancellationToken);
-        _ = await Assert.That(stored.Value.IsSlice).IsTrue();
+        var stored = host.Server.Services.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey("resp", key), cancellationToken);
+        _ = await Assert.That(stored.Found).IsTrue();
         await ExchangeAsync(stream, RespTestHost.Command("GET", key), "$3\r\nyes\r\n", cancellationToken);
         await ExchangeAsync(stream, RespTestHost.Command("GET", "cache:🦉:界"), "$-1\r\n", cancellationToken);
 
@@ -97,7 +111,7 @@ public sealed class RespCacheTests
         await ReadReplyAsync(stream, "-ERR invalid cache key\r\n", cancellationToken);
     }
 
-    /// <summary>Both wire formats retain the original bytes across an overwrite.</summary>
+    /// <summary>Both wire formats share immutable bytes and retain the original response across an overwrite.</summary>
     /// <param name="resp">Whether to read through the RESP peer mapping.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -113,22 +127,22 @@ public sealed class RespCacheTests
         byte[] updated = [2, 0, 13, 10];
         _ = await WriteNativeAsync(cache, request.Key, new CacheValue { BinaryValue = original }, cancellationToken);
 
-        await FillSlotPageAsync(cache, cancellationToken);
-        var physical = host.Server.Services.GetRequiredService<PhysicalCache<StoredValue>>();
+        await WriteOtherKeysAsync(cache, cancellationToken);
+        var physical = host.Server.Services.GetRequiredService<NodeCache<StoredValue>>();
         var stored = physical.GetValue(new CacheKey("resp", request.Key), cancellationToken);
-        _ = await Assert.That(stored.Value.IsSlice).IsTrue();
+        _ = await Assert.That(stored.Found).IsTrue();
 
         var first = await (resp ? cache.Reads.GetRespValueAsync(request, cancellationToken) : cache.Reads.GetValueAsync(request, cancellationToken));
         var second = await (resp ? cache.Reads.GetRespValueAsync(request, cancellationToken) : cache.Reads.GetValueAsync(request, cancellationToken));
         _ = await WriteNativeAsync(cache, request.Key, new CacheValue { BinaryValue = updated }, cancellationToken);
         var replacement = await (resp ? cache.Reads.GetRespValueAsync(request, cancellationToken) : cache.Reads.GetValueAsync(request, cancellationToken));
 
-        _ = await Assert.That(first.Value!.BinaryValue.Span.Overlaps(stored.Value.Memory.Span)).IsEqualTo(resp);
-        _ = await Assert.That(first.Value.BinaryValue.Span.Overlaps(second.Value!.BinaryValue.Span, out var offset)).IsEqualTo(resp);
-        if (resp)
-            _ = await Assert.That(offset).IsEqualTo(0);
+        _ = await Assert.That(first.Value!.BinaryValue.Span.Overlaps(stored.Value.Memory.Span)).IsTrue();
+        _ = await Assert.That(first.Value.BinaryValue.Span.Overlaps(second.Value!.BinaryValue.Span)).IsTrue();
         _ = await Assert.That(first.Value.BinaryValue.Span.SequenceEqual(original)).IsTrue();
-        _ = await Assert.That(replacement.Value!.BinaryValue.Span.SequenceEqual(updated)).IsTrue();
+        _ = await Assert.That(second.Value.BinaryValue.Span.SequenceEqual(original)).IsTrue();
+        _ = await Assert.That(replacement.Value!.BinaryValue.Span.Overlaps(first.Value.BinaryValue.Span)).IsFalse();
+        _ = await Assert.That(replacement.Value.BinaryValue.Span.SequenceEqual(updated)).IsTrue();
     }
 
     /// <summary>Malformed UTF-8 and oversized keys cannot alias valid cache entries.</summary>
@@ -229,7 +243,7 @@ public sealed class RespCacheTests
         _ = await Assert.That(Encoding.UTF8.GetString(bytes)).IsEqualTo(expected);
     }
 
-    private static async Task FillSlotPageAsync(RoutedCacheOperations<StoredValue> cache, CancellationToken cancellationToken)
+    private static async Task WriteOtherKeysAsync(RoutedCacheOperations<StoredValue> cache, CancellationToken cancellationToken)
     {
         var fill = Encoding.UTF8.GetBytes("ok");
         for (var i = 0; i < SlotPageBase.Capacity; i++)

@@ -81,10 +81,10 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
         _ = await Assert.That(cache.GetEntry(Key, cancellationToken)).IsNull();
     }
 
-    private static (PhysicalCache<string> Cache, DateTime Deadline) CreateExpired(CancellationToken cancellationToken)
+    private static (NodeCache<string> Cache, DateTime Deadline) CreateExpired(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var deadline = clock.GetUtcNow().UtcDateTime.AddSeconds(1);
         cache.Set(Key, new NodeCacheEntry<string>("old", 1, deadline), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(2));

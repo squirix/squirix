@@ -169,7 +169,7 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
         Func<string, string, string, bool> hasRecordedOutcome,
         Func<string, string, CancellationToken, ValueTask<NodeCacheEntryPeek<string>>> readFenced)
     {
-        var accounting = new MemoryUsageAccounting(new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
+        var accounting = new MemoryUsageAccounting(new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), accounting, "node-a", _testMeter);
         return new MemoryAdmissionCacheDecorator<string>(inner, gate, new CacheEntrySizeEstimator<string>(), hasRecordedOutcome, null, readFenced);

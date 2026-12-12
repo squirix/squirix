@@ -17,14 +17,14 @@ namespace Squirix.Server.Node.Endpoint;
 internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
 {
     private readonly ILogicalNamespacedCache<StoredValue> _local;
-    private readonly PhysicalCache<StoredValue> _physical;
+    private readonly ILocalCacheOwner<StoredValue> _physical;
     private readonly JournalLoggingCacheDecorator<StoredValue>? _durable;
     private readonly IBackpressureGate _gate;
     private readonly IBackpressureClientIdResolver _clients;
 
     internal NodeDistributedCacheAccess(
         ILogicalNamespacedCache<StoredValue> local,
-        PhysicalCache<StoredValue> physical,
+        ILocalCacheOwner<StoredValue> physical,
         JournalLoggingCacheDecorator<StoredValue>? durable,
         IBackpressureGate gate,
         IBackpressureClientIdResolver clients)

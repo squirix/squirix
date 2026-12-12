@@ -69,7 +69,7 @@ internal static class BinaryJournalCodec
     {
         var frameBody = SliceFrameBody(frameBuffer, frameLength);
         var header = ReadCheckedFrameHeader(frameBody);
-        ThrowIfKeyTruncated(frameBody, in header);
+        ValidateKeyBounds(frameBody, in header);
         ThrowIfPayloadTruncated(frameBody, FixedPrefixSize + header.NamespaceLength + header.KeyLength, header.PayloadLength);
         return header.Sequence;
     }
@@ -283,7 +283,7 @@ internal static class BinaryJournalCodec
 
     private static CacheKey ReadCacheKey(ReadOnlySpan<byte> frameBody, in FrameHeader header, out int offset)
     {
-        ThrowIfKeyTruncated(frameBody, in header);
+        ValidateKeyBounds(frameBody, in header);
         offset = FixedPrefixSize;
         var ns = Encoding.UTF8.GetString(frameBody.Slice(offset, header.NamespaceLength));
         offset += header.NamespaceLength;
@@ -322,8 +322,11 @@ internal static class BinaryJournalCodec
         return frameBuffer.AsSpan(SequenceOffset, frameLength);
     }
 
-    private static void ThrowIfKeyTruncated(ReadOnlySpan<byte> frameBody, in FrameHeader header)
+    private static void ValidateKeyBounds(ReadOnlySpan<byte> frameBody, in FrameHeader header)
     {
+        if (header.NamespaceLength == 0 && header.Opcode is not (JournalOpcode.IdempotencyOutcome or JournalOpcode.IdempotencyStarted))
+            throw new InvalidDataException("binary journal mutation is missing its cache name.");
+
         if (!WireBounds.Fits(header.NamespaceLength + header.KeyLength, FixedPrefixSize, frameBody.Length))
             throw new InvalidDataException("binary journal frame key is truncated.");
     }

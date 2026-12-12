@@ -146,13 +146,13 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
             _ = await Assert.That(keys[i]).IsEqualTo(i == 40 ? "new" : i.ToString(CultureInfo.InvariantCulture));
     }
 
-    private static (PhysicalCache<object?> Cache, FakeTimeProvider Clock) Create(CacheExpiryAuthority expiry)
+    private static (NodeCache<object?> Cache, FakeTimeProvider Clock) Create(CacheExpiryAuthority expiry)
     {
         var clock = new FakeTimeProvider(Start);
-        return (new PhysicalCache<object?>(clock, new CacheEntrySizeEstimator<object?>(), expiry: expiry), clock);
+        return (new NodeCache<object?>(clock, new CacheEntrySizeEstimator<object?>(), expiry: expiry), clock);
     }
 
-    private static void Set(PhysicalCache<object?> cache, string key, TimeSpan ttl, CancellationToken cancellationToken) =>
+    private static void Set(NodeCache<object?> cache, string key, TimeSpan ttl, CancellationToken cancellationToken) =>
         cache.Set(CacheKey.Default(key), new NodeCacheEntry<object?>("v", 1, null, ttl), cancellationToken);
 
     private static string[] Keys(IReadOnlyList<CacheKey> keys)

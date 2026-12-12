@@ -34,7 +34,7 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
     public async Task CaptureCarriesTagsAndSkipsExpired(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new PhysicalCache<StoredValue>(time, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(time, new CacheEntrySizeEstimator<StoredValue>());
         cache.Set(new CacheKey("ns", "tagged"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), tags: Tags), cancellationToken);
         cache.Set(new CacheKey("ns", "expiring"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("e"), 1, time.GetUtcNow().UtcDateTime.AddSeconds(1), tags: Tags), cancellationToken);
 
@@ -54,7 +54,7 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
     public async Task CommittedCaptureKeepsExpired(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new PhysicalCache<StoredValue>(time, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var cache = new NodeCache<StoredValue>(time, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var deadline = time.GetUtcNow().UtcDateTime.AddSeconds(1);
         cache.Set(new CacheKey("ns", "expiring"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("e"), 1, deadline), cancellationToken);
 

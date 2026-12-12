@@ -74,7 +74,7 @@ internal static class SnapshotCodec
         key = default;
         entry = null;
         encodedLength = null;
-        if (!TryReadUtf8Prefixed(body, out var cacheNamespace, out var namespaceBytes))
+        if (!TryReadUtf8Prefixed(body, out var cacheNamespace, out var namespaceBytes) || cacheNamespace.Length == 0)
             return false;
 
         if (!TryReadUtf8Prefixed(body[namespaceBytes..], out var cacheKey, out var keyBytes))
@@ -89,7 +89,7 @@ internal static class SnapshotCodec
                 : false;
         }
 
-        key = new CacheKey(PersistedCacheNamespace.Normalize(cacheNamespace), cacheKey);
+        key = new CacheKey(cacheNamespace, cacheKey);
         entry = parsedEntry;
         encodedLength = bytesRead == entryBytes.Length ? bytesRead : null;
         return true;

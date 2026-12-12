@@ -100,7 +100,7 @@ internal sealed class JournalReplayKit
             NullLoggerFactory.Instance,
             clock,
             out _);
-        var physical = new PhysicalCache<string>(clock, new CacheEntrySizeEstimator<string>());
+        var physical = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var cache = new JournalLoggingCacheDecorator<string>(
             new ClientCache<string>(physical, physical),
             journal,
@@ -131,7 +131,7 @@ internal sealed class JournalReplayKit
     /// <param name="clock">The clock of the recovered cache.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal Task<PhysicalCache<string>> RecoverAsync(TimeProvider clock, CancellationToken cancellationToken) =>
+    internal Task<NodeCache<string>> RecoverAsync(TimeProvider clock, CancellationToken cancellationToken) =>
         RecoverAsync(clock, CacheExpiryAuthority.LocalClock, cancellationToken);
 
     /// <summary>Recovers the journal into a fresh cache with the given expiry authority throughout.</summary>
@@ -139,10 +139,10 @@ internal sealed class JournalReplayKit
     /// <param name="expiry">Who decides expiry in the recovery and the recovered cache.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal async Task<PhysicalCache<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
+    internal async Task<NodeCache<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var cache = new PhysicalCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: expiry);
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: expiry);
         var dependencies = new RecoveryDependencies<string>(
             Persistence,
             manifestStore,
@@ -163,10 +163,10 @@ internal sealed class JournalReplayKit
     /// <param name="estimator">The estimator the recovered cache records entry sizes with.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal async Task<PhysicalCache<T>> RecoverAsync<T>(TimeProvider clock, ICacheEntrySizeEstimator<T> estimator, CancellationToken cancellationToken)
+    internal async Task<NodeCache<T>> RecoverAsync<T>(TimeProvider clock, ICacheEntrySizeEstimator<T> estimator, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var cache = new PhysicalCache<T>(clock, estimator);
+        var cache = new NodeCache<T>(clock, estimator);
         var dependencies = new RecoveryDependencies<T>(
             Persistence,
             manifestStore,
@@ -269,7 +269,7 @@ internal sealed class JournalReplayKit
     [Immutable]
     internal sealed class Session : IAsyncDisposable
     {
-        internal Session(Ledger manifestStore, IJournalCoordinator journal, PhysicalCache<string> physical, JournalLoggingCacheDecorator<string> cache, FakeTimeProvider clock)
+        internal Session(Ledger manifestStore, IJournalCoordinator journal, NodeCache<string> physical, JournalLoggingCacheDecorator<string> cache, FakeTimeProvider clock)
         {
             ManifestStore = manifestStore;
             Journal = journal;
@@ -291,7 +291,7 @@ internal sealed class JournalReplayKit
         internal Ledger ManifestStore { get; }
 
         /// <summary>Gets the memory the decorator applies to.</summary>
-        internal PhysicalCache<string> Physical { get; }
+        internal NodeCache<string> Physical { get; }
 
         /// <inheritdoc />
         public async ValueTask DisposeAsync()

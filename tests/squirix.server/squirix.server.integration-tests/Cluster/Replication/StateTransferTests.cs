@@ -420,10 +420,10 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     {
         var repaired = lag.Cluster[lag.Lagging];
         await (Host: repaired, Key: lag.Keys[^1]).WaitUntilValueAsync(
-            static (state, token) => ValueTask.FromResult(state.Host.GetRequiredService<PhysicalCache<StoredValue>>().GetValue(new CacheKey(CacheName, state.Key), token).Found),
+            static (state, token) => ValueTask.FromResult(state.Host.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey(CacheName, state.Key), token).Found),
             Bound,
             cancellationToken);
-        var cache = repaired.GetRequiredService<PhysicalCache<StoredValue>>();
+        var cache = repaired.GetRequiredService<NodeCache<StoredValue>>();
         var status = await Log(repaired).GetStatusAsync(cancellationToken);
         var metrics = await HttpClient.GetStringAsync(new Uri(lag.Cluster[lag.Survivor].ManagementUri, "/metrics"), cancellationToken);
         var (bytes, entries) = await MeasureAsync(repaired, cancellationToken);

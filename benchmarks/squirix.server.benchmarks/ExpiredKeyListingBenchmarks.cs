@@ -18,7 +18,7 @@ public class ExpiredKeyListingBenchmarks
 {
     private const int MaxListed = 1024;
     private static readonly StoredValue SmallText = StoredValue.FromText("v");
-    private PhysicalCache<StoredValue>? _cache;
+    private NodeCache<StoredValue>? _cache;
     private DateTime _listedAt;
 
     /// <summary>Gets or sets the number of keys past their deadline at the time of the listing.</summary>
@@ -39,7 +39,7 @@ public class ExpiredKeyListingBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        _cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         for (var i = 0; i < Stored; i++)
         {
             var ttl = i < Due ? TimeSpan.FromMinutes(1) : TimeSpan.FromDays(1);

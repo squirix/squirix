@@ -16,7 +16,7 @@ using TUnit.Mocks.Generated;
 
 namespace Squirix.Server.UnitTests.LocalCache;
 
-/// <summary>Eviction under LFU and estimator failures keep the total of <see cref="PhysicalCache{T}" /> equal to the sum of the entries it holds.</summary>
+/// <summary>Eviction under LFU and estimator failures keep the total of <see cref="NodeCache{T}" /> equal to the sum of the entries it holds.</summary>
 [Immutable]
 public sealed class PhysicalCacheEvictionFootprintTests : ServerUnitTestBase
 {
@@ -33,7 +33,7 @@ public sealed class PhysicalCacheEvictionFootprintTests : ServerUnitTestBase
     {
         var armed = false;
         var clock = new FakeTimeProvider(Start);
-        var cache = new PhysicalCache<string>(clock, CreateFailingEstimator(() => armed));
+        var cache = new NodeCache<string>(clock, CreateFailingEstimator(() => armed));
         cache.Set(KeyA, Entry("short lived", Start.UtcDateTime.AddMinutes(1)), cancellationToken);
         clock.Advance(TimeSpan.FromMinutes(2));
         armed = true;
@@ -52,7 +52,7 @@ public sealed class PhysicalCacheEvictionFootprintTests : ServerUnitTestBase
     {
         var armed = false;
         var deadline = Start.UtcDateTime.AddMinutes(5);
-        var cache = new PhysicalCache<string>(new FakeTimeProvider(Start), CreateFailingEstimator(() => armed));
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), CreateFailingEstimator(() => armed));
         cache.Set(KeyA, Entry("stored", deadline), cancellationToken);
         armed = true;
 
@@ -67,7 +67,7 @@ public sealed class PhysicalCacheEvictionFootprintTests : ServerUnitTestBase
     [Test]
     public async Task LfuEvictionReleasesVictimBytes(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(new FakeTimeProvider(Start), Estimator, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), Estimator, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
         var popular = Entry("popular");
         var third = Entry("third and larger");
         cache.Set(KeyA, popular, cancellationToken);
@@ -87,7 +87,7 @@ public sealed class PhysicalCacheEvictionFootprintTests : ServerUnitTestBase
     [Test]
     public async Task LfuEvictionOfNewcomerKeepsTotal(CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<string>(new FakeTimeProvider(Start), Estimator, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), Estimator, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
         var first = Entry("first");
         var second = Entry("second one");
         cache.Set(KeyA, first, cancellationToken);

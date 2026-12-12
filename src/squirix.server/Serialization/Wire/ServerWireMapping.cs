@@ -115,6 +115,7 @@ internal static class ServerWireMapping
         StoredValueKind.Double => new CacheValue { DoubleValue = value.Double },
         StoredValueKind.Text when value.IsSlice => CacheValue.FromTextSlice(value.Memory),
         StoredValueKind.Text => CacheValue.FromText(value.Bytes),
+        StoredValueKind.Binary when value.IsSlice => new CacheValue { BinaryValue = value.Memory },
         StoredValueKind.Binary => CacheValueWire.FromBinary(value.Memory.Span),
         StoredValueKind.Json => CacheValueWire.FromJson(value.Memory),
         _ => throw new InvalidOperationException("Invalid stored cache value."),

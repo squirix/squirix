@@ -48,6 +48,18 @@ public sealed class EntryBodyEncodingTests : ServerUnitTestBase
         _ = await Assert.That(encodedLength).IsEqualTo(expected.Length - keyBytes.Length);
     }
 
+    /// <summary>A snapshot entry with an empty cache name cannot be restored.</summary>
+    [Test]
+    public async Task BodyRejectsEmptyCacheName()
+    {
+        var key = new CacheKey(string.Empty, "key");
+        var entry = new NodeCacheEntry<object?>("value");
+        var bytes = new byte[SnapshotCodec.ComputeEntryBodyLength(key, entry)];
+        SnapshotCodec.WriteEntryBody(key, entry, bytes);
+
+        _ = await Assert.That(SnapshotCodec.TryReadEntryBody<object?>(bytes, out _, out _, out _)).IsFalse();
+    }
+
     /// <summary>An oversized slot is rejected rather than including unwritten bytes in the snapshot body.</summary>
     [Test]
     public void BodyRejectsOversizedDestination()

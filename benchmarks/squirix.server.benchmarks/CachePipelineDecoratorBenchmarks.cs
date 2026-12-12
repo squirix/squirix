@@ -78,7 +78,7 @@ public class CachePipelineDecoratorBenchmarks
         _metricsMeter = new Meter("Squirix.Benchmarks.PipelineMetrics");
         _gate = new AdmissionGate(new AdmissionOptions(), new BackpressureMetrics(_meter), TimeProvider.System);
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var accounting = new MemoryUsageAccounting(new PhysicalCache<StoredValue>(TimeProvider.System, estimator));
+        var accounting = new MemoryUsageAccounting(new NodeCache<StoredValue>(TimeProvider.System, estimator));
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var pressureGate = new PressureGate(new StateEvaluator(options), accounting, NodeId, _meter);
         _pipeline = CreatePipeline(new SuspendingCache(), pressureGate, estimator, _gate, _metricsMeter);

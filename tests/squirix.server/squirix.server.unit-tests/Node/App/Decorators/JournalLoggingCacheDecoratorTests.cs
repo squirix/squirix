@@ -258,7 +258,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
             NullLoggerFactory.Instance,
             TimeProvider.System,
             out _);
-        var physical = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var calls = new InnerCalls();
         var inner = CreateInner(physical, calls);
         var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance);
@@ -270,7 +270,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     /// <param name="physical">The physical cache the inner client cache reads and writes.</param>
     /// <param name="calls">Receives the counted calls.</param>
     /// <returns>The inner cache.</returns>
-    private static ILogicalNamespacedCache<string> CreateInner(PhysicalCache<string> physical, InnerCalls calls)
+    private static ILogicalNamespacedCache<string> CreateInner(NodeCache<string> physical, InnerCalls calls)
     {
         var client = new ClientCache<string>(physical, physical);
         var inner = TestDoubles.CreateCacheWithEntryWriteOverloads<string>();

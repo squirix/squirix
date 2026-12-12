@@ -22,7 +22,7 @@ public class CacheUpdateEstimateBenchmarks
     private static readonly StoredValue SmallText = StoredValue.FromText("v");
     private static readonly CacheKey LargeKey = CacheKey.Default("large");
     private static readonly CacheKey SmallKey = CacheKey.Default("small");
-    private PhysicalCache<StoredValue>? _cache;
+    private NodeCache<StoredValue>? _cache;
     private StoredValue _large;
     private Thread? _updater;
     private volatile bool _stopRequested;
@@ -65,7 +65,7 @@ public class CacheUpdateEstimateBenchmarks
 
         _ = json.Append('}');
         _large = StoredValue.FromJson(Encoding.UTF8.GetBytes(json.ToString()));
-        _cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        _cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         _cache.Set(LargeKey, new NodeCacheEntry<StoredValue>(_large), CancellationToken.None);
         _cache.Set(SmallKey, new NodeCacheEntry<StoredValue>(SmallText), CancellationToken.None);
         if (!ConcurrentUpdater)

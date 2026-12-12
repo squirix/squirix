@@ -50,12 +50,12 @@ internal sealed class FusedWriteHarness
         StallableJournal journal,
         ILogicalNamespacedCache<StoredValue>? innerOverride = null,
         Func<JournalLoggingCacheDecorator<StoredValue>, ILogicalNamespacedCache<StoredValue>>? chain = null,
-        Func<PhysicalCache<StoredValue>, ReplacementAdmission<StoredValue>>? replacementAdmission = null)
+        Func<NodeCache<StoredValue>, ReplacementAdmission<StoredValue>>? replacementAdmission = null)
     {
         Dir = dir;
         Journal = journal;
         Clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero);
-        Physical = new PhysicalCache<StoredValue>(Clock, new CacheEntrySizeEstimator<StoredValue>());
+        Physical = new NodeCache<StoredValue>(Clock, new CacheEntrySizeEstimator<StoredValue>());
         Executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
         Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new ClientCache<StoredValue>(Physical, Physical), journal.Journal, Executor, Clock, Physical.RawReader)
         {
@@ -80,7 +80,7 @@ internal sealed class FusedWriteHarness
     internal long FlushCount => Journal.Journal.FlushCount;
 
     /// <summary>Gets the memory the decorator applies to.</summary>
-    internal PhysicalCache<StoredValue> Physical { get; }
+    internal NodeCache<StoredValue> Physical { get; }
 
     /// <summary>Gets the journal over the stallable writer.</summary>
     private StallableJournal Journal { get; }
@@ -164,11 +164,11 @@ internal sealed class FusedWriteHarness
     /// <summary>Recovers the journal into fresh cache memory; the journal must be shut down first.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered memory.</returns>
-    internal async Task<PhysicalCache<StoredValue>> RecoverAsync(CancellationToken cancellationToken)
+    internal async Task<NodeCache<StoredValue>> RecoverAsync(CancellationToken cancellationToken)
     {
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var memory = new PhysicalCache<StoredValue>(Clock, new CacheEntrySizeEstimator<StoredValue>());
+        var memory = new NodeCache<StoredValue>(Clock, new CacheEntrySizeEstimator<StoredValue>());
         var dependencies = new RecoveryDependencies<StoredValue>(persistence, ledger, memory, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), Clock);
         await new RecoveryService<StoredValue>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(cancellationToken);
         return memory;

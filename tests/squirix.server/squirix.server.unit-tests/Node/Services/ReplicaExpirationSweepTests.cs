@@ -53,7 +53,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-promotion");
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var cache = new ClientCache<StoredValue>(physical, physical);
         var owners = Owners();
         var authority = new ReplicaLeaderTable(registry, "n1", OwnerRouters.Locator("n1", "n2", "n3"));
@@ -93,7 +93,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-disposed");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         clock.Advance(Ttl);
@@ -119,7 +119,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-isolated");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var ofN1 = new ScriptedGateway();
         await using var committers = LeadTwo(registry, (ofN1, new ScriptedGateway()), new ClientCache<StoredValue>(physical, physical), clock);
         await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -146,7 +146,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-live");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "live", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "x", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -171,7 +171,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-max");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "b", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -195,7 +195,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-ring-change");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         clock.Advance(Ttl);
@@ -221,7 +221,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-led");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var local = new ClientCache<StoredValue>(physical, physical);
         await using var committers = LeadTwo(registry, (new ScriptedGateway(), new ScriptedGateway()), local, clock);
         await committers.For("n1").CommitSetAsync(NewOperationId(), CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -247,7 +247,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-owned");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "expired", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "live", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);
@@ -273,7 +273,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new PhysicalCache<StoredValue>(clock, estimator, expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, estimator, expiry: CacheExpiryAuthority.CommittedRecords);
         var local = new ClientCache<StoredValue>(physical, physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         var replicated = new ReplicatedCache(local, LeadOwn(committer));
@@ -310,7 +310,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-burst");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         for (var i = 0; i < burst; i++)
             await committer.CommitSetAsync(NewOperationId(), CacheName, "key-" + i.ToString(CultureInfo.InvariantCulture), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -338,7 +338,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new PhysicalCache<StoredValue>(clock, estimator, expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, estimator, expiry: CacheExpiryAuthority.CommittedRecords);
         ILocalCacheStats stats = physical;
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -368,7 +368,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-repeat");
         var clock = new DueTimerClock(TimeSpan.FromMilliseconds(25));
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         for (var i = 0; i < keys; i++)
             await committer.CommitSetAsync(NewOperationId(), CacheName, "key-" + i.ToString(CultureInfo.InvariantCulture), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -401,7 +401,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-stop");
         var clock = new DueTimerClock(TimeSpan.FromMilliseconds(25));
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new ClientCache<StoredValue>(physical, physical), clock);
         var log = new EventRecordingLogger();
         using var sweep = CreateSweep(committer, physical, log);
@@ -425,7 +425,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-expiry-sweep-refused");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var gateway = new ScriptedGateway();
         await using var committer = CreateCommitter(registry, gateway, new ClientCache<StoredValue>(physical, physical), clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -444,7 +444,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         _ = await Assert.That(Raw(physical, "b", cancellationToken)).IsNotNull();
     }
 
-    private static ReplicaExpirationSweepService CreateSweep(ReplicaGroupCommitter committer, PhysicalCache<StoredValue> physical, EventRecordingLogger log)
+    private static ReplicaExpirationSweepService CreateSweep(ReplicaGroupCommitter committer, NodeCache<StoredValue> physical, EventRecordingLogger log)
     {
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(static (_, key) => string.Equals(key, "followed", StringComparison.Ordinal) ? "n2" : "n1");
@@ -458,7 +458,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         return locator.Object;
     }
 
-    private static NodeCacheEntry<StoredValue>? Raw(PhysicalCache<StoredValue> physical, string key, CancellationToken cancellationToken) =>
+    private static NodeCacheEntry<StoredValue>? Raw(NodeCache<StoredValue> physical, string key, CancellationToken cancellationToken) =>
         physical.RawReader.GetEntryRaw(new CacheKey(CacheName, key), cancellationToken);
 
     /// <summary>Expired-key lookup that counts its listings, signals the listing it is asked to, and can put a fixed key first in every list.</summary>

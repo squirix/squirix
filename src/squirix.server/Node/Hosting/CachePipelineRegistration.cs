@@ -30,7 +30,7 @@ internal static class CachePipelineRegistration
         _ = services.Own<ILogicalNamespacedCache<StoredValue>>(static sp => sp.Require<TracingCacheDecorator<StoredValue>>());
         _ = services.Own<IDistributedCacheAccess>(static sp => new NodeDistributedCacheAccess(
             ResolveLocalCache(sp),
-            sp.Require<PhysicalCache<StoredValue>>(),
+            sp.Require<ILocalCacheOwner<StoredValue>>(),
             sp.Find<JournalLoggingCacheDecorator<StoredValue>>(),
             sp.Require<IBackpressureGate>(),
             sp.Require<IBackpressureClientIdResolver>()));
@@ -171,7 +171,7 @@ internal static class CachePipelineRegistration
                 sp.Require<TimeProvider>(),
                 sp.Require<ILocalCacheRawReader<StoredValue>>(),
                 orderedReadCacheName,
-                UsesJournaledCapacity(sp) ? sp.Require<PhysicalCache<StoredValue>>() : null)
+                UsesJournaledCapacity(sp) ? sp.Require<ILocalCacheOwner<StoredValue>>() : null)
             {
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
             });
@@ -184,7 +184,7 @@ internal static class CachePipelineRegistration
     }
 
     private static bool UsesJournaledCapacity(IServiceProvider services) =>
-        !services.Require<FeatureState>().NetworkReplicationEnabled && services.Require<PhysicalCache<StoredValue>>().HasCapacity;
+        !services.Require<FeatureState>().NetworkReplicationEnabled && services.Require<ILocalCacheOwner<StoredValue>>().HasCapacity;
 
     /// <summary>Returns how memory admission asks whether the replica group of a key recorded an operation's outcome; none on single-copy hosts.</summary>
     /// <param name="sp">The service provider.</param>

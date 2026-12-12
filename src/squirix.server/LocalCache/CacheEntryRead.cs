@@ -5,7 +5,7 @@ using Squirix.Server.Core;
 
 namespace Squirix.Server.LocalCache;
 
-/// <summary>An entry’s value, version, expiry and tags observed in a single read.</summary>
+/// <summary>The fields stored or observed together for a cache entry.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
 /// <param name="Value">The cached value.</param>
 /// <param name="Version">The version.</param>

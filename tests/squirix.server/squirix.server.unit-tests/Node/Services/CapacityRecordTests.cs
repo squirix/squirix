@@ -100,6 +100,6 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
         _ = await Assert.That(StoredValueProbe.Text(physical.GetValue(first, cancellationToken).Value)).IsEqualTo("replacement");
     }
 
-    private static PhysicalCache<StoredValue> Create(EvictionOptions options) =>
+    private static NodeCache<StoredValue> Create(EvictionOptions options) =>
         new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), options, CacheExpiryAuthority.CommittedRecords);
 }

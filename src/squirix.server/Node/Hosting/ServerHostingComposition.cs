@@ -170,7 +170,8 @@ internal static class ServerHostingComposition
             services,
             args,
             pressure.MemoryAccountingEnabled,
-            pressure.MemoryAccountingEnabled && !persistenceEnabled && !replicated ? pressure.CriticalBytes : null);
+            pressure.MemoryAccountingEnabled && !persistenceEnabled && !replicated ? pressure.CriticalBytes : null,
+            persistenceEnabled || replicated);
         AddSquirixClusterStack(services, cluster, args);
         RegisterPersistenceAndReplication(services, cluster, persistence, mtlsOptions, args);
 
@@ -194,7 +195,7 @@ internal static class ServerHostingComposition
         if (args.Eviction?.EvictOnMemoryPressure == true)
         {
             _ = services.RunService(sp => new MemoryEvictionService(
-                sp.Require<PhysicalCache<StoredValue>>(),
+                sp.Require<ILocalCacheOwner<StoredValue>>(),
                 sp.Require<IMemoryPressureStateEvaluator>(),
                 sp.Require<OwnerLocalCache>().Value,
                 feature.NetworkReplicationEnabled ? sp.Require<ReplicaGroupCommitters>() : null,
@@ -225,7 +226,7 @@ internal static class ServerHostingComposition
         _ = services.RunService(static sp => sp.Require<NativeClientService>());
     }
 
-    private static void RegisterRuntimeServices(NodeServices services, CompositionArgs args, bool memoryAccountingEnabled, long? localWriteLimit)
+    private static void RegisterRuntimeServices(NodeServices services, CompositionArgs args, bool memoryAccountingEnabled, long? localWriteLimit, bool committedApply)
     {
         if (args.MetricsEnabled)
         {
@@ -235,7 +236,7 @@ internal static class ServerHostingComposition
 
         if (args.Eviction != null)
             _ = services.Use(args.Eviction);
-        _ = services.AddSquirixRuntimeServices(args.MetricsEnabled, memoryAccountingEnabled, localWriteLimit);
+        _ = services.AddSquirixRuntimeServices(args.MetricsEnabled, memoryAccountingEnabled, localWriteLimit, committedApply);
     }
 
     /// <summary>Freezes the activated topology on first start and refuses later identity changes.</summary>
@@ -531,7 +532,7 @@ internal static class ServerHostingComposition
         private static ReplicaGroupCommitter CreateCommitter(IServiceProvider sp, ImmutableArray<byte> fingerprint, string groupId, ReplicaGroupState? election)
         {
             var topology = sp.Require<TopologyOptions>();
-            var physical = sp.Require<PhysicalCache<StoredValue>>();
+            var physical = sp.Require<ILocalCacheOwner<StoredValue>>();
             return new ReplicaGroupCommitter(
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<IReplicaGroupLocator>(),

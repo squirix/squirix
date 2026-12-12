@@ -32,7 +32,7 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
     public async Task OversizedObjectUsageRejectedPastLimit(CancellationToken cancellationToken)
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new PhysicalCache<StoredValue>(TimeProvider.System, estimator);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
         var accounting = new MemoryUsageAccounting(physical);
         var options = new PressureOptions
         {
@@ -56,7 +56,7 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
     public async Task RemoveExpirationSkipsRead(CancellationToken cancellationToken)
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new PhysicalCache<StoredValue>(TimeProvider.System, estimator);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
         var inner = new ClientCache<StoredValue>(physical, physical);
         await inner.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"), 1, DateTime.UtcNow.AddHours(1)), cancellationToken);
         var options = new PressureOptions { MaxEstimatedCacheBytes = 1, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };

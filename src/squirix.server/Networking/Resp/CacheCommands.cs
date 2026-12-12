@@ -213,7 +213,7 @@ internal sealed partial class CacheCommands
         var deadline = new ServerDeadlineBudget(TimeProvider.System, RpcAttemptTimeout.OperationDeadline, TimeProvider.System.GetTimestamp());
         var result = await _dispatch.DispatchAsync(
             CacheOperationNames.Get,
-            key,
+            key with { Destination = request.ReadBuffer },
             static (ops, input, token, context) => ops.Reads.GetRespValueUtf8Async(CacheName, input, context, token),
             new CacheRequestDispatcher.Request(call, deadline, Task.CompletedTask, ReportUnknownMutationOutcome: true)).ConfigureAwait(false);
         return FromBinaryResult(request, result);
