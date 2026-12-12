@@ -41,7 +41,8 @@ internal sealed class RemoteCache<T> : ICache<T>
             key,
             static (client, state, options) => client.GetEntryAsync(new GetEntryAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
             (CacheName: _cacheName, Key: key),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            true).ConfigureAwait(false);
 
         if (!response.Found)
             return new CacheEntryResult<T>(false, null);
@@ -62,7 +63,8 @@ internal sealed class RemoteCache<T> : ICache<T>
             key,
             static (client, state, options) => client.GetExpirationAsync(new GetExpirationAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
             (CacheName: _cacheName, Key: key),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            true).ConfigureAwait(false);
 
         if (!response.Found)
             return new CacheExpirationResult(false, false, null);
@@ -100,7 +102,8 @@ internal sealed class RemoteCache<T> : ICache<T>
             key,
             static (client, state, options) => client.GetValueAsync(new GetValueAsyncRequest { CacheName = state.CacheName, Key = state.Key }, in options),
             (CacheName: _cacheName, Key: key),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            true).ConfigureAwait(false);
 
         return r.Found ? new CacheValueResult<T>(true, WireMapping.Read<T>(r.Value, _serializer)) : new CacheValueResult<T>(false, default);
     }
@@ -369,10 +372,11 @@ internal sealed class RemoteCache<T> : ICache<T>
             string key,
             Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action,
             TState state,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool readOnly = false)
         {
             if (_cluster != null)
-                return _cluster.ExecuteAsync(key, action, state, cancellationToken);
+                return _cluster.ExecuteAsync(key, action, state, cancellationToken, readOnly);
 
             if (_failover.SoleEndpoint is not { } node)
                 return ExecuteWithFailoverAsync(action, state, cancellationToken);

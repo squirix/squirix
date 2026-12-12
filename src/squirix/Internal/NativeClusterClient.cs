@@ -42,13 +42,13 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     public ValueTask DisposeAsync() => new(AsyncLazyInitializer.EnsureStartedAsync(ref _disposeTask, this, static client => client.DisposeCoreAsync()));
 
     internal async ValueTask<TResult> ExecuteAsync<TState, TResult>(
-        string key, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, CancellationToken token)
+        string key, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, CancellationToken token, bool readOnly = false)
     {
         var slot = RedisHashSlot.GetSlot(key);
         var budget = DeadlineBudget.Start((_fallback.Clock.GetUtcNow() + CallPolicyDefaults.OperationDeadline).UtcDateTime, _fallback.Clock);
         try
         {
-            return await ExecuteDirectAsync(slot, action, state, budget, token).ConfigureAwait(false);
+            return await ExecuteDirectAsync(slot, action, state, budget, readOnly, token).ConfigureAwait(false);
         }
         catch (SquirixTransportException failure)
         {
@@ -102,9 +102,9 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             null,
             token);
 
-    private static NativeClusterRoute ThrowNoRoute() => throw NoRoute();
+    private static NativeClusterRoute ThrowNoRoute() => throw NoRoute(ClusterNativeRedirect.RouteUnavailable);
 
-    private static SquirixTransportException NoRoute() => new(new CallStatus(CacheTransportStatusCode.Unavailable, "No current native cluster route."));
+    private static SquirixTransportException NoRoute(string detail = "No current native cluster route.") => new(new CallStatus(CacheTransportStatusCode.Unavailable, detail));
 
     private static async Task DisposeClientAsync(NodeClient client)
     {
@@ -113,44 +113,50 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     }
 
     private async ValueTask<TResult> ExecuteDirectAsync<TState, TResult>(
-        int slot, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, DeadlineBudget budget, CancellationToken token)
+        int slot, Func<BinaryCacheClient, TState, BinaryCallOptions, ValueTask<TResult>> action, TState state, DeadlineBudget budget, bool readOnly, CancellationToken token)
     {
         var view = await GetViewAsync(slot, in budget, token).ConfigureAwait(false);
-        var source = view.RouteFor(slot) ?? ThrowNoRoute();
         var attempt = 1;
         while (true)
         {
             try
             {
-                return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
+                var source = view.RouteFor(slot) ?? ThrowNoRoute();
+                try
+                {
+                    return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
+                }
+                catch (SquirixTransportException ex) when (ex.Status.Redirect is { } redirect)
+                {
+                    var destination = await FollowAsync(slot, source, view, redirect, budget, token).ConfigureAwait(false);
+                    return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
+                }
             }
-            catch (SquirixTransportException ex) when (ex.Status.Redirect is { } redirect)
+            catch (SquirixTransportException ex) when (ex.StatusCode == CacheTransportStatusCode.Unavailable || ex.Status.Redirect != null)
             {
-                var destination = await FollowAsync(slot, source, view, redirect, budget, token).ConfigureAwait(false);
-                return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
-            }
-            catch (SquirixTransportException ex) when (attempt < RpcAttemptTimeout.MaxAttempts &&
-                string.Equals(ex.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal))
-            {
-                Volatile.Write(ref _invalidated, view);
+                // Retry a mutation only on definite refusal, including a refusal after ASK. Reads always recheck authority.
+                var frozen = string.Equals(ex.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal);
+                if (!frozen)
+                    Volatile.Write(ref _invalidated, view);
+
+                if (!CanRetry(ex, attempt, frozen, readOnly))
+                    throw;
+
                 var delay = CallPolicyDefaults.RetryDelay(attempt++);
                 if (budget.Remaining <= delay)
                     throw;
 
-                // A definite pre-append refusal can clear before discovery changes the route.
                 await Task.Delay(delay, budget.Clock, token).ConfigureAwait(false);
-                var updated = await RefreshAsync(view, budget, token, slot).ConfigureAwait(false);
-                if (updated.RouteFor(slot) is not { } retry)
-                    throw;
+                view = await GetViewAsync(slot, in budget, token).ConfigureAwait(false);
+            }
+        }
 
-                source = retry;
-                view = updated;
-            }
-            catch (SquirixTransportException ex) when (ex.StatusCode == CacheTransportStatusCode.Unavailable)
-            {
-                Volatile.Write(ref _invalidated, view);
-                throw;
-            }
+        static bool CanRetry(SquirixTransportException error, int attempt, bool frozen, bool readOnly)
+        {
+            // A fence can turn into a stale route at cutover. Share one bounded retry window across both refusals.
+            const int maxRoutingAttempts = 5;
+            return attempt < maxRoutingAttempts && (readOnly || frozen || error.Status.Redirect != null ||
+                string.Equals(error.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal));
         }
     }
 
@@ -166,10 +172,10 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         int slot, NativeClusterRoute source, NativeClusterTopology view, ClusterNativeRedirect redirect, DeadlineBudget budget, CancellationToken token)
     {
         if (!view.AcceptsRedirect(slot, in source, redirect))
-            view = await RefreshAsync(view, budget, token).ConfigureAwait(false);
+            view = await RefreshAsync(view, budget, token, slot).ConfigureAwait(false);
 
         if (!view.AcceptsRedirect(slot, in source, redirect))
-            throw NoRoute();
+            throw NoRoute(ClusterNativeRedirect.RouteUnavailable);
 
         var destination = new NativeClusterRoute(new Uri(redirect.Address), redirect.Hint);
         if (!destination.Hint.Asking)
@@ -266,7 +272,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (Volatile.Read(ref _view)?.ContainsEndpoint(address) != true)
-            throw NoRoute();
+            throw NoRoute(ClusterNativeRedirect.RouteUnavailable);
         if (_clients.TryGetValue(address, out var existing))
             return existing;
 
