@@ -314,10 +314,23 @@ jobs:
                               $trace = @(Get-Content -LiteralPath $path | ForEach-Object { $_ | ConvertFrom-Json })
                               $second = if ($first -eq 'source') { 'target' } else { 'source' }
                               $expected = @('both-frozen', 'decision', 'published', 'second-complete-first-held',
-                                  'election', 'catalog-successor-first-still-held', 'election', "$first-successor-held",
+                                  'election', 'catalog-successor-first-still-held', 'rejected-duplicate-activation-and-overlap',
+                                  'election', "$first-successor-held",
                                   'election', "$second-successor-held", 'decision', 'published', 'election',
                                   'target-successor', 'cold-restart', 'verified-cold-restart')
-                              if (($trace.phase -join ',') -ne ($expected -join ',')) { throw "Unexpected handoff order in $path." }
+                              if ($trace.Count -ne $expected.Count -or ($trace.phase -join ',') -cne ($expected -join ',')) {
+                                  throw "Unexpected handoff order in $path."
+                              }
+                              # Duplicate activation, stale map and overlapping batch must leave the elected catalog's slots unchanged.
+                              $before = $trace[5]
+                              $rejected = $trace[6]
+                              $held = if ($order -eq 'forward') { 0 } else { 1 }
+                              if ($trace[4].group -cne 'cluster-catalog' -or $before.catalogTerm -ne $trace[4].newTerm -or
+                                  $rejected.catalogTerm -ne $before.catalogTerm -or $rejected.revision -lt ($before.revision + 3) -or
+                                  $before.slots.Count -ne 3 -or $before.slots[$held].attempt -le 0 -or $before.slots[1 - $held].claim -ne 0 -or
+                                  (ConvertTo-Json -InputObject $before.slots -Compress -Depth 4) -cne (ConvertTo-Json -InputObject $rejected.slots -Compress -Depth 4)) {
+                                  throw "Unexpected catalog state after rejected transfers in $path."
+                              }
                               $elections = @($trace | Where-Object phase -eq 'election')
                               $target = $elections[3].group
                               $source = if ($first -eq 'source') { $elections[1].group } else { $elections[2].group }

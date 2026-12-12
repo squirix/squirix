@@ -47,12 +47,12 @@ internal static class DynamicRespHandoff
         var joinAt = Stopwatch.GetTimestamp();
         var observing = ObserveJoinAsync(cache, processes[0], sourceEpoch, token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
-        var ((targetGroup, targetEpoch, targetVoters), observedAt, during) = await observing;
+        ServerProcess[] members = [.. processes, joined];
+        var ((targetGroup, targetEpoch, targetVoters), observedAt, during) = await AwaitJoinAsync(observing, members);
         _ = await Assert.That(targetGroup).IsNotEqualTo(sourceGroup);
         _ = await Assert.That(Array.IndexOf(targetVoters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
         var (retainedGroup, retainedEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, Stationary, stationaryEpoch, token);
         _ = await Assert.That((retainedGroup, retainedEpoch)).IsEqualTo((stationaryGroup, stationaryEpoch));
-        ServerProcess[] members = [.. processes, joined];
         await AddJoinTrafficAsync(during, members, joinTraffic, token);
         var cutover = await MeasureAsync(cache, members, null, token);
         cutover["groups"] = await VerifyGroupRoutesAsync((native, cache), members, null, token);
@@ -145,7 +145,9 @@ internal static class DynamicRespHandoff
             var value = Guid.NewGuid().ToString("N");
             _ = await Eventually.SucceedsAsync(
                 (clients.Native, Key: key), static (state, stopping) => state.Native.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
-            _ = await ReadWhenAvailableAsync(clients.Resp, key, token);
+            var convergence = new JsonArray();
+            if (offline == null)
+                _ = await ReadWhenAvailableAsync(clients.Resp, key, token);
 
             var (nativeDirect, nativeForwards) = await DynamicRouteMetrics.SumAsync(members, offline, token);
             await clients.Native.SetAsync(key, value, cancellationToken: token);
@@ -156,27 +158,67 @@ internal static class DynamicRespHandoff
             var (servedDirect, servedForwards) = await DynamicRouteMetrics.SumAsync(members, offline, token);
             _ = await Assert.That((servedDirect - writtenDirect, servedForwards - writtenForwards)).IsEqualTo((1L, 0L));
 
-            var before = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
+            var before = offline == null
+                ? await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)
+                : await RouteConvergence.WaitAsync(clients.Resp, members, offline, key, null, convergence, token);
             await ConfirmSetAsync(clients.Resp, key, value, token);
             var set = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
-            await ConfirmGetAsync(clients.Resp, key, value, token);
-            var get = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
             var direct = new DynamicRouteMetrics.RespTraffic(1, 0, 0, 0, 0);
-            _ = await Assert.That(set.Since(in before)).IsEqualTo(direct);
-            _ = await Assert.That(get.Since(in set)).IsEqualTo(direct);
+            var writeTraffic = set.Since(in before);
+            _ = await Assert.That(writeTraffic).IsEqualTo(direct);
+
+            // A client refresh may replace the slot map between SET and GET after an election.
+            var ready = offline == null
+                ? set
+                : await RouteConvergence.WaitAsync(clients.Resp, members, offline, key, value, convergence, token);
+            await ConfirmGetAsync(clients.Resp, key, value, token);
+            var readTraffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in ready);
+            _ = await Assert.That(readTraffic).IsEqualTo(direct);
             JsonNode observation = new JsonObject
             {
                 ["group"] = group,
                 ["key"] = key,
                 ["nativeRequests"] = servedDirect - nativeDirect,
-                ["respRequests"] = get.Requests - before.Requests,
-                ["forwards"] = get.Forwards - before.Forwards + servedForwards - nativeForwards,
-                ["redirects"] = get.Redirects - before.Redirects,
+                ["respRequests"] = writeTraffic.Requests + readTraffic.Requests,
+                ["forwards"] = writeTraffic.Forwards + readTraffic.Forwards + servedForwards - nativeForwards,
+                ["redirects"] = writeTraffic.Redirects + readTraffic.Redirects,
+                ["convergence"] = convergence,
             };
             evidence.Add(observation);
         }
 
         return evidence;
+    }
+
+    private static async Task<T> AwaitJoinAsync<T>(Task<T> observation, ServerProcess[] members)
+    {
+        try
+        {
+            return await observation;
+        }
+        catch (RedisServerException error) when (string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal))
+        {
+            // The RESP reply deliberately omits the cause. Preserve event 4006 from the failed run without replaying the write.
+            var details = new System.Text.StringBuilder(error.Message);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            foreach (var member in members)
+            {
+                try
+                {
+                    await member.StopAsync(timeout.Token);
+                    var output = await member.ReadOutputAsync().WaitAsync(timeout.Token);
+                    var offset = output.LastIndexOf("Replica commit outcome is unknown", StringComparison.Ordinal);
+                    if (offset >= 0)
+                        _ = details.AppendLine().Append(member.Uri).Append(' ').Append(output, offset, Math.Min(3000, output.Length - offset));
+                }
+                catch (Exception failure) when (failure is OperationCanceledException or InvalidOperationException)
+                {
+                    _ = details.AppendLine().Append(member.Uri).Append(' ').Append(failure.Message);
+                }
+            }
+
+            throw new InvalidOperationException(details.ToString(), error);
+        }
     }
 
     private static async Task WarmAsync(IDatabase cache, string value, CancellationToken token)
@@ -424,5 +466,48 @@ internal static class DynamicRespHandoff
         _ = Directory.CreateDirectory(results);
         var path = Path.Join(results, replicas.ToString(CultureInfo.InvariantCulture) + "-replicas-resp-handoff.json");
         await File.WriteAllTextAsync(path, evidence.ToJsonString(), token);
+    }
+
+    private static class RouteConvergence
+    {
+        internal static async Task<DynamicRouteMetrics.RespTraffic> WaitAsync(
+            IDatabase cache, ServerProcess[] members, ServerProcess offline, string key, string? expected, JsonArray evidence, CancellationToken token)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(10));
+            var start = Stopwatch.GetTimestamp();
+            var initial = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
+            var previous = initial;
+            var consecutive = 0;
+            var reads = 0;
+            while (consecutive < 2)
+            {
+                var (observed, _) = await ReadWhenAvailableAsync(cache, key, limit.Token);
+                if (expected != null)
+                    _ = await Assert.That(observed).IsEqualTo((RedisValue)expected);
+
+                var current = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
+                var delta = current.Since(in previous);
+                _ = await Assert.That(delta.Forwards).IsEqualTo(0L);
+                consecutive = delta == new DynamicRouteMetrics.RespTraffic(1, 0, 0, 0, 0) ? consecutive + 1 : 0;
+                previous = current;
+                reads++;
+            }
+
+            var traffic = previous.Since(in initial);
+            JsonNode sample = new JsonObject
+            {
+                ["phase"] = expected == null ? "before-set" : "after-set",
+                ["durationMs"] = Stopwatch.GetElapsedTime(start).TotalMilliseconds,
+                ["reads"] = reads,
+                ["requests"] = traffic.Requests,
+                ["redirects"] = traffic.Redirects,
+                ["forwards"] = traffic.Forwards,
+                ["askReplies"] = traffic.AskReplies,
+                ["askingRequests"] = traffic.AskingRequests,
+            };
+            evidence.Add(sample);
+            return previous;
+        }
     }
 }

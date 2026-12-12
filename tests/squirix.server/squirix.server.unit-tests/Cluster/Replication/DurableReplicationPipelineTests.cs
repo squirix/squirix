@@ -153,6 +153,56 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>Demotion between the majority wait and commit cannot acknowledge an unapplied mutation.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DemotionDefersAckUntilRecovery(CancellationToken cancellationToken)
+    {
+        var eligibility = new ReplicaEligibility(3);
+        var ready = Progress(1UL, 0UL, 0UL, 1UL);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in ready)).IsTrue();
+        _ = await Assert.That(eligibility.TryMarkReady(1, in ready)).IsTrue();
+        var hooks = IReplicaCommitFaultHooks.Mock(MockBehavior.Strict);
+        _ = hooks.OnStageAsync(Arg.Any<ReplicaCommitStage>(), Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>()).ReturnsAsync((stage, _, _) =>
+        {
+            if (stage == ReplicaCommitStage.MajorityReached)
+                _ = eligibility.TryDemote(1, ulong.MaxValue);
+
+            return ValueTask.CompletedTask;
+        });
+        var pipeline = new RecordingPipeline(1);
+        var state = new GroupIdempotencyState(10, TimeSpan.MaxValue, TimeProvider.System);
+        var options = new ReplicaCommitCoordinatorOptions(3, 0, 0, 4);
+        var coordinator = new ReplicaCommitCoordinator(options, pipeline, hooks.Object, state, eligibility)
+        {
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+        };
+        try
+        {
+            var mutation = CreateMutation();
+            var commit = coordinator.CommitAsync(mutation, TimeSpan.FromSeconds(5), cancellationToken);
+            var error = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ReadOnlyMemory<byte>>(commit, TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(error.Message).Contains(ReplicaCommitCoordinator.CommitOutcomeUnknownCode, StringComparison.Ordinal);
+            _ = await Assert.That(eligibility.HasWriteMajority()).IsFalse();
+            _ = await Assert.That(coordinator.CommitIndex).IsEqualTo(0UL);
+            _ = await Assert.That(pipeline.MemoryApplyCount).IsEqualTo(0);
+            _ = await Assert.That(state.Lookup(mutation.OperationScope, mutation.OperationId, mutation.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+
+            var recovered = Progress(2UL, 1UL, 0UL, 1UL);
+            _ = await Assert.That(eligibility.TryMarkReady(1, in recovered)).IsTrue();
+            _ = await Assert.That(await coordinator.ApplyCommittedAsync()).IsTrue();
+            _ = await Assert.That(coordinator.CommitIndex).IsEqualTo(1UL);
+            await SequenceAssert.EqualAsync([1UL], pipeline.AppliedIndexes);
+            _ = await Assert.That(state.Lookup(mutation.OperationScope, mutation.OperationId, mutation.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Found);
+        }
+        finally
+        {
+            pipeline.ReleaseFollowers();
+            await coordinator.DisposeAsync();
+        }
+    }
+
     /// <summary>Disposal observes stalled followers within the bound instead of hanging.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

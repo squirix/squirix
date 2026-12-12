@@ -488,6 +488,15 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         }
     }
 
+    private ulong RevalidateCommitIndex(ulong lastIndex)
+    {
+        // A heartbeat can demote a follower after the majority wait. Never acknowledge an unapplied suffix.
+        var index = Quorum.FindCommitIndex(_commitIndex, lastIndex);
+        return index < lastIndex
+            ? throw new InvalidOperationException("The eligible quorum no longer covers the pending write.")
+            : index;
+    }
+
     private async Task<ReadOnlyMemory<byte>> ExecuteOrderedAsync(
         PreparedReplicaMutation[] run,
         bool batch,
@@ -537,12 +546,11 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         }
 
         // Decision point: a durable majority holds the entry, so it is committed. Neither the caller nor the budget may stop
-        // the rest; it stops only when the pipeline fails (journal failure latch) or shuts down. A failure here still reports
+        // the rest. A lost quorum at revalidation, pipeline failure or shutdown still reports
         // an unknown outcome and keeps the entry in PendingApply, so ApplyCommittedAsync or the next commit applies it in order.
         var committed = CancellationToken.None;
         await FaultHooks.OnStageAsync(ReplicaCommitStage.MajorityReached, mutation, committed).ConfigureAwait(false);
-        var previousCommitIndex = _commitIndex;
-        var commitIndex = Quorum.FindCommitIndex(previousCommitIndex, mutation.LogIndex);
+        var commitIndex = RevalidateCommitIndex(mutation.LogIndex);
         var checkpointed = await AdvanceWriteCommitAsync(run, commitIndex, committed).ConfigureAwait(false);
         Volatile.Write(ref _commitIndex, commitIndex);
         await FaultHooks.OnStageAsync(checkpointed ? ReplicaCommitStage.CommitIndexDurable : ReplicaCommitStage.CommitIndexDeferred, mutation, committed).ConfigureAwait(false);
