@@ -46,6 +46,7 @@ public sealed class ReplicaActivationBarrierTests
         var intent = Intent with { Slot = RedisHashSlot.GetSlot(Key) };
         await StageAsync(log, intent, token);
         var authority = ISlotEpochAuthority.Mock(MockBehavior.Strict);
+        _ = authority.IsPublishedSource(Target, 3, "cache", Key).Returns(false);
         _ = authority.CanApplyActivation(intent, 12, "cache", Key).Returns(true);
         var calls = 0;
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);

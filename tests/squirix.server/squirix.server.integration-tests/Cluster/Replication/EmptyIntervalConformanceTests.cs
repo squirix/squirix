@@ -280,6 +280,8 @@ public sealed class EmptyIntervalConformanceTests
     {
         internal ulong Decision { get; set; }
 
+        public bool IsPublishedSource(Guid source, ulong index, string cache, string key) => false;
+
         public bool ServesAfter(string group, string cache, string key, int slot, ulong epoch) => false;
 
         public bool HasPublishedActivation(HandoffInterval intent, ulong decisionIndex) => false;

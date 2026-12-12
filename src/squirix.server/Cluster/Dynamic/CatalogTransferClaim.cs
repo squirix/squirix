@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using Squirix.Server.Attributes;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
@@ -27,6 +28,21 @@ internal sealed record CatalogTransferClaim(
     CatalogTransferBatch? Batch = null,
     CatalogTransferRange? Range = null)
 {
+    internal bool RoutesToTarget(string cache, string key)
+    {
+        // The durable publication extends the served prefix while the original cursor still identifies cleanup.
+        var through = Cursor;
+        if (Batch is { PublishedActivation: not null } published)
+        {
+            if (published.Upper == null)
+                return true;
+
+            through = published.Upper;
+        }
+
+        return through?.IsAfter(HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(key))) == true;
+    }
+
     internal bool Owns(HandoffInterval intent) =>
         Slot == intent.Slot && Source == intent.Source && Target == intent.Target && Epoch == intent.Epoch &&
         ClaimIndex == intent.ClaimIndex && Cursor == intent.Lower;

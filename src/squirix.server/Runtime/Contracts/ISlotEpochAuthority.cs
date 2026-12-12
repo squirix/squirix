@@ -1,3 +1,5 @@
+using System;
+
 namespace Squirix.Server.Runtime.Contracts;
 
 /// <summary>Verifies newer committed authority for keys that a local replica group previously retired.</summary>
@@ -11,6 +13,14 @@ internal interface ISlotEpochAuthority
     /// <param name="epoch">The epoch covered by the source fence.</param>
     /// <returns>Whether the current committed catalog assigns this exact key to the group at a later epoch.</returns>
     bool ServesAfter(string group, string cache, string key, int slot, ulong epoch);
+
+    /// <summary>Checks whether the target already serves this source effect while retirement is pending.</summary>
+    /// <param name="source">The group replaying its committed history.</param>
+    /// <param name="index">The source log position of the effect.</param>
+    /// <param name="cache">The canonical namespace.</param>
+    /// <param name="key">The exact key.</param>
+    /// <returns>True only for an effect preceding the published interval's freeze.</returns>
+    bool IsPublishedSource(Guid source, ulong index, string cache, string key);
 
     /// <summary>Checks whether the published key map covers an activated interval or a newer generation.</summary>
     /// <param name="intent">The interval activated by the target log.</param>

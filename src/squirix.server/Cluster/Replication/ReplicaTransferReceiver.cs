@@ -370,6 +370,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return Fail(group.Slot, ticket, RefusalCodes.ChecksumMismatch, term);
         }
 
+        if (!catalog && !_sink.ValidatesData(in snapshot))
+            return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
+
         var installed = await group.Log.CompleteStateInstallAsync(ticket.Snapshot, ticket.Leader, cancellationToken).ConfigureAwait(false);
         if (!installed.Success)
             return Fail(group.Slot, ticket, installed.Refusal, term);
@@ -512,6 +515,11 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         // The incomplete record is durable in both metadata slots before the first key is removed; a repeated begin only publishes it again.
         if (!ticket.InstallBegun)
         {
+            // An out-of-date mirror can omit a deleted key from the wipe. No incoming entry would reveal the error.
+            var snapshot = ticket.Snapshot;
+            if (snapshot.CatalogImage.IsEmpty && !_sink.ValidatesData(in snapshot))
+                return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
+
             var baseline = ticket.Baseline;
             var refusal = await group.Log.BeginStateInstallAsync(ticket.Leader, baseline.Index, baseline.Fingerprint, baseline.Generation, ticket.Snapshot, cancellationToken).ConfigureAwait(false);
             if (refusal != null)
