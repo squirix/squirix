@@ -64,7 +64,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             var tail = await BeginAsync(metadata, prefix.Claim, null, token);
             await CreateRace.WaitForViewsAsync(pair, tail.View.Revision, token);
-            await CursorWire.WriteAsync(pair.Source, region.Epoch, (NativeTail, NativeBefore, RespTail, RespBefore), token);
+            await CursorWire.WriteAsync(pair.Source, region.Epoch, (NativeTail, NativeBefore, RespTail, RespBefore), null, token);
             var barrier = await CursorWire.SendPeerAsync(metadata, tail, HandoffPeerStep.Freeze, token);
             _ = await Assert.That(barrier.Position).IsNotNull();
 
@@ -193,7 +193,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(sealedTarget.Ready).IsNotNull();
             var view = metadata.App.Services.Require<CatalogHostState>();
             _ = await Assert.That(view.Current!.Transfers[0].Batch!.DecisionIndex).IsEqualTo(0UL);
-            await CursorWire.VerifyFencedAsync(pair, tail.Intent.Epoch, [NativeTail, RespTail, Missing], token);
+            await CursorWire.VerifyFencedAsync(pair, tail.Intent.Epoch, [NativeTail, RespTail, Missing], null, token);
             _ = await Assert.That(await CursorWire.ReplayActivationAsync(metadata, pair.Target, prefix, prefix.Proof.DecisionIndex, token)).IsNull();
             await CursorWire.ReadPrefixAsync(pair.Target, tail.Intent.Epoch, Prefix, PrefixValue, true, token);
 
@@ -209,7 +209,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(targetView.PublishedRevision.PendingTargets).IsEqualTo(0);
             _ = await Assert.That(chosen.Transfers[0].Batch!.Decision).IsEqualTo(proof);
             await CreateRace.WaitForViewsAsync(pair, chosen.Revision, token);
-            await CursorWire.VerifyFencedAsync(pair, tail.Intent.Epoch, [NativeTail, RespTail, Missing], token);
+            await CursorWire.VerifyFencedAsync(pair, tail.Intent.Epoch, [NativeTail, RespTail, Missing], null, token);
             await CursorWire.ReadPrefixAsync(pair.Target, tail.Intent.Epoch, Prefix, PrefixValue, true, token);
         }
 
@@ -221,19 +221,19 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var current = await FindLeaderAsync(hosts, groups.Target, null, token);
             await WaitForCatalogAsync(current, epoch.Revision, token);
-            await CursorWire.ReadAsync(current, epoch.New, (NativeTail, NativeBefore, RespTail, RespBefore), token);
-            await CursorWire.WriteAsync(current, epoch.New, (NativeTail, NativeAfter, RespTail, RespAfter), token);
+            await CursorWire.ReadAsync(current, epoch.New, (NativeTail, NativeBefore, RespTail, RespBefore), null, token);
+            await CursorWire.WriteAsync(current, epoch.New, (NativeTail, NativeAfter, RespTail, RespAfter), null, token);
             await current.App.DisposeAsync();
             var successor = await FindLeaderAsync(hosts, groups.Target, current.App, token);
             _ = await Assert.That(successor.Term).IsGreaterThan(current.Term);
             await WaitForCatalogAsync(successor, epoch.Revision, token);
-            await CursorWire.ReadAsync(successor, epoch.New, (NativeTail, NativeAfter, RespTail, RespAfter), token);
+            await CursorWire.ReadAsync(successor, epoch.New, (NativeTail, NativeAfter, RespTail, RespAfter), null, token);
             await CursorWire.ReadPrefixAsync(successor, epoch.New, Prefix, PrefixValue, false, token);
 
             var (former, _) = Array.Find(hosts, entry => entry.App != current.App && entry.App != successor.App);
             var source = await FindLeaderAsync(hosts, groups.Source, current.App, token);
-            await CursorWire.VerifyRefusedAsync(source, epoch.Old, [NativeTail, RespTail, Missing], false, token);
-            await CursorWire.VerifyRespRefusedAsync(source.App == successor.App ? former : source.App, [NativeTail, RespTail, Missing], false, token);
+            await CursorWire.VerifyRefusedAsync(source, epoch.Old, [NativeTail, RespTail, Missing], false, null, token);
+            await CursorWire.VerifyRespRefusedAsync(source.App == successor.App ? former : source.App, [NativeTail, RespTail, Missing], false, default, token);
         }
 
         internal sealed record PendingBatch(CatalogCheckpoint View, HandoffInterval Intent);
