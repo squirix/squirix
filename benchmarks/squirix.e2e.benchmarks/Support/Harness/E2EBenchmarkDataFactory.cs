@@ -33,8 +33,36 @@ internal static class E2EBenchmarkDataFactory
         index,
         string.Create(CultureInfo.InvariantCulture, $"User {index:D8}"),
         string.Create(CultureInfo.InvariantCulture, $"user{index:D8}@example.test"),
-        new BenchmarkAddress("Seattle", "Pine Street", NodeInvariantIndexStrings.Format(98000 + (index % 100))),
-        ["reader", "writer"],
+        UserProfileData.GetAddress(index),
+        UserProfileData.Roles,
         BaseInstant.AddMinutes(index),
         index % 17 == 0 ? BenchmarkUserStatus.Blocked : BenchmarkUserStatus.Active);
+
+    private static class UserProfileData
+    {
+        internal static readonly IReadOnlyList<string> Roles = ["reader", "writer"];
+
+        private const int PostalCodeStart = 98000;
+        private const int AddressCount = 100;
+
+        private static readonly BenchmarkAddress[] Addresses = CreateAddresses();
+
+        internal static BenchmarkAddress GetAddress(int index)
+        {
+            var offset = index % AddressCount;
+            return offset >= 0 ? Addresses[offset] : CreateAddress(offset);
+        }
+
+        private static BenchmarkAddress CreateAddress(int offset) =>
+            new("Seattle", "Pine Street", NodeInvariantIndexStrings.Format(PostalCodeStart + offset));
+
+        private static BenchmarkAddress[] CreateAddresses()
+        {
+            var addresses = new BenchmarkAddress[AddressCount];
+            for (var i = 0; i < addresses.Length; i++)
+                addresses[i] = CreateAddress(i);
+
+            return addresses;
+        }
+    }
 }
