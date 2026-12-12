@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -23,6 +24,7 @@ public sealed class DynamicClockProcessTests
 {
     private const string Key = "process4193";
     private const string ControlKey = "control{process4193}";
+    private const string ClockKey = "clock{process4193}";
     private const int StepSeconds = 240;
 
     /// <summary>Margin against the host clock while only the candidate uses libfaketime.</summary>
@@ -54,6 +56,8 @@ public sealed class DynamicClockProcessTests
 
         var (target, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, initialEpoch + 1, token);
         _ = await Assert.That(target).IsNotEqualTo(source);
+        var membership = new HashSet<string>(voters, StringComparer.Ordinal);
+        _ = await Assert.That((membership.Count, voters.Length)).IsEqualTo((nodes.Length, nodes.Length));
         _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
         var leader = await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token);
         _ = await Assert.That(leader.Endpoint).IsEqualTo(joined.Uri);
@@ -63,16 +67,36 @@ public sealed class DynamicClockProcessTests
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-clock", token);
         var deadline = await ConfirmValuesAsync(cache, token);
+        await cache.SetAsync(ClockKey, "clock-reference", new CacheEntryOptions { Expiration = TimeSpan.FromMinutes(10) }, token);
+        var baseline = await ProbeDeadlineAsync(cache, token);
         var refusal = await StepClockAsync(cache, clock, deadline, token);
+        var stepped = await ProbeDeadlineAsync(cache, token);
+        var shift = baseline - stepped;
+        _ = await Assert.That((shift - TimeSpan.FromSeconds(StepSeconds)).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
         _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token)).IsEqualTo(leader);
 
         await joined.StopAsync(token);
         var replacement = await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, leader.Endpoint, token);
         _ = await Assert.That(replacement.Term).IsGreaterThan(leader.Term);
         var recovery = await VerifyRecoveryAsync(cache, deadline, token);
-        var (recoveredGroup, recoveredEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, epoch, token);
+        var restored = await ProbeDeadlineAsync(cache, token);
+        _ = await Assert.That((restored - baseline).Duration()).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        var (recoveredGroup, recoveredEpoch, recoveredVoters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, epoch, token);
         _ = await Assert.That((recoveredGroup, recoveredEpoch)).IsEqualTo((target, epoch));
-        await SaveAsync(directory, (nodes.Length, target, epoch), (leader, replacement), (deadline, refusal, recovery), token);
+        _ = await Assert.That(membership.SetEquals(recoveredVoters)).IsTrue();
+        _ = await Assert.That(recoveredVoters.Length).IsEqualTo(nodes.Length);
+        await SaveAsync(directory, (voters, target, epoch), (leader, replacement), (deadline, refusal, recovery), (baseline, stepped, restored), token);
+    }
+
+    private static async Task<DateTime> ProbeDeadlineAsync(ICache<string> cache, CancellationToken token)
+    {
+        // The SDK rebases the server's remaining TTL to the client clock, revealing the injected offset.
+        var start = TimeProvider.System.GetTimestamp();
+        var probe = await cache.GetEntryAsync(ClockKey, token);
+        _ = await Assert.That(TimeProvider.System.GetElapsedTime(start)).IsLessThan(TimeSpan.FromSeconds(ReferenceMarginSeconds));
+        _ = await Assert.That(probe.Found).IsTrue();
+        _ = await Assert.That(probe.Entry!.Value).IsEqualTo("clock-reference");
+        return probe.Entry.ExpiresUtc!.Value;
     }
 
     private static async Task<DateTime> ConfirmValuesAsync(ICache<string> cache, CancellationToken token)
@@ -131,17 +155,29 @@ public sealed class DynamicClockProcessTests
 
     private static async Task SaveAsync(
         string directory,
-        (int Width, string Group, ulong Epoch) placement,
+        (string[] Voters, string Group, ulong Epoch) placement,
         ((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Replacement) fault,
         (DateTime Deadline, Refusal Refused, Recovery Recovered) observations,
+        (DateTime Baseline, DateTime Stepped, DateTime Restored) probe,
         CancellationToken token)
     {
         var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
         _ = Directory.CreateDirectory(results);
+        var voters = new JsonArray();
+        foreach (var voter in placement.Voters)
+        {
+            JsonNode? node = JsonValue.Create(voter);
+            voters.Add(node);
+        }
+
         var summary = new JsonObject
         {
-            ["replicas"] = placement.Width,
+            ["replicas"] = placement.Voters.Length,
             ["group"] = placement.Group,
+            ["voters"] = voters,
+            ["probeBaselineDeadlineUtc"] = probe.Baseline,
+            ["probeSteppedDeadlineUtc"] = probe.Stepped,
+            ["probeRestoredDeadlineUtc"] = probe.Restored,
             ["epoch"] = placement.Epoch,
             ["victim"] = fault.Victim.Endpoint.AbsoluteUri,
             ["victimTerm"] = fault.Victim.Term,
@@ -161,7 +197,7 @@ public sealed class DynamicClockProcessTests
             ["recreatedValue"] = observations.Recovered.Recreated,
             ["recreatedUnskewedUtc"] = observations.Recovered.Verified,
         };
-        var name = string.Create(CultureInfo.InvariantCulture, $"rf{placement.Width}-clock-expiry.json");
+        var name = string.Create(CultureInfo.InvariantCulture, $"rf{placement.Voters.Length}-clock-expiry.json");
         await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
     }
 
