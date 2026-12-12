@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
@@ -143,6 +144,7 @@ public sealed class DynamicRebalancePerformanceTests
             var start = Stopwatch.GetTimestamp();
             var write = (sequence & 16) != 0;
             var outcome = Outcome.Success;
+            string? failure = null;
             try
             {
                 if (write)
@@ -156,10 +158,11 @@ public sealed class DynamicRebalancePerformanceTests
                         throw new InvalidDataException("A foreground read lost or changed an acknowledged value.");
                 }
             }
-            catch (SquirixTransportException)
+            catch (SquirixTransportException error)
             {
                 token.ThrowIfCancellationRequested();
                 outcome = Outcome.TransportFailure;
+                failure = FailureReason(error, write);
             }
             catch (CommitOutcomeUnknownException) when (write)
             {
@@ -167,12 +170,20 @@ public sealed class DynamicRebalancePerformanceTests
                 outcome = Outcome.UnknownCommit;
             }
 
-            samples.Add(new Sample(start, Stopwatch.GetTimestamp(), write, outcome));
+            samples.Add(new Sample(start, Stopwatch.GetTimestamp(), write, outcome, failure));
             sequence++;
             await Task.Delay(TimeSpan.FromMilliseconds(1), TimeProvider.System, token);
         }
 
         return samples;
+    }
+
+    private static string FailureReason(SquirixTransportException error, bool write)
+    {
+        var routing = string.Equals(error.Message, ClusterNativeRedirect.Retry, StringComparison.Ordinal) ||
+                      string.Equals(error.Message, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal) ||
+                      string.Equals(error.Message, ClusterNativeRedirect.Detail, StringComparison.Ordinal);
+        return $"{(write ? "write" : "read")} {error.StatusCode} {(routing ? error.Message : "other")}";
     }
 
     private static string ProbeKey(int index) => string.Create(CultureInfo.InvariantCulture, $"{HashTag}sample-{index}");
@@ -255,6 +266,7 @@ public sealed class DynamicRebalancePerformanceTests
     {
         var read = new List<double>();
         var write = new List<double>();
+        var failures = new JsonObject();
         var transportFailures = 0;
         var unknownCommits = 0;
         foreach (var samples in observations)
@@ -264,11 +276,19 @@ public sealed class DynamicRebalancePerformanceTests
                     continue;
 
                 if (sample.Result == Outcome.Success)
+                {
                     (sample.Write ? write : read).Add(Stopwatch.GetElapsedTime(sample.Start, sample.Stop).TotalMilliseconds);
+                }
                 else if (sample.Result == Outcome.UnknownCommit)
+                {
                     unknownCommits++;
+                }
                 else
+                {
                     transportFailures++;
+                    var reason = sample.Failure!;
+                    failures[reason] = ((int?)failures[reason] ?? 0) + 1;
+                }
             }
 
         var duration = 0.0;
@@ -282,6 +302,7 @@ public sealed class DynamicRebalancePerformanceTests
             ["reads"] = Distribution(read),
             ["writes"] = Distribution(write),
             ["transportFailures"] = transportFailures,
+            ["failureReasons"] = failures,
             ["unknownCommits"] = unknownCommits,
         };
     }
@@ -310,7 +331,7 @@ public sealed class DynamicRebalancePerformanceTests
         };
     }
 
-    private readonly record struct Sample(long Start, long Stop, bool Write, Outcome Result);
+    private readonly record struct Sample(long Start, long Stop, bool Write, Outcome Result, string? Failure);
 
     private sealed record RunSettings(string Workload, string Revision, string Results, int PayloadBytes)
     {

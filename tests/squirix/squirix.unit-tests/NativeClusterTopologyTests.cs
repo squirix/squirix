@@ -110,6 +110,124 @@ public sealed class NativeClusterTopologyTests
         _ = await Assert.That(discoveryCount).IsEqualTo(1);
     }
 
+    /// <summary>A temporary fence can reject either hop without consuming a mutation or promoting an ASK route.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task FrozenDestinationRestartsAtStableOwner(CancellationToken token)
+    {
+        const string key = "key{moving}";
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create(static (_, _, _, _) => Task.FromResult<WireMessage>(Describe(Source, 3, 4)), policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System);
+        await using var client = new NativeClusterClient(pool, fallback, null, null);
+        var redirect = new ClusterNativeRedirect
+        {
+            Slot = Convert.ToUInt32(RedisHashSlot.GetSlot(key)),
+            Address = Second,
+            Hint = new ClusterDirectHint(Target, 3, 5, true),
+        };
+        var calls = new List<ClusterDirectHint?>();
+        var result = await client.ExecuteAsync(
+            key,
+            static (_, state, options) =>
+            {
+                state.Calls.Add(options.Direct);
+                return state.Calls.Count switch
+                {
+                    1 or 3 => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, ClusterNativeRedirect.Retry)),
+                    2 or 4 => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: state.Redirect)),
+                    _ => ValueTask.FromResult(options.Direct),
+                };
+            },
+            (Calls: calls, Redirect: redirect),
+            token);
+        var stable = new ClusterDirectHint(Source, 3, 4);
+        _ = await Assert.That(calls.Count).IsEqualTo(5);
+        _ = await Assert.That((calls[0], calls[1], calls[2], calls[3], result)).IsEqualTo((stable, stable, redirect.Hint, stable, redirect.Hint));
+    }
+
+    /// <summary>An uncertain write after ASK cannot be sent again even if the source route is still cached.</summary>
+    /// <param name="unknown">Whether the transport classified a lost commit response.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task UncertainWriteAfterAskIsNeverRetried(bool unknown, CancellationToken token)
+    {
+        const string key = "key{moving}";
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create(static (_, _, _, _) => Task.FromResult<WireMessage>(Describe(Source, 3, 4)), policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System);
+        await using var client = new NativeClusterClient(pool, fallback, null, null);
+        var redirect = new ClusterNativeRedirect
+        {
+            Slot = Convert.ToUInt32(RedisHashSlot.GetSlot(key)),
+            Address = Second,
+            Hint = new ClusterDirectHint(Target, 3, 5, true),
+        };
+        var sends = 0;
+        var operation = client.ExecuteAsync(
+            key,
+            (_, _, _) => ++sends switch
+            {
+                1 => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: redirect)),
+                2 when unknown => throw BinaryClientProtocol.UnknownOutcome(),
+                2 => throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "connection lost")),
+                _ => ValueTask.FromResult(true),
+            },
+            0,
+            token);
+        if (unknown)
+            _ = await AsyncAssert.ThrowsAsync<CommitOutcomeUnknownException, bool>(operation, TimeSpan.FromSeconds(2), TimeProvider.System, token);
+        else
+            _ = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(operation, TimeSpan.FromSeconds(2), TimeProvider.System, token);
+
+        _ = await Assert.That(sends).IsEqualTo(2);
+    }
+
+    /// <summary>A read refused during an election rechecks the new leader instead of returning an old value.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ReadRetriesAtNewLeader(CancellationToken token)
+    {
+        const string key = "key{moving}";
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create(static (_, _, _, _) => Task.FromResult<WireMessage>(Describe(Source, 3, 4)), policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System);
+        await using var client = new NativeClusterClient(pool, fallback, null, null);
+        var redirect = new ClusterNativeRedirect
+        {
+            Slot = Convert.ToUInt32(RedisHashSlot.GetSlot(key)),
+            Address = Second,
+            Hint = new ClusterDirectHint(Source, 3, 5),
+        };
+        var pending = new TaskCompletionSource<ClusterDirectHint?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = client.ExecuteAsync(
+            key,
+            static (_, state, options) =>
+            {
+                if (options.Direct?.Term != 4)
+                    return ValueTask.FromResult(options.Direct);
+
+                state.Entered.SetResult();
+                return new ValueTask<ClusterDirectHint?>(state.Pending.Task);
+            },
+            (Entered: entered, Pending: pending),
+            token,
+            true);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2), fallback.Clock, token);
+        _ = await client.ExecuteAsync(
+            key,
+            static (_, route, options) => options.Direct?.Term == 4
+                ? throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: route))
+                : ValueTask.FromResult(true),
+            redirect,
+            token);
+        pending.SetException(new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "peer unavailable")));
+        _ = await Assert.That(await read).IsEqualTo(redirect.Hint);
+    }
+
     /// <summary>Only a new committed revision can replace a known endpoint.</summary>
     [Test]
     public async Task EndpointChangesRequireNewerRevision()
