@@ -67,7 +67,7 @@ public class ReplicaExpiryBurstBenchmarks : IAsyncDisposable
 
         var writeBase = Interlocked.Add(ref _writeCounter, ConcurrentWrites) - ConcurrentWrites;
         for (var i = 0; i < ConcurrentWrites; i++)
-            tasks[keys.Length + i] = TimedSetAsync(cache, "burst-write-" + (writeBase + i).ToString(CultureInfo.InvariantCulture), i);
+            tasks[keys.Length + i] = TimedSetAsync(cache, string.Create(CultureInfo.InvariantCulture, $"burst-write-{writeBase + i}"), i);
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
     }
@@ -80,7 +80,7 @@ public class ReplicaExpiryBurstBenchmarks : IAsyncDisposable
         var iteration = Interlocked.Increment(ref _iteration);
         _keys = new string[ExpiringKeys];
         for (var i = 0; i < _keys.Length; i++)
-            _keys[i] = "burst-" + iteration.ToString(CultureInfo.InvariantCulture) + "-" + i.ToString(CultureInfo.InvariantCulture);
+            _keys[i] = string.Create(CultureInfo.InvariantCulture, $"burst-{iteration}-{i}");
 
         var options = new CacheEntryOptions { Expiration = KeyTimeToLive };
         var batch = new Task[SeedParallelism];
