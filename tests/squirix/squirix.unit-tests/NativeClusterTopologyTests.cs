@@ -6,6 +6,7 @@ using Squirix.Internal;
 using Squirix.Internal.Cluster.Reliability;
 using Squirix.Internal.Cluster.Transport;
 using Squirix.Networking.Scurry;
+using Squirix.Testing;
 using Squirix.TestKit;
 using Squirix.Transport;
 using Squirix.Transport.Wire;
@@ -183,6 +184,39 @@ public sealed class NativeClusterTopologyTests
             _ = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(operation, TimeSpan.FromSeconds(2), TimeProvider.System, token);
 
         _ = await Assert.That(sends).IsEqualTo(2);
+    }
+
+    /// <summary>Discovery expiration and caller cancellation remain distinguishable even for queued refreshes.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task DiscoveryDeadlineIsNotCallerCancellation(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var policy = new CallPolicy(clock, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create(
+            async (_, _, _, options) =>
+            {
+                _ = entered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, clock, options.CancellationToken);
+                return Describe(Source, 3, 4);
+            },
+            policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), clock);
+        await using var client = new NativeClusterClient(pool, fallback, null, null);
+        using var caller = new CancellationTokenSource();
+        var bound = TimeSpan.FromSeconds(2);
+        var active = client.ExecuteAsync("key", static (_, _, _) => ValueTask.FromResult(true), 0, token);
+        await entered.Task.WaitAsync(bound, TimeProvider.System, token);
+        var canceled = client.ExecuteAsync("key", static (_, _, _) => ValueTask.FromResult(true), 0, caller.Token);
+        await caller.CancelAsync();
+        _ = await AsyncAssert.ThrowsAnyAsync<OperationCanceledException, bool>(canceled, bound, TimeProvider.System, token);
+        var queued = client.ExecuteAsync("key", static (_, _, _) => ValueTask.FromResult(true), 0, token);
+        clock.Advance(CallPolicyDefaults.OperationDeadline);
+        var first = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(active, bound, TimeProvider.System, token);
+        var second = await AsyncAssert.ThrowsAsync<SquirixTransportException, bool>(queued, bound, TimeProvider.System, token);
+        _ = await Assert.That(first.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
+        _ = await Assert.That(second.StatusCode).IsEqualTo(CacheTransportStatusCode.DeadlineExceeded);
     }
 
     /// <summary>A read refused during an election rechecks the new leader instead of returning an old value.</summary>

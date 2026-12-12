@@ -191,9 +191,11 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             throw NoRoute();
 
         using var deadline = new TimedCancellation(remaining, _fallback.Clock, token);
-        _ = await _refresh.Reader.ReadAsync(deadline.Token).ConfigureAwait(false);
+        var acquired = false;
         try
         {
+            _ = await _refresh.Reader.ReadAsync(deadline.Token).ConfigureAwait(false);
+            acquired = true;
             var current = Volatile.Read(ref _view);
             if (current != null && !ReferenceEquals(observed, current))
                 return current;
@@ -203,9 +205,14 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                 ? await PublishAsync(next, current).ConfigureAwait(false)
                 : Volatile.Read(ref _view)!;
         }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DeadlineExceeded, "Request deadline exceeded."));
+        }
         finally
         {
-            _ = _refresh.Writer.TryWrite(true);
+            if (acquired)
+                _ = _refresh.Writer.TryWrite(true);
         }
     }
 
