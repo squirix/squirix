@@ -6,8 +6,8 @@ on:
         - cron: '0 20 * * *'
     workflow_dispatch:
         inputs:
-            rebalance_comparison:
-                description: 'Compare the pinned baseline and candidate on live rebalance workloads'
+            rebalance_measurements:
+                description: 'Measure client operations before, during and after a one-slot rebalance'
                 required: false
                 default: false
                 type: boolean
@@ -436,8 +436,8 @@ jobs:
 
 
     rebalance-performance:
-        name: Matched rebalance (${{ matrix.workload }} / Native / Net10.0)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebalance_comparison }}
+        name: Rebalance phases (${{ matrix.workload }} / Native / Net10.0)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebalance_measurements }}
         needs: revision
         runs-on: ubuntu-latest
         timeout-minutes: 30
@@ -447,7 +447,7 @@ jobs:
                 workload: [uniform, tagged, skewed, large, hot]
         env:
             SQUIRIX_REBALANCE_WORKLOAD: ${{ matrix.workload }}
-            REBALANCE_BASELINE: 8197a3c1ad3f1e33692198f16218f129efb4aa16
+            SQUIRIX_REBALANCE_REVISION: ${{ needs.revision.outputs.commit }}
         steps:
             - name: Checkout the candidate and workload fixture
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -455,65 +455,37 @@ jobs:
                   ref: ${{ needs.revision.outputs.commit }}
                   persist-credentials: false
 
-            - name: Checkout the pinned rebalance baseline
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  ref: ${{ env.REBALANCE_BASELINE }}
-                  path: .rebalance-baseline
-                  persist-credentials: false
-
             - name: Setup .NET
               uses: ./.github/actions/setup-sdk
               with:
                   net10-runtime: 'true'
 
-            - name: Build both servers and one foreground client fixture
+            - name: Measure one populated slot on the selected revision
               shell: bash
               run: |
                   set -euo pipefail
-                  root="$RUNNER_TEMP/rebalance-performance"
-                  test "$(git -C .rebalance-baseline rev-parse HEAD)" = "$REBALANCE_BASELINE"
-                  project=src/squirix.server.host/Squirix.Server.Host.csproj
-                  # Keep Roslyn from loading the candidate's .globalconfig alongside the baseline's.
-                  git -C .rebalance-baseline worktree add --detach "$root/baseline-source" "$REBALANCE_BASELINE"
-                  dotnet publish "$root/baseline-source/$project" -c Release -f net10.0 --self-contained false -o "$root/baseline-server"
-                  dotnet publish "$project" -c Release -f net10.0 --self-contained false -o "$root/candidate-server"
-                  dotnet build tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release -f net10.0
+                  test "$(git rev-parse HEAD)" = "$SQUIRIX_REBALANCE_REVISION"
+                  export SQUIRIX_DYNAMIC_TEST_RESULTS="$RUNNER_TEMP/rebalance-performance"
+                  mkdir -p "$SQUIRIX_DYNAMIC_TEST_RESULTS"
+                  jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg tested "$SQUIRIX_REBALANCE_REVISION" \
+                    --arg workload "$SQUIRIX_REBALANCE_WORKLOAD" \
+                    '{workflow: $workflow, tested: $tested, workload: $workload}' > "$SQUIRIX_DYNAMIC_TEST_RESULTS/revision.json"
+                  dotnet publish src/squirix.server.host/Squirix.Server.Host.csproj -c Release -f net10.0 --self-contained false -o "$RUNNER_TEMP/rebalance-server"
+                  export SQUIRIX_TEST_SERVER_HOST="$RUNNER_TEMP/rebalance-server/Squirix.Server.Host.dll"
+                  dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release -f net10.0 \
+                    --treenode-filter '/*/*/DynamicRebalancePerformanceTests/MeasuresRebalanceWorkload' \
+                    --minimum-expected-tests 1 --zero-tests-policy strict \
+                    --results-directory "$SQUIRIX_DYNAMIC_TEST_RESULTS" --report-trx --report-trx-filename rebalance.trx
 
-            - name: Measure the same workload on both server revisions
-              shell: bash
-              run: |
-                  set -euo pipefail
-                  root="$RUNNER_TEMP/rebalance-performance"
-                  candidate="$(git rev-parse HEAD)"
-                  jq -n --arg workflow "$GITHUB_WORKFLOW_SHA" --arg baseline "$REBALANCE_BASELINE" \
-                    --arg candidate "$candidate" --arg workload "$SQUIRIX_REBALANCE_WORKLOAD" \
-                    '{workflow: $workflow, baseline: $baseline, candidate: $candidate, workload: $workload}' > "$root/revision.json"
-                  for pair in "baseline:$REBALANCE_BASELINE" "candidate:$candidate"; do
-                      label="${pair%%:*}"
-                      export SQUIRIX_REBALANCE_REVISION="${pair#*:}"
-                      export SQUIRIX_TEST_SERVER_HOST="$root/$label-server/Squirix.Server.Host.dll"
-                      export SQUIRIX_DYNAMIC_TEST_RESULTS="$root/$label"
-                      dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release --no-build \
-                        --treenode-filter '/*/*/DynamicRebalancePerformanceTests/MeasuresMatchedRebalanceWorkload' \
-                        --minimum-expected-tests 1 --zero-tests-policy strict \
-                        --results-directory "$root/$label" --report-trx --report-trx-filename rebalance.trx
-                  done
-
-            - name: Verify the matched rebalance pair
+            - name: Verify and summarize rebalance phases
               shell: pwsh
               run: >-
-                  ./tools/ci/compare-dynamic-rebalance.ps1 -Results (Join-Path $env:RUNNER_TEMP 'rebalance-performance')
-                  -BaselineRevision $env:REBALANCE_BASELINE -CandidateRevision (git rev-parse HEAD)
-                  -Workload $env:SQUIRIX_REBALANCE_WORKLOAD
+                  ./tools/ci/report-dynamic-rebalance.ps1 -Results (Join-Path $env:RUNNER_TEMP 'rebalance-performance')
+                  -Revision $env:SQUIRIX_REBALANCE_REVISION -Workload $env:SQUIRIX_REBALANCE_WORKLOAD
 
             - name: Upload rebalance measurements
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
                   name: rebalance-${{ matrix.workload }}-attempt-${{ github.run_attempt }}
-                  path: |
-                      ${{ runner.temp }}/rebalance-performance/revision.json
-                      ${{ runner.temp }}/rebalance-performance/rebalance-comparison.json
-                      ${{ runner.temp }}/rebalance-performance/baseline/
-                      ${{ runner.temp }}/rebalance-performance/candidate/
+                  path: ${{ runner.temp }}/rebalance-performance/

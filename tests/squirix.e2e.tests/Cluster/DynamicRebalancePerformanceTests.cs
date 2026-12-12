@@ -19,7 +19,7 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
-/// <summary>Measures client and handoff costs for a single populated slot on interchangeable host builds.</summary>
+/// <summary>Measures client and handoff costs for a single populated slot across the phases of a single server revision.</summary>
 [NotInParallel]
 public sealed class DynamicRebalancePerformanceTests
 {
@@ -30,12 +30,19 @@ public sealed class DynamicRebalancePerformanceTests
     private const string HashTag = "{process4193}";
     private static readonly TimeSpan SteadyWindow = TimeSpan.FromSeconds(3);
 
-    /// <summary>Records matched foreground requests and handoff phases for a selected workload.</summary>
+    private enum Outcome : byte
+    {
+        Success = 0,
+        TransportFailure = 1,
+        UnknownCommit = 2,
+    }
+
+    /// <summary>Records foreground requests and handoff phases for a selected workload.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(240_000)]
-    public async Task MeasuresMatchedRebalanceWorkload(CancellationToken token)
+    public async Task MeasuresRebalanceWorkload(CancellationToken token)
     {
         var run = RunSettings.Read();
         using var root = new TempDirectory("dynamic-rebalance-performance");
@@ -63,8 +70,7 @@ public sealed class DynamicRebalancePerformanceTests
         ServerProcess[] originals,
         CancellationToken token)
     {
-        var anchor = ProbeKey(0);
-        var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes.Seed.Uri, anchor, 1, token);
+        var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes.Seed.Uri, ProbeKey(0), 1, token);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(nodes.Seed.Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
@@ -73,6 +79,7 @@ public sealed class DynamicRebalancePerformanceTests
         await SeedAsync(cache, run.Workload, payload, token);
 
         var prefix = Path.Join(run.Results, "rebalance");
+        var memory = new JsonObject { ["beforeJoin"] = ReadMemory(originals) };
         await SaveMetricsAsync(prefix + ".before", originals, token);
         var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var load = new Task<List<Sample>>[Workers];
@@ -85,7 +92,9 @@ public sealed class DynamicRebalancePerformanceTests
             await Task.Delay(SteadyWindow, TimeProvider.System, token);
             var joinAt = Stopwatch.GetTimestamp();
             await using var joined = await nodes.Candidate.JoinAsync(deployment.Directory, deployment.Cluster, nodes.Seed, Replicas, token);
-            var (_, (target, finalEpoch, voters)) = await DynamicTopologyProbe.ObserveCutoverAsync(joined.Uri, nodes.Seed.Uri, anchor, epoch + 1, token);
+            ServerProcess[] members = [.. originals, joined];
+            memory["joined"] = ReadMemory(members);
+            var (_, (target, finalEpoch, voters)) = await DynamicTopologyProbe.ObserveCutoverAsync(joined.Uri, nodes.Seed.Uri, ProbeKey(0), epoch + 1, token);
             var cutoverAt = Stopwatch.GetTimestamp();
             await Task.Delay(SteadyWindow, TimeProvider.System, token);
             var finished = Stopwatch.GetTimestamp();
@@ -98,13 +107,13 @@ public sealed class DynamicRebalancePerformanceTests
             for (var i = 0; i < ProbeKeys; i++)
                 _ = await Assert.That((await cache.GetValueAsync(ProbeKey(i), token)).Value).IsEqualTo(payload);
 
-            ServerProcess[] members = [.. originals, joined];
+            memory["afterCutover"] = ReadMemory(members);
             await SaveMetricsAsync(prefix + ".after", members, token);
             foreach (var process in members)
                 await process.StopAsync(token);
 
             await DynamicHandoffProgress.SaveAsync(prefix, members, MovingSlot, token);
-            await SaveReportAsync(run, prefix, observations, (started, joinAt, cutoverAt, finished), token);
+            await SaveReportAsync(run, prefix, observations, memory, (started, joinAt, cutoverAt, finished), token);
         }
         finally
         {
@@ -133,7 +142,7 @@ public sealed class DynamicRebalancePerformanceTests
             var key = LoadKey(workload.Profile, workload.Worker, sequence);
             var start = Stopwatch.GetTimestamp();
             var write = (sequence & 16) != 0;
-            var ok = false;
+            var outcome = Outcome.Success;
             try
             {
                 if (write)
@@ -146,15 +155,19 @@ public sealed class DynamicRebalancePerformanceTests
                     if (!response.Found || !string.Equals(response.Value, workload.Payload, StringComparison.Ordinal))
                         throw new InvalidDataException("A foreground read lost or changed an acknowledged value.");
                 }
-
-                ok = true;
             }
-            catch (Exception error) when (error is SquirixTransportException or CommitOutcomeUnknownException)
+            catch (SquirixTransportException)
             {
                 token.ThrowIfCancellationRequested();
+                outcome = Outcome.TransportFailure;
+            }
+            catch (CommitOutcomeUnknownException) when (write)
+            {
+                token.ThrowIfCancellationRequested();
+                outcome = Outcome.UnknownCommit;
             }
 
-            samples.Add(new Sample(start, Stopwatch.GetTimestamp(), write, ok));
+            samples.Add(new Sample(start, Stopwatch.GetTimestamp(), write, outcome));
             sequence++;
             await Task.Delay(TimeSpan.FromMilliseconds(1), TimeProvider.System, token);
         }
@@ -177,6 +190,24 @@ public sealed class DynamicRebalancePerformanceTests
         return string.Create(CultureInfo.InvariantCulture, $"{tag}load-{worker}-{index}");
     }
 
+    private static JsonArray ReadMemory(ServerProcess[] nodes)
+    {
+        var readings = new JsonArray();
+        foreach (var node in nodes)
+        {
+            using var process = Process.GetProcessById(node.Id);
+            JsonNode reading = new JsonObject
+            {
+                ["pid"] = node.Id,
+                ["workingSetBytes"] = process.WorkingSet64,
+                ["peakWorkingSetBytes"] = process.PeakWorkingSet64,
+            };
+            readings.Add(reading);
+        }
+
+        return readings;
+    }
+
     private static async Task SaveMetricsAsync(string prefix, ServerProcess[] nodes, CancellationToken token)
     {
         for (var i = 0; i < nodes.Length; i++)
@@ -188,7 +219,7 @@ public sealed class DynamicRebalancePerformanceTests
     }
 
     private static async Task SaveReportAsync(
-        RunSettings run, string prefix, List<Sample>[] observations, (long Started, long Join, long Cutover, long Finished) time, CancellationToken token)
+        RunSettings run, string prefix, List<Sample>[] observations, JsonObject memory, (long Started, long Join, long Cutover, long Finished) time, CancellationToken token)
     {
         var batches = JsonNode.Parse(await File.ReadAllTextAsync(prefix + ".batches.json", token))!.AsObject();
         var fence = new List<(long From, long To)>();
@@ -210,7 +241,8 @@ public sealed class DynamicRebalancePerformanceTests
             ["movingSlot"] = MovingSlot,
             ["probeKeys"] = ProbeKeys,
             ["payloadBytes"] = run.PayloadBytes,
-            ["durationMs"] = Stopwatch.GetElapsedTime(time.Join, time.Cutover).TotalMilliseconds,
+            ["serverMemory"] = memory,
+            ["joinToCutoverMs"] = Stopwatch.GetElapsedTime(time.Join, time.Cutover).TotalMilliseconds,
             ["beforeJoin"] = Summarize(observations, [(time.Started, time.Join)]),
             ["duringJoin"] = Summarize(observations, [(time.Join, time.Cutover)]),
             ["duringFence"] = Summarize(observations, fence),
@@ -223,17 +255,20 @@ public sealed class DynamicRebalancePerformanceTests
     {
         var read = new List<double>();
         var write = new List<double>();
-        var refused = 0;
+        var transportFailures = 0;
+        var unknownCommits = 0;
         foreach (var samples in observations)
             foreach (ref readonly var sample in CollectionsMarshal.AsSpan(samples))
             {
                 if (!Includes(CollectionsMarshal.AsSpan(windows), in sample))
                     continue;
 
-                if (sample.Success)
+                if (sample.Result == Outcome.Success)
                     (sample.Write ? write : read).Add(Stopwatch.GetElapsedTime(sample.Start, sample.Stop).TotalMilliseconds);
+                else if (sample.Result == Outcome.UnknownCommit)
+                    unknownCommits++;
                 else
-                    refused++;
+                    transportFailures++;
             }
 
         var duration = 0.0;
@@ -246,7 +281,8 @@ public sealed class DynamicRebalancePerformanceTests
             ["successfulPerSecond"] = (read.Count + write.Count) / duration,
             ["reads"] = Distribution(read),
             ["writes"] = Distribution(write),
-            ["failedOrAmbiguous"] = refused,
+            ["transportFailures"] = transportFailures,
+            ["unknownCommits"] = unknownCommits,
         };
     }
 
@@ -254,7 +290,8 @@ public sealed class DynamicRebalancePerformanceTests
     {
         foreach (var (from, to) in windows)
         {
-            if (sample.Start >= from && sample.Stop <= to)
+            // Retain slow calls crossing a phase boundary and count each call once by its start time.
+            if (sample.Start >= from && sample.Start < to)
                 return true;
         }
 
@@ -273,7 +310,7 @@ public sealed class DynamicRebalancePerformanceTests
         };
     }
 
-    private readonly record struct Sample(long Start, long Stop, bool Write, bool Success);
+    private readonly record struct Sample(long Start, long Stop, bool Write, Outcome Result);
 
     private sealed record RunSettings(string Workload, string Revision, string Results, int PayloadBytes)
     {
