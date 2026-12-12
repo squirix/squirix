@@ -58,6 +58,35 @@ public sealed class KeyInputValidatorTests
         _ = await Assert.That(error.Message).StartsWith("Cache key contains invalid UTF-16.", StringComparison.Ordinal);
     }
 
+    /// <summary>Validates pairs across vector boundaries and rejects malformed suffixes after a valid pair.</summary>
+    /// <param name="offset">The position of the first surrogate.</param>
+    [Test]
+    [Arguments(7)]
+    [Arguments(15)]
+    [Arguments(16)]
+    [Arguments(31)]
+    [Arguments(1022)]
+    public void ChecksSurrogatesAcrossBlocks(int offset)
+    {
+        var prefix = new string('x', offset);
+        var suffix = new string('y', KeyInputValidator.MaxLength - offset - 2);
+        KeyInputValidator.Validate(prefix + "\uD800\uDC00" + suffix, "key");
+        KeyInputValidator.Validate(prefix + "\uDBFF\uDFFF" + suffix, "key");
+        KeyInputValidator.Validate(prefix + "\uD7FF\uE000" + suffix, "key");
+        Reject(prefix + "\uDC00\uD800" + suffix);
+        Reject(prefix + "\uD800x" + suffix);
+        KeyInputValidator.Validate(prefix + "🔑", "key");
+        Reject(prefix + "x\uDFFF");
+        Reject(prefix + "\uDFFF");
+        Reject(prefix + "\uD800");
+        Reject("🔑" + prefix[2..] + "\uDBFFx" + suffix);
+
+        static void Reject(string key)
+        {
+            _ = ExceptionAssert.For<ArgumentException>().Throws(key, static value => KeyInputValidator.Validate(value, nameof(value)));
+        }
+    }
+
     /// <summary>Verifies invalid keys fail with deterministic messages.</summary>
     /// <param name="key">The key to validate.</param>
     /// <param name="expectedMessage">The expected canonical message.</param>
