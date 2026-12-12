@@ -132,6 +132,8 @@ internal readonly record struct CacheSlot<T>
         _cells.Write(Offset, key, value, version, expires, tags, origin, inheritedVersion);
     }
 
+    internal void SetPolicy(EvictionNode<T> policy) => _cells.SetPolicy(Offset, policy);
+
     internal void WriteValue(CacheKey key, T? value) => _cells.WriteValue(Offset, key, value);
 
     internal void WriteExpiresUtc(DateTime? expires)
