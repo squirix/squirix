@@ -107,9 +107,6 @@ Entries are stored in memory. Optional persistence uses local logs and snapshots
 Replicated deployments require persistence and internode mTLS; writes reach a durable quorum before they are applied to memory.
 With quorum reads enabled, the leader confirms its read index with a majority before reading local memory.
 
-For online admission and slot routing in the 0.3 preview, see the squirix docs.
-Moving from 0.2 to a dynamic cluster requires fresh volumes and starts with an empty cache.
-The 0.3.0 release notes list the breaking changes.
 ## Microsoft distributed caching
 
 The caching adapter provides `IDistributedCache` and integrates with Microsoft HybridCache as its secondary cache.
