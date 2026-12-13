@@ -155,8 +155,7 @@ internal static class DynamicRegisterHandoff
         VersionedHandoff versioned,
         CancellationToken token)
     {
-        var (observer, (targetGroup, targetEpoch, voters)) = await DynamicTopologyProbe.ObserveCutoverAsync(
-            cluster.Joined.Uri, cluster.Originals[0].Uri, Moving, initial.Epoch + 1, token);
+        var (observer, (targetGroup, targetEpoch, voters)) = await ObserveCutoverAsync(cluster, initial.Epoch + 1, prefix, token);
         var cutoverAt = Stopwatch.GetTimestamp();
         _ = await Assert.That(targetGroup).IsNotEqualTo(initial.GroupId);
         _ = await Assert.That(voters.Length).IsEqualTo(cluster.Originals.Length);
@@ -201,6 +200,41 @@ internal static class DynamicRegisterHandoff
         };
         await File.WriteAllTextAsync(prefix + ".fault.json", events.ToJsonString(), token);
         return (survivor.Uri, targetGroup, targetEpoch, (cutoverAt, faultAt, recoveredAt));
+    }
+
+    private static async Task<(Uri Observer, (string GroupId, ulong Epoch, string[] Voters) Ownership)> ObserveCutoverAsync(
+        (ServerProcess Joined, ServerProcess[] Originals) cluster, ulong epoch, string prefix, CancellationToken token)
+    {
+        try
+        {
+            return await DynamicTopologyProbe.ObserveCutoverAsync(cluster.Joined.Uri, cluster.Originals[0].Uri, Moving, epoch, token);
+        }
+        catch (TimeoutException failure)
+        {
+            // Capture the roles and handoff phases before the normal fixture cleanup discards the child output.
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            ServerProcess[] processes = [.. cluster.Originals, cluster.Joined];
+            try
+            {
+                var stopping = new Task[processes.Length];
+                for (var index = 0; index < processes.Length; index++)
+                    stopping[index] = processes[index].StopAsync(budget.Token);
+
+                await Task.WhenAll(stopping);
+                for (var index = 0; index < processes.Length; index++)
+                {
+                    var output = await processes[index].ReadOutputTailAsync().WaitAsync(budget.Token);
+                    var path = string.Create(CultureInfo.InvariantCulture, $"{prefix}.cutover-node-{index}.log");
+                    await File.WriteAllTextAsync(path, $"{processes[index].Uri}{output}", budget.Token);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
+            {
+                failure.Data["CutoverDiagnosticsFailure"] = error;
+            }
+
+            throw;
+        }
     }
 
     private static async Task VerifyRestartAsync(

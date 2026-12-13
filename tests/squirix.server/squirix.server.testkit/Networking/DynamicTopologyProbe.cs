@@ -99,34 +99,39 @@ internal static class DynamicTopologyProbe
     {
         using var joinedChannel = new PublicBinaryChannel(joined);
         using var seedChannel = new PublicBinaryChannel(seed);
-        (Uri Address, CacheWireClient Client)[] observers = [(joined, new(joinedChannel)), (seed, new(seedChannel))];
+        var joinedClient = new CacheWireClient(joinedChannel);
+        var seedClient = new CacheWireClient(seedChannel);
         var slot = RedisHashSlot.GetSlot(key);
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(50), TimeProvider.System, token);
-        var revisions = new ulong[observers.Length];
+        ulong joinedRevision = 0;
+        ulong seedRevision = 0;
+        var unavailableRounds = 0;
         try
         {
             while (true)
             {
-                for (var index = 0; index < observers.Length; index++)
-                {
-                    var (address, client) = observers[index];
-                    var attemptEnd = TimeProvider.System.GetUtcNow().UtcDateTime.AddSeconds(2);
-                    var view = await ReadViewAsync(client, deadline.Token, attemptEnd).ConfigureAwait(false);
-                    if (view == null)
-                        continue;
+                // Topology discovery may perform a one-second status round for each of the six RF5 groups.
+                var end = TimeProvider.System.GetUtcNow().UtcDateTime.AddSeconds(8);
+                var joinedRead = ReadViewAsync(joinedClient, deadline.Token, end);
+                var seedRead = ReadViewAsync(seedClient, deadline.Token, end);
+                var views = await Task.WhenAll(joinedRead, seedRead).ConfigureAwait(false);
+                joinedRevision = views[0]?.Revision ?? joinedRevision;
+                seedRevision = views[1]?.Revision ?? seedRevision;
+                if (views[0] == null && views[1] == null)
+                    unavailableRounds++;
 
-                    revisions[index] = view.Revision;
-                    if (FindOwnership(view, slot, minimumEpoch) is { } ownership)
-                        return (address, ownership);
-                }
+                if (views[0] is { } joinedView && FindOwnership(joinedView, slot, minimumEpoch) is { } joinedOwnership)
+                    return (joined, joinedOwnership);
+                if (views[1] is { } seedView && FindOwnership(seedView, slot, minimumEpoch) is { } seedOwnership)
+                    return (seed, seedOwnership);
 
                 await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException error) when (!token.IsCancellationRequested)
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
         {
             throw new TimeoutException(
-                $"Slot {slot} did not reach ownership epoch {minimumEpoch}. Last catalog revisions: joined {revisions[0]}, seed {revisions[1]}.", error);
+                $"Slot {slot} did not reach ownership epoch {minimumEpoch}. Last catalog revisions: joined {joinedRevision}, seed {seedRevision}. Polls without topology from either node: {unavailableRounds}.", error);
         }
     }
 
