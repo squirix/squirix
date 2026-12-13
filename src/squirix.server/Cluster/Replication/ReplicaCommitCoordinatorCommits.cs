@@ -14,7 +14,7 @@ internal static class ReplicaCommitCoordinatorCommits
 
     extension(ReplicaCommitCoordinator coordinator)
     {
-        internal async Task CollectMajorityAsync(PreparedReplicaMutation[] run, CancellationToken cancellationToken)
+        internal async ValueTask<ulong> CollectMajorityAsync(PreparedReplicaMutation[] run, CancellationToken cancellationToken)
         {
             var mutation = run[^1];
             var followerCount = coordinator.Quorum.ReplicaCount - 1;
@@ -25,12 +25,8 @@ internal static class ReplicaCommitCoordinatorCommits
 
                 await coordinator.FaultHooks.OnStageAsync(ReplicaCommitStage.FollowerFanOutStarted, mutation, cancellationToken).ConfigureAwait(false);
 
-                await ReplicaFollowerFanOut.AwaitMajorityAsync(coordinator.Quorum, coordinator.Pipeline, pending, run, coordinator.CommitIndex, cancellationToken).ConfigureAwait(false);
-
-                // A follower still pending here is only slower than the majority: its completion is observed in the background, and only a
-                // failed or refused append marks it lagging.
-                if (coordinator.Quorum.FindCommitIndex(coordinator.CommitIndex, mutation.LogIndex) < mutation.LogIndex)
-                    throw new InvalidOperationException("A durable majority was not reached before the deadline.");
+                return await ReplicaFollowerFanOut.AwaitMajorityAsync(
+                    coordinator.Quorum, coordinator.Pipeline, pending, run, coordinator.CommitIndex, cancellationToken).ConfigureAwait(false);
             }
             finally
             {

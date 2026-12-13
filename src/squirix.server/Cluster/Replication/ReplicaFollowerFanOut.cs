@@ -66,9 +66,10 @@ internal static class ReplicaFollowerFanOut
     /// <param name="run">The entries being committed, in log order; the majority is awaited on the last one.</param>
     /// <param name="commitIndex">The group commit index, which does not change while the caller holds the commit gate.</param>
     /// <param name="cancellationToken">The commit budget token.</param>
-    /// <returns>An asynchronous operation; the caller checks whether the majority was reached.</returns>
+    /// <returns>The commit index observed when a durable majority covered the entire run.</returns>
+    /// <exception cref="InvalidOperationException">All followers completed without a durable majority or buffered progress.</exception>
     /// <remarks>Call only under the coordinator's commit gate, so <paramref name="commitIndex" /> cannot go stale.</remarks>
-    internal static async Task AwaitMajorityAsync(
+    internal static async ValueTask<ulong> AwaitMajorityAsync(
         ReplicaCommitQuorum quorum,
         IReplicaCommitPipeline pipeline,
         List<Task<FollowerCompletion>> pending,
@@ -84,15 +85,16 @@ internal static class ReplicaFollowerFanOut
         {
             // Read before the majority check, so an acknowledgement recorded after the check wakes the wait below.
             var progressVersion = quorum.ProgressVersion;
-            if (quorum.FindCommitIndex(commitIndex, lastIndex) >= lastIndex)
-                return;
+            var covered = quorum.FindCommitIndex(commitIndex, lastIndex);
+            if (covered >= lastIndex)
+                return covered;
 
             if (next == null)
             {
                 // No follower of this entry is left to answer, but an acknowledgement buffered behind a prefix that an earlier entry's
                 // observation still records can complete the majority: wait for that progress, within the budget, before giving up.
-                if (!quorum.HasBufferedThrough(lastIndex))
-                    return;
+                if (!quorum.HasBufferedThrough(lastIndex) && quorum.ProgressVersion == progressVersion)
+                    throw new InvalidOperationException("A durable majority was not reached before the deadline.");
 
                 await quorum.WaitForProgressAsync(progressVersion, cancellationToken).ConfigureAwait(false);
                 continue;
