@@ -31,7 +31,7 @@ public sealed class EvictionTests : ServerUnitTestBase
         var moved = CacheKey.Default("moved");
         var sourceKey = CacheKey.Default("source");
         var targetKey = CacheKey.Default("target");
-        var cache = new PhysicalCache<int>(
+        var cache = new NodeCache<int>(
             TimeProvider.System,
             null,
             new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Fifo },
@@ -60,7 +60,7 @@ public sealed class EvictionTests : ServerUnitTestBase
         var moved = CacheKey.Default("moved");
         var target = CacheKey.Default("existing");
         var newcomer = CacheKey.Default("newcomer");
-        var cache = new PhysicalCache<int>(
+        var cache = new NodeCache<int>(
             TimeProvider.System,
             null,
             new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Fifo },

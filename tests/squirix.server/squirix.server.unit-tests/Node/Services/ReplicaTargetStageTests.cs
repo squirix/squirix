@@ -335,7 +335,7 @@ public sealed class ReplicaTargetStageTests
         _ = await Assert.That((await log.AdvanceAppliedAsync(index, token)).Success).IsTrue();
     }
 
-    private static async Task VerifyReverseAsync(PhysicalCache<StoredValue> cache, CancellationToken token)
+    private static async Task VerifyReverseAsync(NodeCache<StoredValue> cache, CancellationToken token)
     {
         foreach (var key in new[] { "a{reverse}", "b{reverse}", "z{reverse}" })
         {

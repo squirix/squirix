@@ -158,20 +158,22 @@ internal sealed class CatalogLearnerProofObserver
 
     private async Task<ReplicaMemberStatus?> ReadAsync(string node, ReplicaRpcHeader header, CancellationToken token)
     {
-        if (string.Equals(node, _topology.NodeId, StringComparison.Ordinal))
-            return await ReadLocalAsync(header.GroupId, token).ConfigureAwait(false);
-
+        // A local log can still be busy recovering. It must not hold the entire status round past the peer budget.
+        var local = string.Equals(node, _topology.NodeId, StringComparison.Ordinal);
         using var timeout = new CancellationTokenSource(StatusBudget, _clock);
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, token);
         try
         {
+            if (local)
+                return await ReadLocalAsync(header.GroupId, bounded.Token).ConfigureAwait(false);
+
             return await _gateway.GetStatusAsync(node, header, bounded.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested && !token.IsCancellationRequested)
         {
             return null;
         }
-        catch (Exception error) when (error is ServerCallException or IOException or HttpRequestException or TimeoutException)
+        catch (Exception error) when (!local && error is ServerCallException or IOException or HttpRequestException or TimeoutException)
         {
             token.ThrowIfCancellationRequested();
             return null;

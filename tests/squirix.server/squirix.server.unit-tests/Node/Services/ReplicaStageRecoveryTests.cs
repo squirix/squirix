@@ -234,7 +234,7 @@ public sealed class ReplicaStageRecoveryTests
         _ = await Assert.That(actual.RoutingKey.Span.SequenceEqual(expected.RoutingKey.Span)).IsTrue();
     }
 
-    private static async Task ExpectValueAsync(PhysicalCache<StoredValue> cache, string key, string expected, CancellationToken token)
+    private static async Task ExpectValueAsync(NodeCache<StoredValue> cache, string key, string expected, CancellationToken token)
     {
         var current = cache.GetEntry(new CacheKey("cache", key), token);
         _ = await Assert.That(current).IsNotNull();

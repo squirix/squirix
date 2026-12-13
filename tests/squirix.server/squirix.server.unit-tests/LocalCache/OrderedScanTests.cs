@@ -20,7 +20,7 @@ public sealed class OrderedScanTests
     public async Task SeeksWithinNamespaceAcrossBatches(CancellationToken token)
     {
         const string cacheName = "scan";
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), indexRedisSlots: true);
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), indexRedisSlots: true);
         for (var number = 259; number >= 0; number--)
         {
             var key = string.Create(CultureInfo.InvariantCulture, $"k{number:D3}");
