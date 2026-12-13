@@ -45,12 +45,14 @@ public sealed class ReadyDetailsContractTests : ServerUnitTestBase
             ],
         };
 
-        var response = HealthDetailsResponseMapper.Build(snapshot);
+        var response = HealthDetailsResponseMapper.Build(snapshot, hasHistory ? 125L : null);
         var actual = JsonSerializer.SerializeToNode(response, RestJsonSerializerContext.Default.HealthReadyDetailsResponse);
         var path = PathKit.Combine(AppContext.BaseDirectory, "ApiSnapshots", "HealthReadyDetails.golden.json");
         var expected = JsonNode.Parse(await File.ReadAllTextAsync(path, cancellationToken))!;
+        expected["serverVersion"] = BuildMetadata.InformationalVersion;
         if (!hasHistory)
         {
+            expected["processUptimeSeconds"] = null;
             expected["snapshotAgeSeconds"] = null;
             expected["retentionCleanup"]!["lastFailureUtc"] = null;
         }
