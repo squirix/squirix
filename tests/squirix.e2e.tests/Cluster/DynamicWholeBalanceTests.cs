@@ -163,7 +163,10 @@ public sealed class DynamicWholeBalanceTests
                 var process = await start;
                 await process.DisposeAsync();
                 if (!restoredAuthority && !token.IsCancellationRequested)
-                    await Console.Out.WriteLineAsync($"Cold restart diagnostics for {process.Uri}: {await process.ReadOutputTailAsync()}");
+                {
+                    var message = $"Cold restart diagnostics for {process.Uri}: {await process.ReadOutputTailAsync()}";
+                    await Console.Out.WriteLineAsync(message.AsMemory(), token);
+                }
             }
         }
     }
