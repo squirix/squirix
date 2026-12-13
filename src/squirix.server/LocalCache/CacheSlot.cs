@@ -75,24 +75,42 @@ internal readonly record struct CacheSlot<T>
     internal CacheReadOutcome Read(out CacheEntryRead<T> read)
     {
         var spinner = default(SpinWait);
-        while (!TryReadOnce(out read))
+        while (true)
         {
+            var sequence = _cells.Sequence;
+            if ((sequence & 1) == 0)
+            {
+                var value = RawPayload.Value;
+                var version = Version;
+                var expires = ExpiresUtc;
+                var tags = Tags;
+                Interlocked.MemoryBarrier();
+
+                if (_cells.Sequence == sequence)
+                {
+                    if (!IsStored)
+                        break;
+
+                    read = new CacheEntryRead<T>(SlotPayload<T>.Unpack(value), version, expires, tags);
+                    return CacheReadOutcome.Present;
+                }
+            }
+
             if (spinner.NextSpinWillYield)
-                return CacheReadOutcome.Unsure;
+                break;
+
             spinner.SpinOnce();
         }
 
-        if (!IsStored)
-            return CacheReadOutcome.Unsure;
-        if (typeof(T) == typeof(StoredValue))
-            read = read with { Value = SlotPayload<T>.Unpack(read.Value) };
-        return CacheReadOutcome.Present;
+        read = default;
+        return CacheReadOutcome.Unsure;
     }
 
     internal void Write(CacheKey key, T? value, long version, DateTime? expires, FrozenDictionary<string, string>? tags)
     {
         _cells.PrepareVersion(version);
-        _cells.PrepareMetadata(expires, tags);
+        if (expires != null || tags != null)
+            _cells.PrepareMetadata(expires, tags);
         _cells.Write(Offset, key, value, version, expires, tags);
     }
 
@@ -114,30 +132,5 @@ internal readonly record struct CacheSlot<T>
     {
         _cells.RetireIdentity(Offset);
         _cells.Clear(Offset);
-    }
-
-    /// <summary>Reads the fields once: the sequence, the fields and the sequence again.</summary>
-    /// <param name="read">The fields of one write, or the default when the read must be retried.</param>
-    /// <returns><see langword="false" /> when a write overlapped the read.</returns>
-    /// <remarks>Each read is an acquire read, so none moves past the next; a value-type value is read plainly and fenced before the second sequence read.</remarks>
-    private bool TryReadOnce(out CacheEntryRead<T> read)
-    {
-        read = default;
-        var sequence = _cells.Sequence;
-        if ((sequence & 1) != 0)
-            return false;
-
-        var value = RawPayload.Value;
-        var version = Version;
-        var expires = ExpiresUtc;
-        var tags = Tags;
-        Interlocked.MemoryBarrier();
-
-        if (_cells.Sequence != sequence)
-            return false;
-
-        read = new CacheEntryRead<T>(value, version, expires, tags);
-
-        return true;
     }
 }

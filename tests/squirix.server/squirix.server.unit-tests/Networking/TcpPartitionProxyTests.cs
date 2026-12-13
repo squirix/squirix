@@ -141,6 +141,33 @@ public sealed class TcpPartitionProxyTests
         _ = await Assert.That(proxy.ActiveConnections).IsEqualTo(1);
     }
 
+    /// <summary>Only matched live and new connections are reset, while a kept socket can still exchange bytes.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task SelectivePartitionKeepsOtherClient(CancellationToken token)
+    {
+        await using var echo = EchoUpstream.Start();
+        await using var proxy = TcpPartitionProxy.StartListening(echo.EndPoint, token);
+        using var kept = await ProxyTestSockets.ConnectAsync(proxy.ListenEndPoint, token);
+        using var blocked = await ProxyTestSockets.ConnectAsync(proxy.ListenEndPoint, token);
+        await proxy.WaitForActiveConnectionsAsync(2, token);
+        var keptPort = ProxyTestSockets.LocalEndPointOf(kept).Port;
+
+        await proxy.PartitionClientsAsync(port => port != keptPort);
+        _ = await Assert.That(await ProxyTestSockets.IsClosedAsync(blocked, token)).IsTrue();
+        _ = await Assert.That(await ProxyTestSockets.ConnectIsRefusedAsync(proxy.ListenEndPoint, token)).IsTrue();
+        _ = await Assert.That(proxy.ActiveConnections).IsEqualTo(1);
+        _ = await kept.SendAsync(Payload, SocketFlags.None, token);
+        var received = await ProxyTestSockets.ReceiveExactlyAsync(kept, Payload.Length, token);
+        await SequenceAssert.EqualAsync(Payload, received);
+
+        proxy.Heal();
+        using var healed = await ProxyTestSockets.ConnectAsync(proxy.ListenEndPoint, token);
+        _ = await healed.SendAsync(Payload, SocketFlags.None, token);
+        var recovered = await ProxyTestSockets.ReceiveExactlyAsync(healed, Payload.Length, token);
+        await SequenceAssert.EqualAsync(Payload, recovered);
+    }
+
     /// <summary>A pump parked on a held gate is released by a partition, so the partition completes without a release.</summary>
     /// <param name="cancellationToken">The test cancellation token; bounds the waits only.</param>
     [Test]

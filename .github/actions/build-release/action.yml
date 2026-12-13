@@ -1,4 +1,4 @@
-name: Build Release Outputs
+name: Build release
 description: Restore and Release-build the solution; upload the outputs the test jobs run.
 
 inputs:
@@ -46,7 +46,7 @@ runs:
   using: composite
   steps:
     # The SDK comes from the cache of the installed SDK; see .github/actions/setup-sdk.
-    - name: Setup .NET
+    - name: Set up .NET
       if: inputs.setup-sdk == 'true'
       uses: ./.github/actions/setup-sdk
       with:
@@ -56,14 +56,14 @@ runs:
     # it falls back to older caches, so it grows to more than twice what a build restores. Every package version is pinned in
     # Directory.Packages.props, so that file and the SDK pin alone decide what a restore downloads. There is no fallback key on
     # purpose: a version bump restores from the feed once and saves a cache that holds only the current versions.
-    - name: Restore NuGet Package Cache
+    - name: Restore NuGet cache
       id: nuget-cache
       uses: actions/cache/restore@v6
       with:
         path: ${{ env.NUGET_PACKAGES || '~/.nuget/packages' }}
         key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
-    - name: Ensure Local Package Feed Exists
+    - name: Create local feed
       shell: bash
       run: mkdir -p artifacts/packages
 
@@ -73,7 +73,7 @@ runs:
     #  - an analysis shard: its projects, as SquirixPrintAnalysisShard (Directory.Build.props) reports them; the projects they
     #    reference build with them. The `default` shard owns every unclaimed project, so a new project lands in its list;
     #  - given projects: those projects; the projects they reference build with them.
-    - name: Select Solution
+    - name: Select solution
       id: solution
       shell: bash
       run: |
@@ -130,12 +130,12 @@ runs:
           echo "path=squirix.slnx" >> "$GITHUB_OUTPUT"
         fi
 
-    - name: Verify Whitespace
+    - name: Check whitespace
       shell: bash
       run: git diff --check
 
     # The build restores in the same process: a separate restore would start the SDK and evaluate every project a second time.
-    - name: Restore And Build
+    - name: Restore and build
       shell: bash
       env:
         # The compiler server is a fresh process that JITs Roslyn (and the analyzers); skipping tiered-PGO instrumentation
@@ -158,12 +158,12 @@ runs:
     # Only a restore of the whole solution saves the package cache: a reduced solution restores fewer packages, and the jobs that
     # only read the cache need all of them. On ubuntu x64 no build uses the whole solution, so the `default` analysis shard
     # restores it for the cache when the cache missed, which only happens after a package or SDK change.
-    - name: Restore The Whole Solution For The Package Cache
+    - name: Cache solution dependencies
       if: steps.nuget-cache.outputs.cache-hit != 'true' && inputs.analysis-shard == 'default'
       shell: bash
       run: dotnet restore squirix.slnx
 
-    - name: Save NuGet Package Cache
+    - name: Save NuGet cache
       if: steps.nuget-cache.outputs.cache-hit != 'true' && (steps.solution.outputs.path == 'squirix.slnx' || inputs.analysis-shard == 'default')
       uses: actions/cache/save@v6
       with:
@@ -173,7 +173,7 @@ runs:
     # Packages such as the code coverage extension copy native libraries for every platform into each test output
     # (about 40 MB per test project). Only the platforms the tests run on can load them, so the rest is dead weight in the artifact.
     # The list names foreign platforms instead of the host's own, so an unknown folder is kept rather than dropped.
-    - name: Select Foreign Runtime Assets
+    - name: Select runtime assets
       id: foreign-runtimes
       if: inputs.upload-outputs == 'true' && inputs.runtime-assets != 'all'
       shell: bash
@@ -198,7 +198,7 @@ runs:
           echo "EXCLUDES"
         } >> "$GITHUB_OUTPUT"
 
-    - name: Upload Build Outputs For Tests
+    - name: Upload build outputs
       if: inputs.upload-outputs == 'true'
       uses: actions/upload-artifact@v7
       with:

@@ -55,6 +55,25 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         ["origin"] = "repro",
     }.ToFrozenDictionary();
 
+    /// <summary>A plain replacement must clear the previous deadline and tags.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task PlainWriteClearsMetadata(CancellationToken token)
+    {
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var key = new CacheKey("ns", "overwrite");
+        cache.Set(key, new NodeCacheEntry<string>("old", 3, DateTime.MaxValue, tags: TestTags), token);
+        var previous = cache.GetEntry(key, token);
+        _ = await Assert.That(previous!.ExpiresUtc).IsNotNull();
+        await AssertTagsEqualAsync(TestTags, previous.Tags);
+
+        cache.Set(key, new NodeCacheEntry<string>("new"), token);
+        var current = cache.GetEntry(key, token);
+        _ = await Assert.That(current!.Value).IsEqualTo("new");
+        _ = await Assert.That(current.ExpiresUtc).IsNull();
+        _ = await Assert.That(current.Tags).IsNull();
+    }
+
     /// <summary>Try-add stores entry tags so reads and snapshot capture observe them.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
