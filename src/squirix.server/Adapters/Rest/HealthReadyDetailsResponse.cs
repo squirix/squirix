@@ -37,6 +37,12 @@ internal sealed class HealthReadyDetailsResponse
     internal HealthMemoryPressureDetails? MemoryPressure { get; }
 
     [JsonInclude]
+    internal long? ProcessUptimeSeconds { get; init; }
+
+    [JsonInclude]
+    internal string ServerVersion { get; } = BuildMetadata.InformationalVersion;
+
+    [JsonInclude]
     internal HealthReplicaGroupDetails[] ReplicaGroups { get; }
 
     [JsonInclude]

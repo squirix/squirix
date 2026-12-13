@@ -61,6 +61,8 @@
     "recentFailureCount": 41,
     "lastFailureUtc": "2026-01-02T03:04:05Z"
   },
+  "serverVersion": "test-version",
+  "processUptimeSeconds": 125,
   "snapshotAgeSeconds": 12.5,
   "snapshotInFlight": true
 }

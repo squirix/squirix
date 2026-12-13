@@ -1,11 +1,23 @@
+using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using Squirix.Server.Runtime.Diagnostics;
 
 namespace Squirix.Server.Adapters.Rest;
 
 internal static class HealthDetailsResponseMapper
 {
+    private static readonly long Origin = Stopwatch.GetTimestamp();
+    private static readonly TimeSpan? InitialAge = ReadProcessAge();
+
     internal static HealthReadyDetailsResponse Build(HealthReadyDetailsSnapshot snapshot)
+    {
+        var age = InitialAge + Stopwatch.GetElapsedTime(Origin);
+        return Build(snapshot, age?.Ticks / TimeSpan.TicksPerSecond);
+    }
+
+    internal static HealthReadyDetailsResponse Build(HealthReadyDetailsSnapshot snapshot, long? processUptimeSeconds)
     {
         var clientPool = new HealthClientPoolDetails(snapshot.ClientPool.Enabled, snapshot.ClientPool.PeerCount);
         var coordination = new HealthCoordinationDetails(
@@ -43,7 +55,26 @@ internal static class HealthDetailsResponseMapper
             snapshot.JournalBacklogOps,
             snapshot.SnapshotAgeSeconds,
             snapshot.SnapshotInFlight,
-            new HealthReadyDetailSections(clientPool, coordination, memoryPressure, retentionCleanup, journalDisk, BuildReplicaGroupDetails(snapshot.ReplicaGroups)));
+            new HealthReadyDetailSections(clientPool, coordination, memoryPressure, retentionCleanup, journalDisk, BuildReplicaGroupDetails(snapshot.ReplicaGroups)))
+        {
+            ProcessUptimeSeconds = processUptimeSeconds,
+        };
+    }
+
+    private static TimeSpan? ReadProcessAge()
+    {
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            var start = process.StartTime.ToUniversalTime();
+            var age = TimeProvider.System.GetUtcNow().UtcDateTime - start;
+            return age < TimeSpan.Zero ? TimeSpan.Zero : age;
+        }
+        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or NotSupportedException or UnauthorizedAccessException or System.IO.IOException)
+        {
+            // Restricted hosts can deny process inspection without affecting readiness.
+            return null;
+        }
     }
 
     private static HealthReplicaGroupDetails[] BuildReplicaGroupDetails(IReadOnlyList<HealthReplicaGroupSnapshot> groups)
