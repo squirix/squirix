@@ -151,7 +151,7 @@ jobs:
                       'HandoffContinuesAfterLeaderLoss(False, True, False)', 'HandoffContinuesAfterLeaderLoss(True, False, False)',
                       'HandoffResumesAfterSeedlessRestart(False)', 'HandoffResumesAfterSeedlessRestart(True)',
                       'JointMajoritiesCannotActSeparately(False)', 'JointMajoritiesCannotActSeparately(True)',
-                      'LargeStagingSurvivesTargetDiskLoss', 'LearnerRestoresLargeMovedSlot', 'LatePeerRepliesCannotRestoreAuthority', 'LateVoterInstallsCatalogAndSuffix',
+                      'LargeStagingSurvivesTargetDiskLoss', 'LearnerRestoresLargeMovedSlot', 'LatePeerRepliesCannotRestoreAuthority(3)', 'LatePeerRepliesCannotRestoreAuthority(5)', 'LateVoterInstallsCatalogAndSuffix',
                       'LivePartitionsFenceBothProtocols(3)', 'LivePartitionsFenceBothProtocols(5)', 'QueuedWriteCannotAcknowledgeReusedIndex',
                       'RedisClientDiscoversServingPrimaries', 'ReplacedMetadataQuorumRestartsSeedless', 'RecoversInterruptedSnapshotAndSuffix'
                     )

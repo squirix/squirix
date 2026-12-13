@@ -171,14 +171,14 @@ internal static class DynamicTopologyProbe
     internal static async Task<(ulong Revision, int SlotsPerGroup, int MovedSlots, int RangeCount, JsonObject Voters)> WaitForBalancedSlotCountsAsync(
         Uri endpoint, int replicas, TimeSpan bound, CancellationToken token)
     {
-        var view = await Balance.WaitAsync((endpoint, replicas), bound, TimeProvider.System, Balance.ReadAsync, token).ConfigureAwait(false);
+        var view = await Balance.WaitAsync((endpoint, replicas, 0), bound, TimeProvider.System, Balance.ReadAsync, token).ConfigureAwait(false);
         var (smallest, _, moved) = CountSlots(view);
         return (view.Revision, smallest, moved, view.Ranges.Count, VerifyVoters(view, replicas));
     }
 
-    internal static async Task<JsonObject> ReadBalancedAuthorityAsync(Uri endpoint, int replicas, CancellationToken token)
+    internal static async Task<JsonObject> ReadBalancedAuthorityAsync(Uri endpoint, int replicas, ulong minimumRevision, CancellationToken token)
     {
-        var view = await Balance.WaitAsync((endpoint, replicas), TimeSpan.FromSeconds(50), TimeProvider.System, Balance.ReadAsync, token).ConfigureAwait(false);
+        var view = await Balance.WaitAsync((endpoint, replicas, minimumRevision), TimeSpan.FromSeconds(50), TimeProvider.System, Balance.ReadAsync, token).ConfigureAwait(false);
         VerifyBalancedPlacement(view, replicas);
 
         var voters = VerifyVoters(view, replicas);
@@ -423,7 +423,7 @@ internal static class DynamicTopologyProbe
         }
 
         internal static async Task<ClusterTopologyResponse> WaitAsync(
-            (Uri Endpoint, int Replicas) target,
+            (Uri Endpoint, int Replicas, ulong MinimumRevision) target,
             TimeSpan bound,
             TimeProvider clock,
             Func<Uri, DateTime, CancellationToken, Task<ClusterTopologyResponse?>> read,
@@ -449,8 +449,8 @@ internal static class DynamicTopologyProbe
                     lastFailure = failure;
                     deadline.Token.ThrowIfCancellationRequested();
                     last = view ?? last;
-                    if (Balanced(view, target.Replicas + 1, out var moved))
-                        return view!;
+                    if (Balanced(view, target.Replicas + 1, out var moved) && view is { } balanced && balanced.Revision >= target.MinimumRevision)
+                        return balanced;
 
                     if (moved > completed)
                     {
@@ -504,7 +504,7 @@ internal static class DynamicTopologyProbe
             return largest - smallest <= 1 && moved > 0 && AllGroupsServe(view, groups);
         }
 
-        private static string Describe((Uri Endpoint, int Replicas) target, int attempts, ClusterTopologyResponse? view, FrameStatus? failure)
+        private static string Describe((Uri Endpoint, int Replicas, ulong MinimumRevision) target, int attempts, ClusterTopologyResponse? view, FrameStatus? failure)
         {
             var report = new StringBuilder();
             if (failure != null)
@@ -523,7 +523,7 @@ internal static class DynamicTopologyProbe
                 }
             }
 
-            return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, groups {view.Groups.Count}.").ToString();
+            return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, groups {view.Groups.Count}, minimum revision {target.MinimumRevision}.").ToString();
         }
     }
 }
