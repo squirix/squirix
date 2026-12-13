@@ -10,6 +10,7 @@ namespace Squirix.Server.Storage.Codecs;
 /// <summary>Binary cache-entry encoding for journal and snapshot payloads.</summary>
 internal static partial class CacheEntryCodec
 {
+    private const int PlainHeaderLength = 2 + sizeof(long) + sizeof(ushort);
     private const byte HasAbsoluteDeadline = 1;
     private const byte HasReplicaOrigin = 2;
     private const byte HasInheritedVersion = 4;
@@ -19,7 +20,9 @@ internal static partial class CacheEntryCodec
     private const byte True = 1;
 
     internal static int ComputeEncodedLength<T>(NodeCacheEntry<T> entry) =>
-        ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, ComputeValueLength(entry.Value), entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null);
+        entry.HasOptionalMetadata
+            ? ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, ComputeValueLength(entry.Value), entry.ReplicaOrigin.IsKnown, entry.InheritedVersion != null)
+            : PlainHeaderLength + ComputeValueLength(entry.Value);
 
     /// <summary>Computes the encoded length of an entry whose value is already measured.</summary>
     /// <param name="expiresUtc">The absolute deadline, or <see langword="null" />.</param>
@@ -90,7 +93,7 @@ internal static partial class CacheEntryCodec
     /// <returns>The number of bytes written.</returns>
     internal static int WriteMeasured<T>(NodeCacheEntry<T> entry, Span<byte> destination)
     {
-        var offset = WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, destination, entry.ReplicaOrigin, entry.InheritedVersion);
+        var offset = entry.HasOptionalMetadata ? WriteExtendedHeader(entry, destination) : WritePlainHeader(entry.Version, destination);
         return offset + WriteValue(entry.Value, destination[offset..]);
     }
 
@@ -137,6 +140,18 @@ internal static partial class CacheEntryCodec
 
         offset += TagEncoding.WriteTag(tags, destination[offset..]);
         return offset;
+    }
+
+    private static int WriteExtendedHeader<T>(NodeCacheEntry<T> entry, Span<byte> destination) =>
+        WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, destination, entry.ReplicaOrigin, entry.InheritedVersion);
+
+    private static int WritePlainHeader(long version, Span<byte> destination)
+    {
+        // Both expiry flags and the tag count must be cleared even in a reused destination.
+        BinaryPrimitives.WriteUInt16LittleEndian(destination, 0);
+        BinaryPrimitives.WriteInt64LittleEndian(destination[2..], version);
+        BinaryPrimitives.WriteUInt16LittleEndian(destination[(2 + sizeof(long))..], 0);
+        return PlainHeaderLength;
     }
 
     private static void WriteOrigin(Span<byte> destination, ref int offset, in ReplicaEntryOrigin origin)

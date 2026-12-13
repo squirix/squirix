@@ -68,11 +68,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
                     await app.DisposeAsync();
             }
 
-            foreach (var node in nodes)
-                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-            foreach (var voter in voters)
-                ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
-            ListenPortPool.IntegrationTests.ReleasePort(applicant.RespAddress.Port);
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, voters, applicant);
         }
 
         async Task<ServerApplication> StartAsync(int index, SquirixServerJoinOptions? settings)

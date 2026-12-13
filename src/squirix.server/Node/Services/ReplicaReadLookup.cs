@@ -37,23 +37,11 @@ internal readonly struct ReplicaReadLookup
         }
     }
 
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    internal async ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CancellationToken token)
-    {
-        RequireCurrent();
-        var entry = await _inner.GetEntryAsync(_cacheName, _key, token).ConfigureAwait(false);
-        RequireCurrent();
-        return entry;
-    }
+    internal ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CancellationToken token) =>
+        _leader == null ? _inner.GetEntryAsync(_cacheName, _key, token) : GetEntryFencedAsync(token);
 
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    internal async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(CancellationToken token)
-    {
-        RequireCurrent();
-        var read = await _inner.GetValueWithDeadlineAsync(_cacheName, _key, token).ConfigureAwait(false);
-        RequireCurrent();
-        return read;
-    }
+    internal ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(CancellationToken token) =>
+        _leader == null ? _inner.GetValueWithDeadlineAsync(_cacheName, _key, token) : GetValueWithDeadlineFencedAsync(token);
 
     internal bool IsExpired(DateTime? deadline, TimeProvider clock)
     {
@@ -63,6 +51,24 @@ internal readonly struct ReplicaReadLookup
         var now = clock.GetUtcNow().UtcDateTime;
         _pipeline?.ExpiryQuorum?.RequireAgreement(deadline, now);
         return deadline <= now;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<NodeCacheEntry<StoredValue>?> GetEntryFencedAsync(CancellationToken token)
+    {
+        RequireCurrent();
+        var entry = await _inner.GetEntryAsync(_cacheName, _key, token).ConfigureAwait(false);
+        RequireCurrent();
+        return entry;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineFencedAsync(CancellationToken token)
+    {
+        RequireCurrent();
+        var read = await _inner.GetValueWithDeadlineAsync(_cacheName, _key, token).ConfigureAwait(false);
+        RequireCurrent();
+        return read;
     }
 
     private void RequireCurrent()

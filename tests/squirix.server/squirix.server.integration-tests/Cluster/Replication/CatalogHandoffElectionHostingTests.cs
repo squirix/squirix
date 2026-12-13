@@ -162,11 +162,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 await app.DisposeAsync();
         }
 
-        foreach (var node in nodes)
-            ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-
-        foreach (var voter in manifest.Members)
-            ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+        CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Members);
     }
 
     private static async Task<RecoveryTarget?> ExerciseAsync(
@@ -635,10 +631,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             }
             finally
             {
-                foreach (var node in nodes)
-                    ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-                foreach (var voter in manifest.Voters)
-                    ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+                CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters);
             }
         }
 
@@ -789,10 +782,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             }
             finally
             {
-                foreach (var node in nodes)
-                    ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-                foreach (var voter in manifest.Voters)
-                    ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+                CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters);
             }
         }
 
