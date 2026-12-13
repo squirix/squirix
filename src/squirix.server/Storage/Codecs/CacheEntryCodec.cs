@@ -13,10 +13,13 @@ internal static partial class CacheEntryCodec
 {
     private const byte False = 0;
     private const int MaxUtf16StringLength = ushort.MaxValue;
+    private const int PlainHeaderLength = 2 + sizeof(long) + sizeof(ushort);
     private const byte True = 1;
 
     internal static int ComputeEncodedLength<T>(NodeCacheEntry<T> entry) =>
-        ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, ComputeValueLength(entry.Value));
+        HasMetadata(entry)
+            ? ComputeEncodedLength(entry.ExpiresUtc, entry.Expiration, entry.Tags, ComputeValueLength(entry.Value))
+            : PlainHeaderLength + ComputeValueLength(entry.Value);
 
     /// <summary>Computes the encoded length of an entry whose value is already measured.</summary>
     /// <param name="expiresUtc">The absolute deadline, or <see langword="null" />.</param>
@@ -114,7 +117,9 @@ internal static partial class CacheEntryCodec
     /// <returns>The number of bytes written.</returns>
     internal static int WriteMeasured<T>(NodeCacheEntry<T> entry, Span<byte> destination)
     {
-        var offset = WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, destination);
+        var offset = HasMetadata(entry)
+            ? WriteHeader(entry.ExpiresUtc, entry.Expiration, entry.Version, entry.Tags, destination)
+            : WritePlainHeader(entry.Version, destination);
         return offset + WriteValue(entry.Value, destination[offset..]);
     }
 
@@ -154,6 +159,18 @@ internal static partial class CacheEntryCodec
         offset += 8;
         offset += TagEncoding.WriteTag(tags, destination[offset..]);
         return offset;
+    }
+
+    private static bool HasMetadata<T>(NodeCacheEntry<T> entry) =>
+        entry.ExpiresUtc != null || entry.Expiration != null || entry.Tags != null;
+
+    private static int WritePlainHeader(long version, Span<byte> destination)
+    {
+        // Both expiry flags and the tag count must be cleared even in a reused destination.
+        BinaryPrimitives.WriteUInt16LittleEndian(destination, 0);
+        BinaryPrimitives.WriteInt64LittleEndian(destination[2..], version);
+        BinaryPrimitives.WriteUInt16LittleEndian(destination[(2 + sizeof(long))..], 0);
+        return PlainHeaderLength;
     }
 
     private static bool IsExpired(DateTime? expiresUtc, DateTime? expiredAsOf) =>

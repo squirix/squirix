@@ -17,6 +17,25 @@ namespace Squirix.Server.UnitTests;
 [Immutable]
 public sealed class CacheEntryCodecTests : ServerUnitTestBase
 {
+    /// <summary>A plain JSON entry must overwrite a reused buffer exactly like the full header encoder.</summary>
+    [Test]
+    public async Task PlainJsonMatchesFullHeader()
+    {
+        const long version = 0x0102030405060708;
+        byte[] json = [.. "{\"value\":42}"u8];
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromJson(json), version);
+        var size = CacheEntryCodec.ComputeEncodedLength(null, null, null, CacheEntryCodec.ComputeValueLength(entry.Value));
+        _ = await Assert.That(CacheEntryCodec.ComputeEncodedLength(entry)).IsEqualTo(size);
+        var expected = new byte[size];
+        var offset = CacheEntryCodec.WriteHeader(null, null, version, null, expected);
+        _ = await Assert.That(offset + CacheEntryCodec.WriteValue(entry.Value, expected.AsSpan(offset))).IsEqualTo(size);
+        var actual = new byte[size + 1];
+        actual.AsSpan().Fill(0xff);
+        _ = await Assert.That(CacheEntryCodec.WriteMeasured(entry, actual)).IsEqualTo(size);
+        _ = await Assert.That(actual.AsSpan(0, size).SequenceEqual(expected)).IsTrue();
+        _ = await Assert.That(actual[size]).IsEqualTo(byte.MaxValue);
+    }
+
     /// <summary>Length computation matches the documented golden size for a minimal integer entry.</summary>
     [Test]
     public async Task ComputeEncodedLengthMatchesGolden()

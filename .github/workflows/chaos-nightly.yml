@@ -1,4 +1,4 @@
-name: Process Chaos and Checker Controls
+name: Nightly chaos
 
 on:
     schedule:
@@ -15,33 +15,34 @@ permissions:
 
 jobs:
     checker-controls:
+        name: Checker controls
         runs-on: ubuntu-latest
         timeout-minutes: 15
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
         steps:
-            - name: Checkout the workflow commit
+            - name: Check out code
               id: checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   ref: ${{ github.sha }}
                   persist-credentials: false
 
-            - name: Setup .NET
+            - name: Set up .NET
               uses: ./.github/actions/setup-sdk
               with:
                   net10-runtime: 'true'
 
-            - name: Initialize control results directory
+            - name: Prepare results
               run: |
                   echo "CONTROLS_ROOT=$RUNNER_TEMP/squirix-chaos-controls" >> "$GITHUB_ENV"
                   mkdir -p "$RUNNER_TEMP/squirix-chaos-controls"
 
-            - name: Verify scheduler controls
+            - name: Check scheduler
               run: |
                   dotnet run --file tools/chaos/test-runner.cs --
 
-            - name: Verify register checker controls
+            - name: Check register model
               run: |
                   dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj \
                     --treenode-filter '/*/*/Register*Tests/*' --report-trx \
@@ -49,7 +50,7 @@ jobs:
                     --results-directory "$CONTROLS_ROOT/checker-results" \
                     "-bl:$CONTROLS_ROOT/register-{}.binlog"
 
-            - name: Verify model-generated checker controls
+            - name: Check generated cases
               run: |
                   dotnet test --project tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj \
                     --treenode-filter '/*/*/BrokenModeHistoryTests/*' --report-trx \
@@ -57,13 +58,13 @@ jobs:
                     --results-directory "$CONTROLS_ROOT/model-results" \
                     "-bl:$CONTROLS_ROOT/model-controls-{}.binlog"
 
-            - name: Verify leadership transfer policy controls
+            - name: Check leadership transfer
               run: |
                   dotnet test --project tests/squirix.protocol-model/squirix.protocol-model.tests/Squirix.ProtocolModel.Tests.csproj \
                     --treenode-filter '/*/*/(*Transfer*Tests)|(ProtocolHintPolicyTests)/*' --report-trx --minimum-expected-tests 16 --zero-tests-policy strict \
                     --results-directory "$CONTROLS_ROOT/transfer-results"
 
-            - name: Upload checker control results
+            - name: Upload control results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
@@ -73,6 +74,7 @@ jobs:
                   path: ${{ runner.temp }}/squirix-chaos-controls/**
 
     process-chaos:
+        name: Process chaos (RF${{ matrix.replicas }})
         needs: checker-controls
         runs-on: ubuntu-latest
         timeout-minutes: 35
@@ -83,18 +85,18 @@ jobs:
         env:
             SQUIRIX_FAULT_SEED: ${{ inputs.seed }}
         steps:
-            - name: Checkout source validated by checker controls
+            - name: Check out code
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   ref: ${{ needs.checker-controls.outputs.commit }}
                   persist-credentials: false
 
-            - name: Setup .NET
+            - name: Set up .NET
               uses: ./.github/actions/setup-sdk
               with:
                   net10-runtime: 'true'
 
-            - name: Initialize output directory and record seed
+            - name: Record seed
               shell: bash
               env:
                   CHAOS_REPLICAS: ${{ matrix.replicas }}
@@ -117,31 +119,31 @@ jobs:
                   cp tools/chaos/start.sh "$CHAOS_ROOT/bundle/start.sh"
                   docker build -f tools/chaos/Dockerfile -t squirix-chaos:local "$CHAOS_ROOT/bundle"
 
-            - name: Verify disk-full write refusal and recovery
+            - name: Test disk recovery
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && matrix.replicas == 3 }}
               run: |
                   dotnet run --file tools/chaos/run.cs -- --replicas 3 --scenario disk-recovery \
                     --output "$CHAOS_ROOT/disk-recovery" --commit "$(git rev-parse HEAD)"
 
-            - name: Run real-process nemeses
+            - name: Inject process faults
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
                   dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario chaos \
                     --output "$CHAOS_ROOT/run" --commit "$(git rev-parse HEAD)"
 
-            - name: Verify leader exit with stable addressing
+            - name: Test leader exit
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' && github.event_name == 'schedule' }}
               run: |
                   dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario leader-exit \
                     --output "$CHAOS_ROOT/leader-exit" --commit "$(git rev-parse HEAD)"
 
-            - name: Verify leader exit with Docker DNS withdrawal
+            - name: Test leader DNS loss
               if: ${{ !cancelled() && steps.build-image.outcome == 'success' }}
               run: |
                   dotnet run --file tools/chaos/run.cs -- --replicas '${{ matrix.replicas }}' --scenario leader-dns-loss \
                     --output "$CHAOS_ROOT/dns-loss" --commit "$(git rev-parse HEAD)"
 
-            - name: Upload histories and fault evidence
+            - name: Upload chaos results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:

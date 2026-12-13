@@ -1,4 +1,4 @@
-name: Nightly Performance
+name: Nightly performance
 
 on:
     schedule:
@@ -18,7 +18,7 @@ env:
 
 jobs:
     resp-pipelines:
-        name: RESP pipelines (Ubuntu / Net10.0)
+        name: RESP pipelines
         runs-on: ubuntu-latest
         timeout-minutes: 30
         steps:
@@ -46,51 +46,51 @@ jobs:
                     if-no-files-found: error
 
     performance-guard:
-        name: Nightly Performance Guard (Ubuntu / Net10.0)
+        name: Performance guard
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     persist-credentials: false
                     fetch-depth: 0
 
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
 
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
                 with:
                     path: ~/.nuget/packages
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
-            -   name: Test Performance Guard
+            -   name: Test performance guard
                 run: dotnet run --file tools/ci/test-performance-guard.cs --
 
-            -   name: Check Disabled Request Scope Allocations
+            -   name: Check request allocations
                 run: |
                     dotnet test --project tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj -c Release \
                       --treenode-filter '/*/*/ServerLoggerFactoryTests/DisabledRequestScopeAllocatesNothing' \
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
-            -   name: Check grouped journal segment writes
+            -   name: Check journal writes
                 run: |
                     dotnet test --project tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj -c Release --no-build \
                       --treenode-filter '/*/*/DurableMutationWriteAckStallTests/QueuedFramesShareSegmentWrites' \
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
-            -   name: Compare Hot Paths With Pinned Sources
+            -   name: Compare hot paths
                 run: dotnet run --file tools/ci/run-performance-guard.cs -- benchmarks/baselines/performance-ci-baseline.json "${{ runner.temp }}/performance-guard"
 
-            -   name: Upload Performance Comparison
+            -   name: Upload comparison
                 if: always()
                 uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
                 with:
@@ -109,10 +109,10 @@ jobs:
             fail-fast: false
             matrix:
                 include:
-                    - name: Concurrent durable journal writes
+                    - name: Concurrent journal writes
                       manifest: journal-batching-baseline
                       artifact: journal-performance
-                    - name: Pipelined SDK cache fill
+                    - name: Pipelined SDK fill
                       manifest: pipelined-fill-baseline
                       artifact: pipelined-fill-performance
                     - name: JSON wire performance
@@ -121,34 +121,34 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
-            -   name: Set Git Options
+            -   name: Configure Git
                 run: |
                     git config --global core.autocrlf false
                     git config --global core.eol lf
 
-            -   name: Checkout
+            -   name: Check out code
                 uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
                 with:
                     ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
                     persist-credentials: false
                     fetch-depth: 0
 
-            -   name: Setup .NET
+            -   name: Set up .NET
                 uses: ./.github/actions/setup-sdk
                 with:
                     net10-runtime: "true"
 
-            -   name: Restore NuGet Package Cache
+            -   name: Restore NuGet cache
                 uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
                 with:
                     path: ~/.nuget/packages
                     key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
 
-            -   name: Ensure dev HTTPS certificate
+            -   name: Check HTTPS certificate
                 if: matrix.manifest == 'pipelined-fill-baseline'
                 run: bash tools/ci/ensure-dev-https-cert.sh
 
-            -   name: Compare with the pinned implementation
+            -   name: Compare with baseline
                 env:
                     MANIFEST: benchmarks/baselines/${{ matrix.manifest }}.json
                 run: |
@@ -156,7 +156,7 @@ jobs:
                     git cat-file -e "$ref^{commit}" || git fetch --no-tags origin "$ref"
                     dotnet run --file tools/ci/run-performance-guard.cs -- "$MANIFEST" "$RUNNER_TEMP/performance-guard"
 
-            -   name: Upload Performance Comparison
+            -   name: Upload comparison
                 if: always()
                 uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
                 with:
@@ -170,24 +170,25 @@ jobs:
                     if-no-files-found: error
 
     graceful-failover:
+        name: Graceful failover
         runs-on: ubuntu-latest
         timeout-minutes: 150
         steps:
-            - name: Checkout
+            - name: Check out code
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with:
                   ref: ${{ github.event_name == 'schedule' && 'develop' || github.ref }}
                   persist-credentials: false
 
-            - name: Setup .NET
+            - name: Set up .NET
               uses: ./.github/actions/setup-sdk
               with:
                   net10-runtime: 'true'
 
-            - name: Ensure dev HTTPS certificate
+            - name: Check HTTPS certificate
               run: bash tools/ci/ensure-dev-https-cert.sh
 
-            - name: Measure client recovery after repeated leader stops
+            - name: Measure client recovery
               env:
                   SQUIRIX_EVIDENCE_DIR: ${{ runner.temp }}/failover-evidence
               run: |
