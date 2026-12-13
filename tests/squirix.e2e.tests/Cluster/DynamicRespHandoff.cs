@@ -167,10 +167,8 @@ internal static class DynamicRespHandoff
             var writeTraffic = set.Since(in before);
             _ = await Assert.That(writeTraffic).IsEqualTo(direct);
 
-            // A client refresh may replace the slot map between SET and GET after an election.
-            var ready = offline == null
-                ? set
-                : await RouteConvergence.WaitAsync(clients.Resp, members, offline, key, value, convergence, token);
+            // A successful SET can precede RESP route convergence after either handoff or election.
+            var ready = await RouteConvergence.WaitAsync(clients.Resp, members, offline, key, value, convergence, token);
             await ConfirmGetAsync(clients.Resp, key, value, token);
             var readTraffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in ready);
             _ = await Assert.That(readTraffic).IsEqualTo(direct);
@@ -471,7 +469,7 @@ internal static class DynamicRespHandoff
     private static class RouteConvergence
     {
         internal static async Task<DynamicRouteMetrics.RespTraffic> WaitAsync(
-            IDatabase cache, ServerProcess[] members, ServerProcess offline, string key, string? expected, JsonArray evidence, CancellationToken token)
+            IDatabase cache, ServerProcess[] members, ServerProcess? offline, string key, string? expected, JsonArray evidence, CancellationToken token)
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
             limit.CancelAfter(TimeSpan.FromSeconds(10));
