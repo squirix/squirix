@@ -6,7 +6,6 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
-using Squirix.E2ETests.Fixtures;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
@@ -73,7 +72,7 @@ public sealed class DynamicWholeBalanceTests
         _ = await Assert.That(ranges).IsLessThanOrEqualTo(2 * replicas);
         DynamicProcessNode[] nodes = [.. cluster.Nodes, candidate];
         ServerProcess[] processes = [.. cluster.Processes, joined];
-        var authority = await VerifyAuthorityAsync(nodes, replicas, token);
+        var authority = await VerifyAuthorityAsync(nodes, replicas, revision, token);
         await VerifyDataAsync(joined.Uri, keys, populated, token);
         await VerifyFreshOperationsAsync(joined.Uri, replicas + 1, "before-restart", token);
         var recovered = await VerifyColdRestartAsync((directory, clusterId, nodes, processes), authority, keys, populated, token);
@@ -98,24 +97,23 @@ public sealed class DynamicWholeBalanceTests
         await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
     }
 
-    private static async Task<JsonObject> VerifyAuthorityAsync(DynamicProcessNode[] nodes, int replicas, CancellationToken token)
+    private static async Task<JsonObject> VerifyAuthorityAsync(DynamicProcessNode[] nodes, int replicas, ulong minimumRevision, CancellationToken token)
     {
-        JsonObject? expected = null;
-        foreach (var node in nodes)
+        var reference = nodes[^1];
+        var expected = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(reference.Uri, replicas, minimumRevision, token);
+        var revision = expected["revision"]!.GetValue<ulong>();
+        for (var index = 0; index < nodes.Length - 1; index++)
         {
-            var actual = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(node.Uri, replicas, token);
-            if (expected == null)
-            {
-                expected = actual;
-            }
-            else
-            {
-                _ = await Assert.That(JsonNode.DeepEquals(actual["ownership"], expected["ownership"])).IsTrue();
-                _ = await Assert.That(JsonNode.DeepEquals(actual["voters"], expected["voters"])).IsTrue();
-            }
+            var node = nodes[index];
+            var actual = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(node.Uri, replicas, revision, token);
+            var context = $"{node.Uri} revision {actual["revision"]}, reference {reference.Uri} revision {revision}";
+            _ = await Assert.That(JsonNode.DeepEquals(actual["ownership"], expected["ownership"])).IsTrue()
+                .Because($"{context}. Ownership maps: {actual["ownership"]} and {expected["ownership"]}");
+            _ = await Assert.That(JsonNode.DeepEquals(actual["voters"], expected["voters"])).IsTrue()
+                .Because($"{context}. Voter maps: {actual["voters"]} and {expected["voters"]}");
         }
 
-        return E2EThrowHelper.Required(expected, "No cluster processes were checked.");
+        return expected;
     }
 
     private static async Task<JsonObject> VerifyColdRestartAsync(
@@ -138,7 +136,7 @@ public sealed class DynamicWholeBalanceTests
         try
         {
             _ = await Task.WhenAll(starts);
-            var restored = await VerifyAuthorityAsync(cluster.Nodes, starts.Length - 1, token);
+            var restored = await VerifyAuthorityAsync(cluster.Nodes, starts.Length - 1, authority["revision"]!.GetValue<ulong>(), token);
             _ = await Assert.That(JsonNode.DeepEquals(restored["ownership"], authority["ownership"])).IsTrue();
             _ = await Assert.That(JsonNode.DeepEquals(restored["voters"], authority["voters"])).IsTrue();
             restoredAuthority = true;
