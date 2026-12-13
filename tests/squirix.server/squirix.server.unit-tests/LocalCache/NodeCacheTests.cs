@@ -55,23 +55,25 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         ["origin"] = "repro",
     }.ToFrozenDictionary();
 
-    /// <summary>A plain replacement must clear the previous deadline and tags.</summary>
+    /// <summary>A plain replacement must clear the previous owner's metadata and expiry.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task PlainWriteClearsMetadata(CancellationToken token)
+    public async Task PlainWriteClearsTransferredMetadata(CancellationToken token)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "overwrite");
-        cache.Set(key, new NodeCacheEntry<string>("old", 3, DateTime.MaxValue, tags: TestTags), token);
-        var previous = cache.GetEntry(key, token);
-        _ = await Assert.That(previous!.ExpiresUtc).IsNotNull();
-        await AssertTagsEqualAsync(TestTags, previous.Tags);
+        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var key = new CacheKey("ns", "moved");
+        var source = new ReplicaEntryOrigin(Guid.NewGuid(), 3);
+        var target = new ReplicaEntryOrigin(Guid.NewGuid(), 5);
+        var original = new NodeCacheEntry<string>("old", 3, DateTime.MaxValue, tags: TestTags).WithReplicaOrigin(in source);
+        cache.Set(key, original.MoveToReplica(in target), token);
+        var transferred = cache.GetEntry(key, token);
+        _ = await Assert.That(transferred!.InheritedVersion).IsNotNull();
+        _ = await Assert.That(transferred.ReplicaOrigin).IsEqualTo(target);
 
         cache.Set(key, new NodeCacheEntry<string>("new"), token);
         var current = cache.GetEntry(key, token);
         _ = await Assert.That(current!.Value).IsEqualTo("new");
-        _ = await Assert.That(current.ExpiresUtc).IsNull();
-        _ = await Assert.That(current.Tags).IsNull();
+        _ = await Assert.That(current.HasOptionalMetadata).IsFalse();
     }
 
     /// <summary>Try-add stores entry tags so reads and snapshot capture observe them.</summary>

@@ -1,4 +1,3 @@
-using System;
 using System.Globalization;
 using Squirix.Networking.Scurry;
 
@@ -24,11 +23,22 @@ internal static class StaleOwnerFailure
     {
         var error = new BinaryCallError { Detail = detail };
         error.Trailers.Add(new BinaryCallError.Types.Trailer { Key = StaleOwnerMarkers.ErrorCodeMetadataKey, Text = code });
-        if (string.IsNullOrEmpty(leader) || leader.AsSpan().ContainsAnyExceptInRange(' ', '~'))
+        if (string.IsNullOrEmpty(leader) || !IsPrintableLeader(leader))
             return new ServerCallException(FrameStatus.FailedPrecondition, error);
         error.Trailers.Add(new BinaryCallError.Types.Trailer { Key = StaleOwnerMarkers.LeaderNodeIdMetadataKey, Text = leader });
         error.Trailers.Add(new BinaryCallError.Types.Trailer { Key = StaleOwnerMarkers.LeaderTermMetadataKey, Text = term.ToString(CultureInfo.InvariantCulture) });
         return new ServerCallException(FrameStatus.FailedPrecondition, error);
+    }
+
+    private static bool IsPrintableLeader(string leader)
+    {
+        foreach (var character in leader)
+        {
+            if (character is < ' ' or > '~')
+                return false;
+        }
+
+        return true;
     }
 
     private static string Detail(string owner, string self) => $"Key is owned by '{owner}', not current node '{self}'.";

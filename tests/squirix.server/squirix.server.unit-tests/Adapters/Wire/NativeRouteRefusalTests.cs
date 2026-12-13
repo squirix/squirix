@@ -21,6 +21,23 @@ namespace Squirix.Server.UnitTests.Adapters.Wire;
 /// <summary>Checks the response contract for direct-routing failures visible at native dispatch.</summary>
 public sealed class NativeRouteRefusalTests : IsolatedStorageTestBase
 {
+    /// <summary>The leader hint and its term travel together only for printable ASCII identifiers.</summary>
+    /// <param name="leader">The advertised identifier.</param>
+    /// <param name="expected">Whether both trailers should be present.</param>
+    [Test]
+    [Arguments(" ~", true)]
+    [Arguments("node-1", true)]
+    [Arguments("", false)]
+    [Arguments("n\u001F1", false)]
+    [Arguments("node\u007F", false)]
+    [Arguments("\u0080node", false)]
+    public async Task LeaderHintRequiresPrintableAscii(string leader, bool expected)
+    {
+        var failure = StaleOwnerFailure.Create(leader, "self", 7);
+        _ = await Assert.That(failure.FindTrailer(StaleOwnerMarkers.LeaderNodeIdMetadataKey)).IsEqualTo(expected ? leader : null);
+        _ = await Assert.That(failure.FindTrailer(StaleOwnerMarkers.LeaderTermMetadataKey)).IsEqualTo(expected ? "7" : null);
+    }
+
     /// <summary>Only a definite stale leader refusal gives a direct caller permission to refresh and retry.</summary>
     /// <param name="stale">Whether the request was refused before execution.</param>
     /// <param name="token">The test cancellation token.</param>

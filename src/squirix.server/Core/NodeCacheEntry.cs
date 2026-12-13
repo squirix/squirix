@@ -91,6 +91,8 @@ public sealed class NodeCacheEntry<T>
         }
     }
 
+    internal bool HasOptionalMetadata => _metadata != null || _expires != EntryDeadline.None || Expiration != null;
+
     internal ReplicaEntryOrigin ReplicaOrigin
     {
         get => _metadata?.Origin ?? default;

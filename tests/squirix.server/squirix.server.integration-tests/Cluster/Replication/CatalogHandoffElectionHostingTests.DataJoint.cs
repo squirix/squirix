@@ -60,10 +60,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             finally
             {
                 await CloseAsync(hosts);
-                foreach (var node in nodes)
-                    ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-                foreach (var voter in voters)
-                    ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+                CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, voters);
             }
         }
 
