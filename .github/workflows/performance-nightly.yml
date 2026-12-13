@@ -6,6 +6,11 @@ on:
         - cron: '0 20 * * *'
     workflow_dispatch:
         inputs:
+            handoff_only:
+                description: 'Run only the handoff and recovery job'
+                required: false
+                default: false
+                type: boolean
             rebalance_measurements:
                 description: 'Measure client operations before, during and after a one-slot rebalance'
                 required: false
@@ -16,7 +21,7 @@ permissions:
     contents: read
 
 concurrency:
-    group: ${{ github.workflow }}-${{ github.ref }}
+    group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.handoff_only && '-handoff' || '' }}
     cancel-in-progress: true
 
 env:
@@ -44,6 +49,7 @@ jobs:
                     done
 
     resp-pipelines:
+        if: ${{ !inputs.handoff_only }}
         needs: revision
         name: RESP pipelines
         runs-on: ubuntu-latest
@@ -76,6 +82,7 @@ jobs:
                     if-no-files-found: error
 
     performance-guard:
+        if: ${{ !inputs.handoff_only }}
         needs: revision
         name: Performance guard
         runs-on: ubuntu-latest
@@ -136,6 +143,7 @@ jobs:
                     if-no-files-found: warn
 
     pinned-performance:
+        if: ${{ !inputs.handoff_only }}
         needs: revision
         name: ${{ matrix.name }}
         strategy:
@@ -206,6 +214,7 @@ jobs:
                     if-no-files-found: error
 
     graceful-failover:
+        if: ${{ !inputs.handoff_only }}
         name: Graceful failover
         needs: revision
         runs-on: ubuntu-latest
@@ -254,6 +263,7 @@ jobs:
                   if-no-files-found: error
 
     dynamic-routing-performance:
+        if: ${{ !inputs.handoff_only }}
         name: Routing (${{ matrix.keys }})
         needs: revision
         runs-on: ubuntu-latest
@@ -448,7 +458,7 @@ jobs:
 
     rebalance-performance:
         name: Rebalance (${{ matrix.workload }})
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebalance_measurements }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.rebalance_measurements && !inputs.handoff_only }}
         needs: revision
         runs-on: ubuntu-latest
         timeout-minutes: 30
