@@ -100,6 +100,57 @@ public sealed class DurableReplicationPipelineTests : ServerUnitTestBase
         }
     }
 
+    /// <summary>A demotion after the durable decision cannot shrink the range applied before a successful reply.</summary>
+    /// <param name="batch">Whether to commit two entries in one run.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DemotionPreservesDecidedRange(bool batch, CancellationToken cancellationToken)
+    {
+        var eligibility = new ReplicaEligibility(3);
+        var ready = Progress(1UL, 0UL, 0UL, 1UL);
+        _ = await Assert.That(eligibility.TryMarkReady(0, in ready)).IsTrue();
+        _ = await Assert.That(eligibility.TryMarkReady(1, in ready)).IsTrue();
+        var hooks = IReplicaCommitFaultHooks.Mock(MockBehavior.Strict);
+        _ = hooks.OnStageAsync(Arg.Any<ReplicaCommitStage>(), Arg.Any<PreparedReplicaMutation>(), Arg.Any<CancellationToken>()).ReturnsAsync((stage, _, _) =>
+        {
+            if (stage == ReplicaCommitStage.MajorityReached)
+                _ = eligibility.TryDemote(1, ulong.MaxValue);
+
+            return ValueTask.CompletedTask;
+        });
+
+        var pipeline = new RecordingPipeline(1);
+        var state = new GroupIdempotencyState(10, TimeSpan.MaxValue, TimeProvider.System);
+        var options = new ReplicaCommitCoordinatorOptions(3, 0, 0, 4);
+        await using var coordinator = new ReplicaCommitCoordinator(options, pipeline, hooks.Object, state, eligibility)
+        {
+            ObserveTimeProvider = TimeProvider.System,
+            BudgetTimeProvider = TimeProvider.System,
+        };
+        try
+        {
+            var first = CreateMutation();
+            var last = batch ? CreateMutation(2, TailOperationB) : first;
+            if (batch)
+                await coordinator.CommitBatchAsync([first, last], TimeSpan.FromSeconds(5), cancellationToken);
+            else
+                _ = await coordinator.CommitAsync(first, TimeSpan.FromSeconds(5), cancellationToken);
+
+            _ = await Assert.That(eligibility.HasWriteMajority()).IsFalse();
+            _ = await Assert.That(coordinator.CommitIndex).IsEqualTo(last.LogIndex);
+            _ = await Assert.That(coordinator.HasPendingApply).IsFalse();
+            ulong[] expected = batch ? [1UL, 2UL] : [1UL];
+            await SequenceAssert.EqualAsync(expected, pipeline.AppliedIndexes);
+            _ = await Assert.That(state.Lookup(last.OperationScope, last.OperationId, last.OperationFingerprint.Span, out _)).IsEqualTo(GroupIdempotencyLookup.Found);
+        }
+        finally
+        {
+            pipeline.ReleaseFollowers();
+        }
+    }
+
     /// <summary>A catching-up follower contributes no quorum copy until a repair session marks it ready.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

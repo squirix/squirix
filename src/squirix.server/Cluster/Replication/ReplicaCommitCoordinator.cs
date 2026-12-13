@@ -404,14 +404,15 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
 
     /// <summary>Commits and applies the prefix of a run that a recorded majority covers after the wait for the whole run ended.</summary>
     /// <param name="run">The run whose majority wait failed.</param>
+    /// <param name="majorityIndex">The index covered by the late acknowledgement check.</param>
     /// <param name="waitError">The failure of the majority wait.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="AggregateException">The advance or the apply failed; it holds <paramref name="waitError" /> and that failure, so the cause stays visible.</exception>
     /// <remarks>Call under the commit gate. A failed advance or apply leaves the entries retained, as for any commit that gave up; the outcome stays unknown either way.</remarks>
-    private async Task CommitCoveredPrefixAsync(PreparedReplicaMutation[] run, Exception waitError)
+    private async Task CommitCoveredPrefixAsync(PreparedReplicaMutation[] run, ulong majorityIndex, Exception waitError)
     {
         var previousCommitIndex = _commitIndex;
-        var covered = PendingApply.CommittableIndex(previousCommitIndex, Quorum.FindCommitIndex(previousCommitIndex, run[^1].LogIndex));
+        var covered = PendingApply.CommittableIndex(previousCommitIndex, majorityIndex);
         if (covered <= previousCommitIndex)
             return;
 
@@ -508,18 +509,20 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         await FaultHooks.OnStageAsync(ReplicaCommitStage.LocalAppendDurable, mutation, majorityCancellation).ConfigureAwait(false);
         this.RecordLeaderAcknowledgements(run);
 
+        ulong commitIndex;
         try
         {
-            await this.CollectMajorityAsync(run, majorityCancellation).ConfigureAwait(false);
+            commitIndex = await this.CollectMajorityAsync(run, majorityCancellation).ConfigureAwait(false);
         }
         catch (Exception error) when (run.Length > 1)
         {
             // When a late acknowledgement already completed the majority of the whole run, the wait did not fail for the run: it
             // passes through to the decision point below. Otherwise a majority that covers only a prefix of the run still commits
             // that prefix, and the outcome of the run stays unknown.
-            if (Quorum.FindCommitIndex(_commitIndex, mutation.LogIndex) < mutation.LogIndex)
+            commitIndex = Quorum.FindCommitIndex(_commitIndex, mutation.LogIndex);
+            if (commitIndex < mutation.LogIndex)
             {
-                await CommitCoveredPrefixAsync(run, error).ConfigureAwait(false);
+                await CommitCoveredPrefixAsync(run, commitIndex, error).ConfigureAwait(false);
                 throw;
             }
         }
@@ -529,8 +532,6 @@ internal sealed class ReplicaCommitCoordinator : IAsyncDisposable
         // an unknown outcome and keeps the entry in PendingApply, so ApplyCommittedAsync or the next commit applies it in order.
         var committed = CancellationToken.None;
         await FaultHooks.OnStageAsync(ReplicaCommitStage.MajorityReached, mutation, committed).ConfigureAwait(false);
-        var previousCommitIndex = _commitIndex;
-        var commitIndex = Quorum.FindCommitIndex(previousCommitIndex, mutation.LogIndex);
         var checkpointed = await AdvanceWriteCommitAsync(run, commitIndex, committed).ConfigureAwait(false);
         Volatile.Write(ref _commitIndex, commitIndex);
         await FaultHooks.OnStageAsync(checkpointed ? ReplicaCommitStage.CommitIndexDurable : ReplicaCommitStage.CommitIndexDeferred, mutation, committed).ConfigureAwait(false);
