@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Attributes;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Resp;
@@ -28,7 +29,7 @@ internal sealed partial class Session
     private readonly TimeProvider _clock;
     private readonly string _connectionId;
     private readonly Metadata _metadata;
-    private readonly RequestReader _request = new();
+    private RequestReader? _request;
     private AuthenticatedConnection? _identity;
     private ITimer? _expiry;
     private CancellationTokenSource? _stopReading;
@@ -46,11 +47,15 @@ internal sealed partial class Session
         _connectionId = string.Create(CultureInfo.InvariantCulture, $"resp:{id}");
     }
 
+    private RequestReader Request => _request ?? ThrowHelper.Throw<RequestReader>(new InvalidOperationException("The RESP session has no active request reader."));
+
     internal async Task RunAsync(Stream stream, CancellationToken graceful, CancellationToken abort)
     {
         using var stopReading = new CancellationTokenSource();
         using var reading = CancellationTokenSource.CreateLinkedTokenSource(graceful, abort, stopReading.Token);
         using var firstAuthentication = _validator == null ? null : new TimedCancellation(FirstAuthenticationTimeout, _clock, reading.Token);
+        using var request = new RequestReader();
+        _request = request;
         _stopReading = stopReading;
         _connectionAbort = abort;
         try
@@ -59,7 +64,7 @@ internal sealed partial class Session
             {
                 var authentication = _identity == null ? firstAuthentication : null;
                 reading.CancelAfter(TimeSpan.FromMinutes(2));
-                var status = await _request.ReadAsync(stream, authentication?.Token ?? reading.Token).ConfigureAwait(false);
+                var status = await request.ReadAsync(stream, authentication?.Token ?? reading.Token).ConfigureAwait(false);
                 if (status == ParseStatus.EndOfStream)
                     return;
 
@@ -81,6 +86,7 @@ internal sealed partial class Session
         }
         finally
         {
+            _request = null;
             _commands?.Dispose();
             if (_expiry != null)
                 await _expiry.DisposeAsync().ConfigureAwait(false);
@@ -125,7 +131,7 @@ internal sealed partial class Session
 
     private async ValueTask WriteReadyResponsesAsync(Stream stream, Response first, CancellationTokenSource reading, CancellationToken abort)
     {
-        using var batch = new ReplyBatch(in first, _request.HasFollowingBytes);
+        using var batch = new ReplyBatch(in first, Request.HasFollowingBytes);
         var response = first;
         var count = 0;
         while (true)
@@ -135,7 +141,7 @@ internal sealed partial class Session
             if (count == ReplyBatch.ReplyLimit || batch.WrittenCount >= ReplyBatch.FlushThreshold || ReadingStopped(reading))
                 break;
 
-            var status = _request.ReadBuffered(stream);
+            var status = Request.ReadBuffered(stream);
             if (status == ParseStatus.NeedMoreData)
                 break;
             if (status == ParseStatus.Invalid)
@@ -145,7 +151,7 @@ internal sealed partial class Session
                 break;
             }
 
-            var operation = CacheCommands.Identify(_request);
+            var operation = CacheCommands.Identify(Request);
             if (CanExecuteLocally(operation, abort))
             {
                 response = ExecuteCommand();
@@ -213,38 +219,38 @@ internal sealed partial class Session
     private async ValueTask<Response> ExecuteAsync(BinaryOperation operation, CancellationToken cancellationToken)
     {
         if (operation != BinaryOperation.Unspecified)
-            return await _cache.ExecuteAsync(operation, _request, _connectionId, _identity, cancellationToken).ConfigureAwait(false);
-        if (_request.IsCommand(0, "AUTH"u8))
+            return await _cache.ExecuteAsync(operation, Request, _connectionId, _identity, cancellationToken).ConfigureAwait(false);
+        if (Request.IsCommand(0, "AUTH"u8))
             return await ExecuteAuthAsync(cancellationToken).ConfigureAwait(false);
-        if (_request.IsCommand(0, "HELLO"u8))
+        if (Request.IsCommand(0, "HELLO"u8))
             return await ExecuteHelloAsync(cancellationToken).ConfigureAwait(false);
 
         var authenticated = await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false);
         return authenticated ? ExecuteCommand() : Response.NoAuth;
     }
 
-    private async ValueTask<Response> ExecuteAuthAsync(CancellationToken cancellationToken) => _request.Count switch
+    private async ValueTask<Response> ExecuteAuthAsync(CancellationToken cancellationToken) => Request.Count switch
     {
-        2 => await AuthenticateAsync(_request[1], cancellationToken).ConfigureAwait(false) ?? Response.Ok,
-        3 => _request[1].Span.SequenceEqual("default"u8) ? await AuthenticateAsync(_request[2], cancellationToken).ConfigureAwait(false) ?? Response.Ok : Response.WrongPass,
+        2 => await AuthenticateAsync(Request[1], cancellationToken).ConfigureAwait(false) ?? Response.Ok,
+        3 => Request[1].Span.SequenceEqual("default"u8) ? await AuthenticateAsync(Request[2], cancellationToken).ConfigureAwait(false) ?? Response.Ok : Response.WrongPass,
         _ => Response.Arity,
     };
 
-    private Response ExecuteCommand() => _request.Count switch
+    private Response ExecuteCommand() => Request.Count switch
     {
-        1 when _request.IsCommand(0, "PING"u8) => Pong,
-        2 when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Bulk(_request[1]),
-        _ when _request.IsCommand(0, "PING"u8) || _request.IsCommand(0, "ECHO"u8) => Response.Arity,
-        2 when _request.IsCommand(0, "SELECT"u8) => _request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase,
-        _ when _request.IsCommand(0, "SELECT"u8) => Response.Arity,
-        _ when _request.IsCommand(0, "INFO"u8) => Metadata.Info(_request),
-        _ when _request.IsCommand(0, "CLIENT"u8) => _metadata.Client(_request),
+        1 when Request.IsCommand(0, "PING"u8) => Pong,
+        2 when Request.IsCommand(0, "PING"u8) || Request.IsCommand(0, "ECHO"u8) => Response.Bulk(Request[1]),
+        _ when Request.IsCommand(0, "PING"u8) || Request.IsCommand(0, "ECHO"u8) => Response.Arity,
+        2 when Request.IsCommand(0, "SELECT"u8) => Request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase,
+        _ when Request.IsCommand(0, "SELECT"u8) => Response.Arity,
+        _ when Request.IsCommand(0, "INFO"u8) => Metadata.Info(Request),
+        _ when Request.IsCommand(0, "CLIENT"u8) => _metadata.Client(Request),
         _ => Response.Unknown,
     };
 
     private async ValueTask<Response> ExecuteHelloAsync(CancellationToken cancellationToken)
     {
-        if (_request.Count == 1)
+        if (Request.Count == 1)
             return await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false) ? _metadata.Hello(_resp3) : Response.NoAuth;
 
         if (!TryGetProtocol(out var resp3))
@@ -254,9 +260,9 @@ internal sealed partial class Session
 
         if (hello.HasPassword)
         {
-            if (!_request[hello.PasswordIndex - 1].Span.SequenceEqual("default"u8))
+            if (!Request[hello.PasswordIndex - 1].Span.SequenceEqual("default"u8))
                 return Response.WrongPass;
-            var auth = await AuthenticateAsync(_request[hello.PasswordIndex], cancellationToken).ConfigureAwait(false);
+            var auth = await AuthenticateAsync(Request[hello.PasswordIndex], cancellationToken).ConfigureAwait(false);
             if (auth is { } failure)
                 return failure;
         }
@@ -266,7 +272,7 @@ internal sealed partial class Session
         }
 
         if (hello.HasName)
-            _metadata.Name = _request[hello.NameIndex].ToArray();
+            _metadata.Name = Request[hello.NameIndex].ToArray();
         _resp3 = resp3;
         return _metadata.Hello(_resp3);
     }
@@ -283,7 +289,7 @@ internal sealed partial class Session
         }
 
         reading.CancelAfter(Timeout.InfiniteTimeSpan);
-        var operation = CacheCommands.Identify(_request);
+        var operation = CacheCommands.Identify(Request);
         return CanExecuteLocally(operation, commandToken)
             ? ValueTask.FromResult(ExecuteCommand())
             : ExecuteFirstAsync(operation, commandToken);
@@ -298,7 +304,7 @@ internal sealed partial class Session
     private bool CanExecuteLocally(BinaryOperation operation, CancellationToken commandToken)
     {
         commandToken.ThrowIfCancellationRequested();
-        return operation == BinaryOperation.Unspecified && _validator == null && !_request.IsCommand(0, "AUTH"u8) && !_request.IsCommand(0, "HELLO"u8);
+        return operation == BinaryOperation.Unspecified && _validator == null && !Request.IsCommand(0, "AUTH"u8) && !Request.IsCommand(0, "HELLO"u8);
     }
 
     private async ValueTask<Response> ExecuteWithDeadlineAsync(BinaryOperation operation, CancellationTokenSource deadline, CancellationToken commandToken)
@@ -325,14 +331,14 @@ internal sealed partial class Session
     {
         var password = 0;
         var name = 0;
-        for (var index = 2; index < _request.Count;)
+        for (var index = 2; index < Request.Count;)
         {
-            if (password == 0 && index + 2 < _request.Count && _request.IsCommand(index, "AUTH"u8))
+            if (password == 0 && index + 2 < Request.Count && Request.IsCommand(index, "AUTH"u8))
             {
                 index += 2;
                 password = index;
             }
-            else if (name == 0 && index + 1 < _request.Count && _request.IsCommand(index, "SETNAME"u8) && Metadata.IsValidName(_request[index + 1].Span))
+            else if (name == 0 && index + 1 < Request.Count && Request.IsCommand(index, "SETNAME"u8) && Metadata.IsValidName(Request[index + 1].Span))
             {
                 index++;
                 name = index;
@@ -352,8 +358,8 @@ internal sealed partial class Session
 
     private bool TryGetProtocol(out bool resp3)
     {
-        resp3 = _request[1].Span.SequenceEqual("3"u8);
-        return resp3 || _request[1].Span.SequenceEqual("2"u8);
+        resp3 = Request[1].Span.SequenceEqual("3"u8);
+        return resp3 || Request[1].Span.SequenceEqual("2"u8);
     }
 
     [Immutable]
