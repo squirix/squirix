@@ -50,6 +50,25 @@ public sealed class DynamicTopologyProbeTests
         }
     }
 
+    /// <summary>A one-slot difference in allocation of remainder slots still requires movement.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task BalancedMapMustMatchPlannedCounts(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var view = Balanced(6);
+        view.Ranges[3].EndSlot--;
+        view.Ranges[4].FirstSlot--;
+        var waiting = DynamicTopologyProbe.Balance.WaitAsync(
+            (Endpoint, 5, 17), Bound, clock, (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(view), token);
+        _ = await Assert.That(waiting.IsCompleted).IsFalse();
+        view.Ranges[3].EndSlot++;
+        view.Ranges[4].FirstSlot++;
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var ready = await waiting.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(ready.Revision).IsEqualTo(17UL);
+    }
+
     /// <summary>A balanced but older map cannot satisfy the applied revision requirement.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -117,26 +136,30 @@ public sealed class DynamicTopologyProbeTests
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
     }
 
-    private static ClusterTopologyResponse Balanced()
+    private static ClusterTopologyResponse Balanced(int groupCount = 4)
     {
         var view = new ClusterTopologyResponse { Revision = 17 };
-        string[] groups = ["g1", "g2", "g3", "g4"];
-        string[] nodes = ["n1", "n2", "n3", "n4"];
-        for (var i = 0; i < groups.Length; i++)
+        var (share, extra) = Math.DivRem(16384, groupCount);
+        uint first = 0;
+        for (var i = 0; i < groupCount; i++)
         {
-            view.Nodes.Add(new ClusterTopologyNode { NodeId = nodes[i], NativeAddress = Endpoint.AbsoluteUri });
-            var group = new ClusterTopologyGroup { GroupId = groups[i], LeaderNodeId = nodes[i], LeaderTerm = 3 };
-            for (var j = 0; j < 3; j++)
-                group.Voters.Add(new ClusterTopologyVoter { NodeId = nodes[(i + j) % nodes.Length] });
+            var node = "n" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            view.Nodes.Add(new ClusterTopologyNode { NodeId = node, NativeAddress = Endpoint.AbsoluteUri });
+            var group = new ClusterTopologyGroup { GroupId = "g" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), LeaderNodeId = node, LeaderTerm = 3 };
+            for (var j = 0; j < groupCount - 1; j++)
+                group.Voters.Add(new ClusterTopologyVoter { NodeId = "n" + (((i + j) % groupCount) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) });
+
+            var end = first + uint.CreateChecked(share + (i < extra ? 1 : 0));
 
             view.Groups.Add(group);
             view.Ranges.Add(new ClusterTopologyRange
             {
-                GroupId = groups[i],
-                FirstSlot = uint.CreateChecked(i * 4096),
-                EndSlot = uint.CreateChecked((i + 1) * 4096),
-                Epoch = i == 3 ? 2UL : 1UL,
+                GroupId = group.GroupId,
+                FirstSlot = first,
+                EndSlot = end,
+                Epoch = i == groupCount - 1 ? 2UL : 1UL,
             });
+            first = end;
         }
 
         return view;

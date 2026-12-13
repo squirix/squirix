@@ -171,14 +171,14 @@ internal static class DynamicTopologyProbe
     internal static async Task<(ulong Revision, int SlotsPerGroup, int MovedSlots, int RangeCount, JsonObject Voters)> WaitForBalancedSlotCountsAsync(
         Uri endpoint, int replicas, TimeSpan bound, CancellationToken token)
     {
-        var view = await Balance.WaitAsync((endpoint, replicas, 0), bound, TimeProvider.System, Balance.ReadAsync, token).ConfigureAwait(false);
+        var view = await Balance.WaitAsync((endpoint, replicas, 0), bound, TimeProvider.System, Balance.ReadSettledAsync, token).ConfigureAwait(false);
         var (smallest, _, moved) = CountSlots(view);
         return (view.Revision, smallest, moved, view.Ranges.Count, VerifyVoters(view, replicas));
     }
 
     internal static async Task<JsonObject> ReadBalancedAuthorityAsync(Uri endpoint, int replicas, ulong minimumRevision, CancellationToken token)
     {
-        var view = await Balance.WaitAsync((endpoint, replicas, minimumRevision), TimeSpan.FromSeconds(50), TimeProvider.System, Balance.ReadAsync, token).ConfigureAwait(false);
+        var view = await Balance.WaitAsync((endpoint, replicas, minimumRevision), TimeSpan.FromSeconds(50), TimeProvider.System, Balance.ReadSettledAsync, token).ConfigureAwait(false);
         VerifyBalancedPlacement(view, replicas);
 
         var voters = VerifyVoters(view, replicas);
@@ -415,6 +415,24 @@ internal static class DynamicTopologyProbe
 
     internal static class Balance
     {
+        internal static async Task<ClusterTopologyResponse?> ReadSettledAsync(Uri endpoint, DateTime end, CancellationToken token)
+        {
+            var view = await ReadAsync(endpoint, end, token).ConfigureAwait(false);
+            if (view == null || !Balanced(view, view.Nodes.Count, out _))
+                return view;
+
+            // The metadata leader fences this exact revision with a quorum and refuses it while transfer claims remain.
+            var request = new ClusterScanRequest { CacheName = "dynamic-balance", ClusterId = view.ClusterId, Revision = view.Revision };
+            for (var index = 0; index < view.Nodes.Count; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (await ConfirmsRevisionAsync(new Uri(view.Nodes[index].NativeAddress), request, end, token).ConfigureAwait(false))
+                    return view;
+            }
+
+            return null;
+        }
+
         internal static async Task<ClusterTopologyResponse?> ReadAsync(Uri endpoint, DateTime end, CancellationToken token)
         {
             // Dispose even a timed-out session before opening another connection to this same process.
@@ -476,6 +494,20 @@ internal static class DynamicTopologyProbe
             }
         }
 
+        private static async Task<bool> ConfirmsRevisionAsync(Uri endpoint, ClusterScanRequest request, DateTime end, CancellationToken token)
+        {
+            try
+            {
+                using var channel = new PublicBinaryChannel(endpoint);
+                var fence = await channel.ExchangeAsync(BinaryOperation.ClusterScan, request, ClusterScanResponse.Parser, end, token).ConfigureAwait(false);
+                return fence.Revision == request.Revision;
+            }
+            catch (ServerCallException error) when (error.StatusCode is FrameStatus.Aborted or FrameStatus.FailedPrecondition or FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
+            {
+                return false;
+            }
+        }
+
         private static async Task<(ClusterTopologyResponse? View, FrameStatus? Failure)> ReadAttemptAsync(
             Func<Uri, DateTime, CancellationToken, Task<ClusterTopologyResponse?>> read, Uri endpoint, DateTime end, CancellationToken token)
         {
@@ -501,7 +533,35 @@ internal static class DynamicTopologyProbe
 
             var (smallest, largest, transferred) = CountSlots(view);
             moved = transferred;
-            return largest - smallest <= 1 && moved > 0 && AllGroupsServe(view, groups);
+            return largest - smallest <= 1 && moved > 0 && AllGroupsServe(view, groups) && MatchesPlannedCounts(view, groups);
+        }
+
+        private static bool MatchesPlannedCounts(ClusterTopologyResponse view, int groups)
+        {
+            // Group ids are canonical N-format GUIDs. Ordinal order matches the planner's Guid order.
+            var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+            {
+                if (!counts.TryAdd(group.GroupId, 0))
+                    return false;
+            }
+
+            foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
+            {
+                if (!counts.TryGetValue(range.GroupId, out var count))
+                    return false;
+
+                counts[range.GroupId] = count + int.CreateChecked(range.EndSlot - range.FirstSlot);
+            }
+
+            var (share, remainder) = Math.DivRem(RedisHashSlot.Count, groups);
+            foreach (var count in counts.Values)
+            {
+                if (count != share + (remainder-- > 0 ? 1 : 0))
+                    return false;
+            }
+
+            return true;
         }
 
         private static string Describe((Uri Endpoint, int Replicas, ulong MinimumRevision) target, int attempts, ClusterTopologyResponse? view, FrameStatus? failure)

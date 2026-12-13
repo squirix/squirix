@@ -99,21 +99,48 @@ public sealed class DynamicWholeBalanceTests
 
     private static async Task<JsonObject> VerifyAuthorityAsync(DynamicProcessNode[] nodes, int replicas, ulong minimumRevision, CancellationToken token)
     {
-        var reference = nodes[^1];
-        var expected = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(reference.Uri, replicas, minimumRevision, token);
-        var revision = expected["revision"]!.GetValue<ulong>();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(50));
+        var revision = minimumRevision;
+        try
+        {
+            while (true)
+            {
+                var reference = nodes[^1];
+                var expected = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(reference.Uri, replicas, revision, limit.Token);
+                revision = expected["revision"]!.GetValue<ulong>();
+                var newer = await FindNewerAuthorityAsync(nodes, replicas, (expected, reference.Uri, revision), limit.Token);
+                if (newer == revision)
+                    return expected;
+
+                revision = newer;
+            }
+        }
+        catch (OperationCanceledException error) when (limit.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw new TimeoutException($"RF{replicas} did not expose a settled authority map at a common revision (last observed {revision}).", error);
+        }
+    }
+
+    private static async Task<ulong> FindNewerAuthorityAsync(
+        DynamicProcessNode[] nodes, int replicas, (JsonObject Snapshot, Uri Endpoint, ulong Revision) reference, CancellationToken token)
+    {
         for (var index = 0; index < nodes.Length - 1; index++)
         {
             var node = nodes[index];
-            var actual = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(node.Uri, replicas, revision, token);
-            var context = $"{node.Uri} revision {actual["revision"]}, reference {reference.Uri} revision {revision}";
-            _ = await Assert.That(JsonNode.DeepEquals(actual["ownership"], expected["ownership"])).IsTrue()
-                .Because($"{context}. Ownership maps: {actual["ownership"]} and {expected["ownership"]}");
-            _ = await Assert.That(JsonNode.DeepEquals(actual["voters"], expected["voters"])).IsTrue()
-                .Because($"{context}. Voter maps: {actual["voters"]} and {expected["voters"]}");
+            var actual = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(node.Uri, replicas, reference.Revision, token);
+            var observed = actual["revision"]!.GetValue<ulong>();
+            if (observed > reference.Revision)
+                return observed;
+
+            var context = $"{node.Uri} and {reference.Endpoint} at revision {reference.Revision}";
+            _ = await Assert.That(JsonNode.DeepEquals(actual["ownership"], reference.Snapshot["ownership"])).IsTrue()
+                .Because($"{context}. Ownership maps: {actual["ownership"]} and {reference.Snapshot["ownership"]}");
+            _ = await Assert.That(JsonNode.DeepEquals(actual["voters"], reference.Snapshot["voters"])).IsTrue()
+                .Because($"{context}. Voter maps: {actual["voters"]} and {reference.Snapshot["voters"]}");
         }
 
-        return expected;
+        return reference.Revision;
     }
 
     private static async Task<JsonObject> VerifyColdRestartAsync(
