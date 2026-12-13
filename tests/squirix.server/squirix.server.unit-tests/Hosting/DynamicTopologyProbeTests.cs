@@ -27,7 +27,7 @@ public sealed class DynamicTopologyProbeTests
     {
         var clock = new FakeTimeProvider();
         var attempts = 0;
-        var waiting = DynamicTopologyProbe.Balance.WaitAsync((Endpoint, 3), Bound, clock, ReadAsync, token);
+        var waiting = DynamicTopologyProbe.Balance.WaitAsync((Endpoint, 3, 0), Bound, clock, ReadAsync, token);
         clock.Advance(TimeSpan.FromSeconds(1));
         var view = await waiting.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(attempts).IsEqualTo(2);
@@ -50,6 +50,32 @@ public sealed class DynamicTopologyProbeTests
         }
     }
 
+    /// <summary>A balanced but older map cannot satisfy the applied revision requirement.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task BalancedMapMustReachMinimumRevision(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var attempts = 0;
+        var waiting = DynamicTopologyProbe.Balance.WaitAsync((Endpoint, 3, 18), Bound, clock, (_, _, ct) => ReadAsync(ct), token);
+        _ = await Assert.That(waiting.IsCompleted).IsFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+
+        var view = await waiting.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(attempts).IsEqualTo(2);
+        _ = await Assert.That(view.Revision).IsEqualTo(18UL);
+
+        Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var current = Balanced();
+            if (++attempts > 1)
+                current.Revision = 18;
+
+            return Task.FromResult<ClusterTopologyResponse?>(current);
+        }
+    }
+
     /// <summary>Transport failure must not be reported as a successful map containing zero groups.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -57,7 +83,7 @@ public sealed class DynamicTopologyProbeTests
     {
         var clock = new FakeTimeProvider();
         var waiting = DynamicTopologyProbe.Balance.WaitAsync(
-            (Endpoint, 3), Bound, clock, static (_, _, _) => Task.FromException<ClusterTopologyResponse?>(new ServerCallException(FrameStatus.Unavailable, "offline")), token);
+            (Endpoint, 3, 0), Bound, clock, static (_, _, _) => Task.FromException<ClusterTopologyResponse?>(new ServerCallException(FrameStatus.Unavailable, "offline")), token);
         clock.Advance(Bound);
         var error = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(error.Message).Contains("Unavailable", StringComparison.Ordinal);
@@ -72,7 +98,7 @@ public sealed class DynamicTopologyProbeTests
         var clock = new FakeTimeProvider();
         var view = Balanced();
         view.Groups[3].LeaderTerm = 0;
-        var waiting = DynamicTopologyProbe.Balance.WaitAsync((Endpoint, 3), Bound, clock, (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(view), token);
+        var waiting = DynamicTopologyProbe.Balance.WaitAsync((Endpoint, 3, 0), Bound, clock, (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(view), token);
         clock.Advance(Bound);
         var error = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(error.Message).Contains("revision 17", StringComparison.Ordinal);
@@ -86,7 +112,7 @@ public sealed class DynamicTopologyProbeTests
     {
         using var parent = CancellationTokenSource.CreateLinkedTokenSource(token);
         var waiting = DynamicTopologyProbe.Balance.WaitAsync(
-            (Endpoint, 3), Bound, new FakeTimeProvider(), static (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(null), parent.Token);
+            (Endpoint, 3, 0), Bound, new FakeTimeProvider(), static (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(null), parent.Token);
         await parent.CancelAsync();
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
     }
