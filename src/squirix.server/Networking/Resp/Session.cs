@@ -81,6 +81,7 @@ internal sealed partial class Session
         }
         finally
         {
+            _request.ReleaseOverflow();
             _commands?.Dispose();
             if (_expiry != null)
                 await _expiry.DisposeAsync().ConfigureAwait(false);
