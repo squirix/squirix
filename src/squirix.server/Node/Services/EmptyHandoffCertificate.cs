@@ -15,7 +15,7 @@ namespace Squirix.Server.Node.Services;
 internal static class EmptyHandoffCertificate
 {
     internal static async Task<ReplicaTargetStageRecord?> ProposeAsync(
-        PhysicalCache<StoredValue> cache, IFollowerLog log, ReplicaSourceHandoffRecord freeze, ulong appliedIndex, CancellationToken token)
+        NodeCache<StoredValue> cache, IFollowerLog log, ReplicaSourceHandoffRecord freeze, ulong appliedIndex, CancellationToken token)
     {
         if (appliedIndex < freeze.Position.Index || !Guid.TryParseExact(log.GroupId, "N", out var group) ||
             group != freeze.Intent.Source || !log.Idempotency.OutcomesRebuilt ||

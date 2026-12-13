@@ -43,11 +43,25 @@ public sealed class DynamicTopologyProbeTests
             if (attempts == 1)
             {
                 clock.Advance(TimeSpan.FromSeconds(8));
-                return Task.FromResult<ClusterTopologyResponse?>(null);
+                return Task.FromException<ClusterTopologyResponse?>(new ServerCallException(FrameStatus.DeadlineExceeded, "status deadline"));
             }
 
             return Task.FromResult<ClusterTopologyResponse?>(Balanced());
         }
+    }
+
+    /// <summary>Transport failure must not be reported as a successful map containing zero groups.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task ReportsUnavailableTopology(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var waiting = DynamicTopologyProbe.Balance.WaitAsync(
+            (Endpoint, 3), Bound, clock, static (_, _, _) => Task.FromException<ClusterTopologyResponse?>(new ServerCallException(FrameStatus.Unavailable, "offline")), token);
+        clock.Advance(Bound);
+        var error = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(error.Message).Contains("Unavailable", StringComparison.Ordinal);
+        _ = await Assert.That(error.Message).Contains("no topology received", StringComparison.Ordinal);
     }
 
     /// <summary>A complete map without a serving leader still fails at the original deadline.</summary>

@@ -19,14 +19,14 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
 {
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
-    private readonly PhysicalCache<StoredValue>.PhysicalCacheReader _reader;
+    private readonly NodeCache<StoredValue>.NodeCacheReader _reader;
     private readonly INodeLocator _owners;
     private readonly ReplicatedCache _cache;
 
     internal CatalogKeyScan(
         CatalogHostState catalog,
         ReplicaGroupCommitters committers,
-        PhysicalCache<StoredValue>.PhysicalCacheReader reader,
+        NodeCache<StoredValue>.NodeCacheReader reader,
         INodeLocator owners,
         ILogicalNamespacedCache<StoredValue> local)
     {

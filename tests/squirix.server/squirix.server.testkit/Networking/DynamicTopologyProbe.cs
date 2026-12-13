@@ -419,7 +419,7 @@ internal static class DynamicTopologyProbe
         {
             // Dispose even a timed-out session before opening another connection to this same process.
             using var channel = new PublicBinaryChannel(endpoint);
-            return await ReadViewAsync(new CacheWireClient(channel), token, end).ConfigureAwait(false);
+            return await new CacheWireClient(channel).ReadTopologyAsync(1, token, end).ConfigureAwait(false);
         }
 
         internal static async Task<ClusterTopologyResponse> WaitAsync(
@@ -435,6 +435,7 @@ internal static class DynamicTopologyProbe
             var completed = 0;
             var attempts = 0;
             ClusterTopologyResponse? last = null;
+            FrameStatus? lastFailure = null;
             try
             {
                 while (true)
@@ -444,7 +445,8 @@ internal static class DynamicTopologyProbe
 
                     // Discovery can consult six groups in sequence, each with a one-second peer status budget.
                     var end = clock.GetUtcNow().UtcDateTime.AddSeconds(8);
-                    var view = await read(target.Endpoint, end, deadline.Token).ConfigureAwait(false);
+                    var (view, failure) = await ReadAttemptAsync(read, target.Endpoint, end, deadline.Token).ConfigureAwait(false);
+                    lastFailure = failure;
                     deadline.Token.ThrowIfCancellationRequested();
                     last = view ?? last;
                     if (Balanced(view, target.Replicas + 1, out var moved))
@@ -458,7 +460,7 @@ internal static class DynamicTopologyProbe
 
                     if (clock.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(20))
                     {
-                        await Console.Out.WriteLineAsync(Describe(target, attempts, last).AsMemory(), token).ConfigureAwait(false);
+                        await Console.Out.WriteLineAsync(Describe(target, attempts, last, lastFailure).AsMemory(), token).ConfigureAwait(false);
                         lastReport = clock.GetTimestamp();
                     }
 
@@ -470,7 +472,24 @@ internal static class DynamicTopologyProbe
             }
             catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
             {
-                throw new TimeoutException($"Balance did not converge within {bound}. {Describe(target, attempts, last)}", error);
+                throw new TimeoutException($"Balance did not converge within {bound}. {Describe(target, attempts, last, lastFailure)}", error);
+            }
+        }
+
+        private static async Task<(ClusterTopologyResponse? View, FrameStatus? Failure)> ReadAttemptAsync(
+            Func<Uri, DateTime, CancellationToken, Task<ClusterTopologyResponse?>> read, Uri endpoint, DateTime end, CancellationToken token)
+        {
+            try
+            {
+                return (await read(endpoint, end, token).ConfigureAwait(false), null);
+            }
+            catch (ServerCallException error) when (error.StatusCode == FrameStatus.Cancelled && token.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(error.Message, error, token);
+            }
+            catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
+            {
+                return (null, error.StatusCode);
             }
         }
 
@@ -485,10 +504,15 @@ internal static class DynamicTopologyProbe
             return largest - smallest <= 1 && moved > 0 && AllGroupsServe(view, groups);
         }
 
-        private static string Describe((Uri Endpoint, int Replicas) target, int attempts, ClusterTopologyResponse? view)
+        private static string Describe((Uri Endpoint, int Replicas) target, int attempts, ClusterTopologyResponse? view, FrameStatus? failure)
         {
             var report = new StringBuilder();
-            if (view != null && view.Groups.Count == target.Replicas + 1)
+            if (failure != null)
+                _ = report.Append(CultureInfo.InvariantCulture, $"Last topology RPC failed with {failure}. ");
+            if (view == null)
+                return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, no topology received.").ToString();
+
+            if (view.Groups.Count == target.Replicas + 1)
             {
                 var (smallest, largest, moved) = CountSlots(view);
                 _ = report.Append(CultureInfo.InvariantCulture, $"Slot balance progress: revision {view.Revision}, smallest {smallest}, largest {largest}, moved {moved}. ");
@@ -499,7 +523,7 @@ internal static class DynamicTopologyProbe
                 }
             }
 
-            return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, groups {view?.Groups.Count ?? 0}.").ToString();
+            return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, groups {view.Groups.Count}.").ToString();
         }
     }
 }

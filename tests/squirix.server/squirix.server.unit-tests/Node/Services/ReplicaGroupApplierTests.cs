@@ -319,7 +319,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         await journal.ShutdownAsync();
         await AssertTargetAsync(await harness.RecoverAsync(token));
 
-        async Task AssertTargetAsync(PhysicalCache<StoredValue> memory)
+        async Task AssertTargetAsync(NodeCache<StoredValue> memory)
         {
             var current = memory.GetEntry(new CacheKey(ns, replaced), token);
             var absent = memory.GetEntry(new CacheKey(ns, deleted), token);
@@ -404,7 +404,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     private static async Task AssertAtomicReplayValuesAsync(
-        PhysicalCache<StoredValue> memory, (CacheKey Moved, CacheKey Retained) probes, CancellationToken token)
+        NodeCache<StoredValue> memory, (CacheKey Moved, CacheKey Retained) probes, CancellationToken token)
     {
         var remaining = memory.GetEntry(probes.Moved, token);
         _ = await Assert.That(Encoding.UTF8.GetString(remaining!.Value.Memory.Span)).IsEqualTo("latest-target");
@@ -412,7 +412,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     private static async Task AssertRetiredAsync(
-        PhysicalCache<StoredValue> physical, string reclaimed, (string Key, ReplicaEntryOrigin Origin)[] retained, CancellationToken token)
+        NodeCache<StoredValue> physical, string reclaimed, (string Key, ReplicaEntryOrigin Origin)[] retained, CancellationToken token)
     {
         const string ns = "cache";
         _ = await Assert.That(physical.GetEntry(new CacheKey(ns, reclaimed), token)).IsNull();

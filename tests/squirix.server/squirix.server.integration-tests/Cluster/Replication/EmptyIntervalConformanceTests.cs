@@ -157,7 +157,7 @@ public sealed class EmptyIntervalConformanceTests
     }
 
     private static async Task PrepareSourceEvidenceAsync(
-        SourceEvidence evidence, PhysicalCache<StoredValue> cache, FollowerLog log, DateTime now, CancellationToken token)
+        SourceEvidence evidence, NodeCache<StoredValue> cache, FollowerLog log, DateTime now, CancellationToken token)
     {
         if (evidence == SourceEvidence.NotRebuilt)
             return;
@@ -270,10 +270,10 @@ public sealed class EmptyIntervalConformanceTests
         return new FollowerLog(directory, name, GroupComposition.Create(name), NullLogger<FollowerLog>.Instance, clock);
     }
 
-    private static PhysicalCache<StoredValue> NewCache(TimeProvider clock) =>
+    private static NodeCache<StoredValue> NewCache(TimeProvider clock) =>
         new(clock, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: true);
 
-    private static ValueTask InsertAsync(PhysicalCache<StoredValue> cache, string key, DateTime? expires, CancellationToken token) =>
+    private static ValueTask InsertAsync(NodeCache<StoredValue> cache, string key, DateTime? expires, CancellationToken token) =>
         cache.InsertRecoveryAsync(new CacheKey(Cache, key), new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(42), 1, expires), token);
 
     private sealed class ActivationAuthority : ISlotEpochAuthority

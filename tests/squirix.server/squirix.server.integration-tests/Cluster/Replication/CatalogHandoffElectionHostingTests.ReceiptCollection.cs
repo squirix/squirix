@@ -89,7 +89,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var key = keys[0].Slot == moving.Intent.Slot ? keys[0] : keys[1];
                 await VerifyActiveAsync(pair, key, owner.Epoch, "before", token);
                 var successor = await retry.Scenario.ReplaceAsync(cluster.Hosts, cluster.Control, pair.Target, token);
-                await VerifyDeletedAsync(successor, retry.Requests, false, token);
+                await VerifyDeletedAsync(successor, retry.Requests, null, token);
                 metadata = await FindLeaderAsync(cluster.Hosts, CatalogLogCommand.GroupId, null, token);
                 await retry.Scenario.EvidenceAsync(metadata, "deleted-replayed", keys, model, token);
                 await retry.Scenario.FinishAsync(metadata, batches.Held, model, keys, token);
@@ -100,8 +100,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 cluster.Control.Clock = clock;
                 await cluster.Control.StartAllAsync(token);
                 var recovered = await FindLeaderAsync(cluster.Hosts, groups.Target, null, token);
-                clock.RollBack(retry.Requests[0].OperationId);
-                await VerifyDeletedAsync(recovered, retry.Requests, true, token);
+                clock.SetUtc(DateTimeOffset.FromUnixTimeMilliseconds(OperationFloors.Issued(retry.Requests[0].OperationId)).AddSeconds(1));
+                await VerifyDeletedAsync(recovered, retry.Requests, clock, token);
             }
 
             private static long PriorFloor(TryAddEntryAsyncRequest[] requests) =>
@@ -155,27 +155,25 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That((redirect.Slot, redirect.Hint)).IsEqualTo((uint.CreateChecked(RedisHashSlot.GetSlot(request.Key)), expected));
             }
 
-            private static async Task VerifyDeletedAsync(Authority target, TryAddEntryAsyncRequest[] requests, bool collected, CancellationToken token)
+            private static async Task VerifyDeletedAsync(Authority target, TryAddEntryAsyncRequest[] requests, RollbackClock? clock, CancellationToken token)
             {
                 using var channel = CreateBinaryChannel(target.Address);
                 var client = new CacheWireClient(channel);
                 _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
-                if (!collected)
+                if (clock == null)
                     _ = await Assert.That(log!.Idempotency.Floors.Read(RedisHashSlot.GetSlot(requests[0].Key))).IsEqualTo(PriorFloor(requests));
 
                 foreach (var request in requests)
                 {
                     _ = await Assert.That((await ReadAsync(client, request, token)).Found).IsFalse();
-                    if (collected)
+                    if (clock != null)
                     {
                         _ = await Assert.That(log!.Idempotency.Lookup(request.CacheName, request.OperationId, [], out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
                         var now = target.Committer.Clock.GetUtcNow();
                         _ = await Assert.That(ReplicaOperationWindow.CanStart(request.OperationId, now)).IsTrue();
                         var floor = log.Idempotency.Floors.Read(RedisHashSlot.GetSlot(request.Key));
                         _ = await Assert.That(ReplicaOperationWindow.CanStart(request.OperationId, now, floor)).IsFalse();
-                        var pending = client.AddEntryIfAbsentAsync(request, cancellationToken: token);
-                        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
-                        _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.CommitOutcomeUnknownDetail));
+                        await VerifyUnknownAsync(client, request, token);
                     }
                     else
                     {
@@ -183,14 +181,44 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     }
 
                     _ = await Assert.That((await ReadAsync(client, request, token)).Found).IsFalse();
-                    if (collected)
-                    {
-                        var fresh = Create(request.Key);
-                        fresh.OperationId = Guid.CreateVersion7(target.Committer.Clock.GetUtcNow()).ToString("N");
-                        _ = await Assert.That((await client.AddEntryIfAbsentAsync(fresh, cancellationToken: token)).Added).IsTrue();
-                        _ = await Assert.That((await ReadAsync(client, fresh, token)).Found).IsTrue();
-                    }
                 }
+
+                if (clock != null)
+                {
+                    var discarded = log!.Idempotency.Floors.Read(RedisHashSlot.GetSlot(requests[0].Key));
+                    await VerifyBoundaryAsync(client, requests, discarded, clock, token);
+                }
+            }
+
+            private static async Task VerifyBoundaryAsync(
+                CacheWireClient client, TryAddEntryAsyncRequest[] requests, long floor, RollbackClock clock, CancellationToken token)
+            {
+                // Removes and other creates in this slot can advance the floor past the original client's clock.
+                var boundary = DateTimeOffset.FromUnixTimeMilliseconds(floor);
+                var next = boundary.AddMilliseconds(1);
+                clock.SetUtc(next);
+                foreach (var request in requests)
+                {
+                    var atFloor = Create(request.Key);
+                    atFloor.OperationId = Guid.CreateVersion7(boundary).ToString("N");
+                    _ = await Assert.That(ReplicaOperationWindow.CanStart(atFloor.OperationId, clock.GetUtcNow())).IsTrue();
+                    await VerifyUnknownAsync(client, atFloor, token);
+                    _ = await Assert.That((await ReadAsync(client, atFloor, token)).Found).IsFalse();
+
+                    var fresh = Create(request.Key);
+                    fresh.OperationId = Guid.CreateVersion7(next).ToString("N");
+                    _ = await Assert.That(ReplicaOperationWindow.CanStart(fresh.OperationId, clock.GetUtcNow(), floor)).IsTrue();
+                    _ = await Assert.That((await client.AddEntryIfAbsentAsync(fresh, cancellationToken: token)).Added).IsTrue();
+                    var read = await ReadAsync(client, fresh, token);
+                    _ = await Assert.That((read.Found, read.Value?.StringValue)).IsEqualTo((true, "first"));
+                }
+            }
+
+            private static async Task VerifyUnknownAsync(CacheWireClient client, TryAddEntryAsyncRequest request, CancellationToken token)
+            {
+                var pending = client.AddEntryIfAbsentAsync(request, cancellationToken: token);
+                var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(8), TimeProvider.System, token);
+                _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.CommitOutcomeUnknownDetail));
             }
 
             private sealed class RollbackClock : TimeProvider
@@ -199,11 +227,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
                 public override DateTimeOffset GetUtcNow() => System.GetUtcNow().AddTicks(Interlocked.Read(ref _offset));
 
-                internal void RollBack(string id)
-                {
-                    var fresh = DateTimeOffset.FromUnixTimeMilliseconds(OperationFloors.Issued(id)).AddSeconds(1);
-                    _ = Interlocked.Exchange(ref _offset, (fresh - System.GetUtcNow()).Ticks);
-                }
+                internal void SetUtc(DateTimeOffset instant) =>
+                    _ = Interlocked.Exchange(ref _offset, (instant - System.GetUtcNow()).Ticks);
             }
         }
     }
