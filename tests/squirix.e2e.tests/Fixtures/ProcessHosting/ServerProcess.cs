@@ -144,7 +144,7 @@ internal sealed class ServerProcess : IAsyncDisposable
             {
                 await server.DisposeAsync().ConfigureAwait(false);
                 if (error is TimeoutException)
-                    throw new TimeoutException(error.Message + await server.ReadStartupOutputAsync().ConfigureAwait(false), error);
+                    throw new TimeoutException(error.Message + await server.ReadOutputTailAsync().ConfigureAwait(false), error);
             }
             else
             {
@@ -171,6 +171,13 @@ internal sealed class ServerProcess : IAsyncDisposable
             _process.Kill(true);
 
         return _process.WaitForExitAsync(cancellationToken);
+    }
+
+    internal async Task<string> ReadOutputTailAsync()
+    {
+        var stdout = await _output.ConfigureAwait(false);
+        var stderr = await _errors.ConfigureAwait(false);
+        return $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
     }
 
     private static Process ThrowStartFailed() => throw new InvalidOperationException("The server process could not be started.");
@@ -262,14 +269,7 @@ internal sealed class ServerProcess : IAsyncDisposable
         }
         catch (InvalidOperationException error) when (_process.HasExited)
         {
-            throw new InvalidOperationException(error.Message + await ReadStartupOutputAsync().ConfigureAwait(false), error);
+            throw new InvalidOperationException(error.Message + await ReadOutputTailAsync().ConfigureAwait(false), error);
         }
-    }
-
-    private async Task<string> ReadStartupOutputAsync()
-    {
-        var stdout = await _output.ConfigureAwait(false);
-        var stderr = await _errors.ConfigureAwait(false);
-        return $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
     }
 }

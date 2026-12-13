@@ -63,7 +63,7 @@ internal sealed class ReplicaPrecopyReplay
     }
 
     internal async IAsyncEnumerable<ReplicaStateEntry> AtFenceAsync(
-        PhysicalCache<StoredValue> cache, [EnumeratorCancellation] CancellationToken token)
+        NodeCache<StoredValue> cache, [EnumeratorCancellation] CancellationToken token)
     {
         for (var i = 0; i < _unchanged.Count; i++)
         {

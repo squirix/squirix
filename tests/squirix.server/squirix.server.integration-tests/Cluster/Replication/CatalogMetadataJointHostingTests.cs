@@ -100,13 +100,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         using (var channel = CreateBinaryChannel(members.Nodes[0].Uri))
             await VerifyWriteAsync(new CacheWireClient(channel), "persisted-during-joint", token);
 
-        scenario.Fault.Isolate();
-        await hosts.WaitUntilAsync(
-            static current => Array.TrueForAll(current, static host => host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) == null),
-            TimeSpan.FromSeconds(12),
-            TimeProvider.System,
-            token);
-        var ceiling = await ReadJointCommitAsync(hosts, scenario.Joint, token);
+        var ceiling = await IsolateJointAsync(hosts, scenario.Fault, scenario.Joint, token);
         var stopping = new Task[hosts.Length];
         for (var index = 0; index < hosts.Length; index++)
             stopping[index] = hosts[index].DisposeAsync().AsTask();
@@ -149,6 +143,19 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         _ = await Assert.That((await log.GetRetentionAsync(token)).SnapshotIndex).IsEqualTo(expected.SnapshotIndex);
     }
 
+    private static async Task<ulong> IsolateJointAsync(
+        ServerApplication[] hosts, ReplicaNetworkFaults fault, ReplicaVotingRecord joint, CancellationToken token)
+    {
+        // A joint quorum can still commit between reading the logs and cutting the links.
+        fault.Isolate();
+        await hosts.WaitUntilAsync(
+            static current => Array.TrueForAll(current, static host => host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) == null),
+            TimeSpan.FromSeconds(12),
+            TimeProvider.System,
+            token);
+        return await ReadJointCommitAsync(hosts, joint, token);
+    }
+
     private static async Task<ulong> ReadJointCommitAsync(ServerApplication[] hosts, ReplicaVotingRecord joint, CancellationToken token)
     {
         var commit = joint.Index;
@@ -157,7 +164,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
             var log = await WaitForJointAsync(host, token);
             var status = await log.GetStatusAsync(token);
             _ = await Assert.That(ReplicaVotingRecord.Matches(joint, status.VotingConfiguration)).IsTrue();
-            commit = Math.Max(commit, status.CommitIndex);
+            commit = Math.Max(commit, status.EffectiveCommitIndex);
         }
 
         return commit;
@@ -176,8 +183,8 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         var joint = scenario.Joint;
         _ = await Assert.That((joint.IsJoint, joint.CanVote("n3"), joint.CanVoteInNewConfiguration("n3"), joint.CanVoteInNewConfiguration("n4")))
             .IsEqualTo((true, true, false, true));
+        var ceiling = beforeRestart ?? await IsolateJointAsync(hosts, scenario.Fault, joint, token);
         var observed = await ReadJointCommitAsync(hosts, joint, token);
-        var ceiling = beforeRestart ?? observed;
         _ = await Assert.That(observed).IsLessThanOrEqualTo(ceiling);
         var old = scenario.Fault.Connect("n1", "n3");
         await VerifyIsolatedPairAsync((hosts[0], hosts[2]), (logs[0], logs[2]), (old, ceiling), token);
@@ -201,7 +208,8 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         var registry = host.Services.Require<ReplicaGroupRegistry>();
         await registry.WaitUntilValueAsync(
             static async (current, stopping) => current.TryGetLog(CatalogLogCommand.GroupId, out var log) &&
-                (await log.GetStatusAsync(stopping)).VotingConfiguration is { IsJoint: true },
+                (await log.GetStatusAsync(stopping)) is { VotingConfiguration: { IsJoint: true } voting } status &&
+                status.CommitIndex >= voting.Index,
             TimeSpan.FromSeconds(50),
             token);
         return registry.TryGetLog(CatalogLogCommand.GroupId, out var found)
@@ -223,8 +231,8 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
             TimeSpan.FromSeconds(12),
             TimeProvider.System,
             token);
-        _ = await Assert.That((await logs.First.GetStatusAsync(token)).CommitIndex).IsLessThanOrEqualTo(expected.Index);
-        _ = await Assert.That((await logs.Second.GetStatusAsync(token)).CommitIndex).IsLessThanOrEqualTo(expected.Index);
+        _ = await Assert.That((await logs.First.GetStatusAsync(token)).EffectiveCommitIndex).IsLessThanOrEqualTo(expected.Index);
+        _ = await Assert.That((await logs.Second.GetStatusAsync(token)).EffectiveCommitIndex).IsLessThanOrEqualTo(expected.Index);
     }
 
     private static class VotingProgress

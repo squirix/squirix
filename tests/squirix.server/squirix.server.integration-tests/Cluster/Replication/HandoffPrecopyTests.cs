@@ -183,7 +183,7 @@ public sealed class HandoffPrecopyTests
     internal static async Task VerifyReplayedStateAsync(
         ReplicaPrecopyReplay replay, FollowerLogEntry[] history, CancellationToken token)
     {
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: true);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: true);
         var logical = new ClientCache<StoredValue>(cache, cache);
         foreach (var entry in history)
         {

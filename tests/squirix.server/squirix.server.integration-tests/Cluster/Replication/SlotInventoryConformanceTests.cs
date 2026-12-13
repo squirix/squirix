@@ -103,17 +103,17 @@ public sealed class SlotInventoryConformanceTests
         _ = await Assert.That(state.ExportResolved(out _, 6, OtherSlot)[0].OperationId).IsEqualTo("outside");
     }
 
-    private static PhysicalCache<StoredValue> NewCache(TimeProvider clock, bool indexed) =>
+    private static NodeCache<StoredValue> NewCache(TimeProvider clock, bool indexed) =>
         new(clock, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: indexed);
 
     private static async Task VerifyImageAsync(
-        PhysicalCache<StoredValue> cache, SlotInventoryTrace model, string checkpoint, CancellationToken token)
+        NodeCache<StoredValue> cache, SlotInventoryTrace model, string checkpoint, CancellationToken token)
     {
         var actual = await CaptureAsync(cache, token);
         _ = await Assert.That(model.Accepts(MovedSlot, actual)).IsTrue().Because(checkpoint);
     }
 
-    private static async Task<SlotInventoryTraceEntry[]> CaptureAsync(PhysicalCache<StoredValue> cache, CancellationToken token)
+    private static async Task<SlotInventoryTraceEntry[]> CaptureAsync(NodeCache<StoredValue> cache, CancellationToken token)
     {
         var rows = new List<SlotInventoryTraceEntry>();
         await foreach (var image in ReplicaSourceImageCopy.EnumerateImageEntriesAsync(cache, Interval, token))
@@ -144,7 +144,7 @@ public sealed class SlotInventoryConformanceTests
     }
 
     private static async Task ApplyAndVerifyAsync(
-        (PhysicalCache<StoredValue> Physical, ClientCache<StoredValue> Client, SlotInventoryTrace Model) context,
+        (NodeCache<StoredValue> Physical, ClientCache<StoredValue> Client, SlotInventoryTrace Model) context,
         SlotInventoryTraceEntry row,
         ulong index,
         string checkpoint,
@@ -188,7 +188,7 @@ public sealed class SlotInventoryConformanceTests
         0,
         0);
 
-    private static ValueTask RestoreAsync(PhysicalCache<StoredValue> cache, SlotInventoryTraceEntry row, CancellationToken token) =>
+    private static ValueTask RestoreAsync(NodeCache<StoredValue> cache, SlotInventoryTraceEntry row, CancellationToken token) =>
         cache.InsertRecoveryAsync(new CacheKey(row.Namespace, row.Key), MakeEntry(row), token);
 
     private static NodeCacheEntry<StoredValue> MakeEntry(SlotInventoryTraceEntry row) =>

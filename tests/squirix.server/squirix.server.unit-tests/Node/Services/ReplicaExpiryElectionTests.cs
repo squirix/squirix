@@ -71,10 +71,10 @@ public sealed class ReplicaExpiryElectionTests : ServerUnitTestBase
             _ = await Assert.That(recovered?.ExpiresUtc).IsEqualTo(deadline.UtcDateTime);
     }
 
-    private static (ReplicaGroupCommitter Leader, PhysicalCache<StoredValue> Physical) Create(
+    private static (ReplicaGroupCommitter Leader, NodeCache<StoredValue> Physical) Create(
         ReplicaGroupRegistry registry, string node, FakeTimeProvider clock)
     {
-        var physical = new PhysicalCache<StoredValue>(clock, null, expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, null, expiry: CacheExpiryAuthority.CommittedRecords);
         var local = new ClientCache<StoredValue>(physical, physical);
         var leader = new ReplicaGroupCommitter(
             registry,

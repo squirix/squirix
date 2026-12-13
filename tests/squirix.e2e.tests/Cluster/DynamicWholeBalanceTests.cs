@@ -134,12 +134,14 @@ public sealed class DynamicWholeBalanceTests
         for (var i = 0; i < starts.Length; i++)
             starts[i] = cluster.Nodes[i].StartAsync(cluster.Directory, cluster.Cluster, null, starts.Length - 1, token);
 
+        var restoredAuthority = false;
         try
         {
             _ = await Task.WhenAll(starts);
             var restored = await VerifyAuthorityAsync(cluster.Nodes, starts.Length - 1, token);
             _ = await Assert.That(JsonNode.DeepEquals(restored["ownership"], authority["ownership"])).IsTrue();
             _ = await Assert.That(JsonNode.DeepEquals(restored["voters"], authority["voters"])).IsTrue();
+            restoredAuthority = true;
             await VerifyDataAsync(cluster.Nodes[^1].Uri, keys, populated, token);
             await VerifyFreshOperationsAsync(cluster.Nodes[^1].Uri, starts.Length, "after-restart", token);
             return new JsonObject
@@ -155,8 +157,13 @@ public sealed class DynamicWholeBalanceTests
         {
             foreach (var start in starts)
             {
-                if (start.IsCompletedSuccessfully)
-                    await (await start).DisposeAsync();
+                if (!start.IsCompletedSuccessfully)
+                    continue;
+
+                var process = await start;
+                await process.DisposeAsync();
+                if (!restoredAuthority && !token.IsCancellationRequested)
+                    await Console.Out.WriteLineAsync($"Cold restart diagnostics for {process.Uri}: {await process.ReadOutputTailAsync()}");
             }
         }
     }
