@@ -56,6 +56,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         ClusterIdentity? identity = null;
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var ownedIdentity = identity!;
+        var applicant = Voter(peers[3], 4);
         var manifest = new GenesisManifest(1, Id(80), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
         using var firstDirectory = new TempDirectory("catalog-host-first");
         using var secondDirectory = new TempDirectory("catalog-host-second");
@@ -64,7 +65,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), cancellationToken);
         try
         {
-            var durableRevision = await CommitGenesisAsync(ownedIdentity, nodes, peers, (firstDirectory, secondDirectory), path, cancellationToken);
+            var durableRevision = await CommitGenesisAsync(ownedIdentity, nodes, peers, applicant, (firstDirectory, secondDirectory), path, cancellationToken);
             File.Delete(path);
 
             await using var resumed = await StartVoterAsync(ownedIdentity, (nodes[0], peers), null, firstDirectory, cancellationToken);
@@ -82,8 +83,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         }
         finally
         {
-            foreach (var node in nodes)
-                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters, applicant);
         }
     }
 
@@ -106,6 +106,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         ClusterIdentity? identity = null;
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var ownedIdentity = identity!;
+        var applicant = Voter(peers[3], 4);
         var manifest = new GenesisManifest(1, Id(81), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
         using var firstDirectory = new TempDirectory("catalog-join-first");
         using var secondDirectory = new TempDirectory("catalog-join-second");
@@ -118,7 +119,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             (CatalogAdmission Admission, CatalogSlotRange Learner, int MovedSlot, Guid NewGroup, LargeReplicaImage? Image) admitted;
             await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, cancellationToken))
             await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, cancellationToken))
-                admitted = await JoinCandidateAsync(ownedIdentity, (nodes[3], peers), (first, second), candidateDirectory, (manifest.ClusterId, large), cancellationToken);
+                admitted = await JoinCandidateAsync(ownedIdentity, (nodes[3], peers), (first, second), candidateDirectory, (manifest.ClusterId, large, applicant), cancellationToken);
 
             var groupId = admitted.Learner.GroupId.ToString("N");
             var image = admitted.Image == null ? null : await admitted.Image.ForRestartAsync(candidateDirectory, groupId, cancellationToken);
@@ -150,8 +151,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         }
         finally
         {
-            foreach (var node in nodes)
-                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters, applicant);
         }
     }
 
@@ -243,9 +243,9 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
     }
 
     private static async Task<(CatalogAdmission Admission, CatalogSlotRange Learner, int MovedSlot, Guid NewGroup, LargeReplicaImage? Image)> JoinCandidateAsync(
-        ClusterIdentity identity, (ClusterNode Node, ServerPeer[] Peers) members, (ServerApplication First, ServerApplication Second) hosts, string directory, (Guid Cluster, bool Large) scenario, CancellationToken token)
+        ClusterIdentity identity, (ClusterNode Node, ServerPeer[] Peers) members, (ServerApplication First, ServerApplication Second) hosts, string directory, (Guid Cluster, bool Large, CatalogNodeIdentity Node) scenario, CancellationToken token)
     {
-        var (cluster, large) = scenario;
+        var (cluster, large, node) = scenario;
         var seed = hosts.First.Services.Require<CatalogHostState>();
         await seed.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
         var initial = seed.Current!;
@@ -255,7 +255,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         await WriteToLeaderAsync(hosts, (members.Peers[0].Uri, members.Peers[1].Uri), snapshotKey, token);
         var image = large ? await LearnerImage.PrepareAsync(hosts, (members.Peers[0].Uri, members.Peers[1].Uri), (learnerRange, snapshotKey), token) : null;
 
-        var node = Voter(members.Peers[3], 4);
         var settings = new SquirixServerJoinOptions
         {
             PeerAddress = node.PeerAddress,
@@ -380,6 +379,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         ClusterIdentity identity,
         ClusterNode[] nodes,
         ServerPeer[] peers,
+        CatalogNodeIdentity applicant,
         (string First, string Second) directories,
         string path,
         CancellationToken cancellationToken)
@@ -416,7 +416,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(slots.Ranges.Length).IsEqualTo(3);
         _ = await Assert.That(first.Services.Require<ReplicaGroupRegistry>().GroupIds.Count).IsEqualTo(4);
         await WriteToLeaderAsync((first, second), (nodes[0].Uri, nodes[1].Uri), "initial{catalog}", cancellationToken);
-        await VerifyJoinAsync(identity, (first, second), peers, left.Genesis.Manifest.ClusterId, cancellationToken);
+        await VerifyJoinAsync(identity, (first, second), peers, applicant, left.Genesis.Manifest.ClusterId, cancellationToken);
         await VerifyExpansionAsync((first, second), slots.Revision, cancellationToken);
         return left.State.Current.Membership!.Revision;
     }
@@ -456,7 +456,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             token);
 
     private static async Task VerifyJoinAsync(
-        ClusterIdentity identity, (ServerApplication First, ServerApplication Second) hosts, ServerPeer[] peers, Guid cluster, CancellationToken cancellationToken)
+        ClusterIdentity identity, (ServerApplication First, ServerApplication Second) hosts, ServerPeer[] peers, CatalogNodeIdentity applicant, Guid cluster, CancellationToken cancellationToken)
     {
         var candidate = peers[3];
         var (_, _, certificate) = await ClusterIdentity.ResolveForNodeAsync(identity, new TopologyOptions(peers) { NodeId = candidate.NodeId, Uri = candidate.Uri }, cancellationToken);
@@ -471,7 +471,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         using var directory = new TempDirectory("catalog-candidate-identity");
         using var directoryLock = DataDirectoryLock.Acquire(directory);
         var store = new CatalogJoinStore(directory);
-        var identityToJoin = Voter(candidate, 4) with { Incarnation = Guid.Empty };
+        var identityToJoin = applicant with { Incarnation = Guid.Empty };
         var request = await store.PrepareAsync(cluster, identityToJoin, cancellationToken);
         _ = await Assert.That(await CatalogPeerProbe.RespondsToPeerPingAsync(seed, material, verifier, cancellationToken)).IsFalse();
 

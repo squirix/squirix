@@ -99,6 +99,9 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     /// <summary>Gets the leader clock that decides expiry and times the expiration sweep.</summary>
     internal TimeProvider Clock { get; }
 
+    /// <summary>Gets a value indicating whether the fixed local group has already passed its one-time seed check.</summary>
+    internal bool OwnSeeded => Volatile.Read(ref _ownSeeded);
+
     /// <summary>Gets the committers of the led groups: a snapshot, which a promotion or a retirement replaces.</summary>
     internal IReadOnlyList<ReplicaGroupCommitter> LedCommitters => Snapshot().Committers;
 
@@ -212,7 +215,7 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     /// <remarks>A copy never becomes unseeded again, so the first complete status is remembered and later reads cost nothing.</remarks>
     internal async ValueTask EnsureSeededAsync(CancellationToken cancellationToken)
     {
-        if (_ownOnly == null || Volatile.Read(ref _ownSeeded))
+        if (_ownOnly == null || OwnSeeded)
             return;
 
         var seeded = _ownOnly.Registry.TryGetLog(_ownOnly.GroupId, out var log) && (await log.GetStatusAsync(cancellationToken).ConfigureAwait(false)).MemberState == GroupMemberState.Complete;
