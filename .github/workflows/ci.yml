@@ -1062,7 +1062,7 @@ jobs:
     # persistent (8 cases total). Allocated bytes per operation barely
     # move between runs, unlike times on a shared runner, so they are compared with a baseline measured on this runner
     # kind; see tools/ci/check-wire-alloc.cs. It also guards the server read paths whose allocations the unit tests do not
-    # pin (the value hit of PhysicalCache and the replicated value read), against benchmarks/baselines/alloc-ci-baseline.json.
+    # pin (the value hit of NodeCache and the replicated value read), against benchmarks/baselines/alloc-ci-baseline.json.
     # The job builds the benchmarks itself and, like build-ubuntu, classifies the change set itself, so it starts with the
     # workflow instead of after the Detect Changes job.
     alloc-guard:
@@ -1180,7 +1180,7 @@ jobs:
                 run: |
                     set -o pipefail
                     mkdir -p "$BDN_ARTIFACTS/server"
-                    dotnet run --project benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj                       --configuration Release                       --no-build                       --                       --filter '*PhysicalCacheValueReadBenchmarks.*' '*ReplicatedCacheValueReadBenchmarks.*'                       --inProcess                       --warmupCount 1                       --iterationCount 1                       --invocationCount 8                       --unrollFactor 1                       --exporters json                       --artifacts "$BDN_ARTIFACTS/server" 2>&1 | tee benchmark-server-alloc.log
+                    dotnet run --project benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj                       --configuration Release                       --no-build                       --                       --filter '*NodeCacheValueReadBenchmarks.*' '*ReplicatedCacheValueReadBenchmarks.*'                       --inProcess                       --warmupCount 1                       --iterationCount 1                       --invocationCount 8                       --unrollFactor 1                       --exporters json                       --artifacts "$BDN_ARTIFACTS/server" 2>&1 | tee benchmark-server-alloc.log
 
             -   name: Compare Server Allocations With The Baseline
                 if: ${{ !cancelled() && steps.gate.outputs.guard == 'true' }}
@@ -1196,7 +1196,7 @@ jobs:
                     results="$BDN_ARTIFACTS/physical-table"
                     mkdir -p "$results"
                     dotnet run --project "$project" -c Release --no-build -- \
-                      --filter '*PhysicalCacheTableBenchmarks.*' --inProcess \
+                      --filter '*NodeCacheTableBenchmarks.*' --inProcess \
                       --warmupCount 3 --iterationCount 5 --invocationCount 1 --unrollFactor 1 \
                       --exporters json --artifacts "$results" > "$results/benchmark.log"
                     dotnet run --project "$project" -c Release --no-build -- entry-memory --entries 32768 --max-retained-percent 50 \

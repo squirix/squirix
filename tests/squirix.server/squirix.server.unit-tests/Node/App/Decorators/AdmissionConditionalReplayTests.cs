@@ -285,7 +285,7 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
 
     private static ValueTask<NodeCacheEntryPeek<string>> FencedAbsentAsync(string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult(default(NodeCacheEntryPeek<string>));
 
-    private static MemoryUsageAccounting CreateAccounting() => new(new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
+    private static MemoryUsageAccounting CreateAccounting() => new(new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
 
     private MemoryAdmissionCacheDecorator<string> Create(
         ILogicalNamespacedCache<string> inner,

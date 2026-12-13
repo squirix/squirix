@@ -15,7 +15,7 @@ public class EntrySizingBenchmarks
     private static readonly StoredValue ValueText = StoredValue.FromText("value");
 
     private readonly NodeCacheEntry<StoredValue> _entry = new(ValueText);
-    private readonly PhysicalCache<StoredValue> _cache = new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+    private readonly NodeCache<StoredValue> _cache = new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
 
     /// <summary>Stores an entry whose caller already owns it.</summary>
     [Benchmark]

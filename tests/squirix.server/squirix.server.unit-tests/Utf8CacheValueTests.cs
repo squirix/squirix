@@ -93,7 +93,7 @@ public sealed class Utf8CacheValueTests
     [Test]
     public async Task ReplacementRetainsUtf8Bytes()
     {
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var key = CacheKey.Default("test");
         cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("first")), CancellationToken.None);
         var value = StoredValue.FromText(new string('x', 4096));
@@ -108,7 +108,7 @@ public sealed class Utf8CacheValueTests
     [Test]
     public async Task UpdateReusesUtf8Bytes()
     {
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var key = CacheKey.Default("test");
         cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("first")), CancellationToken.None);
         const string replacement = "Ж漢😀";

@@ -145,11 +145,11 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
 
         internal Rig(ReplicaStateHarness harness)
         {
-            Cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+            Cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
             Gateway = new RoutedGateway(harness) { FollowerDown = true };
         }
 
-        internal PhysicalCache<StoredValue> Cache { get; }
+        internal NodeCache<StoredValue> Cache { get; }
 
         internal ReplicaGroupCommitter Committer => _committer ?? ThrowNotOpen<ReplicaGroupCommitter>();
 

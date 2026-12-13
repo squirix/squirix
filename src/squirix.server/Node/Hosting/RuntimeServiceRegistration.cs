@@ -38,8 +38,8 @@ internal static class RuntimeServiceRegistration
 
             if (metricsEnabled)
                 _ = services.AddMetricsHostedServices(memoryAccountingEnabled);
-            _ = services.Own<ILocalCacheRecovery<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
-            _ = services.Own<ILocalCacheSnapshotReader<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
+            _ = services.Own<ILocalCacheRecovery<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
+            _ = services.Own<ILocalCacheSnapshotReader<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
             _ = services.Own<ISnapshotEntryCapture>(static sp => new LocalCacheSnapshotCapture(
                 sp.Require<ILocalCacheSnapshotReader<StoredValue>>(),
                 sp.Require<CacheExpiryAuthority>()));
@@ -119,19 +119,19 @@ internal static class RuntimeServiceRegistration
             // source of truth: on network-replication-activated hosts only committed records remove an entry, so the leader decides expiry;
             // RF=1 and foundation-only hosts keep the local clock.
             _ = services.Own(static sp => sp.Require<FeatureState>().NetworkReplicationEnabled ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock);
-            _ = services.Own(sp => new PhysicalCache<StoredValue>(
+            _ = services.Own(sp => new NodeCache<StoredValue>(
                 sp.Require<TimeProvider>(),
                 sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),
                 sp.Require<EvictionOptions>(),
                 sp.Require<CacheExpiryAuthority>(),
                 (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null,
                 localWriteLimit));
-            _ = services.Own<ILocalCache<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
-            _ = services.Own<ILocalCacheReadOperations<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
-            _ = services.Own<ILocalCacheMutationOperations<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>());
-            _ = services.Own<ILocalCacheStats>(static sp => sp.Require<PhysicalCache<StoredValue>>());
-            _ = services.Own<ILocalCacheRawReader<StoredValue>>(static sp => sp.Require<PhysicalCache<StoredValue>>().RawReader);
-            _ = services.Own<ILocalCacheExpiredKeys>(static sp => sp.Require<PhysicalCache<StoredValue>>().ExpiredKeys);
+            _ = services.Own<ILocalCache<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
+            _ = services.Own<ILocalCacheReadOperations<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
+            _ = services.Own<ILocalCacheMutationOperations<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
+            _ = services.Own<ILocalCacheStats>(static sp => sp.Require<NodeCache<StoredValue>>());
+            _ = services.Own<ILocalCacheRawReader<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>().RawReader);
+            _ = services.Own<ILocalCacheExpiredKeys>(static sp => sp.Require<NodeCache<StoredValue>>().ExpiredKeys);
             return services;
         }
 

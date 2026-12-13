@@ -159,12 +159,12 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
     {
         private readonly FakeTimeProvider _clock;
         private readonly ScriptedGateway _gateway = new();
-        private readonly PhysicalCache<StoredValue> _physical;
+        private readonly NodeCache<StoredValue> _physical;
 
         internal Owner(ReplicaGroupRegistry registry, FakeTimeProvider clock)
         {
             _clock = clock;
-            _physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+            _physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
             Committer = CreateCommitter(registry, _gateway, new ClientCache<StoredValue>(_physical, _physical), clock);
         }
 

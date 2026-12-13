@@ -13,7 +13,7 @@ namespace Squirix.Server.Benchmarks;
 /// or a bounded LRU cache. Both paths are expected to allocate nothing per read.
 /// </summary>
 [MemoryDiagnoser]
-public class PhysicalCacheValueReadBenchmarks
+public class NodeCacheValueReadBenchmarks
 {
     private const int OperationsPerInvoke = 100_000;
     private const int LruCapacity = 2;
@@ -52,11 +52,11 @@ public class PhysicalCacheValueReadBenchmarks
     [GlobalSetup]
     public async Task SetupAsync()
     {
-        var physical = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         _cache = new ClientCache<StoredValue>(physical, physical);
         await _cache.SetEntryAsync("setup", Key.Namespace, Key.Key, Entry(), CancellationToken.None).ConfigureAwait(false);
 
-        var lruPhysical = new PhysicalCache<StoredValue>(
+        var lruPhysical = new NodeCache<StoredValue>(
             TimeProvider.System,
             new CacheEntrySizeEstimator<StoredValue>(),
             new EvictionOptions { Capacity = LruCapacity, Policy = EvictionPolicyType.Lru });

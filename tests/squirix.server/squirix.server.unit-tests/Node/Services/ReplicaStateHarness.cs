@@ -53,7 +53,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     internal required List<(GroupMemberState First, GroupMemberState Second)> BarrierStates { get; init; }
 
     /// <summary>Gets the cache of the node.</summary>
-    internal required PhysicalCache<StoredValue> Cache { get; init; }
+    internal required NodeCache<StoredValue> Cache { get; init; }
 
     /// <summary>Gets the clock of the receiver and of the cache.</summary>
     internal required FakeTimeProvider Clock { get; init; }
@@ -130,7 +130,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         var logOptions = new FollowerLogOptions { TimeProvider = clock, ShutdownTimeProvider = TimeProvider.System };
         var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, TransferFixtures.Fingerprint, 1UL, NullLoggerFactory.Instance, logOptions) { ElectionClock = clock };
         await registry.OpenAsync(cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, estimator ?? new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, estimator ?? new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var meter = new Meter("state-harness");
         var local = new ClientCache<StoredValue>(physical, physical);
         var events = new EventRecordingLogger();

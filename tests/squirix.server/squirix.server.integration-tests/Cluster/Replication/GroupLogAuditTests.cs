@@ -157,12 +157,12 @@ public sealed class GroupLogAuditTests : NodeIntegrationTestBase
     private static async Task VerifyCopiesAsync(TestCluster<IntegrationStartOptions> cluster, string[] nodes, string leader, string[] keys, string newest, CancellationToken token)
     {
         var index = cluster[leader].GetRequiredService<ReplicaGroupAppliers>().For(Group).AppliedIndex;
-        var expected = cluster[leader].GetRequiredService<PhysicalCache<StoredValue>>().RawReader;
+        var expected = cluster[leader].GetRequiredService<NodeCache<StoredValue>>().RawReader;
         foreach (var id in nodes)
         {
             var host = cluster[id];
             await host.GetRequiredService<ReplicaGroupAppliers>().For(Group).WaitAppliedAsync(index, token).WaitAsync(Bound, TimeProvider.System, token);
-            var physical = host.GetRequiredService<PhysicalCache<StoredValue>>();
+            var physical = host.GetRequiredService<NodeCache<StoredValue>>();
             _ = await Assert.That(host.GetRequiredService<ILocalCacheStats>().EntryCount).IsEqualTo(2);
             _ = await Assert.That(physical.RawReader.GetEntryRaw(new CacheKey(Scope, newest), token)).IsNotNull();
             foreach (var key in keys)

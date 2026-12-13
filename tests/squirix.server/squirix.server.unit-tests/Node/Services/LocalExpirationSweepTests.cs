@@ -38,7 +38,7 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
     {
         var clock = new FakeTimeProvider(Start);
         var estimator = new CacheEntrySizeEstimator<object?>();
-        var physical = new PhysicalCache<object?>(clock, estimator);
+        var physical = new NodeCache<object?>(clock, estimator);
         ILocalCacheStats stats = physical;
         physical.Set(new CacheKey(CacheName, "a"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
         physical.Set(new CacheKey(CacheName, "b"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
@@ -61,7 +61,7 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
         using var meter = new Meter("squirix-local-sweep-admission");
         var clock = new FakeTimeProvider(Start);
         var estimator = new CacheEntrySizeEstimator<object?>();
-        var physical = new PhysicalCache<object?>(clock, estimator);
+        var physical = new NodeCache<object?>(clock, estimator);
         var storedBytes = estimator.EstimateBytes(new CacheKey(CacheName, "a"), new NodeCacheEntry<object?>("v", 1, Start.UtcDateTime + Ttl), false);
         var options = new PressureOptions { MaxEstimatedCacheBytes = 4 * storedBytes };
         var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), "n1", meter);
@@ -85,7 +85,7 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
     public async Task SweepStopsCleanly(CancellationToken cancellationToken)
     {
         var clock = new DueTimerClock(TimeSpan.FromMilliseconds(25));
-        var physical = new PhysicalCache<object?>(clock, new CacheEntrySizeEstimator<object?>());
+        var physical = new NodeCache<object?>(clock, new CacheEntrySizeEstimator<object?>());
         var log = new EventRecordingLogger();
         using var sweep = new LocalExpirationSweepService(physical.ExpiredKeys, clock, log) { Interval = TimeSpan.FromMilliseconds(25) };
 

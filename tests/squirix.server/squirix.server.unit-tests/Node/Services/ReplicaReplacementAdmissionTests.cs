@@ -33,7 +33,7 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
     {
         const string cacheName = "resp";
         const string key = "k";
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, null);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, null);
         var local = new ClientCache<StoredValue>(cache, cache);
         var accounting = IMemoryUsageAccounting.Mock(MockBehavior.Strict);
         _ = accounting.ReadEstimatedBytes().Returns(memberPressure ? 0 : 9600);
@@ -70,7 +70,7 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
     public async Task QueuedReplacementsRespectBudget(bool firstIsSet, CancellationToken cancellationToken)
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new PhysicalCache<StoredValue>(TimeProvider.System, estimator);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
         var local = new ClientCache<StoredValue>(physical, physical);
         var original = Entry();
         var replacement = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('b', 512)), Version = 1 };

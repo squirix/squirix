@@ -159,7 +159,7 @@ public sealed class AdmissionGetOrAddTests : DisposableServerUnitTestBase
         Func<string, string, CancellationToken, ValueTask<NodeCacheEntryPeek<string>>> fence)
     {
         var estimator = new CacheEntrySizeEstimator<string>();
-        var accounting = new MemoryUsageAccounting(new PhysicalCache<string>(TimeProvider.System, estimator));
+        var accounting = new MemoryUsageAccounting(new NodeCache<string>(TimeProvider.System, estimator));
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), accounting, "node", _meter);
         return new MemoryAdmissionCacheDecorator<string>(inner, gate, estimator, recorded, null, fence);

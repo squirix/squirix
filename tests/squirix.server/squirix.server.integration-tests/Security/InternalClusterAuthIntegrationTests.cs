@@ -357,7 +357,7 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
         _ = await Assert.That(fenced.FindTrailer("squirix-error-code")).IsEqualTo("ring-fenced");
 
         var receiver = cluster["node-a"];
-        var stored = receiver.GetRequiredService<PhysicalCache<StoredValue>>().GetValue(new CacheKey("default", key), cancellationToken);
+        var stored = receiver.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey("default", key), cancellationToken);
         _ = await Assert.That(stored.Found).IsFalse();
     }
 

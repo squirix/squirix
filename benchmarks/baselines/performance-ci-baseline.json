@@ -11,7 +11,7 @@
       "project": "benchmarks/squirix.server.benchmarks/Squirix.Server.Benchmarks.csproj",
       "entryPoint": "tools/ci/performance-guard/Program.cs",
       "sources": [
-        "PhysicalCacheValueReadBenchmarks.cs",
+        "NodeCacheValueReadBenchmarks.cs",
         "ReplicatedCacheValueReadBenchmarks.cs",
         "CacheWriteSizingBenchmarks.cs",
         "CacheMetricsListenerBenchmarks.cs",
@@ -21,7 +21,7 @@
         "CacheEntryJsonValueBenchmarks.cs"
       ],
       "filters": [
-        "*PhysicalCacheValueReadBenchmarks.*",
+        "*NodeCacheValueReadBenchmarks.*",
         "*ReplicatedCacheValueReadBenchmarks.*",
         "*CacheWriteSizingBenchmarks.*",
         "*CacheMetricsListenerBenchmarks.*",
@@ -32,11 +32,11 @@
       ],
       "cases": [
         {
-          "name": "PhysicalCacheValueReadBenchmarks.ValueHitAsync",
+          "name": "NodeCacheValueReadBenchmarks.ValueHitAsync",
           "checkTime": true
         },
         {
-          "name": "PhysicalCacheValueReadBenchmarks.LruValueHitAsync",
+          "name": "NodeCacheValueReadBenchmarks.LruValueHitAsync",
           "checkTime": true
         },
         {

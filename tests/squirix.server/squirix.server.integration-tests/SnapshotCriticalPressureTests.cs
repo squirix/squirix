@@ -49,7 +49,7 @@ public sealed class SnapshotCriticalPressureTests : NodeIntegrationTestBase
         var cache = node.GetCache<StoredValue>(CacheName);
 
         // An entry that bypasses admission, as a recovered one does, leaves the node critical; the same-size overwrite does not grow it.
-        node.GetRequiredService<PhysicalCache<StoredValue>>().Set(new CacheKey(CacheName, "k"), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), Version = 1 }, cancellationToken);
+        node.GetRequiredService<NodeCache<StoredValue>>().Set(new CacheKey(CacheName, "k"), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), Version = 1 }, cancellationToken);
         await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, "k", new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v2"), Version = 1 }, cancellationToken);
         await SnapshotPublicationWait.WaitAsync(ledger, coordinator, previousIndex, SnapshotTimeout, cancellationToken);
 

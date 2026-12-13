@@ -30,7 +30,7 @@ internal sealed class ClientCache<T> : ILogicalNamespacedCache<T>
         ValueTask.FromResult(_read.GetValue(Key(cacheName, key), cancellationToken));
 
     public ValueTask<NodeCacheValueResult<T>> GetValueUtf8Async(string cacheName, Utf8CacheKey key, CancellationToken cancellationToken) =>
-        _read is PhysicalCache<T> physical
+        _read is NodeCache<T> physical
             ? ValueTask.FromResult(physical.Reader.GetValueUtf8(cacheName, in key, cancellationToken))
             : GetValueAsync(cacheName, System.Text.Encoding.UTF8.GetString(key.Bytes.Span), cancellationToken);
 

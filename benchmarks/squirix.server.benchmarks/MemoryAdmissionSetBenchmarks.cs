@@ -38,7 +38,7 @@ public class MemoryAdmissionSetBenchmarks
     {
         _meter = new Meter("Squirix.Benchmarks.AdmissionSet");
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var accounting = new MemoryUsageAccounting(new PhysicalCache<StoredValue>(TimeProvider.System, estimator));
+        var accounting = new MemoryUsageAccounting(new NodeCache<StoredValue>(TimeProvider.System, estimator));
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), accounting, NodeId, _meter);
         _admission = new MemoryAdmissionCacheDecorator<StoredValue>(new StoredCache(), gate, estimator);

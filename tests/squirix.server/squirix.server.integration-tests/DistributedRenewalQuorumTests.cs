@@ -106,7 +106,7 @@ public sealed class DistributedRenewalQuorumTests : NodeIntegrationTestBase
 
         // Move past the stored millisecond so the next sliding read must renew.
         clock.Advance(TimeSpan.FromSeconds(1));
-        ILocalCacheReadOperations<StoredValue> local = owner.GetRequiredService<PhysicalCache<StoredValue>>();
+        ILocalCacheReadOperations<StoredValue> local = owner.GetRequiredService<NodeCache<StoredValue>>();
         var cacheKey = new CacheKey(CacheName, key);
         var original = local.GetValueWithDeadline(cacheKey, cancellationToken);
         _ = await Assert.That(original.Found).IsTrue();

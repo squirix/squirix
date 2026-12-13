@@ -85,7 +85,7 @@ internal static class ReplicaExpiryKit
     {
         internal Leader(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, FakeTimeProvider clock, bool budgetOnClock = false)
         {
-            Physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+            Physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
             var local = new ClientCache<StoredValue>(Physical, Physical);
             Committer = budgetOnClock
                 ? CreateCommitter(registry, gateway, local, clock, NullLogger<ReplicaGroupCommitter>.Instance, (TimeProvider.System, ShutdownBudget))
@@ -94,7 +94,7 @@ internal static class ReplicaExpiryKit
 
         internal ReplicaGroupCommitter Committer { get; }
 
-        internal PhysicalCache<StoredValue> Physical { get; }
+        internal NodeCache<StoredValue> Physical { get; }
 
         public ValueTask DisposeAsync() => Committer.DisposeAsync();
 

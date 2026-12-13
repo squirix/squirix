@@ -61,7 +61,7 @@ internal static class EntryMemoryMeasurement
 
         var value = StoredValue.FromText("v");
         var before = HeapAfterFullCollection();
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         for (var i = 0; i < entries; i++)
         {
             var entry = withDeadline ? new NodeCacheEntry<StoredValue>(value, 1, null, Ttl) : new NodeCacheEntry<StoredValue>(value);

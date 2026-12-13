@@ -20,7 +20,7 @@ namespace Squirix.Server.LocalCache;
 /// Each namespace and original owner has its own index. Committed-record caches only apply removals selected by the leader.
 /// </remarks>
 [ThreadSafe]
-internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotReader<T>
+internal sealed class NodeCache<T> : ILocalCache<T>, ILocalCacheSnapshotReader<T>
 {
     private readonly DeadlineIndex _deadlines;
     private readonly CacheEviction<T> _eviction;
@@ -30,7 +30,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     private readonly SlotStore<T> _store = new();
     private readonly TimeProvider _timeProvider;
 
-    /// <summary>Initializes a new instance of the <see cref="PhysicalCache{T}" /> class.</summary>
+    /// <summary>Initializes a new instance of the <see cref="NodeCache{T}" /> class.</summary>
     /// <param name="timeProvider">The node clock.</param>
     /// <param name="estimator">Estimates the bytes of each stored entry, or <see langword="null" /> to disable memory accounting.</param>
     /// <param name="eviction">The eviction options; unbounded LRU when <see langword="null" />.</param>
@@ -40,7 +40,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     /// </param>
     /// <param name="groupForKey">Original replication owner of a key for bounded caches.</param>
     /// <param name="criticalMemoryThresholdBytes">The first critical byte count for RAM-only write admission, or <see langword="null" /> when an outer layer decides admission.</param>
-    internal PhysicalCache(
+    internal NodeCache(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
         EvictionOptions? eviction = null,
@@ -55,7 +55,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
         _eviction = new CacheEviction<T>(options, expiry, groupForKey, _store);
         _expiry = expiry;
         _deadlines = new DeadlineIndex(this);
-        Reader = new PhysicalCacheReader(this);
+        Reader = new NodeCacheReader(this);
     }
 
     /// <summary>Specifies how a write is admitted and whether its eviction is already decided.</summary>
@@ -98,7 +98,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
     internal bool HasCapacity => _eviction.HasCapacity;
 
-    internal PhysicalCacheReader Reader { get; }
+    internal NodeCacheReader Reader { get; }
 
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
@@ -411,11 +411,11 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
     }
 
     [Immutable]
-    internal sealed class PhysicalCacheReader : ILocalCacheRawReader<T>
+    internal sealed class NodeCacheReader : ILocalCacheRawReader<T>
     {
-        private readonly PhysicalCache<T> _owner;
+        private readonly NodeCache<T> _owner;
 
-        internal PhysicalCacheReader(PhysicalCache<T> owner)
+        internal NodeCacheReader(NodeCache<T> owner)
         {
             _owner = owner;
         }
@@ -493,7 +493,7 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
     private static class WritePreparation
     {
-        internal static bool ConditionFailed(PhysicalCache<T> cache, WriteKind kind, in CacheSlot<T> candidate) => kind switch
+        internal static bool ConditionFailed(NodeCache<T> cache, WriteKind kind, in CacheSlot<T> candidate) => kind switch
         {
             WriteKind.TryAdd or WriteKind.JournaledTryAdd => candidate.Exists && !cache.IsExpired(candidate.ExpiresUtc),
             WriteKind.TryReplace => !candidate.Exists || cache.IsExpired(candidate.ExpiresUtc),
@@ -617,11 +617,11 @@ internal sealed class PhysicalCache<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
         private const int CompactionBatchSize = 8;
 
-        private readonly PhysicalCache<T> _owner;
+        private readonly NodeCache<T> _owner;
         private PriorityQueue<Deadline, long> _heap = new();
         private PriorityQueue<Deadline, long>? _draining;
 
-        internal DeadlineIndex(PhysicalCache<T> owner)
+        internal DeadlineIndex(NodeCache<T> owner)
         {
             _owner = owner;
         }
