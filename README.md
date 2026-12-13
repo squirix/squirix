@@ -153,9 +153,6 @@ cross-host shared filesystems are outside the verified contract.
 A lost response must not be retried automatically: inspect `pair list`, revoke the uncertain grant and issue a
 new ticket. Restarts reuse retained state. Never log links or returned credentials.
 
-For online admission and slot routing in the 0.3 preview, see the squirix docs.
-Moving from 0.2 to a dynamic cluster requires fresh volumes and starts with an empty cache.
-The 0.3.0 release notes list the breaking changes.
 ## Microsoft distributed caching
 
 The caching adapter provides `IDistributedCache` and integrates with Microsoft HybridCache as its secondary cache.
