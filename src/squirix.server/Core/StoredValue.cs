@@ -11,8 +11,11 @@ namespace Squirix.Server.Core;
 [StructLayout(LayoutKind.Auto)]
 internal readonly record struct StoredValue
 {
+    private const long PayloadSuffix = 1L << 25;
+
     /// <summary>Identifies an inline integer whose full 64 bits are available for data.</summary>
     private static readonly byte[] IntegerMarker = new byte[1];
+    private static readonly byte[] AcorinMarker = new byte[1];
     private static readonly byte[] DoubleMarker = new byte[1];
 
     private readonly byte[]? _payload;
@@ -23,18 +26,25 @@ internal readonly record struct StoredValue
         Integer = bitsOrKind;
     }
 
+    internal bool IsAcorinReference => ReferenceEquals(_payload, AcorinMarker);
+
+    internal long AcorinRecord => Integer >>> 3;
+
+    internal StoredValueKind AcorinKind => Unsafe.BitCast<long, StoredValueKind>(Integer & 7);
+
     internal bool IsPageRecord => IsSlice && (Integer & (1L << 24)) != 0;
 
     internal StoredValueKind Kind => _payload switch
     {
         null => Integer == 0 ? StoredValueKind.Null : StoredValueKind.Boolean,
+        var marker when ReferenceEquals(marker, AcorinMarker) => AcorinKind,
         var marker when ReferenceEquals(marker, IntegerMarker) => StoredValueKind.Integer,
         var marker when ReferenceEquals(marker, DoubleMarker) => StoredValueKind.Double,
         _ => Unsafe.BitCast<long, StoredValueKind>(IsSlice ? Integer & 7 : Integer),
     };
 
     internal ReadOnlyMemory<byte> Memory => IsSlice
-        ? _payload!.AsMemory(int.CreateTruncating(Integer >> 32) & int.MaxValue, int.CreateTruncating(Integer >>> 3) & 65535)
+        ? _payload!.AsMemory(SliceOffset, SliceLength)
         : OwnedBytes;
 
     internal byte[] Bytes => IsSlice ? Memory.ToArray() : OwnedBytes;
@@ -54,12 +64,22 @@ internal readonly record struct StoredValue
         _ => Memory.Length,
     };
 
-    internal bool IsSlice => Integer < 0 && _payload != null && !ReferenceEquals(_payload, IntegerMarker) && !ReferenceEquals(_payload, DoubleMarker);
+    internal bool IsSlice => Integer < 0 && _payload != null && !ReferenceEquals(_payload, IntegerMarker) && !ReferenceEquals(_payload, DoubleMarker) && !IsAcorinReference;
+
+    private int SliceOffset => int.CreateTruncating(Integer >> 32) & int.MaxValue;
+
+    private int SliceLength => (Integer & PayloadSuffix) != 0 ? _payload!.Length - SliceOffset : int.CreateTruncating(Integer >>> 3) & 65535;
 
     private byte[] OwnedBytes => Kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json ? _payload! : [];
 
     internal static StoredValue FromPage(StoredValueKind kind, byte[] page, int offset, int length, bool record = false) =>
         new(page, long.MinValue | (record ? 1L << 24 : 0) | (long.CreateChecked(offset) << 32) | (long.CreateChecked(length) << 3) | Unsafe.BitCast<StoredValueKind, long>(kind));
+
+    internal static StoredValue FromPayloadSuffix(StoredValueKind kind, byte[] payload, int offset) =>
+        new(payload, long.MinValue | PayloadSuffix | (long.CreateChecked(offset) << 32) | Unsafe.BitCast<StoredValueKind, long>(kind));
+
+    internal static StoredValue FromAcorin(long record, StoredValueKind kind) =>
+        new(AcorinMarker, (record << 3) | Unsafe.BitCast<StoredValueKind, long>(kind));
 
     internal static StoredValue FromBoolean(bool value) => new(null, value ? 2 : 1);
 

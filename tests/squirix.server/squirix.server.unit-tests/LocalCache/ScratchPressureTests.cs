@@ -1,0 +1,321 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Core;
+using Squirix.Server.Errors;
+using Squirix.Server.LocalCache;
+using Squirix.Server.LocalCache.Acorin;
+using Squirix.Server.TestKit;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.LocalCache;
+
+/// <summary>Tests maintenance decisions under segmented scratch quota pressure.</summary>
+public sealed class ScratchPressureTests
+{
+    /// <summary>A candidate that exceeds the remaining quota does not prevent a different segment from reclaiming space.</summary>
+    [Test]
+    public async Task MaintenanceSkipsOverQuotaCandidate()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            const long budget = 48L << 20;
+            using var store = MemoryStore.CreateScratch(Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, budget);
+            var largeHash = MemoryStore.OwnedRecords.Hash(store, [0]);
+            var large = MemoryStore.ScratchMaintenance.Segment(store, largeHash);
+            var (smallKey, smallHash, small) = FindAnotherSegment(store, large);
+            large.Set(largeHash, [0], new byte[24 << 20], 0);
+            var overwritten = new byte[2 << 20];
+            small.Set(smallHash, [smallKey], overwritten, 0);
+            small.Set(smallHash, [smallKey], overwritten, 0);
+            var largeBefore = large.BackingBytes;
+            var smallBefore = small.BackingBytes;
+
+            var result = MemoryStore.ScratchMaintenance.Run(store, 0);
+
+            _ = await Assert.That(result.Published).IsTrue();
+            _ = await Assert.That(large.BackingBytes).IsEqualTo(largeBefore);
+            _ = await Assert.That(small.BackingBytes).IsLessThan(smallBefore);
+            _ = await Assert.That(store.AllocatedBackingBytes).IsLessThan(budget);
+            _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(24 << 20);
+            _ = await Assert.That(store.Get([smallKey], [], 0, out _)).IsEqualTo(overwritten.Length);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    /// <summary>Pressure maintenance examines another segment when a larger candidate contains only live records.</summary>
+    [Test]
+    public async Task PressureSearchesPastLiveSegment()
+    {
+        using var root = ScratchDirectory.Create(Path.GetTempPath());
+        using var store = MemoryStore.CreateScratch(Path.Join(root.Path, "payloads"), 8192, 128L << 20, 128, 80L << 20);
+        var largeHash = MemoryStore.OwnedRecords.Hash(store, [0]);
+        var large = MemoryStore.ScratchMaintenance.Segment(store, largeHash);
+        var (smallKey, smallHash, small) = FindAnotherSegment(store, large);
+        large.Set(largeHash, [0], new byte[24 << 20], 0);
+        var overwritten = new byte[2 << 20];
+        small.Set(smallHash, [smallKey], overwritten, 0);
+        small.Set(smallHash, [smallKey], overwritten, 0);
+        var liveCopied = false;
+        large.BeforeScratchCandidateWrite = () => liveCopied = true;
+        var smallBefore = small.BackingBytes;
+
+        var result = MemoryStore.ScratchMaintenance.Run(store, 0, true);
+
+        _ = await Assert.That(liveCopied).IsTrue();
+        _ = await Assert.That(result.Published).IsTrue();
+        _ = await Assert.That(small.BackingBytes).IsLessThan(smallBefore);
+        _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(24 << 20);
+        _ = await Assert.That(store.Get([smallKey], [], 0, out _)).IsEqualTo(overwritten.Length);
+    }
+
+    /// <summary>A cache overwrite proceeds after overlapping scratch compaction releases quota.</summary>
+    /// <exception cref="TimeoutException">Thrown when the candidate copy is not released.</exception>
+    [Test]
+    public async Task OverwriteWaitsForQuotaReclamation()
+    {
+        const long budget = 160L << 20;
+        using var payloads = PayloadStore.Create(budget);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
+        var store = payloads.BackingStore!;
+        var key = CacheKey.Default("key");
+        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("original")), CancellationToken.None);
+        var hash = MemoryStore.OwnedRecords.Hash(store, [0]);
+        var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
+        var overwritten = new byte[4 << 20];
+        for (var i = 0; i < 10; i++)
+            segment.Set(hash, [0], overwritten, 0);
+
+        var before = store.AllocatedBackingBytes;
+        _ = await Assert.That(before).IsGreaterThan(budget - (128L << 20));
+        using var release = new ManualResetEventSlim();
+        var copying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(10);
+        segment.BeforeScratchCandidateWrite = HoldCandidate;
+        var write = Task.Factory.StartNew(
+            () => cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("replacement")), CancellationToken.None),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+        try
+        {
+            await copying.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+        }
+        finally
+        {
+            release.Set();
+            await write.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+        }
+
+        _ = await Assert.That(store.AllocatedBackingBytes).IsLessThan(before);
+        _ = await Assert.That(cache.GetValue(key, CancellationToken.None).Value.Memory.Span.SequenceEqual("replacement"u8)).IsTrue();
+
+        void HoldCandidate()
+        {
+            _ = copying.TrySetResult();
+            if (!release.Wait(timeout, CancellationToken.None))
+                throw new TimeoutException("The scratch compaction candidate was not released.");
+        }
+    }
+
+    /// <summary>An overwrite can retry when another writer uses its space between preflight and reservation.</summary>
+    [Test]
+    public async Task OverwriteRetriesAfterQuotaRace()
+    {
+        using var payloads = PayloadStore.Create(160L << 20);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
+        var store = payloads.BackingStore!;
+        var key = CacheKey.Default("key");
+        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("original")), CancellationToken.None);
+        var hash = MemoryStore.OwnedRecords.Hash(store, [0]);
+        var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
+        var replacement = new byte[48 << 20];
+        replacement[0] = 7;
+        store.ResidentWriteLocked = FillAfterPreflight;
+
+        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(replacement)), CancellationToken.None);
+
+        var current = cache.GetValue(key, CancellationToken.None);
+        _ = await Assert.That(current.Value.Memory.Length).IsEqualTo(replacement.Length);
+        _ = await Assert.That(current.Value.Memory.Span[0]).IsEqualTo(byte.CreateChecked(7));
+        _ = await Assert.That(store.AllocatedBackingBytes).IsLessThan(store.ScratchAppendLimit);
+
+        void FillAfterPreflight(int group)
+        {
+            _ = group;
+            store.ResidentWriteLocked = null;
+            var overwritten = new byte[25 << 20];
+            for (var i = 0; i < 4; i++)
+                segment.Set(hash, [0], overwritten, 0);
+        }
+    }
+
+    /// <summary>Live bytes keep their charge and retain the existing value when a write cannot be admitted.</summary>
+    [Test]
+    public async Task LiveBytesStillRejectOverQuotaOverwrite()
+    {
+        const long budget = 160L << 20;
+        using var payloads = PayloadStore.Create(budget);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
+        var store = payloads.BackingStore!;
+        var key = CacheKey.Default("key");
+        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("original")), CancellationToken.None);
+        var hash = MemoryStore.OwnedRecords.Hash(store, [0]);
+        var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
+        segment.Set(hash, [0], new byte[36 << 20], 0);
+
+        _ = NodeExceptionAssert.For<ResourceExhaustedException>().Throws((cache, key), static state =>
+            state.cache.Set(state.key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("replacement")), CancellationToken.None));
+
+        _ = await Assert.That(cache.GetValue(key, CancellationToken.None).Value.Memory.Span.SequenceEqual("original"u8)).IsTrue();
+        _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(36 << 20);
+    }
+
+    /// <summary>Background maintenance releases its lock attempts while a writer in another segment stalls.</summary>
+    /// <param name="groupAlreadyHeld">Whether the writer entered through a shared cache group.</param>
+    /// <exception cref="TimeoutException">Thrown when the blocked writer is not released.</exception>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task StalledWriterDoesNotHoldMaintenance(bool groupAlreadyHeld)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var store = MemoryStore.CreateScratch(Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
+            var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
+            var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
+            var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
+            first.Set(firstHash, [0], "first"u8, 0);
+            second.Set(secondHash, [secondKey], "second"u8, 0);
+
+            using var release = new ManualResetEventSlim();
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var timeout = TimeSpan.FromSeconds(5);
+            first.BeforeHeadPublication = Stall;
+            var writer = Task.Factory.StartNew(Remove, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            try
+            {
+                await entered.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+                var maintenance = Task.Factory.StartNew(() => MemoryStore.ScratchMaintenance.Run(store, 0), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                var blocked = await maintenance.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+                _ = await Assert.That(blocked.Published).IsTrue();
+                var read = Task.Factory.StartNew(() => store.Get([secondKey], [], 0, out _), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                var size = await read.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+                _ = await Assert.That(size).IsEqualTo("second"u8.Length);
+            }
+            finally
+            {
+                release.Set();
+                await writer.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+            }
+
+            _ = await Assert.That(MemoryStore.ScratchMaintenance.Run(store, 0).Published).IsTrue();
+
+            void Remove()
+            {
+                if (groupAlreadyHeld)
+                {
+                    var group = MemoryStore.OwnedRecords.GroupFor(store, firstHash);
+                    using var held = MemoryStore.OwnedRecords.GroupLock(store, group)!.EnterScope();
+                    store.Remove([0], firstHash);
+                }
+                else
+                {
+                    store.Remove([0], firstHash);
+                }
+            }
+
+            void Stall()
+            {
+                entered.SetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(15), CancellationToken.None))
+                    throw new TimeoutException("The blocked scratch writer was not released.");
+            }
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    /// <summary>Cold reads in another segment proceed during reconciliation and publication of changed records.</summary>
+    /// <exception cref="TimeoutException">Thrown when the blocked delta write is not released.</exception>
+    [Test]
+    public async Task DeltaWriteDoesNotHoldOtherSegments()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var store = MemoryStore.CreateScratch(Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
+            var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
+            var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
+            var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
+            first.Set(firstHash, [0], "first"u8, 0);
+            first.Set(firstHash, [0], "latest"u8, 0);
+            second.Set(secondHash, [secondKey], "second"u8, 0);
+
+            using var release = new ManualResetEventSlim();
+            var writingDelta = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var timeout = TimeSpan.FromSeconds(5);
+            var applyingDelta = false;
+            first.BeforeScratchCandidateWrite = OnCandidateWrite;
+            var worker = Task.Factory.StartNew(() => MemoryStore.ScratchMaintenance.Run(store, 0), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            try
+            {
+                await writingDelta.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+                var read = Task.Factory.StartNew(() => store.Get([secondKey], [], 0, out _), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                var size = await read.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+                _ = await Assert.That(size).IsEqualTo("second"u8.Length);
+            }
+            finally
+            {
+                release.Set();
+                var completed = await worker.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+                _ = await Assert.That(completed.Published).IsTrue();
+            }
+
+            _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(-1);
+
+            void OnCandidateWrite()
+            {
+                if (!applyingDelta)
+                {
+                    applyingDelta = true;
+                    store.Remove([0], firstHash);
+                    return;
+                }
+
+                writingDelta.SetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(15), CancellationToken.None))
+                    throw new TimeoutException("The scratch delta write was not released.");
+            }
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    private static (byte Key, ulong Hash, DiskStore Store) FindAnotherSegment(MemoryStore store, DiskStore excluded)
+    {
+        Span<byte> key = stackalloc byte[1];
+        for (var i = 1; i <= byte.MaxValue; i++)
+        {
+            key[0] = byte.CreateChecked(i);
+            var hash = MemoryStore.OwnedRecords.Hash(store, key);
+            var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
+            if (!ReferenceEquals(excluded, segment))
+                return (key[0], hash, segment);
+        }
+
+        throw new InvalidOperationException("A different scratch segment was not found.");
+    }
+}
