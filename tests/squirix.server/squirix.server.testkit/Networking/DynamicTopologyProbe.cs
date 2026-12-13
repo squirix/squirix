@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -172,47 +171,14 @@ internal static class DynamicTopologyProbe
     internal static async Task<(ulong Revision, int SlotsPerGroup, int MovedSlots, int RangeCount, JsonObject Voters)> WaitForBalancedSlotCountsAsync(
         Uri endpoint, int replicas, TimeSpan bound, CancellationToken token)
     {
-        using var channel = new PublicBinaryChannel(endpoint);
-        var client = new CacheWireClient(channel);
-        using var deadline = new TimedCancellation(bound, TimeProvider.System, token);
-        var lastReport = Stopwatch.GetTimestamp();
-        var lastMove = lastReport;
-        var completed = 0;
-        while (true)
-        {
-            deadline.Token.ThrowIfCancellationRequested();
-            var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
-            if (view?.Groups.Count == replicas + 1)
-            {
-                var (smallest, largest, moved) = CountSlots(view);
-                if (largest - smallest <= 1 && moved is > 0 && AllGroupsServe(view, replicas + 1))
-                    return (view.Revision, smallest, moved, view.Ranges.Count, VerifyVoters(view, replicas));
-
-                if (moved > completed)
-                {
-                    completed = moved;
-                    lastMove = Stopwatch.GetTimestamp();
-                }
-
-                if (Stopwatch.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(20))
-                {
-                    await Console.Out.WriteLineAsync($"Slot balance progress: revision {view.Revision}, smallest {smallest}, largest {largest}, moved {moved}.".AsMemory(), token).ConfigureAwait(false);
-                    lastReport = Stopwatch.GetTimestamp();
-                }
-            }
-
-            if (Stopwatch.GetElapsedTime(lastMove) >= TimeSpan.FromMinutes(5))
-                throw new TimeoutException($"RF{replicas} expansion stopped advancing after {completed} slot moves.");
-
-            await Task.Delay(TimeSpan.FromSeconds(1), TimeProvider.System, deadline.Token).ConfigureAwait(false);
-        }
+        var view = await Balance.WaitAsync((endpoint, replicas), bound, TimeProvider.System, Balance.ReadAsync, token).ConfigureAwait(false);
+        var (smallest, _, moved) = CountSlots(view);
+        return (view.Revision, smallest, moved, view.Ranges.Count, VerifyVoters(view, replicas));
     }
 
     internal static async Task<JsonObject> ReadBalancedAuthorityAsync(Uri endpoint, int replicas, CancellationToken token)
     {
-        _ = await WaitForBalancedSlotCountsAsync(endpoint, replicas, TimeSpan.FromSeconds(50), token).ConfigureAwait(false);
-        using var channel = new PublicBinaryChannel(endpoint);
-        var view = await new CacheWireClient(channel).ReadTopologyAsync(1, token).ConfigureAwait(false);
+        var view = await Balance.WaitAsync((endpoint, replicas), TimeSpan.FromSeconds(50), TimeProvider.System, Balance.ReadAsync, token).ConfigureAwait(false);
         VerifyBalancedPlacement(view, replicas);
 
         var voters = VerifyVoters(view, replicas);
@@ -445,5 +411,95 @@ internal static class DynamicTopologyProbe
         }
 
         return null;
+    }
+
+    internal static class Balance
+    {
+        internal static async Task<ClusterTopologyResponse?> ReadAsync(Uri endpoint, DateTime end, CancellationToken token)
+        {
+            // Dispose even a timed-out session before opening another connection to this same process.
+            using var channel = new PublicBinaryChannel(endpoint);
+            return await ReadViewAsync(new CacheWireClient(channel), token, end).ConfigureAwait(false);
+        }
+
+        internal static async Task<ClusterTopologyResponse> WaitAsync(
+            (Uri Endpoint, int Replicas) target,
+            TimeSpan bound,
+            TimeProvider clock,
+            Func<Uri, DateTime, CancellationToken, Task<ClusterTopologyResponse?>> read,
+            CancellationToken token)
+        {
+            using var deadline = new TimedCancellation(bound, clock, token);
+            var lastReport = clock.GetTimestamp();
+            var lastMove = lastReport;
+            var completed = 0;
+            var attempts = 0;
+            ClusterTopologyResponse? last = null;
+            try
+            {
+                while (true)
+                {
+                    deadline.Token.ThrowIfCancellationRequested();
+                    attempts++;
+
+                    // Discovery can consult six groups in sequence, each with a one-second peer status budget.
+                    var end = clock.GetUtcNow().UtcDateTime.AddSeconds(8);
+                    var view = await read(target.Endpoint, end, deadline.Token).ConfigureAwait(false);
+                    deadline.Token.ThrowIfCancellationRequested();
+                    last = view ?? last;
+                    if (Balanced(view, target.Replicas + 1, out var moved))
+                        return view!;
+
+                    if (moved > completed)
+                    {
+                        completed = moved;
+                        lastMove = clock.GetTimestamp();
+                    }
+
+                    if (clock.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(20))
+                    {
+                        await Console.Out.WriteLineAsync(Describe(target, attempts, last).AsMemory(), token).ConfigureAwait(false);
+                        lastReport = clock.GetTimestamp();
+                    }
+
+                    if (clock.GetElapsedTime(lastMove) >= TimeSpan.FromMinutes(5))
+                        throw new TimeoutException($"RF{target.Replicas} expansion stopped advancing after {completed} slot moves.");
+
+                    await Task.Delay(TimeSpan.FromSeconds(1), clock, deadline.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Balance did not converge within {bound}. {Describe(target, attempts, last)}", error);
+            }
+        }
+
+        private static bool Balanced(ClusterTopologyResponse? view, int groups, out int moved)
+        {
+            moved = 0;
+            if (view?.Groups.Count != groups)
+                return false;
+
+            var (smallest, largest, transferred) = CountSlots(view);
+            moved = transferred;
+            return largest - smallest <= 1 && moved > 0 && AllGroupsServe(view, groups);
+        }
+
+        private static string Describe((Uri Endpoint, int Replicas) target, int attempts, ClusterTopologyResponse? view)
+        {
+            var report = new StringBuilder();
+            if (view != null && view.Groups.Count == target.Replicas + 1)
+            {
+                var (smallest, largest, moved) = CountSlots(view);
+                _ = report.Append(CultureInfo.InvariantCulture, $"Slot balance progress: revision {view.Revision}, smallest {smallest}, largest {largest}, moved {moved}. ");
+                foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+                {
+                    if (group.LeaderTerm < 2 || FindNode(view, group.LeaderNodeId) == null)
+                        _ = report.Append(CultureInfo.InvariantCulture, $"Waiting for leader of {group.GroupId} (term {group.LeaderTerm}). ");
+                }
+            }
+
+            return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, groups {view?.Groups.Count ?? 0}.").ToString();
+        }
     }
 }

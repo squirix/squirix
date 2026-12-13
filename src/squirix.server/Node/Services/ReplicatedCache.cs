@@ -261,7 +261,12 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// <param name="key">Target key.</param>
     /// <param name="cancellationToken">Cancellation token for this read.</param>
     /// <returns>A lookup bound to the source generation and leadership observed before confirming the read.</returns>
-    internal async ValueTask<ReplicaReadLookup> FenceReadAsync(string cacheName, string key, CancellationToken cancellationToken)
+    internal ValueTask<ReplicaReadLookup> FenceReadAsync(string cacheName, string key, CancellationToken cancellationToken) =>
+        !_quorumReads && _committers.OwnSeeded
+            ? ValueTask.FromResult(new ReplicaReadLookup(_inner, cacheName, key, null))
+            : ConfirmFenceAsync(cacheName, key, cancellationToken);
+
+    private async ValueTask<ReplicaReadLookup> ConfirmFenceAsync(string cacheName, string key, CancellationToken cancellationToken)
     {
         if (!_quorumReads)
         {

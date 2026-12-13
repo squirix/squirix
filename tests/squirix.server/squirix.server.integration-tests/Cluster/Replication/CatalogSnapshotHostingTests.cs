@@ -59,10 +59,7 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
         }
         finally
         {
-            foreach (var node in nodes)
-                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-            foreach (var member in admissions)
-                ListenPortPool.IntegrationTests.ReleasePort(member.RespAddress.Port);
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, admissions);
         }
     }
 

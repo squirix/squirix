@@ -68,11 +68,7 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
         }
         finally
         {
-            foreach (var node in nodes)
-                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-
-            foreach (var voter in manifest.Voters)
-                ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Voters);
         }
     }
 

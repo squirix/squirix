@@ -59,11 +59,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         }
         finally
         {
-            foreach (var node in nodes)
-                ListenPortPool.IntegrationTests.ReleasePort(node.Uri.Port);
-            foreach (var voter in genesis.Voters)
-                ListenPortPool.IntegrationTests.ReleasePort(voter.RespAddress.Port);
-            ListenPortPool.IntegrationTests.ReleasePort(applicant.RespAddress.Port);
+            CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, genesis.Voters, applicant);
         }
     }
 
