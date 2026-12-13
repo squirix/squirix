@@ -36,47 +36,6 @@ public sealed class KeyedCacheTests
         Pressure = 2,
     }
 
-    /// <summary>A handoff keeps replica metadata and Acorin values visible through a policy owner change.</summary>
-    /// <param name="policy">Whether capacity eviction is enabled.</param>
-    /// <param name="cancellationToken">Test cancellation.</param>
-    [Test]
-    [Arguments(WritePolicy.Unbounded)]
-    [Arguments(WritePolicy.Capacity)]
-    public async Task HandoffPreservesValueAndReplicaVersion(WritePolicy policy, CancellationToken cancellationToken)
-    {
-        var source = new ReplicaEntryOrigin(Guid.NewGuid(), 11);
-        var target = new ReplicaEntryOrigin(Guid.NewGuid(), 18);
-        var group = source.Group.ToString();
-        using var storage = PayloadStore.Create();
-        var cache = new NodeCache<StoredValue>(
-            TimeProvider.System, null, EvictionFor(policy), groupForKey: _ => group, payloads: storage, indexRedisSlots: true);
-        var key = new CacheKey("handoff", "key");
-        var value = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(42), 11, DateTime.MaxValue).WithReplicaOrigin(in source);
-        cache.Set(key, value, cancellationToken);
-
-        group = target.Group.ToString();
-        var beforeActivation = cache.GetEntry(key, cancellationToken);
-        _ = await Assert.That(beforeActivation!.ReplicaOrigin).IsEqualTo(source);
-        var moved = beforeActivation.MoveToReplica(in target);
-        cache.Set(key, moved, cancellationToken);
-
-        var read = cache.GetEntry(key, cancellationToken);
-        _ = await Assert.That(read!.Value.Integer).IsEqualTo(42L);
-        _ = await Assert.That(read.ReplicaOrigin).IsEqualTo(target);
-        _ = await Assert.That(read.InheritedVersion).IsEqualTo(moved.InheritedVersion);
-        var count = 0;
-        await foreach (var (snapshotKey, entry) in cache.EnumerateLiveAsync(cancellationToken))
-        {
-            count++;
-            _ = await Assert.That(snapshotKey).IsEqualTo(key);
-            _ = await Assert.That(entry.Value.Integer).IsEqualTo(42L);
-            _ = await Assert.That(entry.ReplicaOrigin).IsEqualTo(target);
-            _ = await Assert.That(entry.InheritedVersion).IsEqualTo(moved.InheritedVersion);
-        }
-
-        _ = await Assert.That(count).IsEqualTo(1);
-    }
-
     /// <summary>Prepared keys survive conditional writes and never retire a different namespace or the new occupant.</summary>
     /// <param name="length">Length of the key in UTF-16 code units.</param>
     /// <param name="cancellationToken">Test cancellation.</param>

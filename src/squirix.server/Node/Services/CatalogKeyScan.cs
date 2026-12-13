@@ -19,14 +19,14 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
 {
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
-    private readonly NodeCache<StoredValue>.NodeCacheReader _reader;
+    private readonly ILocalCacheOwner<StoredValue> _reader;
     private readonly INodeLocator _owners;
     private readonly ReplicatedCache _cache;
 
     internal CatalogKeyScan(
         CatalogHostState catalog,
         ReplicaGroupCommitters committers,
-        NodeCache<StoredValue>.NodeCacheReader reader,
+        ILocalCacheOwner<StoredValue> reader,
         INodeLocator owners,
         ILogicalNamespacedCache<StoredValue> local)
     {
@@ -92,7 +92,7 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
     {
         var limit = int.CreateChecked(request.Limit);
         var page = new ClusterScanResponse { Revision = request.Revision, AfterKey = request.AfterKey };
-        await foreach (var key in _reader.EnumerateScanKeysAsync(cacheName, request.AfterKey, token).ConfigureAwait(false))
+        await foreach (var key in _reader.Inventory.EnumerateScanKeysAsync(cacheName, request.AfterKey, token).ConfigureAwait(false))
         {
             if (!string.Equals(_owners.GetOwner(cacheName, key.Key), request.GroupId, StringComparison.Ordinal))
                 continue;
