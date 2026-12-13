@@ -1,3 +1,4 @@
+using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
@@ -67,6 +68,36 @@ internal static class RegisterHistoryFile
         json.WriteEndArray();
         json.WriteEndObject();
         _ = await FlushAsync(json, buffer, handle, offset, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task SaveAfterAsync(Task running, Exception? controllerFailure, (string Path, RegisterHistory History) artifact)
+    {
+        var primary = controllerFailure;
+        try
+        {
+            await running.ConfigureAwait(false);
+        }
+        catch (Exception error) when (controllerFailure != null)
+        {
+            if (error is not OperationCanceledException && !ReferenceEquals(error, controllerFailure))
+                controllerFailure.Data["ChaosWorkloadFailure"] = error;
+        }
+        catch (Exception error)
+        {
+            primary = error;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                await SaveAsync(artifact.Path, artifact.History, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception error) when (primary != null && error is IOException or UnauthorizedAccessException)
+            {
+                primary.Data["ChaosHistorySaveFailure"] = error;
+            }
+        }
     }
 
     /// <summary>Rechecks the exact captured history, independently of scheduler timing on a rerun.</summary>
