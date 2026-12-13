@@ -133,9 +133,9 @@ public sealed class HandoffPublicationTests
         return new FollowerLogEntry(index, 1, ReplicaLogCodec.Encode(in record));
     }
 
-    private static (ReplicaGroupApplier Apply, PhysicalCache<StoredValue> Cache) CreateState(FollowerLog log)
+    private static (ReplicaGroupApplier Apply, NodeCache<StoredValue> Cache) CreateState(FollowerLog log)
     {
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: true);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: true);
         var local = new ClientCache<StoredValue>(cache, cache);
         log.Idempotency.MarkOutcomesRebuilt();
         var applier = new ReplicaGroupApplier(local, NullLogger.Instance, log.GroupId, "replacement")
@@ -147,7 +147,7 @@ public sealed class HandoffPublicationTests
         return (applier, cache);
     }
 
-    private static async Task VerifyWritesAsync(FollowerLog log, PhysicalCache<StoredValue> cache, string early, CancellationToken token)
+    private static async Task VerifyWritesAsync(FollowerLog log, NodeCache<StoredValue> cache, string early, CancellationToken token)
     {
         foreach (var (id, key, expected, index) in new[] { ("6", early, 21L, 6UL), ("7", Neighbor, 31L, 7UL) })
         {

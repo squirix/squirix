@@ -9,7 +9,7 @@ namespace Squirix.Server.Node.Services;
 internal static class HandoffSlotKeys
 {
     internal static IAsyncEnumerable<CacheKey> EnumerateAsync(ILocalCacheSnapshotReader<StoredValue> snapshot, int slot, CancellationToken token) =>
-        snapshot is PhysicalCache<StoredValue> physical
+        snapshot is NodeCache<StoredValue> physical
             ? physical.Reader.EnumerateKeysAsync(slot, true, token)
             : snapshot.EnumerateLiveKeysAsync(token, true);
 }

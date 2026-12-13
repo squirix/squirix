@@ -60,7 +60,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task PlainWriteClearsTransferredMetadata(CancellationToken token)
     {
-        var cache = new PhysicalCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("ns", "moved");
         var source = new ReplicaEntryOrigin(Guid.NewGuid(), 3);
         var target = new ReplicaEntryOrigin(Guid.NewGuid(), 5);

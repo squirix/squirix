@@ -53,7 +53,7 @@ public sealed class ReplicaExpiryReplayTests : ServerUnitTestBase
 
         _ = await Assert.That(registry.TryGetLog("n1", out var log)).IsTrue();
         var replicaClock = new FakeTimeProvider(reference.GetUtcNow().AddSeconds(offset));
-        var physical = new PhysicalCache<StoredValue>(replicaClock, null, expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(replicaClock, null, expiry: CacheExpiryAuthority.CommittedRecords);
         await physical.InsertRecoveryAsync(key, original, token);
         _ = await Assert.That(physical.GetValue(key, token).Found).IsTrue();
         var local = new ClientCache<StoredValue>(physical, physical);

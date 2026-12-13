@@ -20,10 +20,10 @@ internal sealed class ReplicaSourceImageCopy
 
     private static readonly HandoffBoundary EmptySlotSplit = HandoffBoundary.FromKey(ServerCacheNames.DefaultNamespace, "m"u8);
 
-    private readonly PhysicalCache<StoredValue> _local;
+    private readonly NodeCache<StoredValue> _local;
     private readonly CatalogHandoffEvents _events;
 
-    internal ReplicaSourceImageCopy(PhysicalCache<StoredValue> local, CatalogHandoffEvents events)
+    internal ReplicaSourceImageCopy(NodeCache<StoredValue> local, CatalogHandoffEvents events)
     {
         _local = local;
         _events = events;
@@ -80,7 +80,7 @@ internal sealed class ReplicaSourceImageCopy
     }
 
     internal static async IAsyncEnumerable<ReplicaStateEntry> EnumerateImageEntriesAsync(
-        PhysicalCache<StoredValue> cache, HandoffInterval interval, [EnumeratorCancellation] CancellationToken token)
+        NodeCache<StoredValue> cache, HandoffInterval interval, [EnumeratorCancellation] CancellationToken token)
     {
         await foreach (var (key, entry) in cache.Reader.EnumerateSlotAsync(interval.Slot, token).ConfigureAwait(false))
         {
