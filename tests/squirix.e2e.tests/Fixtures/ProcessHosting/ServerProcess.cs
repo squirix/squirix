@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IdentityModel.Tokens.Jwt;
 using System.IO;
 using System.Net.Http;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -218,25 +217,19 @@ internal sealed class ServerProcess : IAsyncDisposable
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        while (true)
+        var probe = new ServerStartupProbe(HttpClient, new Uri(ManagementUri, "/health/ready"), _process, TimeSpan.FromMilliseconds(50));
+        try
         {
-            timeout.Token.ThrowIfCancellationRequested();
-            if (_process.HasExited)
-                throw new InvalidOperationException($"Server exited with {_process.ExitCode}: {await _output.ConfigureAwait(false)} {await _errors.ConfigureAwait(false)}");
-
-            try
-            {
-                using var response = await HttpClient.GetAsync(new Uri(ManagementUri, "/health/ready"), timeout.Token).ConfigureAwait(false);
-                if (response.IsSuccessStatusCode)
-                    return;
-            }
-            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConnectionError ||
-                (ex.HttpRequestError == HttpRequestError.SecureConnectionError && ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset }))
-            {
-                // Startup can refuse a connection or reset it during the TLS handshake.
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(50), TimeProvider.System, timeout.Token).ConfigureAwait(false);
+            await probe.WaitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            var details = await probe.DescribeAsync(BearerToken, cancellationToken).ConfigureAwait(false);
+            throw new TimeoutException($"Server did not become ready within 30 seconds. {details}", error);
+        }
+        catch (InvalidOperationException error) when (_process.HasExited)
+        {
+            throw new InvalidOperationException($"{error.Message} {await _output.ConfigureAwait(false)} {await _errors.ConfigureAwait(false)}", error);
         }
     }
 }
