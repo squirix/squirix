@@ -39,8 +39,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     /// </param>
     /// <param name="groupForKey">Original replication owner of a key for bounded caches.</param>
     /// <param name="synchronization">The shared admission budget and optional physical group lock.</param>
-    /// <param name="payloads">Optional Acorin backing store.</param>
-    /// <param name="indexRedisSlots">Whether to maintain the indexes used for slot handoff.</param>
+    /// <param name="storage">Optional Acorin backing store and whether to maintain the handoff indexes.</param>
     internal CacheGroup(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
@@ -48,12 +47,12 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         CacheExpiryAuthority expiry,
         Func<CacheKey, string>? groupForKey,
         (MemoryBudget? Budget, Lock? Gate) synchronization,
-        PayloadStore? payloads,
-        bool indexRedisSlots = false)
+        (PayloadStore? Payloads, bool IndexRedisSlots) storage)
     {
+        var (payloads, indexRedisSlots) = storage;
         _timeProvider = timeProvider;
         _lock = synchronization.Gate ?? new Lock();
-        _store = new SlotStore<T>(payloads, _lock, timeProvider, attachIndex: false, indexRedisSlots: indexRedisSlots);
+        _store = new SlotStore<T>(payloads, _lock, timeProvider, false, indexRedisSlots);
         if (estimator != null)
             _footprint = new Footprint(estimator, synchronization.Budget);
         _eviction = new CacheEviction<T>(eviction, expiry, groupForKey, _store);
@@ -367,7 +366,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         _footprint?.Release(in node);
 
         if (node.Policy is { } bounded)
-            _eviction.Remove(in node, bounded);
+            _eviction.Remove(bounded);
 
         node.MarkRemoved();
         _deadlines.CompactLocked();
@@ -410,12 +409,6 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         }
 
         internal T? ReadValueLocked(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default) => _owner._store.Keyed is { } keyed ? keyed.ReadValue(in node, in prepared) : node.Value;
-
-        internal bool IsLiveKey(CacheKey key)
-        {
-            lock (_owner._lock)
-                return _owner._store.TryGetLocked(key, out var node) && !_owner.IsExpired(node.ExpiresUtc);
-        }
 
         internal bool CheckLiveLocked(ref CacheSlot<T> node, bool touchOrder, scoped in PreparedAcorinKey prepared)
         {

@@ -29,15 +29,16 @@ internal sealed partial class CacheStore<T> : ILocalCacheOwner<T>, ILocalCacheRa
         CacheExpiryAuthority expiry,
         Func<CacheKey, string>? groupForKey,
         long? criticalMemoryThresholdBytes,
-        PayloadStore? payloads,
-        bool indexRedisSlots = false)
+        (PayloadStore? Payloads, bool IndexRedisSlots) storage)
     {
+        var (payloads, indexRedisSlots) = storage;
         _compaction = payloads?.Compaction;
         _backing = payloads?.BackingStore;
         _eviction = eviction ?? new EvictionOptions();
         _ownerForKey = groupForKey;
         var options = estimator == null ? null : CacheEntrySizeEstimator<T>.ForEviction(estimator, _eviction);
         var budget = options != null && criticalMemoryThresholdBytes is { } threshold ? new MemoryBudget(threshold) : null;
+
         // Keep bounded scopes in one group when ownership can change, so publishing the new owner never hides a stored key.
         var groupCount = payloads == null || (indexRedisSlots && _eviction.Capacity != null) ? 1 : _backing?.GroupCount ?? 16;
         _groups = new CacheGroup<T>[groupCount];
@@ -45,9 +46,10 @@ internal sealed partial class CacheStore<T> : ILocalCacheOwner<T>, ILocalCacheRa
         {
             // A capacity scope can evict a key in another physical group.
             var gate = _eviction.Capacity == null && _backing != null ? MemoryStore.OwnedRecords.GroupLock(_backing, i) : null;
-            _groups[i] = new CacheGroup<T>(timeProvider, options, _eviction, expiry, groupForKey, (budget, gate), payloads, indexRedisSlots);
+            _groups[i] = new CacheGroup<T>(timeProvider, options, _eviction, expiry, groupForKey, (budget, gate), storage);
         }
 
+        Inventory = new InventoryTraversal(_groups);
         payloads?.AttachKeyedIndex(new GroupIndexes(_groups));
     }
 
@@ -83,7 +85,7 @@ internal sealed partial class CacheStore<T> : ILocalCacheOwner<T>, ILocalCacheRa
         _groups.Length == 1 ? _groups[0].Snapshot.EnumerateLiveAsync(cancellationToken) : Snapshots.LiveEntriesAsync(_groups, cancellationToken);
 
     IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken, bool includeExpired) =>
-        _groups.Length == 1 ? _groups[0].Snapshot.EnumerateLiveKeysAsync(cancellationToken, includeExpired) : Snapshots.LiveKeysAsync(_groups, cancellationToken, includeExpired);
+        _groups.Length == 1 ? _groups[0].Snapshot.EnumerateLiveKeysAsync(cancellationToken, includeExpired) : Snapshots.LiveKeysAsync(_groups, includeExpired, cancellationToken);
 
     NodeCacheEntry<T>? ILocalCacheRawReader<T>.GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
         TryRead(key, false, cancellationToken, out var read) ? read.ToEntry() : null;
@@ -286,7 +288,7 @@ internal sealed partial class CacheStore<T> : ILocalCacheOwner<T>, ILocalCacheRa
         }
 
         internal static async IAsyncEnumerable<CacheKey> LiveKeysAsync(
-            CacheGroup<T>[] groups, [EnumeratorCancellation] CancellationToken cancellationToken, bool includeExpired)
+            CacheGroup<T>[] groups, bool includeExpired, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var group in groups)
             {

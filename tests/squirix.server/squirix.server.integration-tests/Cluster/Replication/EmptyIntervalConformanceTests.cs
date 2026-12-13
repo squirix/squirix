@@ -271,7 +271,7 @@ public sealed class EmptyIntervalConformanceTests
     }
 
     private static NodeCache<StoredValue> NewCache(TimeProvider clock) =>
-        new(clock, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: true);
+        new(clock, null, (null, true), expiry: CacheExpiryAuthority.CommittedRecords);
 
     private static ValueTask InsertAsync(NodeCache<StoredValue> cache, string key, DateTime? expires, CancellationToken token) =>
         cache.InsertRecoveryAsync(new CacheKey(Cache, key), new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(42), 1, expires), token);
