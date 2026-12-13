@@ -123,11 +123,10 @@ public sealed class RespCacheTests
         _ = await WriteNativeAsync(cache, request.Key, new CacheValue { BinaryValue = updated }, cancellationToken);
         var replacement = await (resp ? cache.Reads.GetRespValueAsync(request, cancellationToken) : cache.Reads.GetValueAsync(request, cancellationToken));
 
-        _ = await Assert.That(first.Value!.BinaryValue.Span.Overlaps(stored.Value.Memory.Span)).IsEqualTo(resp);
-        _ = await Assert.That(first.Value.BinaryValue.Span.Overlaps(second.Value!.BinaryValue.Span, out var offset)).IsEqualTo(resp);
-        if (resp)
-            _ = await Assert.That(offset).IsEqualTo(0);
+        _ = await Assert.That(first.Value!.BinaryValue.Equals(stored.Value.Memory)).IsTrue();
+        _ = await Assert.That(second.Value!.BinaryValue.Equals(stored.Value.Memory)).IsTrue();
         _ = await Assert.That(first.Value.BinaryValue.Span.SequenceEqual(original)).IsTrue();
+        _ = await Assert.That(second.Value.BinaryValue.Span.SequenceEqual(original)).IsTrue();
         _ = await Assert.That(replacement.Value!.BinaryValue.Span.SequenceEqual(updated)).IsTrue();
     }
 
