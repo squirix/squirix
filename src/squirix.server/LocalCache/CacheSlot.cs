@@ -30,8 +30,6 @@ internal readonly record struct CacheSlot<T>
 
     internal EvictionNode<T>? Policy => _cells.Policy(Offset);
 
-    internal void SetPolicy(EvictionNode<T> value) => _cells.SetPolicy(Offset, value);
-
     internal int Hash => _cells[Offset];
 
     internal long Bytes
@@ -128,8 +126,9 @@ internal readonly record struct CacheSlot<T>
 
     internal void Write(CacheKey key, T? value, long version, DateTime? expires, FrozenDictionary<string, string>? tags, in ReplicaEntryOrigin origin = default, ReplicaEntryVersion? inheritedVersion = null)
     {
-        PrepareWrite(version, expires, tags, origin, inheritedVersion);
-        _cells.Write(Offset, key, value, version, expires, tags, origin, inheritedVersion);
+        PrepareWrite(version, expires, tags, in origin, inheritedVersion);
+        var entry = new CacheEntryRead<T>(value, version, expires, tags) { ReplicaOrigin = origin, InheritedVersion = inheritedVersion };
+        _cells.Write(Offset, key, in entry);
     }
 
     internal void SetPolicy(EvictionNode<T> policy) => _cells.SetPolicy(Offset, policy);

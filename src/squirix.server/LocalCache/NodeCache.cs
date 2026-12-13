@@ -22,10 +22,21 @@ internal sealed class NodeCache<T> : ILocalCacheOwner<T>
         CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock,
         Func<CacheKey, string>? groupForKey = null,
         long? criticalMemoryThresholdBytes = null,
-        PayloadStore? payloads = null,
-        bool indexRedisSlots = false)
+        PayloadStore? payloads = null)
+        : this(timeProvider, estimator, (payloads, false), eviction, expiry, groupForKey, criticalMemoryThresholdBytes)
     {
-        _engine = new CacheStore<T>(timeProvider, estimator, eviction, expiry, groupForKey, criticalMemoryThresholdBytes, payloads, indexRedisSlots);
+    }
+
+    internal NodeCache(
+        TimeProvider timeProvider,
+        ICacheEntrySizeEstimator<T>? estimator,
+        (PayloadStore? Payloads, bool IndexRedisSlots) storage,
+        EvictionOptions? eviction = null,
+        CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock,
+        Func<CacheKey, string>? groupForKey = null,
+        long? criticalMemoryThresholdBytes = null)
+    {
+        _engine = new CacheStore<T>(timeProvider, estimator, eviction, expiry, groupForKey, criticalMemoryThresholdBytes, storage);
     }
 
     int ILocalCacheStats.EntryCount => OwnerCache.EntryCount;
@@ -36,6 +47,8 @@ internal sealed class NodeCache<T> : ILocalCacheOwner<T>
 
     public ILocalCacheRawReader<T> RawReader => _engine.RawReader;
 
+    public ILocalCacheSlotInventory<T> Inventory => _engine.Inventory;
+
     public bool HasCapacity => _engine.HasCapacity;
 
     private ILocalCacheOwner<T> OwnerCache => _engine;
@@ -45,15 +58,6 @@ internal sealed class NodeCache<T> : ILocalCacheOwner<T>
 
     IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken, bool includeExpired) =>
         OwnerCache.EnumerateLiveKeysAsync(cancellationToken, includeExpired);
-
-    public IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, CancellationToken cancellationToken) =>
-        _engine.EnumerateSlotAsync(slot, cancellationToken);
-
-    public IAsyncEnumerable<CacheKey> EnumerateKeysAsync(int? slot, bool includeExpired, CancellationToken cancellationToken) =>
-        _engine.EnumerateKeysAsync(slot, includeExpired, cancellationToken);
-
-    public IAsyncEnumerable<CacheKey> EnumerateScanKeysAsync(string cacheName, string afterKey, CancellationToken cancellationToken) =>
-        _engine.EnumerateScanKeysAsync(cacheName, afterKey, cancellationToken);
 
     public NodeCacheEntry<T>? GetEntry(CacheKey key, CancellationToken cancellationToken) =>
         _engine.GetEntry(key, cancellationToken);

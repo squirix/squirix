@@ -63,7 +63,7 @@ internal sealed class ReplicaPrecopyReplay
     }
 
     internal async IAsyncEnumerable<ReplicaStateEntry> AtFenceAsync(
-        NodeCache<StoredValue> cache, [EnumeratorCancellation] CancellationToken token)
+        ILocalCacheOwner<StoredValue> cache, [EnumeratorCancellation] CancellationToken token)
     {
         for (var i = 0; i < _unchanged.Count; i++)
         {
@@ -75,11 +75,8 @@ internal sealed class ReplicaPrecopyReplay
         foreach (var key in _changed)
         {
             token.ThrowIfCancellationRequested();
-            if (cache.Reader.TryRead(key, false, out var current))
-            {
-                var entry = current.ToEntry();
+            if (cache.RawReader.GetEntryRaw(key, token) is { } entry)
                 yield return new ReplicaStateEntry(key.Namespace, Encoding.UTF8.GetBytes(key.Key), ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0);
-            }
         }
 
         await Task.CompletedTask.ConfigureAwait(false);

@@ -135,7 +135,7 @@ public sealed class HandoffPublicationTests
 
     private static (ReplicaGroupApplier Apply, NodeCache<StoredValue> Cache) CreateState(FollowerLog log)
     {
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: true);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, (null, true), expiry: CacheExpiryAuthority.CommittedRecords);
         var local = new ClientCache<StoredValue>(cache, cache);
         log.Idempotency.MarkOutcomesRebuilt();
         var applier = new ReplicaGroupApplier(local, NullLogger.Instance, log.GroupId, "replacement")
