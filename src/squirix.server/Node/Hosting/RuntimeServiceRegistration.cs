@@ -124,12 +124,11 @@ internal static class RuntimeServiceRegistration
             _ = services.Own(sp => new NodeCache<StoredValue>(
                 sp.Require<TimeProvider>(),
                 sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),
+                (sp.Require<PayloadStore>(), sp.Find<CatalogHostState>() != null),
                 sp.Require<EvictionOptions>(),
                 sp.Require<CacheExpiryAuthority>(),
                 (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null,
-                localWriteLimit,
-                sp.Require<PayloadStore>(),
-                sp.Find<CatalogHostState>() != null));
+                localWriteLimit));
             _ = services.Own<ILocalCacheOwner<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
             _ = services.Own<ILocalCache<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
             _ = services.Own<ILocalCacheReadOperations<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());

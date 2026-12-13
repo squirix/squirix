@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
+using Squirix.Server.LocalCache.Acorin;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -15,25 +16,29 @@ namespace Squirix.Server.UnitTests.LocalCache;
 public sealed class OrderedScanTests
 {
     /// <summary>The scan seeks past a nonresident key, crosses a batch boundary, and observes recovery and removal.</summary>
+    /// <param name="keyed">Whether to split values over Acorin groups.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    public async Task SeeksWithinNamespaceAcrossBatches(CancellationToken token)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SeeksWithinNamespaceAcrossBatches(bool keyed, CancellationToken token)
     {
         const string cacheName = "scan";
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), indexRedisSlots: true);
+        using var payloads = keyed ? PayloadStore.Create() : null;
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), (payloads, true));
         for (var number = 259; number >= 0; number--)
         {
             var key = string.Create(CultureInfo.InvariantCulture, $"k{number:D3}");
-            cache.Set(new CacheKey(cacheName, key), new NodeCacheEntry<string>("value"), token);
+            cache.Set(new CacheKey(cacheName, key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("value")), token);
         }
 
-        cache.Set(new CacheKey("other", "k001"), new NodeCacheEntry<string>("other"), token);
+        cache.Set(new CacheKey("other", "k001"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("other")), token);
         _ = cache.Remove(new CacheKey(cacheName, "k000"), token);
         _ = cache.Remove(new CacheKey(cacheName, "k012"), token);
-        await cache.InsertRecoveryAsync(new CacheKey(cacheName, "k011a"), new NodeCacheEntry<string>("restored"), token);
+        await cache.InsertRecoveryAsync(new CacheKey(cacheName, "k011a"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("restored")), token);
 
         var keys = new List<CacheKey>();
-        await foreach (var key in cache.Reader.EnumerateScanKeysAsync(cacheName, "k000", token))
+        await foreach (var key in cache.Inventory.EnumerateScanKeysAsync(cacheName, "k000", token))
             keys.Add(key);
 
         _ = await Assert.That(keys.Count).IsEqualTo(259);

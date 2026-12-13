@@ -136,22 +136,17 @@ internal sealed class SlotPage<T> : SlotPageBase
     /// <summary>Replaces what a read returns in one write; call under the cache lock.</summary>
     /// <param name="offset">The slot whose optional fields participate in this read or write.</param>
     /// <param name="key">The storage key representation for this value.</param>
-    /// <param name="value">The stored value or Acorin marker.</param>
-    /// <param name="version">The entry version.</param>
-    /// <param name="expiresUtc">The absolute deadline.</param>
-    /// <param name="tags">The entry tags.</param>
-    /// <param name="origin">The durable replica origin.</param>
-    /// <param name="inheritedVersion">The version inherited at handoff.</param>
-    internal void Write(int offset, CacheKey key, T? value, long version, DateTime? expiresUtc, FrozenDictionary<string, string>? tags, in ReplicaEntryOrigin origin, ReplicaEntryVersion? inheritedVersion)
+    /// <param name="entry">The value or Acorin marker and its metadata.</param>
+    internal void Write(int offset, CacheKey key, in CacheEntryRead<T> entry)
     {
         var odd = BeginWrite();
         try
         {
-            StorePayload(offset, new SlotPayload<T>(key, value));
-            SetVersion(offset, version);
-            SetDeadline(offset, expiresUtc);
-            SetTags(offset, tags);
-            SetOrigin(offset, origin, inheritedVersion);
+            StorePayload(offset, new SlotPayload<T>(key, entry.Value));
+            SetVersion(offset, entry.Version);
+            SetDeadline(offset, entry.ExpiresUtc);
+            SetTags(offset, entry.Tags);
+            SetOrigin(offset, entry.ReplicaOrigin, entry.InheritedVersion);
         }
         finally
         {

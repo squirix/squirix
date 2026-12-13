@@ -20,10 +20,10 @@ internal sealed class ReplicaSourceImageCopy
 
     private static readonly HandoffBoundary EmptySlotSplit = HandoffBoundary.FromKey(ServerCacheNames.DefaultNamespace, "m"u8);
 
-    private readonly NodeCache<StoredValue> _local;
+    private readonly ILocalCacheOwner<StoredValue> _local;
     private readonly CatalogHandoffEvents _events;
 
-    internal ReplicaSourceImageCopy(NodeCache<StoredValue> local, CatalogHandoffEvents events)
+    internal ReplicaSourceImageCopy(ILocalCacheOwner<StoredValue> local, CatalogHandoffEvents events)
     {
         _local = local;
         _events = events;
@@ -80,9 +80,9 @@ internal sealed class ReplicaSourceImageCopy
     }
 
     internal static async IAsyncEnumerable<ReplicaStateEntry> EnumerateImageEntriesAsync(
-        NodeCache<StoredValue> cache, HandoffInterval interval, [EnumeratorCancellation] CancellationToken token)
+        ILocalCacheOwner<StoredValue> cache, HandoffInterval interval, [EnumeratorCancellation] CancellationToken token)
     {
-        await foreach (var (key, entry) in cache.Reader.EnumerateSlotAsync(interval.Slot, token).ConfigureAwait(false))
+        await foreach (var (key, entry) in cache.Inventory.EnumerateSlotAsync(interval.Slot, token).ConfigureAwait(false))
         {
             var keyBytes = Encoding.UTF8.GetBytes(key.Key);
             if (HandoffInterval.Contains(interval, key.Namespace, keyBytes))
@@ -111,7 +111,7 @@ internal sealed class ReplicaSourceImageCopy
         ArgumentOutOfRangeException.ThrowIfLessThan(byteBudget, HandoffFields.ImageChunkBytes);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(byteBudget, ReplicaTransferOptions.EntryBatchTargetBytes);
         var next = new SortedList<HandoffBoundary, long>(Comparer<HandoffBoundary>.Create(HandoffBoundary.Compare));
-        await foreach (var (key, entry) in _local.Reader.EnumerateSlotAsync(remaining.Slot, token).ConfigureAwait(false))
+        await foreach (var (key, entry) in _local.Inventory.EnumerateSlotAsync(remaining.Slot, token).ConfigureAwait(false))
         {
             var keyBytes = Encoding.UTF8.GetBytes(key.Key);
             if (!HandoffInterval.Contains(remaining, key.Namespace, keyBytes))

@@ -8,6 +8,7 @@ using Squirix.ProtocolModel;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache;
+using Squirix.Server.LocalCache.Acorin;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
@@ -31,14 +32,18 @@ public sealed class SlotInventoryConformanceTests
 
     /// <summary>Indexed traversal and fallback agree with the model through apply and cold restoration.</summary>
     /// <param name="indexed">Whether the resident slot index is active.</param>
+    /// <param name="keyed">Whether to split values over Acorin groups.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task ServerInventoryTraceMatchesModel(bool indexed, CancellationToken token)
+    [Arguments(true, false)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    [Arguments(false, true)]
+    public async Task ServerInventoryTraceMatchesModel(bool indexed, bool keyed, CancellationToken token)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var cache = NewCache(clock, indexed);
+        using var payloads = keyed ? PayloadStore.Create() : null;
+        var cache = NewCache(clock, indexed, payloads);
         var applied = new ClientCache<StoredValue>(cache, cache);
         var model = new SlotInventoryTrace();
         var deadline = clock.GetUtcNow().AddSeconds(2).UtcDateTime.Ticks;
@@ -69,7 +74,8 @@ public sealed class SlotInventoryConformanceTests
         model.Remove(a.Slot, a.Namespace, a.Key);
         await VerifyImageAsync(cache, model, "remove and committed expiry", token);
 
-        var restarted = NewCache(clock, indexed);
+        using var restartedPayloads = keyed ? PayloadStore.Create() : null;
+        var restarted = NewCache(clock, indexed, restartedPayloads);
         foreach (var row in checkpoint)
             await RestoreAsync(restarted, row, token);
 
@@ -103,8 +109,8 @@ public sealed class SlotInventoryConformanceTests
         _ = await Assert.That(state.ExportResolved(out _, 6, OtherSlot)[0].OperationId).IsEqualTo("outside");
     }
 
-    private static NodeCache<StoredValue> NewCache(TimeProvider clock, bool indexed) =>
-        new(clock, null, expiry: CacheExpiryAuthority.CommittedRecords, indexRedisSlots: indexed);
+    private static NodeCache<StoredValue> NewCache(TimeProvider clock, bool indexed, PayloadStore? payloads) =>
+        new(clock, null, (payloads, indexed), expiry: CacheExpiryAuthority.CommittedRecords);
 
     private static async Task VerifyImageAsync(
         NodeCache<StoredValue> cache, SlotInventoryTrace model, string checkpoint, CancellationToken token)

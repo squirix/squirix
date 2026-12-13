@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using Squirix.Server.Core;
 
@@ -15,11 +14,7 @@ internal interface ILocalCacheOwner<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
     bool HasCapacity { get; }
 
-    IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, CancellationToken cancellationToken);
-
-    IAsyncEnumerable<CacheKey> EnumerateKeysAsync(int? slot, bool includeExpired, CancellationToken cancellationToken);
-
-    IAsyncEnumerable<CacheKey> EnumerateScanKeysAsync(string cacheName, string afterKey, CancellationToken cancellationToken);
+    ILocalCacheSlotInventory<T> Inventory { get; }
 
     NodeCacheValueResult<T> GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken);
 
