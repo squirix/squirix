@@ -20,7 +20,7 @@ public class ExpiredEntryRemovalBenchmarks
 
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private CacheKey[] _keys = [];
-    private PhysicalCache<StoredValue>? _cache;
+    private NodeCache<StoredValue>? _cache;
 
     /// <summary>Gets or sets the number of entries past their deadline at the time of the pass; -1 means every entry.</summary>
     [Params(0, 1024, -1)]
@@ -41,7 +41,7 @@ public class ExpiredEntryRemovalBenchmarks
     public void Setup()
     {
         var clock = new StepClock(Start);
-        _cache = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        _cache = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         _keys = _keys.Length == Stored ? _keys : CreateKeys(Stored);
         var due = Due < 0 ? Stored : Due;
         for (var i = 0; i < Stored; i++)

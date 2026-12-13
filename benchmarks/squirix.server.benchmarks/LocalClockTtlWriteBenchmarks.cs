@@ -19,7 +19,7 @@ public class LocalClockTtlWriteBenchmarks
     private const int WritesPerInvocation = 100_000;
     private static readonly StoredValue SmallText = StoredValue.FromText("v");
     private CacheKey[] _keys = [];
-    private PhysicalCache<StoredValue>? _cache;
+    private NodeCache<StoredValue>? _cache;
 
     /// <summary>Gets or sets the number of stored entries, every one with a deadline.</summary>
     [Params(100_000, 1_000_000)]
@@ -40,7 +40,7 @@ public class LocalClockTtlWriteBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _cache = new PhysicalCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        _cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         _keys = new CacheKey[Stored];
         for (var i = 0; i < Stored; i++)
         {

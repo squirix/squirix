@@ -87,7 +87,7 @@ public sealed class RespCacheTests
         await ExchangeAsync(stream, RespTestHost.Command("GET", key), "$3\r\nyes\r\n", cancellationToken);
         await FillSlotPageAsync(native, cancellationToken);
 
-        var stored = host.Server.Services.GetRequiredService<PhysicalCache<StoredValue>>().GetValue(new CacheKey("resp", key), cancellationToken);
+        var stored = host.Server.Services.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey("resp", key), cancellationToken);
         _ = await Assert.That(stored.Value.IsSlice).IsTrue();
         await ExchangeAsync(stream, RespTestHost.Command("GET", key), "$3\r\nyes\r\n", cancellationToken);
         await ExchangeAsync(stream, RespTestHost.Command("GET", "cache:🦉:界"), "$-1\r\n", cancellationToken);
@@ -114,7 +114,7 @@ public sealed class RespCacheTests
         _ = await WriteNativeAsync(cache, request.Key, new CacheValue { BinaryValue = original }, cancellationToken);
 
         await FillSlotPageAsync(cache, cancellationToken);
-        var physical = host.Server.Services.GetRequiredService<PhysicalCache<StoredValue>>();
+        var physical = host.Server.Services.GetRequiredService<NodeCache<StoredValue>>();
         var stored = physical.GetValue(new CacheKey("resp", request.Key), cancellationToken);
         _ = await Assert.That(stored.Value.IsSlice).IsTrue();
 

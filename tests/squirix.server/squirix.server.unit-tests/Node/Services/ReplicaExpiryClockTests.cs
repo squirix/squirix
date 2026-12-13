@@ -190,7 +190,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         var log = new EventRecordingLogger();
         var gateway = new ReplicaCommitterDoubles.ParkingGateway { HeldNode = "n2" };
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var committer = CreateCommitter(registry, gateway, new ClientCache<StoredValue>(physical, physical), clock, log, (shutdownClock, budget));
         try
         {
@@ -242,7 +242,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         clock.Advance(Ttl);
         _ = await leader.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken);
         var records = await RecordsAsync(leader.Registry, cancellationToken);
-        var followerPhysical = new PhysicalCache<StoredValue>(new FakeTimeProvider(Start + (Ttl * 10)), new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var followerPhysical = new NodeCache<StoredValue>(new FakeTimeProvider(Start + (Ttl * 10)), new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var follower = new ClientCache<StoredValue>(followerPhysical, followerPhysical);
 
         await ReplicaCacheApplier.ApplyAsync(follower, records[0], cancellationToken);
@@ -496,7 +496,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         internal Leader(ReplicaGroupRegistry registry, FakeTimeProvider clock)
         {
             Registry = registry;
-            Physical = new PhysicalCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+            Physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
             var local = new ClientCache<StoredValue>(Physical, Physical);
             Committer = CreateCommitter(registry, Gateway, local, clock);
             Cache = new ReplicatedCache(local, LeadOwn(Committer));
@@ -508,7 +508,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
 
         internal ScriptedGateway Gateway { get; } = new();
 
-        internal PhysicalCache<StoredValue> Physical { get; }
+        internal NodeCache<StoredValue> Physical { get; }
 
         internal ReplicaGroupRegistry Registry { get; }
 

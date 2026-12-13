@@ -13,7 +13,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.LocalCache;
 
 /// <summary>
-/// Unit tests for <see cref="PhysicalCache{T}" /> expiration and expiration handling.
+/// Unit tests for <see cref="NodeCache{T}" /> expiration and expiration handling.
 /// Verifies both relative expiration (<see cref="NodeCacheEntry{T}.Expiration" />) and absolute
 /// expiration (<see cref="NodeCacheEntry{T}.ExpiresUtc" />).
 /// </summary>
@@ -26,7 +26,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task AddPreservesAbsoluteExpiry(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
 
         var expiresUtc = timeProvider.GetUtcNow().UtcDateTime.AddSeconds(5);
         var added = cache.TryAdd(CacheKey.Default("k"), new NodeCacheEntry<string> { Value = "v", ExpiresUtc = expiresUtc }, cancellationToken);
@@ -47,7 +47,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task AddReplacesExpiredEntry(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
 
         _ = await Assert.That(
                              cache.TryAdd(
@@ -68,7 +68,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task EarliestAbsoluteDeadlineWins(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
         cache.Set(
@@ -90,7 +90,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task EarliestDeadlineWins(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
         cache.Set(
@@ -119,7 +119,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task ExpirationSyncTheoryTest(int expirationMs, int sleepMs, bool useAbsoluteExpires, CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
 
         var entry = useAbsoluteExpires
             ? new NodeCacheEntry<string> { Value = "v", ExpiresUtc = timeProvider.GetUtcNow().UtcDateTime.AddMilliseconds(expirationMs) }
@@ -147,7 +147,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task PresenceAfterDelaySyncTheoryTest(int? expirationMs, int? expiresMs, bool shouldStillExist, CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
 
         var entry = new NodeCacheEntry<string>
         {
@@ -169,7 +169,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task RawReadDoesNotDeleteExpiredEntry(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var cache = new PhysicalCache<string>(time, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(time, new CacheEntrySizeEstimator<string>());
         var key = new CacheKey("default", "key-a");
         cache.Set(key, new NodeCacheEntry<string>("value", expiresUtc: DateTime.UnixEpoch.AddSeconds(1)), cancellationToken);
         time.Advance(TimeSpan.FromSeconds(2));
@@ -186,7 +186,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task RemoveExpiredKeyReturnsFalse(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
 
         cache.Set(CacheKey.Default("k"), new NodeCacheEntry<string> { Value = "v", Expiration = TimeSpan.FromMilliseconds(10) }, cancellationToken);
 
@@ -202,7 +202,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task SetAsyncSaturatesHugeRelativeExpiration(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
 
         cache.Set(CacheKey.Default("k"), new NodeCacheEntry<string> { Value = "v", Expiration = TimeSpan.MaxValue }, cancellationToken);
 
@@ -217,7 +217,7 @@ public sealed class CacheExpirationTests : ServerUnitTestBase
     public async Task TouchAsyncSaturatesHugeExpiration(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new PhysicalCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
 
         cache.Set(CacheKey.Default("k"), new NodeCacheEntry<string> { Value = "v", Expiration = TimeSpan.FromMinutes(1) }, cancellationToken);
         _ = await Assert.That(cache.Touch(CacheKey.Default("k"), TimeSpan.MaxValue, cancellationToken)).IsTrue();

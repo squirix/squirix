@@ -96,7 +96,7 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
         var wiped = await cluster.RestartWipedNodeAsync(Follower, cancellationToken);
         var copy = await WipedCluster.AwaitRepairedCopyAsync(wiped, WipedCluster.OwnerId, WipedCluster.OwnerId, cancellationToken);
         var leader = await WipedCluster.Log(owner, WipedCluster.OwnerId).GetStatusAsync(cancellationToken);
-        var local = wiped.GetRequiredService<PhysicalCache<StoredValue>>();
+        var local = wiped.GetRequiredService<NodeCache<StoredValue>>();
         var cacheKey = new CacheKey(WipedCluster.CacheName, key);
         var repaired = local.GetValue(cacheKey, cancellationToken).Value;
         await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), WipedCluster.CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("after"), Version = 2 }, cancellationToken);

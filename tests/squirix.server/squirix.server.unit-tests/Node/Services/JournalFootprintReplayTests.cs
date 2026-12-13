@@ -36,7 +36,7 @@ public sealed class JournalFootprintReplayTests : IsolatedStorageTestBase
     public async Task NumericValuesKeepAccountedBytes(CancellationToken cancellationToken)
     {
         var estimator = new CacheEntrySizeEstimator<object?>();
-        var written = new PhysicalCache<object?>(TimeProvider.System, estimator);
+        var written = new NodeCache<object?>(TimeProvider.System, estimator);
         const short shortValue = 4;
         const byte byteValue = 5;
         object?[] values = [7, 3u, shortValue, byteValue, 1.5f, 2.5d, 9L];

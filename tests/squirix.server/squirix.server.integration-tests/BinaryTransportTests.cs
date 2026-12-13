@@ -281,7 +281,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await client.SetEntryAsync(Request(key, expected), cancellationToken: cancellationToken);
         foreach (var id in WipedCluster.Nodes)
         {
-            var local = cluster[id].GetRequiredService<PhysicalCache<StoredValue>>();
+            var local = cluster[id].GetRequiredService<NodeCache<StoredValue>>();
             await (Cache: local, Key: new CacheKey(CacheName, key), Expected: expected).WaitUntilValueAsync(
                 static (state, token) => ValueTask.FromResult(
                     state.Cache.GetValue(state.Key, token).Value is { Kind: StoredValueKind.Binary } binary && binary.Bytes.AsSpan().SequenceEqual(state.Expected)),
@@ -291,7 +291,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
 
         var repaired = await cluster.RestartWipedNodeAsync("node-c", cancellationToken);
         _ = await WipedCluster.AwaitRepairedCopyAsync(repaired, "node-a", "node-a", cancellationToken);
-        var recovered = repaired.GetRequiredService<PhysicalCache<StoredValue>>().GetValue(new CacheKey(CacheName, key), cancellationToken);
+        var recovered = repaired.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey(CacheName, key), cancellationToken);
         var value = StoredValueProbe.Binary(recovered.Value);
         _ = await Assert.That(value.AsSpan().SequenceEqual(expected)).IsTrue();
         await AssertValueAsync(client, key, expected, cancellationToken);
@@ -769,7 +769,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     {
         var repaired = await cluster.RestartWipedNodeAsync("node-c", cancellationToken);
         _ = await WipedCluster.AwaitRepairedCopyAsync(repaired, "node-a", "node-a", cancellationToken);
-        ILocalCacheReadOperations<StoredValue> local = repaired.GetRequiredService<PhysicalCache<StoredValue>>();
+        ILocalCacheReadOperations<StoredValue> local = repaired.GetRequiredService<NodeCache<StoredValue>>();
         var record = local.GetValueWithDeadline(key, cancellationToken);
         _ = await Assert.That(record.ExpiresUtc).IsEqualTo(DateTimeOffset.FromUnixTimeMilliseconds(cap).UtcDateTime);
         var envelope = StoredValueProbe.Binary(record.Value);

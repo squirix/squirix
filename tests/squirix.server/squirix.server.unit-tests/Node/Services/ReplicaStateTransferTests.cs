@@ -211,7 +211,7 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-state-apply-equal");
         await using var harness = await OpenAsync(dir, cancellationToken);
         var now = harness.Clock.GetUtcNow().UtcDateTime;
-        var physical = new PhysicalCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var follower = new ClientCache<StoredValue>(physical, physical);
         var factory = new ReplicaMutationFactory(follower, "g1", 1UL, harness.Clock, NullLogger.Instance);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "red", ["size"] = "m" }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -283,7 +283,7 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
 
     private static long ReferenceBytes(ReplicaStateHarness harness, DateTime now, CancellationToken cancellationToken)
     {
-        var reference = new PhysicalCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var reference = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         reference.Set(new CacheKey(CacheName, "other-1"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("old")), cancellationToken);
         reference.Set(new CacheKey(CacheName, "g-new-1"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1")), cancellationToken);
         reference.Set(new CacheKey(CacheName, "g-new-2"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v2"), 1, now.AddHours(1)), cancellationToken);

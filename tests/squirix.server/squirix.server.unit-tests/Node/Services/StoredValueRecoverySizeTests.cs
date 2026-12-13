@@ -27,7 +27,7 @@ public sealed class StoredValueRecoverySizeTests
     public async Task EveryDecodedPayloadKindIsMeasurable(CancellationToken cancellationToken)
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var cache = new PhysicalCache<StoredValue>(TimeProvider.System, estimator);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, estimator);
         ILocalCacheStats stats = cache;
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "t1" }.ToFrozenDictionary();
         var deadline = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);

@@ -16,7 +16,7 @@ namespace Squirix.Server.UnitTests.Memory;
 
 /// <summary>An update records the estimate of the entry it leaves, whatever the value, deadline and tags of the entry.</summary>
 [Immutable]
-public sealed class PhysicalCacheUpdateFootprintTests : ServerUnitTestBase
+public sealed class NodeCacheUpdateFootprintTests : ServerUnitTestBase
 {
     private static readonly CacheEntrySizeEstimator<StoredValue> Estimator = new();
     private static readonly CacheKey Key = new("ns", "k");
@@ -38,7 +38,7 @@ public sealed class PhysicalCacheUpdateFootprintTests : ServerUnitTestBase
     [Arguments(true, true, true)]
     public async Task UpdateRecordsEstimateOfResultingEntry(bool jsonValue, bool withDeadline, bool withTags, CancellationToken cancellationToken)
     {
-        var cache = new PhysicalCache<StoredValue>(new FakeTimeProvider(Start), Estimator);
+        var cache = new NodeCache<StoredValue>(new FakeTimeProvider(Start), Estimator);
         DateTime? expiresUtc = withDeadline ? Start.UtcDateTime.AddHours(1) : null;
         var tags = withTags ? new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "blue", ["tier"] = "gold" }.ToFrozenDictionary(StringComparer.Ordinal) : null;
         cache.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("initial"), 1, expiresUtc, tags: tags), cancellationToken);

@@ -35,7 +35,7 @@ public class CacheWriteSizingBenchmarks
         _meter = new Meter("Squirix.Benchmarks.StringSizing");
         _value = StoredValue.FromText(new string(Unicode ? '\u754c' : 'x', Length));
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new PhysicalCache<StoredValue>(TimeProvider.System, estimator);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
         var client = new ClientCache<StoredValue>(physical, physical);
         var gate = new PressureGate(
             new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1_000_000_000 }),

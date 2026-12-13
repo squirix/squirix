@@ -81,7 +81,7 @@ internal static class NodeHost
 
             return services =>
             {
-                // Register as the base TimeProvider type so the server's PhysicalCache
+                // Register as the base TimeProvider type so the server's NodeCache
                 // (which resolves TimeProvider via DI) picks up the controllable fake instead of
                 // the real-time TimeProvider.System default. RemoveAll guarantees the fake wins
                 // over the TryAddSingleton(TimeProvider.System) registered by AddSquirixRuntimeServices.
