@@ -7,19 +7,16 @@
 [![Slack](https://img.shields.io/badge/Slack-join-4A154B?logo=slack&logoColor=white)](https://squirix.slack.com)
 
 Distributed cache for **.NET 10 and .NET 11**. Apps use the `Squirix` client SDK over TCP with optional TLS; server nodes own
-cache state, routing, durability, and ops endpoints.
-Replica groups favor consistency over availability (CP in CAP, PC/EC in PACELC); see
-[consistency](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/consistency.md#cap-and-pacelc) .
+cache state, routing, durability, and ops endpoints. Replica groups favor consistency over availability (CP in CAP, PC/EC in
+PACELC).
 
-[Website](https://squirix.io/) · [Getting started](https://squirix.io/docs/getting-started/) · [Blog](https://squirix.io/blog/)
+[Website](https://squirix.io/) · [Blog](https://squirix.io/blog/) · [Release notes](https://github.com/squirix/squirix/releases)
 
-[Release notes](https://github.com/squirix/squirix/releases)
-
-[![Powered by NDepend](https://raw.githubusercontent.com/squirix/squirix/4d354f443730b35ef081735a79163cd95b010d89/docs/assets/powered-by-ndepend.png)](https://www.ndepend.com/)
+[![Powered by NDepend](https://raw.githubusercontent.com/squirix/docs/main/docs/squirix/assets/powered-by-ndepend.png)](https://www.ndepend.com/)
 
 ## NuGet packages
 
-All packages are published under the [squirix NuGet profile](https://www.nuget.org/profiles/squirix):
+All packages are published under the squirix [NuGet](https://www.nuget.org/profiles/squirix):
 
 | Package | Role |
 | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
@@ -94,53 +91,45 @@ The server stores entries in memory by default. To enable journal and snapshot p
 squirix-server run --persist --data-dir data
 ```
 
-The quick start and persistence examples use plain TCP on loopback, so no certificate setup is required.
-For TLS, Docker, JWT authentication, and embedding a server node, see [Getting started](https://squirix.io/docs/getting-started/).
+The quick start and persistence examples use plain TCP on loopback, so no certificate setup is required. TLS, Docker, JWT
+authentication, and embedding a server node are covered in the squirix docs.
+
 JWT-protected cache connections authenticate once per physical connection; update SDK and server together.
-See
-[cache connection authentication](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/security/connection-authentication.md)
-for the breaking transport change and proxy requirements.
 
 ## How it works
 
 Applications connect through the Squirix client SDK over TCP with optional TLS.
 The server routes each key to its owner or the current leader of its replica group.
 
-![Squirix request routing, replication, and local storage](https://raw.githubusercontent.com/squirix/squirix/4d354f443730b35ef081735a79163cd95b010d89/docs/assets/squirix-architecture.svg)
+![Squirix request routing, replication, and local storage](https://raw.githubusercontent.com/squirix/docs/main/docs/squirix/assets/squirix-architecture.svg)
 
 Entries are stored in memory. Optional persistence uses local logs and snapshots to recover state after a restart.
 Replicated deployments require persistence and internode mTLS; writes reach a durable quorum before they are applied to memory.
 With quorum reads enabled, the leader confirms its read index with a majority before reading local memory.
 
-See [Clustering](https://squirix.io/docs/clustering/), [Persistence](https://squirix.io/docs/persistence/),
-and [Consistency](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/consistency.md) for configuration and guarantees.
-
 ## Microsoft distributed caching
 
 The caching adapter provides `IDistributedCache` and integrates with Microsoft HybridCache as its secondary cache.
-See the [provider guide](https://squirix.io/docs/distributed-cache/) and the [HybridCache sample](samples/hybrid-cache/README.md).
+A complete setup lives in `samples/hybrid-cache`.
 
 ## Examples
 
-- [Share a cache between two console processes](https://squirix.io/#example).
-- [Share a typed cache across processes](samples/shared-cache/README.md).
+- `samples/shared-cache` — share a typed cache across processes.
+- `samples/hybrid-cache` — HybridCache with squirix as the secondary cache.
 
 ## Documentation
 
-- [SDK and server appsettings.json](https://squirix.io/docs/configuration/) · [Getting started](https://squirix.io/docs/getting-started/) · [Client & server](https://squirix.io/docs/client-server/)
-- [Persistence](https://squirix.io/docs/persistence/) · [Clustering](https://squirix.io/docs/clustering/) · [Observability](https://squirix.io/docs/observability/)
-- [API](https://squirix.io/docs/api/) · [Architecture](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/architecture.md) · [Operations](https://squirix.io/docs/operations/)
-- [Operational runbook](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/operational-runbook.md) · [Security (internode mTLS)](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/security/internode-mtls.md)
-- [RESP cache endpoint](https://squirix.io/docs/resp/) · [Related projects](https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/related-projects.md)
+Guides for installing, configuring, and operating squirix live in the [squirix/docs](https://github.com/squirix/docs/): quick start,
+API reference, configuration, clustering and consistency, persistence, observability, and the operational runbook.
 
 ## Contributing
 
-[Issues](https://github.com/squirix/squirix/issues) · [contributing.md](contributing.md) · [admin@squirix.io](mailto:admin@squirix.io)
+[Issues](https://github.com/squirix/squirix/issues) · [admin@squirix.io](mailto:admin@squirix.io)
 
 ## SAST Tools
 
 [PVS-Studio](https://pvs-studio.com/pvs-studio/?utm_source=website&utm_medium=github&utm_campaign=open_source) -
-static code analyzer for Enterprise (C, C++, C#, Go, and Java) and Web (JS and TS) development.
+Static code analyzer for Enterprise (C, C++, C#, Go, and Java) and Web (JS and TS) development.
 
 ## License
 
