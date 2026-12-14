@@ -18,11 +18,13 @@ internal static class DynamicTopologyProbe
     {
         using var channel = new PublicBinaryChannel(endpoint);
         var view = await new CacheWireClient(channel).ReadTopologyAsync(1, token).ConfigureAwait(false);
-        var placement = FindOwnership(view, RedisHashSlot.GetSlot(key), 0);
+        var slot = RedisHashSlot.GetSlot(key);
+        var placement = FindOwnership(view, slot, 0);
+        var leader = placement is { } owner ? FindLeader(view, owner.GroupId) : null;
         var report = new StringBuilder();
         _ = report.AppendLine(
             CultureInfo.InvariantCulture,
-            $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}, observed epoch {placement?.Epoch}.");
+            $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}. Slot {slot}, owner {placement?.GroupId}, epoch {placement?.Epoch}, leader {leader?.Endpoint}, term {leader?.Term}.");
         foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
         {
             _ = report.Append(CultureInfo.InvariantCulture, $"Group {group.GroupId}, leader {group.LeaderNodeId}, term {group.LeaderTerm}, voters:");
@@ -416,6 +418,21 @@ internal static class DynamicTopologyProbe
         }
 
         return null;
+    }
+
+    internal static class Diagnostics
+    {
+        internal static async Task<string> ReadObservationAsync(Uri observer, string key, CancellationToken token)
+        {
+            try
+            {
+                return await DynamicTopologyProbe.DescribeAsync(observer, key, token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is ServerCallException or OperationCanceledException)
+            {
+                return $"Topology unavailable for {key}: {error.Message}";
+            }
+        }
     }
 
     internal static class Balance

@@ -329,6 +329,8 @@ internal static class DynamicRespHandoff
         var (stationary, _) = await ReadWhenAvailableAsync(cache, Stationary, token);
         _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
         _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
+        var observer = E2EThrowHelper.Required(Array.Find(members, process => process != offline), "No topology observer survived.");
+        var routesBefore = await DescribeMeasuredRoutesAsync(observer.Uri, token);
         var before = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
         var reads = new double[Pairs];
         var writes = new double[Pairs];
@@ -353,7 +355,7 @@ internal static class DynamicRespHandoff
         var elapsed = Stopwatch.GetElapsedTime(start);
         var traffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in before);
         var expected = new DynamicRouteMetrics.RespTraffic((2L * Pairs) + readRefusals + writeRefusals, 0, 0, 0, 0);
-        _ = await Assert.That(traffic).IsEqualTo(expected);
+        await VerifyMeasuredTrafficAsync(observer.Uri, offline, routesBefore, traffic, expected, token);
         Array.Sort(reads);
         Array.Sort(writes);
         return new JsonObject
@@ -375,6 +377,37 @@ internal static class DynamicRespHandoff
             ["askReplies"] = traffic.AskReplies,
             ["askingRequests"] = traffic.AskingRequests,
         };
+    }
+
+    private static async Task VerifyMeasuredTrafficAsync(
+        Uri observer,
+        ServerProcess? offline,
+        string routesBefore,
+        DynamicRouteMetrics.RespTraffic traffic,
+        DynamicRouteMetrics.RespTraffic expected,
+        CancellationToken token)
+    {
+        if (traffic != expected)
+        {
+            var routesAfter = await DescribeMeasuredRoutesAsync(observer, token);
+            var phase = offline == null ? "after cutover" : $"after stopping {offline.Uri}";
+            await Console.Out.WriteLineAsync(
+                $"RESP traffic {phase}. Observer {observer}. Expected {expected}, observed {traffic}.{Environment.NewLine}Before:{Environment.NewLine}{routesBefore}{Environment.NewLine}After:{Environment.NewLine}{routesAfter}".AsMemory(),
+                token);
+        }
+
+        _ = await Assert.That(traffic).IsEqualTo(expected);
+    }
+
+    private static async Task<string> DescribeMeasuredRoutesAsync(Uri observer, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(8));
+        var moving = DynamicTopologyProbe.Diagnostics.ReadObservationAsync(observer, Moving, limit.Token);
+        var stationary = DynamicTopologyProbe.Diagnostics.ReadObservationAsync(observer, Stationary, limit.Token);
+        var routes = await Task.WhenAll(moving, stationary);
+        token.ThrowIfCancellationRequested();
+        return $"Moving key:{Environment.NewLine}{routes[0]}{Environment.NewLine}Stationary key:{Environment.NewLine}{routes[1]}";
     }
 
     private static async Task ConfirmSetAsync(IDatabase cache, string key, string value, CancellationToken token) =>
