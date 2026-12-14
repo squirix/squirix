@@ -8,8 +8,10 @@ using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Networking.Scurry;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -41,6 +43,15 @@ public sealed class DynamicLargeTransferTests
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-large", token);
         var (source, oldEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Key(0), 1, token);
+
+        // Published ownership does not imply that the current leader can serve Native requests.
+        var beforeSeed = await Eventually.SucceedsAsync(
+            cache,
+            static (current, stopping) => current.GetEntryAsync(Key(0), stopping),
+            TimeSpan.FromSeconds(30),
+            [],
+            token);
+        _ = await Assert.That(beforeSeed.Found).IsFalse();
         await SeedAsync(cache, token);
 
         using var candidate = new DynamicProcessNode("large-candidate");
@@ -82,10 +93,37 @@ public sealed class DynamicLargeTransferTests
         for (var index = 0; index < Markers.Length; index++)
         {
             var payload = new string(Markers[index], ValueBytes);
-            await cache.SetAsync(Key(index), payload, expiration, token);
+            await SetSeedEntryAsync(cache, Key(index), payload, expiration, token);
         }
 
         await VerifyValuesAsync(cache, token);
+    }
+
+    private static async Task SetSeedEntryAsync(ICache<string> cache, string key, string value, CacheEntryOptions expiration, CancellationToken token)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(20));
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    await cache.SetAsync(key, value, expiration, limit.Token);
+                    return;
+                }
+                catch (SquirixTransportException error) when (error.StatusCode == CacheTransportStatusCode.Unavailable &&
+                    string.Equals(error.Message, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal))
+                {
+                    // This is a refusal before append. An ambiguous write outcome must still fail the test.
+                    await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, limit.Token);
+                }
+            }
+        }
+        catch (OperationCanceledException error) when (limit.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Native routing did not become available while seeding {key}.", error);
+        }
     }
 
     private static async Task VerifyValuesAsync(ICache<string> cache, CancellationToken token)
