@@ -1,6 +1,6 @@
 {
-  "baselineTag": "develop@f3603553338e",
-  "baselineCommit": "f3603553338e75728f1a79f49c2928e88410b94e",
+  "baselineTag": "dynamic-cluster@ecdc304511f7",
+  "baselineCommit": "ecdc304511f71ef117c4f16a6c3469e25bfbd5b0",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,
