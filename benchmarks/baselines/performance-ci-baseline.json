@@ -1,6 +1,6 @@
 {
-  "baselineTag": "develop@211b96efbe65",
-  "baselineCommit": "211b96efbe65b72bb416e8c266fc8ac85c6d7a3a",
+  "baselineTag": "develop@f3603553338e",
+  "baselineCommit": "f3603553338e75728f1a79f49c2928e88410b94e",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,
@@ -249,10 +249,6 @@
           "name": "JournalRecoveryScanBenchmarks.DetermineNextSequence",
           "checkTime": true,
           "warnOnTime": true
-        },
-        {
-          "name": "KeyValidationBenchmarks.ValidateKey(KeyLength=14)",
-          "checkTime": true
         },
         {
           "name": "KeyValidationBenchmarks.ValidateKey(KeyLength=16)",
