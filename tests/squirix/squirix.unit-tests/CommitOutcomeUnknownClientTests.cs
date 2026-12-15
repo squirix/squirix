@@ -49,6 +49,8 @@ public sealed class CommitOutcomeUnknownClientTests
     /// <param name="unconfirmed">Whether the mutation result must be treated as unknown.</param>
     [Test]
     [Arguments("cluster_route_unavailable", false)]
+    [Arguments("cluster_expiry_not_started", false)]
+    [Arguments("replica_expiration_pending", true)]
     [Arguments("slot_transfer_in_progress", false)]
     [Arguments("peer unavailable", true)]
     [Arguments("COMMIT_OUTCOME_UNKNOWN", true)]

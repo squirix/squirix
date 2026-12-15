@@ -467,7 +467,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         if (!relative)
             return now;
 
-        var start = ExpiryQuorum.RelativeStart(now);
+        var start = ExpiryQuorum.RelativeStart(now, _log, _groupId);
         return current?.ExpiresUtc is { } deadline && (start >= deadline) != (now >= deadline)
             ? throw ServerOpContract.ExpirationPending(new InvalidOperationException("The deadline crossed during expiration preparation."))
             : start;
