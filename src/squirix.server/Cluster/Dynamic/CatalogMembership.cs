@@ -1,0 +1,138 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using Squirix.Server.Attributes;
+
+namespace Squirix.Server.Cluster.Dynamic;
+
+/// <summary>The immutable admitted membership of one cluster at a catalog revision.</summary>
+[Immutable]
+internal sealed class CatalogMembership
+{
+    internal const int AdmissionVersion = 1;
+
+    private readonly ImmutableDictionary<string, CatalogAdmission> _byNode;
+    private readonly ImmutableDictionary<Guid, CatalogAdmission> _byOperation;
+    private readonly ImmutableHashSet<Guid> _incarnations;
+    private readonly ImmutableHashSet<(string Host, int Port)> _addresses;
+
+    internal CatalogMembership(Guid clusterId, ulong revision, ImmutableArray<CatalogAdmission> admissions)
+    {
+        if (clusterId == Guid.Empty || revision == 0 || admissions.IsDefaultOrEmpty)
+            throw new InvalidDataException("Catalog membership requires a committed cluster identity and its voters.");
+
+        var nodeIds = ImmutableDictionary.CreateBuilder<string, CatalogAdmission>(StringComparer.Ordinal);
+        var operations = ImmutableDictionary.CreateBuilder<Guid, CatalogAdmission>();
+        var incarnations = new HashSet<Guid>();
+        var addresses = new HashSet<(string Host, int Port)>();
+        var genesisCount = 0;
+        foreach (var admission in admissions)
+        {
+            if (admission == null || admission.Node == null || admission.Revision == 0 || admission.Revision > revision)
+                throw new InvalidDataException("Catalog membership contains an invalid admission.");
+
+            admission.Node.ValidateAddresses(addresses);
+            if (!nodeIds.TryAdd(admission.Node.NodeId, admission) || !incarnations.Add(admission.Node.Incarnation))
+                throw new InvalidDataException("Catalog membership repeats a node identity or disk incarnation.");
+
+            if (admission.OperationId == Guid.Empty)
+                genesisCount++;
+            else if (!operations.TryAdd(admission.OperationId, admission))
+                throw new InvalidDataException("Catalog membership repeats an admission operation ID.");
+        }
+
+        if (genesisCount is < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount)
+            throw new InvalidDataException("Catalog membership must retain its initial member identities.");
+
+        ClusterId = clusterId;
+        Revision = revision;
+        Admissions = admissions;
+        _byNode = nodeIds.ToImmutable();
+        _byOperation = operations.ToImmutable();
+        _incarnations = [.. incarnations];
+        _addresses = [.. addresses];
+    }
+
+    internal Guid ClusterId { get; }
+
+    internal ulong Revision { get; }
+
+    internal ImmutableArray<CatalogAdmission> Admissions { get; }
+
+    internal static CatalogMembership Bootstrap(GenesisManifest manifest, ulong committedIndex)
+    {
+        var canonical = manifest.Canonicalize();
+        var admissions = ImmutableArray.CreateBuilder<CatalogAdmission>(canonical.DataReplicaCount);
+        foreach (var voter in canonical.Members)
+            admissions.Add(new CatalogAdmission(voter, Guid.Empty, committedIndex));
+
+        return new CatalogMembership(manifest.ClusterId, committedIndex, admissions.MoveToImmutable());
+    }
+
+    internal (CatalogMembership Membership, CatalogAdmission? Admission) ApplyAdmission(CatalogJoinRequest request, string authenticatedNode, ulong committedIndex)
+    {
+        if (!IsAuthenticated(request, authenticatedNode))
+            return (this, null);
+
+        if (TryFind(request, out var previous))
+            return Repeat(previous, request.Node);
+        if (committedIndex <= Revision || _incarnations.Contains(request.Node.Incarnation) ||
+            !request.Node.TryAddAddresses([.. _addresses]))
+            return (this, null);
+
+        var admitted = new CatalogAdmission(request.Node, request.OperationId, committedIndex);
+        var updated = new CatalogMembership(ClusterId, committedIndex, Admissions.Add(admitted));
+        return (updated, admitted);
+    }
+
+    internal CatalogAdmission? FindReceipt(CatalogJoinRequest request, string authenticatedNode) =>
+        IsAuthenticated(request, authenticatedNode) && TryFind(request, out var admission) && admission.Node == request.Node
+            ? admission
+            : null;
+
+    internal CatalogAdmission? FindGenesisAdmission(CatalogNodeIdentity node) =>
+        _byNode.TryGetValue(node.NodeId, out var entry) && entry.OperationId == Guid.Empty && entry.Node == node ? entry : null;
+
+    internal CatalogNodeIdentity? FindNode(string nodeId) => _byNode.GetValueOrDefault(nodeId)?.Node;
+
+    internal bool Contains(string nodeId) => _byNode.ContainsKey(nodeId);
+
+    internal void ValidateSuccessor(CatalogMembership next, ulong previousCheckpointRevision)
+    {
+        if (next.ClusterId != ClusterId || next.Revision < Revision)
+            throw new InvalidDataException("Catalog membership rolled back or changed clusters.");
+
+        foreach (var entry in next.Admissions)
+        {
+            if (_byNode.TryGetValue(entry.Node.NodeId, out var previous))
+            {
+                if (entry != previous)
+                    throw new InvalidDataException("Catalog membership replaced an admitted identity.");
+            }
+            else if (entry.Revision <= previousCheckpointRevision)
+            {
+                throw new InvalidDataException("Catalog membership introduced an identity at an earlier revision.");
+            }
+        }
+
+        foreach (var entry in Admissions)
+        {
+            if (!next.Contains(entry.Node.NodeId))
+                throw new InvalidDataException("Catalog membership lost an admitted identity.");
+        }
+    }
+
+    private bool IsAuthenticated(CatalogJoinRequest request, string authenticatedNode) =>
+        request.ClusterId == ClusterId && request.ProtocolVersion == AdmissionVersion && request.OperationId != Guid.Empty &&
+        request.Node != null && !string.IsNullOrEmpty(authenticatedNode) && string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal);
+
+    private bool TryFind(CatalogJoinRequest request, [NotNullWhen(true)] out CatalogAdmission? admission) =>
+        _byOperation.TryGetValue(request.OperationId, out admission) || _byNode.TryGetValue(request.Node.NodeId, out admission);
+
+    private (CatalogMembership Membership, CatalogAdmission? Admission) Repeat(CatalogAdmission admission, CatalogNodeIdentity requested) =>
+        admission.Node == requested
+            ? (this, admission)
+            : (this, null);
+}
