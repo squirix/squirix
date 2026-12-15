@@ -91,14 +91,51 @@ public sealed class ServerWorkerTests
     public async Task TimeoutDefersStorageRelease(bool graceful, CancellationToken token)
     {
         var clock = new FakeTimeProvider();
-        var log = new EventRecordingLogger();
+        using var releaseLog = new ManualResetEventSlim();
+        var log = new BlockingLogger(releaseLog);
+        var drained = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var app = BuildApplyingNode(clock, log, drained);
+        var worker = app.Services.Require<ApplyingWorker>();
+        var store = app.Services.Require<Store>();
+        await app.StartAsync(token);
+        await worker.Entered.Task.WaitAsync(token);
+        IAsyncDisposable owner = graceful ? new SquirixServer.ApplicationHandle(app) : app;
+        var closing = owner.DisposeAsync().AsTask();
+        var advance = Task.CompletedTask;
+        try
+        {
+            await worker.Stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            clock.Advance(TimeSpan.FromSeconds(29));
+            _ = await Assert.That(closing.IsCompleted).IsFalse();
+            advance = ReachDeadlineAsync(clock);
+            await log.Recording.WhenLoggedAsync(3100).WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            await closing.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(log.Recording.Find(3100)?.Level).IsEqualTo(ServerLogLevel.Error);
+            _ = await Assert.That(store.Disposed).IsFalse();
+            _ = await Assert.That(drained.Task.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            releaseLog.Set();
+            _ = worker.Release.TrySetResult();
+            await advance.WaitAsync(token);
+            await store.Released.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        }
+
+        _ = await Assert.That(worker.Applied).IsTrue();
+        _ = await Assert.That(drained.Task.IsCompletedSuccessfully).IsEqualTo(graceful);
+        if (graceful)
+            _ = await Assert.That(await drained.Task.WaitAsync(token)).IsTrue();
+    }
+
+    private static ServerApplication BuildApplyingNode(TimeProvider clock, IServerLogger log, TaskCompletionSource<bool> drained)
+    {
         var components = new NodeServices();
         _ = components.Use<TimeProvider>(clock);
         _ = components.Own<IServerLoggerFactory>(_ => new FixedLoggerFactory(log));
         _ = components.Own(static _ => new Store());
         _ = components.Own(static provider => new ApplyingWorker(provider.Require<Store>()));
         _ = components.RunService(static provider => provider.Require<ApplyingWorker>());
-        var drained = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = components.RunService(provider =>
         {
             var applying = provider.Require<ApplyingWorker>();
@@ -108,34 +145,38 @@ public sealed class ServerWorkerTests
                 return ValueTask.CompletedTask;
             });
         });
-        var app = ServerApplication.Build(components);
-        var worker = app.Services.Require<ApplyingWorker>();
-        var store = app.Services.Require<Store>();
-        await app.StartAsync(token);
-        await worker.Entered.Task.WaitAsync(token);
-        IAsyncDisposable owner = graceful ? new SquirixServer.ApplicationHandle(app) : app;
-        var closing = owner.DisposeAsync().AsTask();
-        try
+        return ServerApplication.Build(components);
+    }
+
+    private static async Task ReachDeadlineAsync(FakeTimeProvider clock)
+    {
+        // Advancing the clock invokes the blocking log sink synchronously.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        clock.Advance(TimeSpan.FromSeconds(1));
+    }
+
+    private sealed class BlockingLogger : IServerLogger
+    {
+        private readonly ManualResetEventSlim _release;
+
+        internal BlockingLogger(ManualResetEventSlim release)
         {
-            await worker.Stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
-            clock.Advance(TimeSpan.FromSeconds(29));
-            _ = await Assert.That(closing.IsCompleted).IsFalse();
-            clock.Advance(TimeSpan.FromSeconds(1));
-            await closing.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
-            _ = await Assert.That(log.Find(3100)?.Level).IsEqualTo(ServerLogLevel.Error);
-            _ = await Assert.That(store.Disposed).IsFalse();
-            _ = await Assert.That(drained.Task.IsCompleted).IsFalse();
-        }
-        finally
-        {
-            _ = worker.Release.TrySetResult();
-            await store.Released.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _release = release;
         }
 
-        _ = await Assert.That(worker.Applied).IsTrue();
-        _ = await Assert.That(drained.Task.IsCompletedSuccessfully).IsEqualTo(graceful);
-        if (graceful)
-            _ = await Assert.That(await drained.Task.WaitAsync(token)).IsTrue();
+        internal EventRecordingLogger Recording { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(ServerLogLevel logLevel) => true;
+
+        public void Log<TState>(ServerLogLevel logLevel, ServerLogEventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            Recording.Log(logLevel, eventId, state, exception, formatter);
+            if (logLevel == ServerLogLevel.Error)
+                _release.Wait();
+        }
     }
 
     private sealed class Store : IDisposable

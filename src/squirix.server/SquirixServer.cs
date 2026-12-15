@@ -183,7 +183,8 @@ public sealed class SquirixServer : IAsyncDisposable
                 try
                 {
                     // Journal draining has its own durability budget after the other services have stopped.
-                    await _app.StopAsync(CancellationToken.None).ConfigureAwait(false);
+                    // The deadline already reports a timeout. Logging it again can block disposal on the same sink.
+                    _ = await _app.StopWithinBudgetAsync(CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {

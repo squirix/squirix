@@ -89,13 +89,20 @@ internal sealed class ServerApplication : IAsyncDisposable
 
     internal async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (!await StopWithinBudgetAsync(cancellationToken).ConfigureAwait(false))
+            throw new TimeoutException("Node shutdown exceeded the worker stop budget.");
+    }
+
+    internal async Task<bool> StopWithinBudgetAsync(CancellationToken cancellationToken)
+    {
         if (Interlocked.Exchange(ref _stopStarted, 1) == 0)
             _ = RunStopAsync(true, cancellationToken);
 
         if (!await _withinBudget.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false))
-            throw new TimeoutException("Node shutdown exceeded the worker stop budget.");
+            return false;
 
         await _stopped.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        return true;
     }
 
     private async Task RunStopAsync(bool graceful, CancellationToken token)
@@ -138,8 +145,8 @@ internal sealed class ServerApplication : IAsyncDisposable
 
     private void OnTimeout()
     {
-        _ = Isolated.Run(_logger, static logger => ShutdownLog.WorkerShutdownTimeout(logger));
         _ = _withinBudget.TrySetResult(false);
+        _ = Isolated.Run(_logger, static logger => ShutdownLog.WorkerShutdownTimeout(logger));
     }
 
     private async Task StopServicesAsync(List<Exception> failures, CancellationToken token)
