@@ -192,11 +192,12 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             static view => view.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
         var original = initial.Current!.Slots!.Find(slot);
         var target = Other(initial.Current.Groups!, original.GroupId);
+        var groups = (Source: original.GroupId.ToString("N"), Target: target.ToString("N"));
+        var staged = loss.ParkVolume != null ? await LargeStage.WriteAsync(hosts, groups.Source, tag, initial.Current.Revision, token) : null;
         var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
         using (var channel = CreateBinaryChannel(metadata.Address))
             await VerifyWriteAsync(new CacheWireClient(channel), key, token);
 
-        var groups = (Source: original.GroupId.ToString("N"), Target: target.ToString("N"));
         var before = await CreateRace.FindAsync(hosts, groups, null, token);
         await Task.WhenAll(
             CreateRace.VerifyAsync(before, ("before", original.Epoch, original.Epoch), (true, null), tag, token),
@@ -204,7 +205,6 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             network.LateReplies != null ? FreshReads.SeedAsync(before.Source, original.Epoch, token) : Task.CompletedTask);
 
         var beforeDecision = loss.LoseSource || loss.ParkVolume != null;
-        var staged = loss.ParkVolume != null ? await LargeStage.WriteAsync(before.Source, tag, token) : null;
         var transfer = await StartAsync(metadata, (slot, original, target), beforeDecision ? before.Source : null, token);
         var pendingPrefix = staged != null ? await LargeStage.CommitFirstChunkAsync(metadata, transfer, token) : null;
         if (!beforeDecision)
@@ -238,7 +238,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
         return loss.LoseSource || loss.LoseBoth
             ? null
-            : await LargeStage.PrepareRecoveryAsync(activePair.Target, (stopped.Address, key, tag), loss.LargeAfter, staged, token);
+            : await LargeStage.PrepareRecoveryAsync(hosts, activePair.Target, (stopped, key, tag), loss.LargeAfter, staged, token);
     }
 
     private static async Task<Authority> ObserveElectionAsync(
@@ -907,10 +907,46 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
     private static class LargeStage
     {
-        internal static async Task<LargeReplicaImage> WriteAsync(Authority authority, string tag, CancellationToken token)
+        internal static async Task<LargeReplicaImage> WriteAsync(
+            (ServerApplication App, Uri Address)[] hosts, string group, string tag, ulong revision, CancellationToken token)
         {
-            using var channel = CreateBinaryChannel(authority.Address);
-            return await LargeReplicaImage.StoreAsync(new CacheWireClient(channel), tag, token);
+            var leader = await ReadyLeaderAsync(token);
+            var channel = CreateBinaryChannel(leader.Address);
+            try
+            {
+                return await LargeReplicaImage.StoreAsync(AddAsync, tag, token);
+            }
+            finally
+            {
+                channel.Dispose();
+            }
+
+            async Task<Authority> ReadyLeaderAsync(CancellationToken stopping)
+            {
+                var current = await FindLeaderAsync(hosts, group, null, stopping);
+                await WaitForCatalogAsync(current, revision, stopping);
+                _ = await Assert.That(current.Committer.Applier.Owners!.GetOwner("large-snapshot", tag)).IsEqualTo(group);
+                return current;
+            }
+
+            async Task<TryAddAsyncResponse> AddAsync(TryAddEntryAsyncRequest request, CancellationToken stopping)
+            {
+                var retries = 0;
+                while (true)
+                {
+                    try
+                    {
+                        return await new CacheWireClient(channel).AddEntryIfAbsentAsync(request, cancellationToken: stopping);
+                    }
+                    catch (ServerCallException error) when (retries < 2 && IsNoLeader(error))
+                    {
+                        retries++;
+                        var current = await ReadyLeaderAsync(stopping);
+                        channel.Dispose();
+                        channel = CreateBinaryChannel(current.Address);
+                    }
+                }
+            }
         }
 
         internal static async Task<HandoffPeerReceipt> CommitFirstChunkAsync(
@@ -977,15 +1013,23 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         }
 
         internal static async Task<RecoveryTarget> PrepareRecoveryAsync(
-            Authority serving, (Uri Former, string Key, string Tag) fixture, bool loadAfter, LargeReplicaImage? staged, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, Authority serving, (Authority Former, string Key, string Tag) fixture, bool loadAfter, LargeReplicaImage? staged, CancellationToken token)
         {
             var group = serving.Committer.GroupId;
-            var large = loadAfter ? await WriteAsync(serving, fixture.Tag, token) : staged;
-            if (staged != null)
+            if (loadAfter)
+            {
+                var live = Array.FindAll(hosts, host => host.App != fixture.Former.App);
+                var revision = serving.App.Services.Require<CatalogHostState>().Current!.Revision;
+                staged = await WriteAsync(live, group, fixture.Tag, revision, token);
+                serving = await FindLeaderAsync(live, group, null, token);
+            }
+            else if (staged != null)
+            {
                 await staged.VerifyAsync(serving.App, group, token);
+            }
 
             var through = await CompactCommittedPrefixAsync(serving, token);
-            return new RecoveryTarget(fixture.Former, group, fixture.Key, through, large);
+            return new RecoveryTarget(fixture.Former.Address, group, fixture.Key, through, staged);
         }
 
         private static async Task<string> InspectForTimeoutAsync(
