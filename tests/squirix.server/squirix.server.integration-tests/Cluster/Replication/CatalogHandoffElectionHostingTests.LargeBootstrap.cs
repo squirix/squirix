@@ -85,7 +85,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var tag = KeyInRange(in owner, string.Empty);
             var slot = RedisHashSlot.GetSlot(tag);
             var sourceGroup = owner.GroupId.ToString("N");
-            var image = await WriteToCurrentLeaderAsync(hosts, sourceGroup, tag, placement.Revision, token);
+            var image = await LargeStage.WriteAsync(hosts, sourceGroup, tag, placement.Revision, token);
             var source = await FindLeaderAsync(hosts, sourceGroup, null, token);
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             _ = await StartAsync(metadata, (slot, owner, target), source, token);
@@ -98,48 +98,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await image.VerifyAsync(serving.App, group, token);
             await WaitForSurvivingPrefixesAsync(hosts, source, (source.Committer.GroupId, group), token);
             return new Move(source, group, image, settled.Revision);
-        }
-
-        private static async Task<LargeReplicaImage> WriteToCurrentLeaderAsync(
-            (ServerApplication App, Uri Address)[] hosts, string group, string tag, ulong revision, CancellationToken token)
-        {
-            var leader = await ReadyLeaderAsync(token);
-            var channel = CreateBinaryChannel(leader.Address);
-            try
-            {
-                return await LargeReplicaImage.StoreAsync(AddAsync, tag, token);
-            }
-            finally
-            {
-                channel.Dispose();
-            }
-
-            async Task<Authority> ReadyLeaderAsync(CancellationToken stopping)
-            {
-                var current = await FindLeaderAsync(hosts, group, null, stopping);
-                await WaitForCatalogAsync(current, revision, stopping);
-                _ = await Assert.That(current.Committer.Applier.Owners!.GetOwner("large-snapshot", tag)).IsEqualTo(group);
-                return current;
-            }
-
-            async Task<TryAddAsyncResponse> AddAsync(TryAddEntryAsyncRequest request, CancellationToken stopping)
-            {
-                var retries = 0;
-                while (true)
-                {
-                    try
-                    {
-                        return await new CacheWireClient(channel).AddEntryIfAbsentAsync(request, cancellationToken: stopping);
-                    }
-                    catch (ServerCallException error) when (retries < 2 && IsNoLeader(error))
-                    {
-                        retries++;
-                        var current = await ReadyLeaderAsync(stopping);
-                        channel.Dispose();
-                        channel = CreateBinaryChannel(current.Address);
-                    }
-                }
-            }
         }
 
         private static async Task<RemoveAsyncRequest> DeleteAndRecreateAsync(Authority destination, string tag, CancellationToken token)
