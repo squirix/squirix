@@ -918,8 +918,11 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             try
             {
                 var result = await AppendAsync(request, CancellationToken.None).ConfigureAwait(false);
-                accepted = result.Success;
-                Backlog.Complete(batch, in result, _owner.NodeId);
+                accepted = result.Success && result.CurrentTerm == request.LeaderTerm;
+                var appendResult = result.Success && !accepted
+                    ? result with { Success = false, RefusalCode = FollowerLogRefusal.StaleTerm }
+                    : result;
+                Backlog.Complete(batch, in appendResult, _owner.NodeId);
 
                 // After the entries are answered: an observer that throws faults only this request task, never an acknowledged entry.
                 _owner.ReplyObserver?.Invoke(_owner.ReplicaIndex, result);
