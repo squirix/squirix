@@ -537,15 +537,24 @@ internal sealed class ReplicaGroupElection
             if (term == 0 || election._replicaCount is not (3 or 5))
                 return;
 
-            var target = SelectSuccessor(election);
-            if (target == null)
-                return;
-
-            using var budget = new CancellationTokenSource(election._state.Options.VoteRpcTimeout, election._state.Clock);
+            // Reserve one RPC for the hint. A commit already in the gate can take longer than a vote RPC.
+            var options = election._state.Options;
+            var drain = options.ElectionTimeout - options.VoteRpcTimeout;
+            using var fence = new CancellationTokenSource(drain > options.VoteRpcTimeout ? drain : options.VoteRpcTimeout, election._state.Clock);
             try
             {
-                if (await election._leadership.FenceTransferAsync(election.GroupId, term, budget.Token).ConfigureAwait(false) && election._state.HighestObservedTerm == term)
-                    await election._votes.SendTransferAsync(election._members[target.Value], election._header with { Term = term, LeaderNodeId = election._header.SenderNodeId }, budget.Token).ConfigureAwait(false);
+                if (!await election._leadership.FenceTransferAsync(election.GroupId, term, fence.Token).ConfigureAwait(false))
+                    return;
+
+                // The last commit can change which eligible follower is furthest ahead.
+                var status = await election._log.GetStatusAsync(fence.Token).ConfigureAwait(false);
+                var target = SelectSuccessor(election);
+                if (target == null || status.CurrentTerm != term || election._state.HighestObservedTerm != term || fence.IsCancellationRequested)
+                    return;
+
+                using var rpc = new CancellationTokenSource(options.VoteRpcTimeout, election._state.Clock);
+                var hint = election._header with { Term = term, LeaderNodeId = election._header.SenderNodeId };
+                await election._votes.SendTransferAsync(election._members[target.Value], hint, rpc.Token).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is OperationCanceledException or Squirix.Networking.Scurry.ServerCallException or IOException or System.Net.Http.HttpRequestException or TimeoutException or InvalidOperationException)
             {
