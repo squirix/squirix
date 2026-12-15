@@ -63,6 +63,7 @@ public sealed class DynamicBatchFreezeTests
         var writes = await cache.SetManyAsync(
             [new(stable, "first"), new(Moving, "forbidden"), new(stable, "last"), new(Missing, "forbidden-create")],
             cancellationToken: token);
+        await handoff.VerifyFrozenAsync(token);
         _ = await Assert.That(writes.Count).IsEqualTo(4);
         _ = await Assert.That((writes[0].Succeeded, writes[0].Result)).IsEqualTo((true, true));
         await VerifyRefusalAsync(writes[1].Error);
@@ -70,6 +71,7 @@ public sealed class DynamicBatchFreezeTests
         await VerifyRefusalAsync(writes[3].Error);
 
         var reads = await cache.GetManyAsync([stable, Moving, stable], token);
+        await handoff.VerifyFrozenAsync(token);
         _ = await Assert.That(reads.Count).IsEqualTo(3);
         _ = await Assert.That((reads[0].Succeeded, reads[0].Result.Value)).IsEqualTo((true, "last"));
         await VerifyRefusalAsync(reads[1].Error);
