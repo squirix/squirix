@@ -11,7 +11,11 @@ internal static class TestNodeBuilder
 {
     extension(TestServiceCollection services)
     {
-        internal ServerApplication BuildNode() => ServerApplication.FromProvider(services.BuildServiceProvider());
+        internal ServerApplication BuildNode()
+        {
+            services.AddDefaultSingleton<TimeProvider>(static _ => TimeProvider.System);
+            return ServerApplication.FromProvider(services.BuildServiceProvider());
+        }
 
         internal async Task<TestServiceCollection> ConfigureNodeAsync(
             Action<SquirixServerOptions>? configure = null,
