@@ -58,8 +58,8 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
             ReverseRecovery recovered;
             var native = (nodes[0].Uri, nodes[1].Uri);
-            await using (var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (manifest.Voters[0].RespAddress, null, new AdjustableClock(), network.Bind(nodes[0].NodeId, redirects.Attach))))
-            await using (var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (manifest.Voters[1].RespAddress, null, new AdjustableClock(), network.Bind(nodes[1].NodeId, redirects.Attach))))
+            await using (var first = await VoterHost.StartManualHandoffAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, network.Bind(nodes[0].NodeId, redirects.Attach), (manifest.Voters[0].RespAddress, new AdjustableClock())))
+            await using (var second = await VoterHost.StartManualHandoffAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, network.Bind(nodes[1].NodeId, redirects.Attach), (manifest.Voters[1].RespAddress, new AdjustableClock())))
             {
                 recovered = await VerifyHandoffAsync((first, second), native, cluster, token);
                 await RespCutover.VerifyAsync((first, second), native, cluster, network, token);
@@ -69,8 +69,8 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             }
 
             File.Delete(path);
-            await using var restoredFirst = await StartVoterAsync(ownedIdentity, (nodes[0], peers), null, firstDirectory, token);
-            await using var restoredSecond = await StartVoterAsync(ownedIdentity, (nodes[1], peers), null, secondDirectory, token);
+            await using var restoredFirst = await VoterHost.StartManualHandoffAsync(ownedIdentity, (nodes[0], peers), null, firstDirectory, token);
+            await using var restoredSecond = await VoterHost.StartManualHandoffAsync(ownedIdentity, (nodes[1], peers), null, secondDirectory, token);
             await Reverse.VerifyAfterRestartAsync((restoredFirst, restoredSecond), native, recovered, token);
         }
         finally

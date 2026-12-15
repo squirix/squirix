@@ -99,14 +99,20 @@ public sealed class GroupedSealConformanceTests
         var b = await durable.ReadTargetStageAsync(second.Intent.Slot, 2, token);
         var activateA = Activation(first, 24);
         var activateB = Activation(second, 25);
-        var run = new HandoffStageRun(3, new HandoffLogPosition(3, 2));
+        var run = new HandoffStageRun(5, new HandoffLogPosition(3, 2));
         var left = run.Prepare(0, activateA, a);
         _ = await Assert.That(run.Prepare(1, activateB with { SealedAt = new HandoffLogPosition(2, 2) }, b)).IsNull();
         var right = run.Prepare(2, activateB, b);
+        var remote = activateA with { Payload = new byte[8].AsMemory(4, 0) };
+        _ = await Assert.That(run.Prepare(3, remote, a)).IsNull();
+        _ = await Assert.That(run.Prepare(4, remote with { ActivationDecisionIndex = 26 }, a)).IsNull();
         await AppendAsync(log, [left!.Value, right!.Value], 2, 1, 2, token);
         await CommitAsync(log, 4, token);
 
+        _ = await Assert.That((await run.ReadResultsAsync(log, 2, token))[3]).IsNull();
         var appliedFirst = await run.ReadResultsAsync(log, 3, token);
+        _ = await Assert.That(appliedFirst[3]?.LastPosition).IsEqualTo(new HandoffLogPosition(3, 2));
+        _ = await Assert.That(appliedFirst[4]).IsNull();
         _ = await Assert.That(appliedFirst[0]?.ActivationDecisionIndex).IsEqualTo(24UL);
         _ = await Assert.That(appliedFirst[1]).IsNull();
         _ = await Assert.That(appliedFirst[2]).IsNull();

@@ -583,6 +583,20 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 
     internal static class VoterHost
     {
+        internal static Task<ServerApplication> StartManualHandoffAsync(
+            ClusterIdentity identity,
+            (ClusterNode Node, ServerPeer[] Peers) members,
+            string? path,
+            string directory,
+            CancellationToken cancellationToken,
+            Action<TestServiceCollection>? configure = null,
+            (Uri? Resp, TimeProvider? Clock) options = default)
+        {
+            // The scenario drives catalog transitions across elections and restarts.
+            configure += ManualWorker.Suppress<CatalogHandoffWorker>;
+            return StartVoterAsync(identity, members, path, directory, cancellationToken, configuration: (options.Resp, null, options.Clock, configure));
+        }
+
         internal static Task<ServerApplication> StartDataVoterAsync(
             ClusterIdentity identity,
             (ClusterNode Node, ServerPeer[] Peers, int Replicas) members,
