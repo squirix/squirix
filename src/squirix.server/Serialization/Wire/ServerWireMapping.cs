@@ -42,7 +42,7 @@ internal static class ServerWireMapping
         var present = RequireValue(wire);
         if (typeof(T) != typeof(StoredValue))
             return ReadTyped<T>(present);
-        var stored = FromWire(present);
+        var stored = present.OwnedJsonValue is { } json ? StoredValue.FromOwnedJson(json) : FromWire(present);
         return Unsafe.As<StoredValue, T>(ref stored);
     }
 

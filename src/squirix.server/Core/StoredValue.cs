@@ -70,7 +70,17 @@ internal readonly record struct StoredValue
 
     private int SliceLength => (Integer & PayloadSuffix) != 0 ? _payload!.Length - SliceOffset : int.CreateTruncating(Integer >>> 3) & 65535;
 
-    private byte[] OwnedBytes => Kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json ? _payload! : [];
+    private byte[] OwnedBytes
+    {
+        get
+        {
+            if (_payload is not { } payload || ReferenceEquals(payload, IntegerMarker) || ReferenceEquals(payload, DoubleMarker))
+                return [];
+
+            var kind = ReferenceEquals(payload, AcorinMarker) ? AcorinKind : Unsafe.BitCast<long, StoredValueKind>(Integer);
+            return kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json ? payload : [];
+        }
+    }
 
     internal static StoredValue FromPage(StoredValueKind kind, byte[] page, int offset, int length, bool record = false) =>
         new(page, long.MinValue | (record ? 1L << 24 : 0) | (long.CreateChecked(offset) << 32) | (long.CreateChecked(length) << 3) | Unsafe.BitCast<StoredValueKind, long>(kind));
@@ -96,8 +106,10 @@ internal readonly record struct StoredValue
     internal static StoredValue FromJson(ReadOnlyMemory<byte> json)
     {
         var bytes = MemoryMarshal.TryGetArray(json, out var slice) && slice.Array is { } array && slice.Count == array.Length ? array : json.ToArray();
-        return new StoredValue(bytes, Unsafe.BitCast<StoredValueKind, long>(StoredValueKind.Json));
+        return FromOwnedJson(bytes);
     }
+
+    internal static StoredValue FromOwnedJson(byte[] bytes) => new(bytes, Unsafe.BitCast<StoredValueKind, long>(StoredValueKind.Json));
 
     internal StoredValue ReadSlice(StoredValueKind kind, int relativeOffset, int length) =>
         FromPage(kind, _payload!, (int.CreateTruncating(Integer >> 32) & int.MaxValue) + relativeOffset, length);

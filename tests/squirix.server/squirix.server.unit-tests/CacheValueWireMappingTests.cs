@@ -69,6 +69,21 @@ public sealed class CacheValueWireMappingTests : ServerUnitTestBase
         _ = await Assert.That(stored.Memory.Span.SequenceEqual(new byte[] { 1, 0, 2 })).IsTrue();
     }
 
+    /// <summary>An incoming JSON value can share its full payload while borrowed ranges must be copied.</summary>
+    [Test]
+    public async Task IncomingJsonKeepsPayloadOwnership()
+    {
+        var owned = Encoding.UTF8.GetBytes("[42]");
+        var frame = Encoding.UTF8.GetBytes("xx[42]yy");
+        var direct = ServerWireMapping.MapCacheValue<StoredValue>(new CacheValue { JsonUtf8 = owned });
+        var borrowed = ServerWireMapping.MapCacheValue<StoredValue>(new CacheValue { JsonUtf8 = frame.AsMemory(2, 4) });
+        frame.AsSpan().Clear();
+
+        _ = await Assert.That(direct.Memory.Span.Overlaps(owned, out var offset)).IsTrue();
+        _ = await Assert.That(offset).IsEqualTo(0);
+        _ = await Assert.That(borrowed.Memory.Span.SequenceEqual("[42]"u8)).IsTrue();
+    }
+
     /// <summary>A stored JSON value goes to the wire as the very bytes it holds, not as a copy.</summary>
     [Test]
     public async Task StoredJsonBytesAreSharedWithTheWire()
