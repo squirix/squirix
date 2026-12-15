@@ -106,6 +106,7 @@ public sealed class DynamicTopologyProbeTests
         clock.Advance(Bound);
         var error = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(error.Message).Contains("Unavailable", StringComparison.Ordinal);
+        _ = await Assert.That(error.Message).Contains("offline", StringComparison.Ordinal);
         _ = await Assert.That(error.Message).Contains("no topology received", StringComparison.Ordinal);
     }
 

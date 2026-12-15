@@ -475,7 +475,7 @@ internal static class DynamicTopologyProbe
             var completed = 0;
             var attempts = 0;
             ClusterTopologyResponse? last = null;
-            FrameStatus? lastFailure = null;
+            ServerCallException? lastFailure = null;
             try
             {
                 while (true)
@@ -530,7 +530,7 @@ internal static class DynamicTopologyProbe
             }
         }
 
-        private static async Task<(ClusterTopologyResponse? View, FrameStatus? Failure)> ReadAttemptAsync(
+        private static async Task<(ClusterTopologyResponse? View, ServerCallException? Failure)> ReadAttemptAsync(
             Func<Uri, DateTime, CancellationToken, Task<ClusterTopologyResponse?>> read, Uri endpoint, DateTime end, CancellationToken token)
         {
             try
@@ -543,7 +543,7 @@ internal static class DynamicTopologyProbe
             }
             catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
             {
-                return (null, error.StatusCode);
+                return (null, error);
             }
         }
 
@@ -586,11 +586,11 @@ internal static class DynamicTopologyProbe
             return true;
         }
 
-        private static string Describe((Uri Endpoint, int Replicas, ulong MinimumRevision) target, int attempts, ClusterTopologyResponse? view, FrameStatus? failure)
+        private static string Describe((Uri Endpoint, int Replicas, ulong MinimumRevision) target, int attempts, ClusterTopologyResponse? view, ServerCallException? failure)
         {
             var report = new StringBuilder();
             if (failure != null)
-                _ = report.Append(CultureInfo.InvariantCulture, $"Last topology RPC failed with {failure}. ");
+                _ = report.Append(CultureInfo.InvariantCulture, $"Last topology RPC failed with {failure.StatusCode}: {failure.Message}. ");
             if (view == null)
                 return report.Append(CultureInfo.InvariantCulture, $"RF{target.Replicas} endpoint {target.Endpoint}, attempts {attempts}, no topology received.").ToString();
 
