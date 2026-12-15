@@ -30,8 +30,13 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
             (Membership != null && (Membership.ClusterId != ClusterId || Membership.Revision > Revision)))
             throw new InvalidDataException("Catalog checkpoint contains incoherent committed state.");
 
-        if (Groups != null && Membership == null)
-            throw new InvalidDataException("Catalog group placements require durable membership.");
+        if (Groups is { } groups)
+        {
+            if (Membership is not { } members)
+                throw new InvalidDataException("Catalog group placements require durable membership.");
+
+            groups.Validate(members, Revision);
+        }
 
         MetadataVoting?.Validate(Membership, Revision);
         CatalogMetadataLearners.Validate(this);

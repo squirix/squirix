@@ -17,7 +17,7 @@ internal static class CatalogMetadataLearners
         var active = state.MetadataVoting;
         var candidateIsVoter = active?.CanVote(plan.CandidateNodeId) ?? manifest.IsVoter(plan.CandidateNodeId);
         var victimIsVoter = active?.CanVote(plan.ReplacedNodeId) ?? manifest.IsVoter(plan.ReplacedNodeId);
-        if (Pending(previous) != null || plan.OperationId == Guid.Empty || plan.GroupId != state.ClusterId ||
+        if (previous.IsDefault || Pending(previous) != null || plan.OperationId == Guid.Empty || plan.GroupId != state.ClusterId ||
             string.IsNullOrEmpty(plan.CandidateNodeId) || state.Membership?.Contains(plan.CandidateNodeId) != true || !victimIsVoter || candidateIsVoter)
             return false;
 
@@ -25,7 +25,8 @@ internal static class CatalogMetadataLearners
         {
             // A retired metadata log cannot be reattached to the same admitted identity.
             if (assignment.Plan.OperationId == plan.OperationId ||
-                string.Equals(assignment.Plan.ReplacedNodeId, plan.CandidateNodeId, StringComparison.Ordinal))
+                string.Equals(assignment.Plan.ReplacedNodeId, plan.CandidateNodeId, StringComparison.Ordinal) ||
+                string.Equals(assignment.Plan.ReplacedNodeId, plan.ReplacedNodeId, StringComparison.Ordinal))
                 return false;
         }
 
@@ -59,30 +60,49 @@ internal static class CatalogMetadataLearners
 
     internal static void Validate(CatalogCheckpoint checkpoint)
     {
-        if (checkpoint.MetadataLearners.IsDefaultOrEmpty)
+        var history = checkpoint.MetadataLearners;
+        if (history.IsDefault)
+            throw new InvalidDataException("Catalog checkpoint metadata replacement history is missing.");
+        if (history.IsEmpty)
             return;
 
         var seen = new HashSet<Guid>();
+        var retired = new HashSet<string>(StringComparer.Ordinal);
         var previous = 0UL;
         var members = checkpoint.Membership;
-        for (var i = 0; i < checkpoint.MetadataLearners.Length; i++)
+        for (var i = 0; i < history.Length; i++)
         {
-            var item = checkpoint.MetadataLearners[i];
+            var item = history[i];
             if (item?.Plan is not { } plan || members == null || plan.GroupId != checkpoint.ClusterId || plan.OperationId == Guid.Empty ||
                 !seen.Add(plan.OperationId) || string.IsNullOrEmpty(plan.CandidateNodeId) || string.IsNullOrEmpty(plan.ReplacedNodeId) ||
                 !members.Contains(plan.CandidateNodeId) || !members.Contains(plan.ReplacedNodeId) ||
+                retired.Contains(plan.CandidateNodeId) || retired.Contains(plan.ReplacedNodeId) ||
                 string.Equals(plan.CandidateNodeId, plan.ReplacedNodeId, StringComparison.Ordinal) ||
                 item.Revision <= previous || item.Revision > checkpoint.Revision || !ValidProgress(item, checkpoint.Revision) ||
-                (i < checkpoint.MetadataLearners.Length - 1 && item.Promotion == null))
+                (i < history.Length - 1 && item.Promotion == null))
                 throw new InvalidDataException("Catalog checkpoint metadata replacement history is invalid.");
 
+            if (item.Promotion != null)
+                _ = retired.Add(plan.ReplacedNodeId);
+
             previous = item.PromotionRevision;
+        }
+
+        var voters = checkpoint.MetadataVoting?.Voters ?? [];
+        foreach (var voter in voters.AsSpan())
+        {
+            if (retired.Contains(voter))
+                throw new InvalidDataException("Catalog checkpoint grants voting rights to a retired metadata identity.");
         }
     }
 
     internal static void ValidateSuccessor(CatalogCheckpoint current, CatalogCheckpoint next)
     {
         var original = current.MetadataLearners;
+        if (original.IsDefault)
+            throw new InvalidDataException("Catalog checkpoint metadata replacement history is missing.");
+
+        Validate(next);
         var candidate = next.MetadataLearners;
         if (candidate.Length < original.Length)
             throw new InvalidDataException("Catalog checkpoint discarded a metadata replacement.");
