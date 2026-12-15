@@ -44,8 +44,8 @@ public sealed partial class CatalogSourceHandoffHostingTests
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, configuration: (null, null, new AdjustableClock(), network.Bind("n1")));
-            await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, null, new AdjustableClock(), network.Bind("n2")));
+            await using var a = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, network.Bind("n1"), (null, new AdjustableClock()));
+            await using var b = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, network.Bind("n2"), (null, new AdjustableClock()));
             await ExpiryElection.RunAsync((a, nodes[0].Uri), (b, nodes[1].Uri), network, token);
         }
         finally

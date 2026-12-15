@@ -137,7 +137,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                     return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
                 }
             }
-            catch (SquirixTransportException ex) when (ex.StatusCode == CacheTransportStatusCode.Unavailable || ex.Status.Redirect != null)
+            catch (SquirixTransportException ex) when (ex.Status.IsUnavailableOrRedirect)
             {
                 // Retry a mutation only on definite refusal, including a refusal after ASK. Reads always recheck authority.
                 var frozen = string.Equals(ex.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal);
@@ -160,9 +160,12 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                 return budget.Clock.GetElapsedTime(firstFence.Value) + delay < RpcAttemptTimeout.PerAttempt;
             }
 
+            // A clock refusal needs fresh voter samples, not a new topology.
+            if (error.Status.IsClockRefusal)
+                return routingAttempt++ < maxRoutingAttempts;
+
             Volatile.Write(ref _invalidated, view);
-            return routingAttempt++ < maxRoutingAttempts && (readOnly || error.Status.Redirect != null ||
-                string.Equals(error.Status.Detail, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal));
+            return routingAttempt++ < maxRoutingAttempts && (readOnly || error.Status.IsRouteRefusal);
         }
     }
 
