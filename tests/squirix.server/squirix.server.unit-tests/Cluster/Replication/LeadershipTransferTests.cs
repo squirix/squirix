@@ -101,6 +101,39 @@ public sealed class LeadershipTransferTests : ServerUnitTestBase
             _ = await Assert.That(votes.TransferTargets[0]).IsEqualTo("n2");
     }
 
+    /// <summary>A slow in-flight commit may outlast one vote RPC. A newer term still forbids a hint.</summary>
+    /// <param name="higherTerm">Whether the retiring node learns a higher term during the drain.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SlowDrainRechecksTermBeforeSending(bool higherTerm)
+    {
+        var votes = new ElectionTestDoubles.ScriptedVotes(static _ => null);
+        var options = new ElectionTimerOptions { MaxJitter = TimeSpan.Zero };
+        await using var scope = await ElectionTestDoubles.OpenAsync("n1", 3, votes, options);
+        var election = ElectionTestDoubles.CreateElection(scope, ["n1", "n2", "n3"]);
+        _ = await election.StepAsync(CancellationToken.None);
+        scope.State.ElectableContacts.Record(1, true);
+        scope.State.ElectableContacts.Record(2, true);
+        var drained = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        scope.Leadership.RetireHold = drained;
+        var stopping = ReplicaGroupElection.GracefulStop.StopAndTransferAsync(election);
+        _ = await Assert.That(stopping.IsCompleted).IsFalse();
+        scope.Time.Advance(TimeSpan.FromMilliseconds(333));
+        _ = await Assert.That(scope.State.HasAuthority).IsFalse();
+        _ = await Assert.That(votes.TransferTargets.Count).IsEqualTo(0);
+        if (higherTerm)
+            scope.State.ObserveHigherTerm(scope.State.Term + 1);
+
+        scope.Leadership.MatchIndexes[2] = 4;
+        drained.SetResult(true);
+        await stopping;
+        _ = await Assert.That(scope.State.HasAuthority).IsFalse();
+        _ = await Assert.That(votes.TransferTargets.Count).IsEqualTo(higherTerm ? 0 : 1);
+        if (!higherTerm)
+            _ = await Assert.That(votes.TransferTargets[0]).IsEqualTo("n3");
+    }
+
     /// <summary>A busy commit gate uses up the transfer budget without restoring source authority.</summary>
     [Test]
     public async Task GateTimeoutSkipsTransfer()
