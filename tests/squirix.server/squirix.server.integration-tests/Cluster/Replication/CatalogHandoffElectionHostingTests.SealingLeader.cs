@@ -12,6 +12,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -30,55 +31,74 @@ public sealed partial class CatalogHandoffElectionHostingTests
     }
 
     /// <summary>Activates from surviving target WALs after the sealing volume disappears and the source loses quorum.</summary>
+    /// <param name="replicas">Data group size.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
+    [Arguments(3)]
+    [Arguments(5)]
     [Timeout(120_000)]
-    public Task DecidedTargetSurvivesSealingVolumeLoss(CancellationToken token) =>
-        RunHandoffAsync(default, token, new ReplicaNetworkFaults(), restart: RestartPoint.SealingLeader);
+    public Task DecidedTargetSurvivesSealingVolumeLoss(int replicas, CancellationToken token) =>
+        RunHandoffAsync(default, token, new ReplicaNetworkFaults(), replicas, restart: RestartPoint.SealingLeader);
 
     private static partial class FullRestart
     {
+        internal static void DelayWorkers(CursorHosts hosts, Task resume) =>
+            hosts.EnableWorker(RedisHashSlot.GetSlot(Key), services =>
+            {
+                for (var index = 0; index < services.Count; index++)
+                {
+                    var registration = services[index];
+                    if (registration.ServiceType == typeof(INodeService) && registration.ImplementationFactory is { } factory)
+                    {
+                        services[index] = registration with
+                        {
+                            ImplementationFactory = new WorkerFactory(factory, resume).Create,
+                        };
+                    }
+                }
+            });
+
         internal static async Task LoseSealingLeaderAsync(
-            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, Action<Uri> park, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, (string Directory, ClusterNode[] Nodes, TaskCompletionSource Resume) setup, CancellationToken token)
         {
             var paused = await PauseAsync(hosts, true, token);
             var claim = paused.Claim;
             var group = claim.Target.ToString("N");
+            var control = await SeedControlAsync(hosts, claim, token);
             var original = await FindLeaderAsync(hosts, group, null, token);
             _ = await Assert.That(original.Term).IsEqualTo(claim.Batch!.Decision!.Ready.Term);
             var baseline = await ReadSealedAsync(original, claim, token);
             await original.App.DisposeAsync();
-            park(original.Address);
+            LargeStage.ParkVolume(setup.Directory, setup.Nodes, original.Address);
+            DamageParkedJournal(Path.Join(setup.Directory, "unavailable-target"), group);
             var live = Array.FindAll(hosts, host => host.App != original.App);
-            _ = await Assert.That(live.Length).IsEqualTo(2);
+            _ = await Assert.That(live.Length).IsEqualTo(hosts.Length - 1);
             var target = await FindLeaderAsync(live, group, null, token, TimeSpan.FromSeconds(25));
             _ = await Assert.That(target.Term).IsGreaterThan(original.Term);
             var metadata = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(25));
             var source = await FindLeaderAsync(live, claim.Source.ToString("N"), null, token);
-            var left = live[0].App.Services.Require<CatalogHostState>().LocalNodeId;
-            var right = live[1].App.Services.Require<CatalogHostState>().LocalNodeId;
+            var survivors = Array.ConvertAll(live, static host => host.App.Services.Require<CatalogHostState>().LocalNodeId);
             foreach (var leader in new[] { metadata, target, source })
-                await VerifySurvivorsAsync(leader, left, right, paused.Revision, token);
-
+                await VerifySurvivorsAsync(leader, survivors, paused.Revision, token);
             var restored = await ReadSealedAsync(target, claim, token);
             _ = await Assert.That(restored.Bytes.Span.SequenceEqual(baseline.Bytes.Span)).IsTrue();
             _ = await Assert.That(restored.Receipt.OperationId).IsEqualTo(baseline.Receipt.OperationId);
             var sourceGroup = source.Committer.GroupId;
-            network.CutDataVoters(sourceGroup, left, right);
+            network.IsolateDataGroup(sourceGroup);
             PublishedOwner publication;
             try
             {
-                var first = live[0].App.Services.Require<ReplicaGroupCommitters>();
-                var second = live[1].App.Services.Require<ReplicaGroupCommitters>();
-                await (first, second, sourceGroup).WaitUntilAsync(
-                    static state => state.first.FindAuthorized(state.sourceGroup) == null && state.second.FindAuthorized(state.sourceGroup) == null,
+                var voters = Array.ConvertAll(live, static host => host.App.Services.Require<ReplicaGroupCommitters>());
+                await (voters, sourceGroup).WaitUntilAsync(
+                    static state => Array.TrueForAll(state.voters, voter => voter.FindAuthorized(state.sourceGroup) == null),
                     TimeSpan.FromSeconds(15),
                     TimeProvider.System,
                     token);
-                var applied = await ActivateWithoutSourceAsync(metadata, target, claim, restored, token);
+                var applied = await ActivateWithoutSourceAsync(metadata, target, claim, restored, setup.Resume, token);
                 publication = await PublishedOwner.WriteAsync(metadata, target, claim, applied, token);
-                _ = await Assert.That(first.FindAuthorized(sourceGroup)).IsNull();
-                _ = await Assert.That(second.FindAuthorized(sourceGroup)).IsNull();
+                await publication.VerifyWithoutSourceAsync(target, claim, baseline, token);
+                foreach (var voter in voters)
+                    _ = await Assert.That(voter.FindAuthorized(sourceGroup)).IsNull();
             }
             finally
             {
@@ -87,16 +107,45 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             var recovered = await FindLeaderAsync(live, sourceGroup, null, token, TimeSpan.FromSeconds(25));
             await publication.VerifyRecoveryAsync(metadata, target, recovered, claim, baseline, token);
+            await VerifyControlAsync(live, control, claim, token);
         }
 
-        private static async Task VerifySurvivorsAsync(Authority leader, string left, string right, ulong revision, CancellationToken token)
+        private static void DamageParkedJournal(string volume, string group)
+        {
+            Span<byte> header = stackalloc byte[1];
+            var damaged = false;
+            for (var slot = 0; slot < 2; slot++)
+            {
+                var path = GroupStoragePaths.GetLogSlotPath(volume, group, slot);
+                if (!File.Exists(path))
+                    continue;
+
+                using var journal = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                if (RandomAccess.Read(journal, header, 0) != 1)
+                    continue;
+
+                header[0] ^= 0xff;
+                RandomAccess.Write(journal, header, 0);
+                damaged = true;
+            }
+
+            if (!damaged)
+                throw new InvalidDataException("No sealed journal was found on the stopped test voter.");
+        }
+
+        private static async Task VerifySurvivorsAsync(Authority leader, string[] survivors, ulong revision, CancellationToken token)
         {
             await WaitForCatalogAsync(leader, revision, token);
             await leader.Committer.ConfirmReadAsync(token);
             _ = await Assert.That(leader.Committer.Registry.TryGetLog(leader.Committer.GroupId, out var log)).IsTrue();
             var voting = (await log!.GetStatusAsync(token)).VotingConfiguration!;
-            _ = await Assert.That(voting.CanVote(left) && voting.CanVote(right)).IsTrue();
-            var mask = (1UL << voting.Members.IndexOf(left)) | (1UL << voting.Members.IndexOf(right));
+            ulong mask = 0;
+            foreach (var survivor in survivors)
+            {
+                if (voting.CanVote(survivor))
+                    mask |= 1UL << voting.Members.IndexOf(survivor);
+            }
+
             _ = await Assert.That(voting.Voting.HasQuorum(mask)).IsTrue();
         }
 
@@ -126,7 +175,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private static async Task<HandoffLogPosition> ActivateWithoutSourceAsync(
-            Authority metadata, Authority target, CatalogTransferClaim claim, SealedEvidence evidence, CancellationToken token)
+            Authority metadata, Authority target, CatalogTransferClaim claim, SealedEvidence evidence, TaskCompletionSource resume, CancellationToken token)
         {
             await Task.WhenAll(metadata.Committer.ConfirmReadAsync(token), target.Committer.ConfirmReadAsync(token));
             var catalog = metadata.App.Services.Require<CatalogHostState>();
@@ -135,9 +184,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var batch = claim.Batch!;
             var proof = batch.Decision!;
             var current = catalog.Current!;
-            var peers = ConnectParticipants(metadata.App.Services);
-            var coordinator = new CatalogHandoffBatch(current.ClusterId, metadata.Committer, current.Groups!, claim, batch, peers);
-            _ = await Assert.That(await coordinator.AdvanceAsync(token)).IsTrue();
+            resume.SetResult();
+            await (catalog, claim.Slot).WaitUntilAsync(
+                static state => state.catalog.Current is { } view && CatalogTransferLedger.Find(view.Transfers, state.Slot)?.Batch?.PublishedActivation != null,
+                TimeSpan.FromSeconds(15),
+                TimeProvider.System,
+                token);
             _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
             var status = await log!.GetStatusAsync(token);
             var stage = await log.ReadTargetStageAsync(claim.Slot, status.CommitIndex, token);
@@ -194,6 +246,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 return new PublishedOwner(applied, write, revision);
             }
 
+            internal async Task VerifyWithoutSourceAsync(Authority target, CatalogTransferClaim claim, SealedEvidence evidence, CancellationToken token)
+            {
+                await target.Committer.ConfirmReadAsync(token);
+                await VerifyReceiptAsync(target, evidence, Applied, token);
+                using var channel = CreateBinaryChannel(target.Address);
+                var hint = new ClusterDirectHint(target.Committer.GroupId, claim.Epoch, target.Term, true);
+                var retry = CreateWrite(Key);
+                retry.OperationId = evidence.Receipt.OperationId;
+                _ = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.SetEntry, retry, SetAsyncResponse.Parser, token);
+                var get = new GetValueAsyncRequest { CacheName = "default", Key = Key };
+                var after = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
+                _ = await Assert.That((after.Found, after.Value?.StringValue)).IsEqualTo((true, Updated));
+                var state = target.App.Services.Require<CatalogHostState>().Current!;
+                _ = await Assert.That(CatalogTransferLedger.Find(state.Transfers, claim.Slot)?.Batch?.PublishedActivation).IsEqualTo(Applied);
+            }
+
             internal async Task VerifyRecoveryAsync(
                 Authority metadata, Authority target, Authority source, CatalogTransferClaim claim, SealedEvidence evidence, CancellationToken token)
             {
@@ -201,7 +269,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await WaitForCatalogAsync(source, Revision, token);
                 await source.Committer.ConfirmReadAsync(token);
                 await DynamicMinorityNativeProbe.VerifyAsync(source.Address, stale, "default", [Key], token);
-                var settled = await AdvanceAsync(metadata, CatalogTransferAction.ObserveActivation, token);
+                var catalog = metadata.App.Services.Require<CatalogHostState>();
+                await (catalog, claim.Slot).WaitUntilAsync(
+                    static state => state.catalog.Current is { } view && CatalogTransferLedger.Find(view.Transfers, state.Slot) == null,
+                    TimeSpan.FromSeconds(15),
+                    TimeProvider.System,
+                    token);
+                var settled = catalog.Current!;
                 var current = settled.Slots!.Find(claim.Slot);
                 _ = await Assert.That((current.GroupId, current.Epoch)).IsEqualTo((claim.Target, claim.Epoch + 1));
                 await Task.WhenAll(WaitForCatalogAsync(target, settled.Revision, token), WaitForCatalogAsync(source, settled.Revision, token));
@@ -224,6 +298,44 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await VerifyValueAsync(target.Address, Key, final, token);
                 await using var redis = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(target.App), token);
                 _ = await Assert.That(await redis.SendAsync(token, "GET", "redis" + Tag)).IsEqualTo(Updated);
+            }
+        }
+
+        private sealed class DelayedHandoff : NodeWorkerBase
+        {
+            private readonly CatalogHandoffWorker _worker;
+            private readonly Task _resume;
+
+            internal DelayedHandoff(CatalogHandoffWorker worker, Task resume)
+            {
+                _worker = worker;
+                _resume = resume;
+            }
+
+            protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+            {
+                await _resume.WaitAsync(stoppingToken);
+                await _worker.StartAsync(stoppingToken);
+                await _worker.ExecuteTask!;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                base.Dispose(disposing);
+                if (disposing)
+                    _worker.Dispose();
+            }
+        }
+
+        private sealed record WorkerFactory(Func<IServiceProvider, object?> Factory, Task Resume)
+        {
+            internal object? Create(IServiceProvider provider)
+            {
+                var service = Factory(provider);
+                if (service is CatalogHandoffWorker worker)
+                    return new DelayedHandoff(worker, Resume);
+
+                return service;
             }
         }
 
