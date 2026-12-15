@@ -16,6 +16,11 @@ on:
                 required: false
                 default: false
                 type: boolean
+            skip_json_wire:
+                description: 'Skip the JSON wire comparison in this manual run'
+                required: false
+                default: false
+                type: boolean
 
 permissions:
     contents: read
@@ -33,6 +38,7 @@ jobs:
         runs-on: ubuntu-latest
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
+            pinned_comparisons: ${{ steps.comparisons.outputs.matrix }}
         steps:
             -   name: Check out code
                 id: checkout
@@ -47,6 +53,22 @@ jobs:
                         baseline=$(jq -er '.baselineCommit' "benchmarks/baselines/$manifest.json")
                         echo "$manifest: $baseline" >> "$GITHUB_STEP_SUMMARY"
                     done
+
+            -   name: Select baseline comparisons
+                id: comparisons
+                env:
+                    INCLUDE_JSON_WIRE: ${{ !inputs.skip_json_wire }}
+                run: |
+                    matrix=$(jq -cn --argjson include_json_wire "$INCLUDE_JSON_WIRE" '
+                        [
+                          {name: "Concurrent journal writes", manifest: "journal-batching-baseline", artifact: "journal-performance"},
+                          {name: "Pipelined SDK fill", manifest: "pipelined-fill-baseline", artifact: "pipelined-fill-performance"},
+                          {name: "Pipelined SDK fill vs develop", manifest: "pipelined-fill-develop-baseline", artifact: "pipelined-fill-develop-performance"}
+                        ]
+                        | if $include_json_wire then
+                            . + [{name: "JSON wire performance", manifest: "json-wire-baseline", artifact: "json-wire-performance"}]
+                          else . end')
+                    echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
     resp-pipelines:
         if: ${{ !inputs.handoff_only }}
@@ -149,19 +171,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                include:
-                    - name: Concurrent journal writes
-                      manifest: journal-batching-baseline
-                      artifact: journal-performance
-                    - name: Pipelined SDK fill
-                      manifest: pipelined-fill-baseline
-                      artifact: pipelined-fill-performance
-                    - name: Pipelined SDK fill vs develop
-                      manifest: pipelined-fill-develop-baseline
-                      artifact: pipelined-fill-develop-performance
-                    - name: JSON wire performance
-                      manifest: json-wire-baseline
-                      artifact: json-wire-performance
+                include: ${{ fromJSON(needs.revision.outputs.pinned_comparisons) }}
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
