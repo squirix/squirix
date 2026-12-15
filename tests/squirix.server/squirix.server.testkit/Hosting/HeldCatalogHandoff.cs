@@ -99,6 +99,16 @@ internal sealed class HeldCatalogHandoff
         await WaitForViewsAsync(pending.Revision, token);
     }
 
+    internal async Task VerifyFrozenAsync(CancellationToken token)
+    {
+        var (_, source) = await FindLeaderAsync(_hosts, _slot.Source.ToString("N"), token);
+        var frozen = source.Applier.SourceAuthority?.Read(_slot.Slot)?.Frozen;
+        var view = _catalog.Current!;
+        var claim = CatalogTransferLedger.Find(view.Transfers, _slot.Slot);
+        if (frozen == null || claim?.Names(frozen.Intent) != true || claim.Batch?.DecisionIndex != 0)
+            throw new InvalidOperationException($"Held freeze changed: epoch={view.Slots!.Find(_slot.Slot).Epoch}, expected={_slot.Epoch}, frozen={frozen != null}, decision={claim?.Batch?.DecisionIndex}.");
+    }
+
     internal async Task ActivateAsync(CancellationToken token)
     {
         await (Catalog: _catalog, Metadata: _metadata, Peers: _peers, _slot.Slot).WaitUntilValueAsync(
@@ -238,6 +248,9 @@ internal sealed class HeldCatalogHandoff
                 args.ServerCertificate = DevelopmentCertificate.Shared;
             },
             token);
+
+        // This fixture advances the same durable attempt explicitly between client calls.
+        ManualWorker.Suppress<CatalogHandoffWorker>(services);
         ListenPortPool.ReleaseHeldPrimary(topology.Uri);
         var application = services.BuildNode();
         await SquirixServer.ApplicationHandle.StartWithRollbackAsync(
@@ -259,7 +272,7 @@ internal sealed class HeldCatalogHandoff
         var durable = await ReadSourceStageAsync(token);
         var matches = committed is { ChunkCount: 1, Ready: null } && durable?.LastPosition == committed.LastPosition &&
                       string.Equals(durable.Digest, committed.Digest, StringComparison.Ordinal);
-        return matches ? committed! : throw new InvalidOperationException("The source WAL does not expose the unsealed committed chunk.");
+        return matches ? committed! : throw new InvalidOperationException($"Expected one unsealed source chunk. Committed={committed?.ChunkCount}, durable={durable?.ChunkCount}, ready={durable?.Ready}, abort={durable?.AbortIndex}.");
     }
 
     private async Task<ReplicaTargetStageState?> ReadSourceStageAsync(CancellationToken token)

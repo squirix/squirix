@@ -2,9 +2,8 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Composition;
-using Squirix.Server.TestKit;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.TestKit;
 
 /// <summary>Leaves a manually scheduled worker out of the host lifecycle before any services start.</summary>
 internal static class ManualWorker
