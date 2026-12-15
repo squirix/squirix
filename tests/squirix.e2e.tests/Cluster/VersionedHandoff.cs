@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures;
+using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
@@ -71,10 +72,34 @@ internal sealed class VersionedHandoff
 
         var read = await _second.Cache.GetManyAsync([_key, stationary, _key], token);
         _ = await Assert.That(read.Count).IsEqualTo(3);
+        if (read[1].Error is { } error)
+            await TraceStationaryReadFailureAsync(_second.Cache, stationary, error, token);
+
         _ = await Assert.That((read[0].Succeeded, read[0].Result.Value)).IsEqualTo((true, _second.Value));
         _ = await Assert.That((read[1].Succeeded, read[1].Result.Value)).IsEqualTo((true, 21L));
         _ = await Assert.That((read[2].Succeeded, read[2].Result.Value)).IsEqualTo((true, _second.Value));
     }
+
+    private static async Task TraceStationaryReadFailureAsync(ICache<long> cache, string key, Exception batchError, CancellationToken token)
+    {
+        await Console.Out.WriteLineAsync($"GetMany failed for the stationary key '{key}' {DescribeReadError(batchError)}".AsMemory(), token);
+
+        string outcome;
+        try
+        {
+            var result = await cache.GetValueAsync(key, token);
+            outcome = $"found={result.Found}, value={result.Value}";
+        }
+        catch (Exception error) when (!token.IsCancellationRequested)
+        {
+            outcome = DescribeReadError(error);
+        }
+
+        await Console.Out.WriteLineAsync($"GetValue after the GetMany failure for '{key}': {outcome}".AsMemory(), token);
+    }
+
+    private static string DescribeReadError(Exception error) =>
+        error is SquirixTransportException transport ? $"status={transport.StatusCode}, error={error}" : $"error={error}";
 
     private static async Task<NamespaceEntry> SeedAsync(ICache<long> cache, string key, long value, TimeSpan ttl, CancellationToken token)
     {
