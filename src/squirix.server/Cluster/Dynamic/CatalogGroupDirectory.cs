@@ -111,6 +111,15 @@ internal sealed class CatalogGroupDirectory
         return new CatalogSlotMap(revision, ranges.MoveToImmutable());
     }
 
+    internal void Validate(CatalogMembership membership, ulong revision)
+    {
+        foreach (var placement in Placements)
+        {
+            if (!IsValid(placement, membership, revision))
+                throw new InvalidDataException("Catalog contains a group placement outside the checkpoint's committed state.");
+        }
+    }
+
     internal void ValidateSlots(CatalogSlotMap slots)
     {
         foreach (var range in slots.Ranges)
