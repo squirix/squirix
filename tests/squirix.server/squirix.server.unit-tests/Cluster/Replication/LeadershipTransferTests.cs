@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -25,6 +26,56 @@ public sealed class LeadershipTransferTests : ServerUnitTestBase
         _ = await Assert.That(state.Transfers.TakeTransfer(7)).IsNull();
         state.BecomeFollower(8, true);
         _ = await Assert.That(state.Transfers.AcceptTransfer("leader", 7)).IsFalse();
+    }
+
+    /// <summary>A durable append can precede the driver's term update. A transfer still needs a majority.</summary>
+    /// <param name="stepFirst">Whether the driver sees the new term before the hint arrives.</param>
+    /// <param name="quorum">Whether the other voters grant the campaign.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true, true)]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    public async Task TransferAfterAppendRequiresQuorum(bool stepFirst, bool quorum, CancellationToken token)
+    {
+        var votes = new ElectionTestDoubles.ScriptedVotes(call => new FollowerLogVoteResult(quorum, string.Empty, call.PreVote ? 2UL : call.Term));
+        await using var scope = await ElectionTestDoubles.OpenAsync("n2", 3, votes);
+        _ = await scope.Log.ObserveTermAsync(1, token);
+        var election = ElectionTestDoubles.CreateElection(scope, ["n2", "n1", "n3"]);
+        _ = await election.StepAsync(token);
+        var append = await scope.Log.AppendAsync(new FollowerLogAppendRequest("n2", 2, 0, 0, 0, new FollowerLogEntry[] { new(1, 2, new byte[] { 1 }) }), token);
+        _ = await Assert.That(append.Success).IsTrue();
+        scope.State.ObserveLeaderContact("n2", append.CurrentTerm);
+        if (stepFirst)
+            _ = await election.StepAsync(token);
+
+        _ = await Assert.That(scope.State.Term).IsEqualTo(stepFirst ? 2UL : 1UL);
+        _ = await Assert.That(scope.State.Transfers.AcceptTransfer("n2", 2)).IsTrue();
+        _ = await Assert.That(scope.State.Transfers.AcceptTransfer("n2", 2)).IsFalse();
+        _ = await Assert.That(scope.State.Term).IsEqualTo(stepFirst ? 2UL : 1UL);
+        _ = await Assert.That(scope.State.HasAuthority).IsFalse();
+        var outcome = await election.StepAsync(token);
+        _ = await Assert.That(outcome.TransferSourceTerm).IsEqualTo(2UL);
+        _ = await Assert.That(outcome.Event).IsEqualTo(quorum ? ElectionEvent.Authorized : ElectionEvent.PreVoteLost);
+        _ = await Assert.That(scope.State.HasAuthority).IsEqualTo(quorum);
+        _ = await Assert.That((await scope.Log.GetStatusAsync(token)).CurrentTerm).IsEqualTo(quorum ? 3UL : 2UL);
+    }
+
+    /// <summary>A stale step cannot consume a newer hint or authorize a pre-vote before the driver catches up.</summary>
+    [Test]
+    public async Task StaleStepPreservesHintUntilTermMatches()
+    {
+        var state = Following();
+        state.ObserveLeaderContact("next", 8);
+        _ = await Assert.That(state.Transfers.AcceptTransfer("leader", 8)).IsFalse();
+        _ = await Assert.That(state.Transfers.AcceptTransfer("next", 9)).IsFalse();
+        _ = await Assert.That(state.Transfers.AcceptTransfer("next", 8)).IsTrue();
+        _ = await Assert.That(state.Transfers.RefusesPreVote("next", 8, 9)).IsTrue();
+        _ = await Assert.That(state.Transfers.TakeTransfer(7)).IsNull();
+        _ = await Assert.That(state.Transfers.TakeTransfer(8)).IsNull();
+        state.BecomeFollower(8, false);
+        _ = await Assert.That(state.Transfers.TakeTransfer(8)).IsEqualTo("next");
+        _ = await Assert.That(state.Transfers.TakeTransfer(8)).IsNull();
     }
 
     /// <summary>Local eligibility and a higher observed term fence the pending attempt.</summary>
