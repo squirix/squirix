@@ -13,7 +13,7 @@ namespace Squirix.Server.LocalCache.Acorin;
 /// <summary>Routes node-local cache operations to Acorin groups.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
 [ThreadSafe]
-internal sealed class CacheStore<T> : ILocalCacheOwner<T>, ILocalCacheRawReader<T>, ILocalCacheExpiredKeys
+internal sealed partial class CacheStore<T> : ILocalCacheOwner<T>, ILocalCacheRawReader<T>, ILocalCacheExpiredKeys
 {
     private readonly CacheGroup<T>[] _groups;
     private readonly Lock _deadlineListingLock = new();
@@ -29,22 +29,25 @@ internal sealed class CacheStore<T> : ILocalCacheOwner<T>, ILocalCacheRawReader<
         CacheExpiryAuthority expiry,
         Func<CacheKey, string>? groupForKey,
         long? criticalMemoryThresholdBytes,
-        PayloadStore? payloads)
+        (PayloadStore? Payloads, bool IndexRedisSlots) storage)
     {
+        var payloads = storage.Payloads;
         _compaction = payloads?.Compaction;
         _backing = payloads?.BackingStore;
         _eviction = eviction ?? new EvictionOptions();
         _ownerForKey = groupForKey;
         var options = estimator == null ? null : CacheEntrySizeEstimator<T>.ForEviction(estimator, _eviction);
         var budget = options != null && criticalMemoryThresholdBytes is { } threshold ? new MemoryBudget(threshold) : null;
+
         _groups = new CacheGroup<T>[payloads == null ? 1 : _backing?.GroupCount ?? 16];
         for (var i = 0; i < _groups.Length; i++)
         {
             // A capacity scope can evict a key in another physical group.
             var gate = _eviction.Capacity == null && _backing != null ? MemoryStore.OwnedRecords.GroupLock(_backing, i) : null;
-            _groups[i] = new CacheGroup<T>(timeProvider, options, _eviction, expiry, groupForKey, (budget, gate), payloads);
+            _groups[i] = new CacheGroup<T>(timeProvider, options, _eviction, expiry, groupForKey, (budget, gate), storage);
         }
 
+        Inventory = new InventoryTraversal(_groups);
         payloads?.AttachKeyedIndex(new GroupIndexes(_groups));
     }
 

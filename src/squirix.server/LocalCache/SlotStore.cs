@@ -4,6 +4,8 @@ using System.Threading;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.LocalCache.Acorin;
+using Squirix.Server.Utils;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.LocalCache;
 
@@ -40,8 +42,11 @@ internal sealed class SlotStore<T>
     private int _cursor;
     private long _topologyVersion;
 
-    internal SlotStore(PayloadStore? payloads, Lock writeLock, TimeProvider timeProvider, bool attachIndex = true)
+    internal SlotStore(PayloadStore? payloads, Lock writeLock, TimeProvider timeProvider, bool attachIndex = true, bool indexRedisSlots = false)
     {
+        if (indexRedisSlots)
+            Inventory = new KeyInventory();
+
         if (payloads != null)
             Keyed = new KeyedSlotIndex<T>(payloads, _slots, writeLock, timeProvider, attachIndex);
     }
@@ -50,6 +55,8 @@ internal sealed class SlotStore<T>
     internal int Count { get; private set; }
 
     internal KeyedSlotIndex<T>? Keyed { get; }
+
+    internal KeyInventory? Inventory { get; }
 
     /// <summary>Links a node whose key is not stored; call under the cache lock.</summary>
     /// <param name="key">The key.</param>
@@ -77,6 +84,7 @@ internal sealed class SlotStore<T>
         var node = _slots.Add(key, hash, in entry, policy, bytes, out var slot);
         if (head == 0)
             _table.Used++;
+        Inventory?.Add(key);
         Volatile.Write(ref head, slot);
         Count++;
         return node;
@@ -171,12 +179,14 @@ internal sealed class SlotStore<T>
         if (Keyed != null)
         {
             Keyed.Retire(in node, in prepared);
+            Inventory?.Remove(node.Key);
             slots.RetireIdentity(offset);
             _slots.Release(slots, offset, node.Slot);
             Count--;
             return;
         }
 
+        Inventory?.Remove(node.Key);
         _ = Interlocked.Increment(ref _topologyVersion);
         if (link.Previous)
             Volatile.Write(ref _previous!.WritableBucket(link.Index), -1);
@@ -282,6 +292,7 @@ internal sealed class SlotStore<T>
             var value = Keyed!.PrepareValue(in node, key, entry.Value, recovering, out var retiredRevision, in prepared);
             node.WriteValue(key, value);
             Keyed.CompleteWrite(in node, key, value, retiredRevision);
+            Inventory?.Add(key);
             Count++;
             return node;
         }
@@ -380,6 +391,31 @@ internal sealed class SlotStore<T>
             return CacheReadOutcome.Present;
         var stable = !unsure && (version & 1) == 0 && Volatile.Read(ref _topologyVersion) == version;
         return stable ? CacheReadOutcome.Absent : CacheReadOutcome.Unsure;
+    }
+
+    /// <summary>Tracks resident keys by Redis slot and ordinal scan position under the group lock.</summary>
+    internal sealed class KeyInventory
+    {
+        private readonly SlotInventory<CacheKey> _slots = new();
+        private readonly ScanKeyInventory _scanKeys = new();
+
+        internal void Add(CacheKey key)
+        {
+            _slots.Add(RedisHashSlot.GetSlot(key.Key), key);
+            _scanKeys.Add(key);
+        }
+
+        internal void Remove(CacheKey key)
+        {
+            _slots.Remove(RedisHashSlot.GetSlot(key.Key), key);
+            _scanKeys.Remove(key);
+        }
+
+        internal CacheKey[] CopySlotKeys(int slot) =>
+            _slots.TryGetKeys(slot, out var keys) ? [.. keys] : [];
+
+        internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> destination) =>
+            _scanKeys.CopyAfter(cacheName, afterKey, destination);
     }
 
     /// <summary>Keeps small indexes in one array and allocates pages on demand for larger indexes.</summary>
