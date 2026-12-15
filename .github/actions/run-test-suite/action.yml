@@ -131,9 +131,10 @@ runs:
             exception_args=(--fail-on-unobserved-task-exceptions)
           fi
 
-          # Report completed integration tests without printing successful hosts' captured logs.
+          # Short, sequential cluster tests can finish for minutes without triggering a long-running test notice.
+          # Print their names and durations without repeating successful hosts' captured server logs.
           progress_args=()
-          if [ "$name" = "server-integration" ]; then
+          if [ "$name" = "server-integration" ] || [ "$name" = "dynamic-hosting" ]; then
             progress_args=(--show-test-results all --show-stdout Failed --show-stderr Failed --show-slowest-tests 5)
           fi
 
