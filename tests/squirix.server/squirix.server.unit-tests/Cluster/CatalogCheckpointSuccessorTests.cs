@@ -49,6 +49,77 @@ public sealed class CatalogCheckpointSuccessorTests
         final.ValidateSuccessor(final with { Revision = 14, Slots = returned, Transfers = [] });
     }
 
+    /// <summary>Placements must be valid at the checkpoint revision for its admitted membership.</summary>
+    [Test]
+    public void ValidatesPlacementInCheckpointContext()
+    {
+        var original = CatalogMembership.Bootstrap(Manifest(), 1);
+        var candidate = new CatalogAdmission(Node("delta"), Other, 4);
+        var expanded = new CatalogMembership(Cluster, 4, original.Admissions.Add(candidate));
+        var plan = new CatalogGroupPlan(Target, Source, "alpha", ["alpha", "bravo", "delta"]);
+        var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(plan, 6, null, 0)], expanded, 8);
+
+        new CatalogCheckpoint(Cluster, 8, null, expanded) { Groups = groups }.Validate();
+        new CatalogCheckpoint(Cluster, 5, null, expanded).Validate();
+        Reject(new CatalogCheckpoint(Cluster, 5, null, expanded) { Groups = groups });
+        Reject(new CatalogCheckpoint(Cluster, 8, null, original) { Groups = groups });
+    }
+
+    /// <summary>Only bootstrap can create genesis identities.</summary>
+    [Test]
+    public void RejectsNewGenesisIdentity()
+    {
+        var original = CatalogMembership.Bootstrap(Manifest(), 1);
+        var current = new CatalogCheckpoint(Cluster, 3, null, original);
+        var joined = new CatalogAdmission(Node("delta"), Other, 4);
+        var valid = new CatalogMembership(Cluster, 4, original.Admissions.Add(joined));
+        var invalid = new CatalogMembership(Cluster, 4, original.Admissions.Add(joined with { OperationId = Guid.Empty }));
+
+        current.ValidateSuccessor(current with { Revision = 4, Membership = valid });
+        Reject(current, current with { Revision = 4, Membership = invalid });
+    }
+
+    /// <summary>An explicitly missing learner history is invalid even before assigning a replacement.</summary>
+    [Test]
+    public void RejectsDefaultLearnerHistory()
+    {
+        var current = new CatalogCheckpoint(Cluster, 1, null, CatalogMembership.Bootstrap(Manifest(), 1));
+        var next = current with { Revision = 2, MetadataLearners = default };
+
+        current.Validate();
+        Reject(next);
+        Reject(current, next);
+    }
+
+    /// <summary>A completed replacement cannot be followed by a bid from the retired identity.</summary>
+    [Test]
+    public void RejectsRetiredMetadataIdentity()
+    {
+        var original = CatalogMembership.Bootstrap(Manifest(), 1);
+        var members = new CatalogMembership(Cluster, 3, original.Admissions
+            .Add(new CatalogAdmission(Node("delta"), Source, 2)).Add(new CatalogAdmission(Node("echo"), Target, 3)));
+        var plan = new CatalogLearnerPlan(Source, Cluster, "delta", "alpha");
+        var first = new CatalogLearnerAssignment(plan, 4, new CatalogLearnerProof(Cluster, Source, 2, 4), 5, new CatalogLearnerPromotion(Cluster, Source, 6, 2), 6);
+        var current = new CatalogCheckpoint(Cluster, 6, null, members) { MetadataLearners = [first] };
+        var fresh = new CatalogLearnerAssignment(new CatalogLearnerPlan(Target, Cluster, "echo", "delta"), 7);
+        var next = current with { Revision = 7, MetadataLearners = current.MetadataLearners.Add(fresh) };
+        var invalid = next with { MetadataLearners = [first, fresh with { Plan = fresh.Plan with { CandidateNodeId = "alpha" } }] };
+
+        current.Validate();
+        next.Validate();
+        current.ValidateSuccessor(next);
+        Reject(invalid);
+        Reject(current, invalid);
+    }
+
+    private static GenesisManifest Manifest() => new(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
+
+    private static CatalogNodeIdentity Node(string name) =>
+        new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+
+    private static void Reject(CatalogCheckpoint checkpoint) =>
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(checkpoint, static state => state.Validate());
+
     private static CatalogCheckpoint Decided(HandoffBoundary? upper)
     {
         var slots = new CatalogSlotMap(5, [new CatalogSlotRange(0, RedisHashSlot.Count, Source, 1)]);
