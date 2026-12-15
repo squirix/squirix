@@ -7,6 +7,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Node.Services;
@@ -73,6 +74,13 @@ internal sealed class CatalogHandoffPeerClient
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition or FrameStatus.DeadlineExceeded)
         {
+            return null;
+        }
+        catch (ServerCallException error) when (error.StatusCode == FrameStatus.ResourceExhausted &&
+            string.Equals(error.FindTrailer(StaleOwnerMarkers.ErrorCodeMetadataKey), SquirixErrorMapper.ToPublicCode(SquirixErrorCode.TooManyRequests), StringComparison.Ordinal))
+        {
+            // The participant is waiting for its local apply backlog. The worker retries the same durable attempt.
+            token.ThrowIfCancellationRequested();
             return null;
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested)
