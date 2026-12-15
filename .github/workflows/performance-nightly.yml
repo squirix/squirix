@@ -39,6 +39,7 @@ jobs:
         outputs:
             commit: ${{ steps.checkout.outputs.commit }}
             pinned_comparisons: ${{ steps.comparisons.outputs.matrix }}
+            guard_suites: ${{ steps.guard.outputs.suites }}
         steps:
             -   name: Check out code
                 id: checkout
@@ -53,6 +54,12 @@ jobs:
                         baseline=$(jq -er '.baselineCommit' "benchmarks/baselines/$manifest.json")
                         echo "$manifest: $baseline" >> "$GITHUB_STEP_SUMMARY"
                     done
+
+            -   name: Select performance guard suites
+                id: guard
+                run: |
+                    suites=$(jq -ce '[.suites[].name] | select(length > 0)' benchmarks/baselines/performance-ci-baseline.json)
+                    echo "suites=$suites" >> "$GITHUB_OUTPUT"
 
             -   name: Select baseline comparisons
                 id: comparisons
@@ -103,9 +110,21 @@ jobs:
                     if-no-files-found: error
 
     performance-guard:
+        if: ${{ always() && !inputs.handoff_only }}
+        needs: [performance-guard-controls, performance-guard-suite]
+        name: Performance guard
+        runs-on: ubuntu-latest
+        steps:
+            -   name: Require guard controls and all benchmark suites
+                env:
+                    CONTROLS: ${{ needs.performance-guard-controls.result }}
+                    SUITES: ${{ needs.performance-guard-suite.result }}
+                run: test "$CONTROLS" = success && test "$SUITES" = success
+
+    performance-guard-controls:
         if: ${{ !inputs.handoff_only }}
         needs: revision
-        name: Performance guard
+        name: Performance guard controls
         runs-on: ubuntu-latest
         timeout-minutes: 120
         steps:
@@ -147,14 +166,50 @@ jobs:
                       --treenode-filter '/*/*/DurableMutationWriteAckStallTests/QueuedFramesShareSegmentWrites' \
                       --minimum-expected-tests 1 --zero-tests-policy strict
 
+    performance-guard-suite:
+        if: ${{ !inputs.handoff_only }}
+        needs: revision
+        name: Performance guard (${{ matrix.suite }})
+        strategy:
+            fail-fast: false
+            matrix:
+                suite: ${{ fromJSON(needs.revision.outputs.guard_suites) }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 120
+        steps:
+            -   name: Configure Git
+                run: |
+                    git config --global core.autocrlf false
+                    git config --global core.eol lf
+
+            -   name: Check out code
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    ref: ${{ needs.revision.outputs.commit }}
+                    persist-credentials: false
+                    fetch-depth: 0
+
+            -   name: Set up .NET
+                uses: ./.github/actions/setup-sdk
+                with:
+                    net10-runtime: "true"
+
+            -   name: Restore NuGet cache
+                uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+                with:
+                    path: ~/.nuget/packages
+                    key: ${{ runner.os }}-${{ runner.arch }}-nuget-build-${{ hashFiles('global.json', 'Directory.Packages.props') }}
+
             -   name: Compare hot paths
-                run: dotnet run --file tools/ci/run-performance-guard.cs -- benchmarks/baselines/performance-ci-baseline.json "${{ runner.temp }}/performance-guard"
+                env:
+                    GUARD_SUITE: ${{ matrix.suite }}
+                run: dotnet run --file tools/ci/run-performance-guard.cs -- benchmarks/baselines/performance-ci-baseline.json "$RUNNER_TEMP/performance-guard" "$GUARD_SUITE"
 
             -   name: Upload comparison
                 if: always()
                 uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
                 with:
-                    name: performance-guard
+                    name: performance-guard-${{ matrix.suite }}
                     retention-days: 7
                     path: |
                         ${{ runner.temp }}/performance-guard/reports/**/results/**
