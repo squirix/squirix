@@ -11,6 +11,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
@@ -32,26 +33,27 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
     private static partial class FullRestart
     {
-        internal static class ProcessCrash
+        internal static partial class ProcessCrash
         {
             private const string ChildRoot = "SQUIRIX_TEST_PENDING_CLEANUP_CHILD";
             private const string Marker = "SQUIRIX_TARGET_ACK=";
             private const int Width = 5;
 
-            internal static async Task RunAsync(CancellationToken token)
+            internal static async Task RunAsync(CancellationToken token, bool interruptApply = false)
             {
                 if (Environment.GetEnvironmentVariable(ChildRoot) is { Length: > 0 } root)
                 {
-                    await RunChildAsync(root, token);
+                    await RunChildAsync(root, interruptApply, token);
                     return;
                 }
 
                 using var directory = new TempDirectory("published-cleanup-crash");
-                var observed = await KillAfterAckAsync(directory, token);
+                var observed = await KillAfterAckAsync(directory, interruptApply, token);
+                _ = await Assert.That(observed.View.Transfers[0].Batch!.PublishedActivation == null).IsEqualTo(interruptApply);
                 await RecoverAsync(directory, observed, token);
             }
 
-            private static async Task RunChildAsync(string root, CancellationToken token)
+            private static async Task RunChildAsync(string root, bool interruptApply, CancellationToken token)
             {
                 var nodes = new ClusterNode[Width];
                 for (var index = 0; index < nodes.Length; index++)
@@ -74,9 +76,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 try
                 {
                     var control = new CursorHosts((owned, nodes, peers), (path, root), (hosts, voters, null, false));
+                    if (interruptApply)
+                        control.EnableWorker(Squirix.Transport.Wire.RedisHashSlot.GetSlot(Key), ApplyGate.Attach);
                     await control.StartAllAsync(token);
                     File.Delete(path);
-                    await AcknowledgeAsync(hosts, token);
+                    if (interruptApply)
+                        await InterruptAsync(hosts, token);
+                    else
+                        await AcknowledgeAsync(hosts, token);
                     await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
                 }
                 finally
@@ -105,7 +112,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await output.WriteLineAsync(marker.AsMemory(), token);
             }
 
-            private static async Task<Observation> KillAfterAckAsync(string directory, CancellationToken token)
+            private static async Task<Observation> KillAfterAckAsync(string directory, bool interruptApply, CancellationToken token)
             {
                 var info = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
                 {
@@ -116,7 +123,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 info.ArgumentList.Add("exec");
                 info.ArgumentList.Add(Path.Join(AppContext.BaseDirectory, "Squirix.Server.IntegrationTests.dll"));
                 info.ArgumentList.Add("--treenode-filter");
-                info.ArgumentList.Add("/*/*/CatalogHandoffElectionHostingTests/CrashDuringPublishedCleanup");
+                var scenario = interruptApply ? nameof(CrashDuringTargetApply) : nameof(CrashDuringPublishedCleanup);
+                info.ArgumentList.Add($"/*/*/CatalogHandoffElectionHostingTests/{scenario}");
                 info.ArgumentList.Add("--results-directory");
                 info.ArgumentList.Add(Path.Join(directory, "child-results"));
                 info.Environment[ChildRoot] = directory;
@@ -162,8 +170,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var view = observed.View;
                 _ = await Assert.That(view.Transfers.Length).IsEqualTo(1);
                 var claim = view.Transfers[0];
-                var activation = claim.Batch!.PublishedActivation!.Value;
-                await VerifyDurablePublicationAsync(directory, view, claim, token);
+                var activation = claim.Batch!.PublishedActivation;
+                if (activation != null)
+                    await VerifyDurablePublicationAsync(directory, view, claim, token);
                 var hosts = new (ServerApplication App, Uri Address)[Width];
                 var peers = new ServerPeer[Width];
                 for (var index = 0; index < peers.Length; index++)
@@ -190,7 +199,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     }
 
                     var paused = new Paused(view.Slots!.Find(claim.Slot), claim, view.Revision, observed.Term);
-                    await VerifyPublicationAsync(hosts, paused, new PendingPublication(view, activation, observed.Expected), token);
+                    if (activation != null)
+                    {
+                        await VerifyPublicationAsync(hosts, paused, new PendingPublication(view, activation.Value, observed.Expected), token);
+                    }
+                    else
+                    {
+                        var parts = observed.Expected.Split(',');
+                        var position = new HandoffLogPosition(ulong.Parse(parts[0], CultureInfo.InvariantCulture), ulong.Parse(parts[1], CultureInfo.InvariantCulture));
+                        await VerifyPublicationAsync(hosts, paused, new PendingPublication(view, position), token);
+                        var target = await FindLeaderAsync(hosts, claim.Target.ToString("N"), null, token);
+                        await VerifyValueAsync(target.Address, SecondKey, "second-confirmed", token);
+                    }
                 }
                 finally
                 {

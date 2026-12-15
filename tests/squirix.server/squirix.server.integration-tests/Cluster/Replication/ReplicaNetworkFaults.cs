@@ -37,6 +37,8 @@ internal sealed partial class ReplicaNetworkFaults
     internal void CutDataVoters(string group, string first, string second) =>
         Volatile.Write(ref _dataCut, new DataCut(group, new Link(first, second)));
 
+    internal void IsolateDataGroup(string group) => Volatile.Write(ref _dataCut, new DataCut(group, null));
+
     internal void RestoreDataVoters() => Volatile.Write(ref _dataCut, null);
 
     internal void AdmitOnlyCandidate(string group, string node) =>
@@ -90,7 +92,7 @@ internal sealed partial class ReplicaNetworkFaults
     {
         if ((string.Equals(header.GroupId, CatalogLogCommand.GroupId, StringComparison.Ordinal) &&
              Volatile.Read(ref _link)?.Contains(from, to) == false) ||
-            (Volatile.Read(ref _dataCut) is { } data && string.Equals(data.Group, header.GroupId, StringComparison.Ordinal) && data.Pair.Contains(from, to)) ||
+            (Volatile.Read(ref _dataCut) is { } data && string.Equals(data.Group, header.GroupId, StringComparison.Ordinal) && data.Pair?.Contains(from, to) != false) ||
             Volatile.Read(ref _held)?.Cuts(from, to, header.GroupId) == true ||
             Volatile.Read(ref _pendingAppend)?.Cuts(from, to, header.GroupId) == true)
             throw new IOException("The scheduled replica link is partitioned.");
@@ -314,7 +316,7 @@ internal sealed partial class ReplicaNetworkFaults
 
     private sealed record CandidateGate(string Group, string Node);
 
-    private sealed record DataCut(string Group, Link Pair);
+    private sealed record DataCut(string Group, Link? Pair);
 
     private sealed class Gateway : IReplicaRpcGateway, IReplicaVoteGateway
     {
