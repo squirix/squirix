@@ -73,6 +73,27 @@ internal static partial class PerformanceComparison
         return manifest;
     }
 
+    /// <summary>Restricts the manifest to one suite and returns its original index to preserve pair ordering.</summary>
+    /// <param name="manifest">The validated performance manifest to restrict.</param>
+    /// <param name="name">Name of the suite to keep.</param>
+    /// <returns>The index of the suite before restriction.</returns>
+    /// <exception cref="InvalidDataException">The manifest has no suite with the requested name.</exception>
+    internal static int SelectSuite(JsonObject manifest, string name)
+    {
+        var suites = manifest["suites"]!.AsArray();
+        for (var index = 0; index < suites.Count; index++)
+        {
+            var suite = suites[index]!;
+            if (string.Equals(suite["name"]!.GetValue<string>(), name, StringComparison.Ordinal))
+            {
+                manifest["suites"] = new JsonArray(suite.DeepClone());
+                return index;
+            }
+        }
+
+        throw new InvalidDataException($"Unknown performance guard suite '{name}'");
+    }
+
     /// <summary>Compares native measurements and returns the Markdown report and failures by benchmark.</summary>
     /// <param name="manifest">The validated comparison policy and expected cases.</param>
     /// <param name="baselineDirectory">The baseline suite results.</param>
