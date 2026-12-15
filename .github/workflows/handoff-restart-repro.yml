@@ -1,0 +1,63 @@
+name: Handoff restart diagnostic
+
+on:
+    push:
+        branches: [ test/handoff-restart-ubuntu ]
+
+permissions:
+    contents: read
+
+jobs:
+    restart:
+        name: Restart before activation publication
+        runs-on: ubuntu-latest
+        timeout-minutes: 8
+        env:
+            DOTNET_ENVIRONMENT: Production
+            DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
+            MSBuildEnableWorkloadResolver: "false"
+            SquirixTargetFramework: net11.0
+            TEST_PROJECT: tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj
+        steps:
+            -   name: Check out code
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+
+            -   name: Build server integration tests
+                uses: ./.github/actions/build-release
+                with:
+                    artifact-os: ubuntu-latest
+                    framework: net11.0
+                    projects: ${{ env.TEST_PROJECT }}
+                    analyzers: "false"
+                    upload-outputs: "false"
+
+            -   name: Check HTTPS certificate
+                run: bash tools/ci/ensure-dev-https-cert.sh
+
+            -   name: Run the restart test
+                shell: bash
+                run: |
+                    results="$RUNNER_TEMP/handoff-restart"
+                    mkdir -p "$results"
+                    host="$(dirname "$TEST_PROJECT")/bin/Release/net11.0/$(basename "$TEST_PROJECT" .csproj).dll"
+                    result=0
+                    dotnet "$host" \
+                        --treenode-filter '/*/*/CatalogHandoffElectionHostingTests/RestartBeforeActivationPublication' \
+                        --minimum-expected-tests 1 --timeout 90s --detailed-stacktrace \
+                        --report-trx --report-trx-filename handoff-restart.trx --results-directory "$results" \
+                        > "$results/test.log" 2>&1 || result=$?
+                    tail -n 25 "$results/test.log"
+                    if [ -f "$results/handoff-restart.trx" ]; then
+                        grep -F 'HandoffRestartProbe ' "$results/handoff-restart.trx" || true
+                    fi
+                    exit "$result"
+
+            -   name: Upload restart diagnostics
+                if: always()
+                uses: actions/upload-artifact@v7
+                with:
+                    name: handoff-restart-ubuntu
+                    path: ${{ runner.temp }}/handoff-restart/
+                    retention-days: 7
