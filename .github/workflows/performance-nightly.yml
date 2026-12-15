@@ -49,7 +49,7 @@ jobs:
             -   name: Record revisions
                 run: |
                     echo "Workflow revision: $GITHUB_WORKFLOW_SHA; tested revision: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-                    for manifest in performance-ci-baseline journal-batching-baseline pipelined-fill-baseline pipelined-fill-develop-baseline; do
+                    for manifest in performance-ci-baseline journal-batching-baseline pipelined-fill-baseline; do
                         baseline=$(jq -er '.baselineCommit' "benchmarks/baselines/$manifest.json")
                         echo "$manifest: $baseline" >> "$GITHUB_STEP_SUMMARY"
                     done
@@ -62,8 +62,7 @@ jobs:
                     matrix=$(jq -cn --argjson include_json_wire "$INCLUDE_JSON_WIRE" '
                         [
                           {name: "Concurrent journal writes", manifest: "journal-batching-baseline", artifact: "journal-performance"},
-                          {name: "Pipelined SDK fill", manifest: "pipelined-fill-baseline", artifact: "pipelined-fill-performance"},
-                          {name: "Pipelined SDK fill vs develop", manifest: "pipelined-fill-develop-baseline", artifact: "pipelined-fill-develop-performance"}
+                          {name: "Pipelined SDK fill", manifest: "pipelined-fill-baseline", artifact: "pipelined-fill-performance"}
                         ]
                         | if $include_json_wire then
                             . + [{name: "JSON wire performance", manifest: "json-wire-baseline", artifact: "json-wire-performance"}]
