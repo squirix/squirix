@@ -487,7 +487,8 @@ internal sealed class ReplicaGroupState
         {
             lock (_state._sync)
             {
-                if (!FollowsSourceLocked(source, term) || _acceptedTransferTerm >= term || _state.ApplyBlock.Denial() != FailoverDenial.None)
+                // The follower checked the durable term. The election driver may still be processing the preceding term.
+                if (!KnowsSourceLocked(source, term) || _acceptedTransferTerm >= term || _state.ApplyBlock.Denial() != FailoverDenial.None)
                     return false;
 
                 _acceptedTransferTerm = term;
@@ -502,6 +503,10 @@ internal sealed class ReplicaGroupState
         {
             lock (_state._sync)
             {
+                // A step that read the log before the append must leave the newer hint for the next step.
+                if (durableTerm < _acceptedTransferTerm || _state._term < _acceptedTransferTerm)
+                    return null;
+
                 var source = _pendingTransfer;
                 _pendingTransfer = null;
                 return source != null && _acceptedTransferTerm == durableTerm && FollowsSourceLocked(source, durableTerm) ? source : null;
@@ -519,8 +524,11 @@ internal sealed class ReplicaGroupState
         }
 
         private bool FollowsSourceLocked(string source, ulong term) =>
+            _state._term == term && KnowsSourceLocked(source, term);
+
+        private bool KnowsSourceLocked(string source, ulong term) =>
             _state.ReplicaCount is 3 or 5 && _state._driven && _state._role == ReplicaGroupRole.Follower && term is > 0 and < ulong.MaxValue &&
-            _state._term == term && _state._highestObservedTerm == term && _state._knownLeaderTerm == term &&
+            _state._term <= term && _state._highestObservedTerm == term && _state._knownLeaderTerm == term &&
             source.Length > 0 && string.Equals(_state._knownLeader, source, StringComparison.Ordinal);
     }
 }
