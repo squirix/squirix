@@ -40,6 +40,80 @@ public sealed class ServerWorkerTests
         _ = await Assert.That(log.Find(3090)?.Cause).IsSameReferenceAs(failure);
     }
 
+    /// <summary>Direct disposal must let an in-flight apply finish before releasing its store.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task DisposalWaitsForInFlightApply(CancellationToken cancellationToken)
+    {
+        var components = new NodeServices();
+        _ = components.Own<IServerLoggerFactory>(static _ => new FixedLoggerFactory(new EventRecordingLogger()));
+        _ = components.Own(static _ => new Store());
+        _ = components.Own(static provider => new ApplyingWorker(provider.Require<Store>()));
+        _ = components.RunService(static provider => provider.Require<ApplyingWorker>());
+        var app = ServerApplication.Build(components);
+        var worker = app.Services.Require<ApplyingWorker>();
+        var store = app.Services.Require<Store>();
+        await app.StartAsync(cancellationToken);
+        await worker.Entered.Task.WaitAsync(cancellationToken);
+
+        var closing = CloseAsync(app);
+        var concurrent = CloseAsync(app);
+        try
+        {
+            await worker.Stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
+            _ = await Assert.That(store.Disposed).IsFalse();
+            _ = await Assert.That(closing.IsCompleted).IsFalse();
+            _ = await Assert.That(concurrent.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            _ = worker.Release.TrySetResult();
+            await Task.WhenAll(closing, concurrent).WaitAsync(cancellationToken);
+        }
+
+        _ = await Assert.That(worker.Applied).IsTrue();
+        _ = await Assert.That(store.Disposed).IsTrue();
+
+        static Task CloseAsync(ServerApplication host)
+        {
+            return host.DisposeAsync().AsTask();
+        }
+    }
+
+    private sealed class Store : IDisposable
+    {
+        internal bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private sealed class ApplyingWorker : NodeWorkerBase
+    {
+        private readonly Store _store;
+
+        internal ApplyingWorker(Store store)
+        {
+            _store = store;
+        }
+
+        internal bool Applied { get; private set; }
+
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource Stopping { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            await using var registration = stoppingToken.Register(Stopping.SetResult);
+            Entered.SetResult();
+            await Release.Task.ConfigureAwait(false);
+            ObjectDisposedException.ThrowIf(_store.Disposed, _store);
+            Applied = true;
+        }
+    }
+
     private sealed class FaultingWorker : NodeWorkerBase
     {
         private readonly Task _release;

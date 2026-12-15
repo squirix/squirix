@@ -14,6 +14,7 @@ namespace Squirix.Server.Node.Hosting;
 internal sealed class ServerApplication : IAsyncDisposable
 {
     private readonly IDisposable? _configuration;
+    private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ServerLifetime _lifetime;
     private readonly bool _listenForSignals;
     private readonly IServerLogger<ServerApplication> _logger;
@@ -21,6 +22,7 @@ internal sealed class ServerApplication : IAsyncDisposable
     private readonly List<PosixSignalRegistration> _signals = [];
     private readonly List<INodeService> _started = [];
     private readonly List<Task> _workers = [];
+    private int _disposeStarted;
 
     private ServerApplication(IServiceProvider services, IAsyncDisposable owner, ServerLifetime lifetime, IDisposable? configuration, bool listenForSignals)
     {
@@ -34,19 +36,12 @@ internal sealed class ServerApplication : IAsyncDisposable
 
     internal IServiceProvider Services { get; }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        for (var index = 0; index < _signals.Count; index++)
-            _signals[index].Dispose();
+        if (Interlocked.Exchange(ref _disposeStarted, 1) == 0)
+            _ = RunDisposeAsync();
 
-        try
-        {
-            await _owner.DisposeAsync().ConfigureAwait(false);
-        }
-        finally
-        {
-            _configuration?.Dispose();
-        }
+        return new ValueTask(_disposed.Task);
     }
 
     internal static ServerApplication Build(NodeServices services, IDisposable? configuration = null)
@@ -121,6 +116,61 @@ internal sealed class ServerApplication : IAsyncDisposable
         await Task.WhenAll(_workers).WaitAsync(budget.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         if (failures.Count > 0)
             throw new AggregateException(failures);
+    }
+
+    private async Task RunDisposeAsync()
+    {
+        try
+        {
+            await DisposeCoreAsync().ConfigureAwait(false);
+            _disposed.SetResult();
+        }
+        catch (Exception ex)
+        {
+            _disposed.SetException(ex);
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        for (var index = 0; index < _signals.Count; index++)
+            _signals[index].Dispose();
+
+        try
+        {
+            // Direct disposal skips graceful stop. Cancel every worker before waiting for any
+            // of them so a committed apply can finish while its journal and store are alive.
+            _lifetime.StopApplication();
+            List<Task>? pending = null;
+            foreach (var service in CollectionsMarshal.AsSpan(_started))
+            {
+                if (service is NodeWorkerBase { ExecuteTask.IsCompleted: false } worker)
+                    (pending ??= []).Add(worker.StopAsync(CancellationToken.None));
+            }
+
+            if (pending != null)
+            {
+                // A cancellation callback may fault StopAsync before the worker has exited.
+                pending.AddRange(_workers);
+                await Task.WhenAll(pending).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await ReleaseAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task ReleaseAsync()
+    {
+        try
+        {
+            await _owner.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _configuration?.Dispose();
+        }
     }
 
     private async Task ObserveWorkerAsync(NodeWorkerBase worker, CancellationToken stopping)
