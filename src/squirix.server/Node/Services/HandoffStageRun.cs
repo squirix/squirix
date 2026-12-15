@@ -37,7 +37,12 @@ internal sealed class HandoffStageRun
 
         if (_bySlot.TryGetValue(command.Intent.Slot, out var existing))
         {
-            var repeated = command with { Position = existing.Position };
+            // Empty wire slices can refer to different frames even for the same seal or activation.
+            var repeated = command with
+            {
+                Position = existing.Position,
+                Payload = command.Payload.IsEmpty && existing.Payload.IsEmpty ? existing.Payload : command.Payload,
+            };
             if (repeated == existing)
                 _positions.Add((offset, existing));
 
