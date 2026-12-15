@@ -72,7 +72,7 @@ public sealed class DynamicWholeBalanceTests
         _ = await Assert.That(ranges).IsLessThanOrEqualTo(2 * replicas);
         DynamicProcessNode[] nodes = [.. cluster.Nodes, candidate];
         ServerProcess[] processes = [.. cluster.Processes, joined];
-        var authority = await VerifyAuthorityAsync(nodes, replicas, revision, token);
+        var authority = await VerifyLiveAuthorityAsync(nodes, processes, revision, token);
         await VerifyDataAsync(joined.Uri, keys, populated, token);
         await VerifyFreshOperationsAsync(joined.Uri, replicas + 1, "before-restart", token);
         var recovered = await VerifyColdRestartAsync((directory, clusterId, nodes, processes), authority, keys, populated, token);
@@ -95,6 +95,40 @@ public sealed class DynamicWholeBalanceTests
         _ = Directory.CreateDirectory(results);
         var name = string.Create(CultureInfo.InvariantCulture, $"rf{replicas}-{(populated ? "populated" : "empty")}-whole-balance.json");
         await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
+    }
+
+    private static async Task<JsonObject> VerifyLiveAuthorityAsync(
+        DynamicProcessNode[] nodes, ServerProcess[] processes, ulong minimumRevision, CancellationToken token)
+    {
+        try
+        {
+            return await VerifyAuthorityAsync(nodes, nodes.Length - 1, minimumRevision, token);
+        }
+        catch (TimeoutException failure)
+        {
+            // Preserve the host tail on the live cluster too, before the fixture disposes the processes.
+            using var diagnostics = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                var stops = new Task[processes.Length];
+                for (var index = 0; index < processes.Length; index++)
+                    stops[index] = processes[index].StopAsync(diagnostics.Token);
+
+                await Task.WhenAll(stops);
+                foreach (var process in processes)
+                {
+                    var tail = await process.ReadOutputTailAsync().WaitAsync(diagnostics.Token);
+                    var message = $"Live balance diagnostics for {process.Uri}: {tail}";
+                    await Console.Out.WriteLineAsync(message.AsMemory(), diagnostics.Token);
+                }
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
+            {
+                failure.Data["LiveBalanceDiagnosticsFailure"] = error;
+            }
+
+            throw;
+        }
     }
 
     private static async Task<JsonObject> VerifyAuthorityAsync(DynamicProcessNode[] nodes, int replicas, ulong minimumRevision, CancellationToken token)
@@ -125,15 +159,22 @@ public sealed class DynamicWholeBalanceTests
     private static async Task<ulong> FindNewerAuthorityAsync(
         DynamicProcessNode[] nodes, int replicas, (JsonObject Snapshot, Uri Endpoint, ulong Revision) reference, CancellationToken token)
     {
-        for (var index = 0; index < nodes.Length - 1; index++)
-        {
-            var node = nodes[index];
-            var actual = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(node.Uri, replicas, reference.Revision, token);
-            var observed = actual["revision"]!.GetValue<ulong>();
-            if (observed > reference.Revision)
-                return observed;
+        var reads = new Task<JsonObject>[nodes.Length - 1];
+        for (var index = 0; index < reads.Length; index++)
+            reads[index] = DynamicTopologyProbe.ReadBalancedAuthorityAsync(nodes[index].Uri, replicas, reference.Revision, token);
 
-            var context = $"{node.Uri} and {reference.Endpoint} at revision {reference.Revision}";
+        var snapshots = await Task.WhenAll(reads);
+        var newest = reference.Revision;
+        foreach (var snapshot in snapshots)
+            newest = Math.Max(newest, snapshot["revision"]!.GetValue<ulong>());
+
+        if (newest > reference.Revision)
+            return newest;
+
+        for (var index = 0; index < snapshots.Length; index++)
+        {
+            var actual = snapshots[index];
+            var context = $"{nodes[index].Uri} and {reference.Endpoint} at revision {reference.Revision}";
             _ = await Assert.That(JsonNode.DeepEquals(actual["ownership"], reference.Snapshot["ownership"])).IsTrue()
                 .Because($"{context}. Ownership maps: {actual["ownership"]} and {reference.Snapshot["ownership"]}");
             _ = await Assert.That(JsonNode.DeepEquals(actual["voters"], reference.Snapshot["voters"])).IsTrue()
