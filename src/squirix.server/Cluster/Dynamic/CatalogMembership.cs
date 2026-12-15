@@ -111,9 +111,9 @@ internal sealed class CatalogMembership
                 if (entry != previous)
                     throw new InvalidDataException("Catalog membership replaced an admitted identity.");
             }
-            else if (entry.Revision <= previousCheckpointRevision)
+            else if (entry.OperationId == Guid.Empty || entry.Revision <= previousCheckpointRevision)
             {
-                throw new InvalidDataException("Catalog membership introduced an identity at an earlier revision.");
+                throw new InvalidDataException("Catalog membership introduced an identity without a new committed admission.");
             }
         }
 
