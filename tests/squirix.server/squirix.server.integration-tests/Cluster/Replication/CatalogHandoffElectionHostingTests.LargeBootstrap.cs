@@ -45,9 +45,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             try
             {
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-                await using var a = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(directory, nodes[0].NodeId), token);
-                await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(directory, nodes[1].NodeId), token);
-                await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(directory, nodes[2].NodeId), token);
+                await using var a = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), path, Path.Join(directory, nodes[0].NodeId), token);
+                await using var b = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), path, Path.Join(directory, nodes[1].NodeId), token);
+                await using var c = await VoterHost.StartManualHandoffAsync(owned, (nodes[2], peers), path, Path.Join(directory, nodes[2].NodeId), token);
                 (ServerApplication App, Uri Address)[] hosts = [(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)];
                 var moved = await MoveAsync(hosts, token);
                 await moved.Source.App.DisposeAsync();

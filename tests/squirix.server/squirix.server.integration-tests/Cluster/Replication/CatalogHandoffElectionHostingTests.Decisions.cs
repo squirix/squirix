@@ -53,16 +53,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 DecisionState expected;
-                await using (var a = await StartVoterAsync(owned, (nodes[0], peers), path, diskA, token, configuration: (null, null, null, network.Bind("n1"))))
-                await using (var b = await StartVoterAsync(owned, (nodes[1], peers), path, diskB, token, configuration: (null, null, null, network.Bind("n2"))))
-                await using (var c = await StartVoterAsync(owned, (nodes[2], peers), path, diskC, token, configuration: (null, null, null, network.Bind("n3"))))
+                await using (var a = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), path, diskA, token, network.Bind("n1")))
+                await using (var b = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), path, diskB, token, network.Bind("n2")))
+                await using (var c = await VoterHost.StartManualHandoffAsync(owned, (nodes[2], peers), path, diskC, token, network.Bind("n3")))
                     expected = await RaceAsync([(a, nodes[0].Uri), (b, nodes[1].Uri), (c, nodes[2].Uri)], network, abortFirst, fault, token);
 
                 network.Heal();
                 File.Delete(path);
-                await using var first = await StartVoterAsync(owned, (nodes[0], peers), null, diskA, token, configuration: (null, null, null, network.Bind("n1")));
-                await using var second = await StartVoterAsync(owned, (nodes[1], peers), null, diskB, token, configuration: (null, null, null, network.Bind("n2")));
-                await using var third = await StartVoterAsync(owned, (nodes[2], peers), null, diskC, token, configuration: (null, null, null, network.Bind("n3")));
+                await using var first = await VoterHost.StartManualHandoffAsync(owned, (nodes[0], peers), null, diskA, token, network.Bind("n1"));
+                await using var second = await VoterHost.StartManualHandoffAsync(owned, (nodes[1], peers), null, diskB, token, network.Bind("n2"));
+                await using var third = await VoterHost.StartManualHandoffAsync(owned, (nodes[2], peers), null, diskC, token, network.Bind("n3"));
                 await VerifyAfterRestartAsync([(first, nodes[0].Uri), (second, nodes[1].Uri), (third, nodes[2].Uri)], expected, network, token);
             }
             finally
