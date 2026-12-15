@@ -91,7 +91,7 @@ public sealed class CatalogCheckpointSuccessorTests
         Reject(current, next);
     }
 
-    /// <summary>A completed replacement cannot be followed by a bid from the retired identity.</summary>
+    /// <summary>A retired metadata identity cannot reappear in replacement plans or in the voter projection.</summary>
     [Test]
     public void RejectsRetiredMetadataIdentity()
     {
@@ -100,16 +100,24 @@ public sealed class CatalogCheckpointSuccessorTests
             .Add(new CatalogAdmission(Node("delta"), Source, 2)).Add(new CatalogAdmission(Node("echo"), Target, 3)));
         var plan = new CatalogLearnerPlan(Source, Cluster, "delta", "alpha");
         var first = new CatalogLearnerAssignment(plan, 4, new CatalogLearnerProof(Cluster, Source, 2, 4), 5, new CatalogLearnerPromotion(Cluster, Source, 6, 2), 6);
-        var current = new CatalogCheckpoint(Cluster, 6, null, members) { MetadataLearners = [first] };
+        var voting = new CatalogMetadataVoting(6, 2, ["delta", "bravo", "charlie"], new string('A', 64));
+        var current = new CatalogCheckpoint(Cluster, 6, null, members) { MetadataLearners = [first], MetadataVoting = voting };
         var fresh = new CatalogLearnerAssignment(new CatalogLearnerPlan(Target, Cluster, "echo", "delta"), 7);
         var next = current with { Revision = 7, MetadataLearners = current.MetadataLearners.Add(fresh) };
-        var invalid = next with { MetadataLearners = [first, fresh with { Plan = fresh.Plan with { CandidateNodeId = "alpha" } }] };
+        var retiredCandidate = next with { MetadataLearners = [first, fresh with { Plan = fresh.Plan with { CandidateNodeId = "alpha" } }] };
+        var retiredVictim = next with { MetadataLearners = [first, fresh with { Plan = fresh.Plan with { ReplacedNodeId = "alpha" } }] };
+        var retiredVoter = current with { Revision = 7, MetadataVoting = voting with { Index = 7, Voters = ["alpha", "bravo", "charlie"] } };
 
         current.Validate();
         next.Validate();
         current.ValidateSuccessor(next);
-        Reject(invalid);
-        Reject(current, invalid);
+
+        Reject(retiredCandidate);
+        Reject(current, retiredCandidate);
+        Reject(retiredVictim);
+        Reject(current, retiredVictim);
+        Reject(retiredVoter);
+        Reject(current, retiredVoter);
     }
 
     private static GenesisManifest Manifest() => new(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);

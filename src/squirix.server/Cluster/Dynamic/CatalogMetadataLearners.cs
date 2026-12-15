@@ -25,7 +25,8 @@ internal static class CatalogMetadataLearners
         {
             // A retired metadata log cannot be reattached to the same admitted identity.
             if (assignment.Plan.OperationId == plan.OperationId ||
-                string.Equals(assignment.Plan.ReplacedNodeId, plan.CandidateNodeId, StringComparison.Ordinal))
+                string.Equals(assignment.Plan.ReplacedNodeId, plan.CandidateNodeId, StringComparison.Ordinal) ||
+                string.Equals(assignment.Plan.ReplacedNodeId, plan.ReplacedNodeId, StringComparison.Ordinal))
                 return false;
         }
 
@@ -74,7 +75,8 @@ internal static class CatalogMetadataLearners
             var item = history[i];
             if (item?.Plan is not { } plan || members == null || plan.GroupId != checkpoint.ClusterId || plan.OperationId == Guid.Empty ||
                 !seen.Add(plan.OperationId) || string.IsNullOrEmpty(plan.CandidateNodeId) || string.IsNullOrEmpty(plan.ReplacedNodeId) ||
-                !members.Contains(plan.CandidateNodeId) || !members.Contains(plan.ReplacedNodeId) || retired.Contains(plan.CandidateNodeId) ||
+                !members.Contains(plan.CandidateNodeId) || !members.Contains(plan.ReplacedNodeId) ||
+                retired.Contains(plan.CandidateNodeId) || retired.Contains(plan.ReplacedNodeId) ||
                 string.Equals(plan.CandidateNodeId, plan.ReplacedNodeId, StringComparison.Ordinal) ||
                 item.Revision <= previous || item.Revision > checkpoint.Revision || !ValidProgress(item, checkpoint.Revision) ||
                 (i < history.Length - 1 && item.Promotion == null))
@@ -84,6 +86,13 @@ internal static class CatalogMetadataLearners
                 _ = retired.Add(plan.ReplacedNodeId);
 
             previous = item.PromotionRevision;
+        }
+
+        var voters = checkpoint.MetadataVoting?.Voters ?? [];
+        foreach (var voter in voters.AsSpan())
+        {
+            if (retired.Contains(voter))
+                throw new InvalidDataException("Catalog checkpoint grants voting rights to a retired metadata identity.");
         }
     }
 
