@@ -4,7 +4,9 @@ using System.Threading.Tasks;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -80,11 +82,73 @@ public sealed class ServerWorkerTests
         }
     }
 
+    /// <summary>One deadline bounds callers without closing the journal or store under a delayed apply.</summary>
+    /// <param name="graceful">Whether the public handle stops the node before disposal.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task TimeoutDefersStorageRelease(bool graceful, CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var log = new EventRecordingLogger();
+        var components = new NodeServices();
+        _ = components.Use<TimeProvider>(clock);
+        _ = components.Own<IServerLoggerFactory>(_ => new FixedLoggerFactory(log));
+        _ = components.Own(static _ => new Store());
+        _ = components.Own(static provider => new ApplyingWorker(provider.Require<Store>()));
+        _ = components.RunService(static provider => provider.Require<ApplyingWorker>());
+        var drained = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = components.RunService(provider =>
+        {
+            var applying = provider.Require<ApplyingWorker>();
+            return new JournalStopService(() =>
+            {
+                drained.SetResult(applying.Applied);
+                return ValueTask.CompletedTask;
+            });
+        });
+        var app = ServerApplication.Build(components);
+        var worker = app.Services.Require<ApplyingWorker>();
+        var store = app.Services.Require<Store>();
+        await app.StartAsync(token);
+        await worker.Entered.Task.WaitAsync(token);
+        IAsyncDisposable owner = graceful ? new SquirixServer.ApplicationHandle(app) : app;
+        var closing = owner.DisposeAsync().AsTask();
+        try
+        {
+            await worker.Stopping.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            clock.Advance(TimeSpan.FromSeconds(29));
+            _ = await Assert.That(closing.IsCompleted).IsFalse();
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await closing.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(log.Find(3100)?.Level).IsEqualTo(ServerLogLevel.Error);
+            _ = await Assert.That(store.Disposed).IsFalse();
+            _ = await Assert.That(drained.Task.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            _ = worker.Release.TrySetResult();
+            await store.Released.Task.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        }
+
+        _ = await Assert.That(worker.Applied).IsTrue();
+        _ = await Assert.That(drained.Task.IsCompletedSuccessfully).IsEqualTo(graceful);
+        if (graceful)
+            _ = await Assert.That(await drained.Task.WaitAsync(token)).IsTrue();
+    }
+
     private sealed class Store : IDisposable
     {
         internal bool Disposed { get; private set; }
 
-        public void Dispose() => Disposed = true;
+        internal TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Dispose()
+        {
+            Disposed = true;
+            Released.SetResult();
+        }
     }
 
     private sealed class ApplyingWorker : NodeWorkerBase

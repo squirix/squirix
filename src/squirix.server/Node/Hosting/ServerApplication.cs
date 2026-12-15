@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Node.Hosting;
@@ -13,7 +14,9 @@ namespace Squirix.Server.Node.Hosting;
 /// <summary>Runs node services in registration order and drains them before closing their storage.</summary>
 internal sealed class ServerApplication : IAsyncDisposable
 {
+    private static readonly TimeSpan StopBudget = TimeSpan.FromSeconds(30);
     private readonly IDisposable? _configuration;
+    private readonly TimeProvider _clock;
     private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ServerLifetime _lifetime;
     private readonly bool _listenForSignals;
@@ -22,12 +25,16 @@ internal sealed class ServerApplication : IAsyncDisposable
     private readonly List<PosixSignalRegistration> _signals = [];
     private readonly List<INodeService> _started = [];
     private readonly List<Task> _workers = [];
+    private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> _withinBudget = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposeStarted;
+    private int _stopStarted;
 
     private ServerApplication(IServiceProvider services, IAsyncDisposable owner, ServerLifetime lifetime, IDisposable? configuration, bool listenForSignals)
     {
         Services = services;
         _configuration = configuration;
+        _clock = services.Require<TimeProvider>();
         _owner = owner;
         _listenForSignals = listenForSignals;
         _lifetime = lifetime;
@@ -46,6 +53,7 @@ internal sealed class ServerApplication : IAsyncDisposable
 
     internal static ServerApplication Build(NodeServices services, IDisposable? configuration = null)
     {
+        services.UseDefault(TimeProvider.System);
         _ = services.Own(static sp => new ServerLifetime(sp.Require<IServerLoggerFactory>().CreateLogger<ServerLifetime>()));
         _ = services.Own<INodeLifetime>(static provider => provider.Require<ServerLifetime>());
         var provider = new NodeProvider(services);
@@ -81,23 +89,96 @@ internal sealed class ServerApplication : IAsyncDisposable
 
     internal async Task StopAsync(CancellationToken cancellationToken)
     {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budget.CancelAfter(TimeSpan.FromSeconds(30));
-        var failures = new List<Exception>();
-        _lifetime.StopApplication();
+        if (Interlocked.Exchange(ref _stopStarted, 1) == 0)
+            _ = RunStopAsync(true, cancellationToken);
+
+        if (!await _withinBudget.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false))
+            throw new TimeoutException("Node shutdown exceeded the worker stop budget.");
+
+        await _stopped.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async Task RunStopAsync(bool graceful, CancellationToken token)
+    {
+        try
+        {
+            var failures = new List<Exception>();
+            using (var deadline = new CancellationTokenSource(StopBudget, _clock))
+            using (var budget = CancellationTokenSource.CreateLinkedTokenSource(token, deadline.Token))
+            {
+                await using var alarm = deadline.Token.Register(OnTimeout).ConfigureAwait(false);
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                _lifetime.StopApplication();
+                if (graceful)
+                    await StopServicesAsync(failures, budget.Token).ConfigureAwait(false);
+                else
+                    await StopWorkersAsync(failures).ConfigureAwait(false);
+
+                // Cancellation can end a service's wait before its last committed apply has finished.
+                await Task.WhenAll(_workers).ConfigureAwait(false);
+            }
+
+            if (graceful)
+                await DrainJournalsAsync(failures).ConfigureAwait(false);
+
+            if (failures.Count > 0)
+                throw new AggregateException(failures);
+
+            _stopped.SetResult();
+        }
+        catch (Exception ex)
+        {
+            _stopped.SetException(ex);
+        }
+        finally
+        {
+            _ = _withinBudget.TrySetResult(true);
+        }
+    }
+
+    private void OnTimeout()
+    {
+        _ = Isolated.Run(_logger, static logger => ShutdownLog.WorkerShutdownTimeout(logger));
+        _ = _withinBudget.TrySetResult(false);
+    }
+
+    private async Task StopServicesAsync(List<Exception> failures, CancellationToken token)
+    {
         for (var index = _started.Count - 1; index >= 0; index--)
         {
             try
             {
-                await _started[index].StopAsync(budget.Token).ConfigureAwait(false);
+                await _started[index].StopAsync(token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 failures.Add(ex);
             }
         }
+    }
 
-        // The journal uses its own flush budget after the listeners and all writers have stopped.
+    private async Task StopWorkersAsync(List<Exception> failures)
+    {
+        var pending = new List<Task>();
+        foreach (var service in CollectionsMarshal.AsSpan(_started))
+        {
+            if (service is NodeWorkerBase { ExecuteTask.IsCompleted: false } worker)
+                pending.Add(worker.StopAsync(CancellationToken.None));
+        }
+
+        try
+        {
+            await Task.WhenAll(pending).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            failures.Add(ex);
+        }
+    }
+
+    private async Task DrainJournalsAsync(List<Exception> failures)
+    {
+        // The journal has its own flush budget after all writers have stopped.
         for (var index = _started.Count - 1; index >= 0; index--)
         {
             if (_started[index] is not JournalStopService lifecycle)
@@ -112,10 +193,6 @@ internal sealed class ServerApplication : IAsyncDisposable
                 failures.Add(ex);
             }
         }
-
-        await Task.WhenAll(_workers).WaitAsync(budget.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        if (failures.Count > 0)
-            throw new AggregateException(failures);
     }
 
     private async Task RunDisposeAsync()
@@ -123,11 +200,12 @@ internal sealed class ServerApplication : IAsyncDisposable
         try
         {
             await DisposeCoreAsync().ConfigureAwait(false);
-            _disposed.SetResult();
+            _ = _disposed.TrySetResult();
         }
         catch (Exception ex)
         {
-            _disposed.SetException(ex);
+            if (!_disposed.TrySetException(ex))
+                _ = Isolated.Run((_logger, ex), static state => ShutdownLog.DeferredReleaseFailed(state._logger, state.ex));
         }
     }
 
@@ -136,24 +214,19 @@ internal sealed class ServerApplication : IAsyncDisposable
         for (var index = 0; index < _signals.Count; index++)
             _signals[index].Dispose();
 
+        var direct = Interlocked.Exchange(ref _stopStarted, 1) == 0;
+        if (direct)
+            _ = RunStopAsync(false, CancellationToken.None);
+
+        var timely = await _withinBudget.Task.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        if (!timely)
+            _disposed.SetResult();
+
         try
         {
-            // Direct disposal skips graceful stop. Cancel every worker before waiting for any
-            // of them so a committed apply can finish while its journal and store are alive.
-            _lifetime.StopApplication();
-            List<Task>? pending = null;
-            foreach (var service in CollectionsMarshal.AsSpan(_started))
-            {
-                if (service is NodeWorkerBase { ExecuteTask.IsCompleted: false } worker)
-                    (pending ??= []).Add(worker.StopAsync(CancellationToken.None));
-            }
-
-            if (pending != null)
-            {
-                // A cancellation callback may fault StopAsync before the worker has exited.
-                pending.AddRange(_workers);
-                await Task.WhenAll(pending).ConfigureAwait(false);
-            }
+            // Explicit StopAsync reports timely failures. Deferred failures belong to this continuation.
+            var options = direct || !timely ? ConfigureAwaitOptions.None : ConfigureAwaitOptions.SuppressThrowing;
+            await _stopped.Task.WaitAsync(CancellationToken.None).ConfigureAwait(options);
         }
         finally
         {

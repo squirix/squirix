@@ -83,10 +83,10 @@ public sealed class SquirixServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// Ends this server host handle and releases the owned server application. The host is stopped gracefully within the host shutdown timeout,
-    /// stop failures are logged rather than thrown, and then the host is released.
+    /// Stops the server and logs stop failures. If workers exceed the 30-second shutdown budget, this call returns
+    /// and storage stays open until the workers exit. Journal draining has its own timeout.
     /// </summary>
-    /// <returns>A task that completes when the server host is disposed.</returns>
+    /// <returns>A task that completes when shutdown completes or worker cleanup is deferred.</returns>
     public ValueTask DisposeAsync() => _handle.DisposeAsync();
 
     /// <summary>Starts the Squirix server host runtime using discovered settings or ephemeral defaults.</summary>
@@ -120,7 +120,7 @@ public sealed class SquirixServer : IAsyncDisposable
         internal Uri? RespUri => _app.Services.Require<NativeClientService>().RespUri;
 
         /// <summary>Stops the server application, then releases the owned host; repeated and concurrent calls share one disposal.</summary>
-        /// <returns>A task that completes when the application is disposed.</returns>
+        /// <returns>A task that completes when shutdown completes or worker cleanup is deferred.</returns>
         public ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposeStarted, 1) == 0)
