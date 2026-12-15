@@ -19,7 +19,7 @@ namespace Squirix.Server.LocalCache.Acorin;
 /// Each namespace and original owner has its own index. Committed-record caches only apply removals selected by the leader.
 /// </remarks>
 [ThreadSafe]
-internal sealed class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnapshotReader<T>
+internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnapshotReader<T>
 {
     private readonly DeadlineIndex _deadlines;
     private readonly CacheEviction<T> _eviction;
@@ -39,7 +39,7 @@ internal sealed class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnapshotReade
     /// </param>
     /// <param name="groupForKey">Original replication owner of a key for bounded caches.</param>
     /// <param name="synchronization">The shared admission budget and optional physical group lock.</param>
-    /// <param name="payloads">Optional Acorin backing store.</param>
+    /// <param name="storage">Optional Acorin backing store and whether to maintain the handoff indexes.</param>
     internal CacheGroup(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
@@ -47,11 +47,12 @@ internal sealed class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnapshotReade
         CacheExpiryAuthority expiry,
         Func<CacheKey, string>? groupForKey,
         (MemoryBudget? Budget, Lock? Gate) synchronization,
-        PayloadStore? payloads)
+        (PayloadStore? Payloads, bool IndexRedisSlots) storage)
     {
+        var (payloads, indexRedisSlots) = storage;
         _timeProvider = timeProvider;
         _lock = synchronization.Gate ?? new Lock();
-        _store = new SlotStore<T>(payloads, _lock, timeProvider, false);
+        _store = new SlotStore<T>(payloads, _lock, timeProvider, false, indexRedisSlots);
         if (estimator != null)
             _footprint = new Footprint(estimator, synchronization.Budget);
         _eviction = new CacheEviction<T>(eviction, expiry, groupForKey, _store);

@@ -23,8 +23,20 @@ internal sealed class NodeCache<T> : ILocalCacheOwner<T>
         Func<CacheKey, string>? groupForKey = null,
         long? criticalMemoryThresholdBytes = null,
         PayloadStore? payloads = null)
+        : this(timeProvider, estimator, (payloads, false), eviction, expiry, groupForKey, criticalMemoryThresholdBytes)
     {
-        _engine = new CacheStore<T>(timeProvider, estimator, eviction, expiry, groupForKey, criticalMemoryThresholdBytes, payloads);
+    }
+
+    internal NodeCache(
+        TimeProvider timeProvider,
+        ICacheEntrySizeEstimator<T>? estimator,
+        (PayloadStore? Payloads, bool IndexRedisSlots) storage,
+        EvictionOptions? eviction = null,
+        CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock,
+        Func<CacheKey, string>? groupForKey = null,
+        long? criticalMemoryThresholdBytes = null)
+    {
+        _engine = new CacheStore<T>(timeProvider, estimator, eviction, expiry, groupForKey, criticalMemoryThresholdBytes, storage);
     }
 
     int ILocalCacheStats.EntryCount => OwnerCache.EntryCount;
@@ -34,6 +46,8 @@ internal sealed class NodeCache<T> : ILocalCacheOwner<T>
     public ILocalCacheExpiredKeys ExpiredKeys => _engine.ExpiredKeys;
 
     public ILocalCacheRawReader<T> RawReader => _engine.RawReader;
+
+    public ILocalCacheSlotInventory<T> Inventory => _engine.Inventory;
 
     public bool HasCapacity => _engine.HasCapacity;
 

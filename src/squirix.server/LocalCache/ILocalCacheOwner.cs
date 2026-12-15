@@ -14,6 +14,8 @@ internal interface ILocalCacheOwner<T> : ILocalCache<T>, ILocalCacheSnapshotRead
 
     bool HasCapacity { get; }
 
+    ILocalCacheSlotInventory<T> Inventory { get; }
+
     NodeCacheValueResult<T> GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken);
 
     bool CanReadWithoutRenewal(NodeCacheEntry<T> entry);
