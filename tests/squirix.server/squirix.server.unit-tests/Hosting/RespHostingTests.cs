@@ -14,6 +14,7 @@ using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Composition;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -327,7 +328,7 @@ public sealed class RespHostingTests
     {
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         var services = host.Server.Services;
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false, NullLogger.Instance);
         var session = new Session(null, cache, 1, TimeProvider.System);
         var requests = RespTestHost.Command("PING") + RespTestHost.Command("PING");
         await using var stream = new StalledReplyStream(Encoding.UTF8.GetBytes(requests));

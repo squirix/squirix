@@ -36,6 +36,11 @@ internal sealed class CatalogOwnerLocator : INodeLocator, ISlotEpochAuthority
         return currentEpoch > epoch && string.Equals(groups.StorageIdFor(owner), group, StringComparison.Ordinal);
     }
 
+    public bool? IsSourceAssignedLocally(Guid source, ulong decisionIndex) =>
+        _catalog.Current is { Groups: { } groups } catalog && catalog.Revision >= decisionIndex
+            ? groups.FindPlacement(source)?.IsAssigned(_catalog.LocalNodeId)
+            : null;
+
     public bool IsPublishedSource(Guid source, ulong index, string cache, string key) =>
         _catalog.Current is { } catalog && CoversSourceEffect(catalog, source, index, cache, key);
 

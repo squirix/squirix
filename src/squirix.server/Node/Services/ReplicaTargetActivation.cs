@@ -111,6 +111,11 @@ internal sealed class ReplicaTargetActivation
             // Otherwise source replay could overwrite a durable activation before retirement removes the old origin.
             await PersistSource(source, freeze, token).ConfigureAwait(false);
         }
+        else if (_epochs.IsSourceAssignedLocally(command.Intent.Source, command.ActivationDecisionIndex) != false)
+        {
+            // Groups open independently. A late source replay could overwrite this activation before retirement.
+            throw new ReplicaUnseededException("Activation is waiting for source placement or local source recovery.");
+        }
     }
 
     private bool CanApply(ReplicaTargetStageRecord command, string cache, string key) =>

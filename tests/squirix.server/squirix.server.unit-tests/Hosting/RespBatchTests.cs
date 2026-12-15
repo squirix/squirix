@@ -9,6 +9,7 @@ using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Composition;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -26,7 +27,7 @@ public sealed class RespBatchTests
     {
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         var services = host.Server.Services;
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false, NullLogger.Instance);
         var session = new Session(null, cache, 1, TimeProvider.System);
         byte[] requests = [.. "*1\r\n$4\r\nPING\r\n*2\r\n$4\r\nECHO\r\n$3\r\n"u8, 0, 255, 13, .. "\r\n*1\r\n$4\r\nPING\r\n"u8];
         await using var stream = new RecordingReplyStream(requests, int.MaxValue);
@@ -58,7 +59,7 @@ public sealed class RespBatchTests
     {
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         var services = host.Server.Services;
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false, NullLogger.Instance);
         var session = new Session(null, cache, 1, TimeProvider.System);
         var requests = Encoding.ASCII.GetBytes(RespTestHost.Command("PING") + RespTestHost.Command("PING"));
         await using var stream = new RecordingReplyStream(requests, RespTestHost.Command("PING").Length + 2);
@@ -77,7 +78,7 @@ public sealed class RespBatchTests
     public async Task ReadsSessionCommandsOneByteAtATime(CancellationToken cancellationToken)
     {
         await using var host = await RespTestHost.StartAsync(cancellationToken);
-        var cache = new CacheCommands(host.Server.Services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false);
+        var cache = new CacheCommands(host.Server.Services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false, NullLogger.Instance);
         var session = new Session(null, cache, 1, TimeProvider.System);
         var requests = RespTestHost.Command("ECHO", "first") + RespTestHost.Command("ECHO", "second");
         await using var stream = new RecordingReplyStream(Encoding.ASCII.GetBytes(requests), 1);
@@ -97,7 +98,7 @@ public sealed class RespBatchTests
     {
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         var services = host.Server.Services;
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false, NullLogger.Instance);
         var session = new Session(null, cache, 1, TimeProvider.System);
         byte[] requests = [.. "*1\r\n$4\r\nPING\r\n*0\r\n*1\r\n$4\r\nPING\r\n"u8];
         await using var stream = new RecordingReplyStream(requests, int.MaxValue);
@@ -123,7 +124,7 @@ public sealed class RespBatchTests
             register: services => _ = services.AddSingleton<IConnectionTokenObserver>(observer));
         var services = host.Server.Services;
         var validator = services.Require<NativeConnectionAuthenticationValidator>();
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, false);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, false, NullLogger.Instance);
         var session = new Session(validator, cache, 1, TimeProvider.System);
         var requests = RespTestHost.Command("AUTH", token) + RespTestHost.Command("PING") + RespTestHost.Command("AUTH", token);
         await using var stream = new RecordingReplyStream(Encoding.ASCII.GetBytes(requests), int.MaxValue);
@@ -161,7 +162,7 @@ public sealed class RespBatchTests
             register: services => _ = services.AddSingleton<IConnectionTokenObserver>(observer));
         var services = host.Server.Services;
         var validator = services.Require<NativeConnectionAuthenticationValidator>();
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, false);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, false, NullLogger.Instance);
         var session = new Session(validator, cache, 1, TimeProvider.System);
         var requests = RespTestHost.Command("AUTH", token) + RespTestHost.Command("PING") + RespTestHost.Command("AUTH", token);
         await using var stream = new RecordingReplyStream(Encoding.ASCII.GetBytes(requests), int.MaxValue, true);

@@ -130,6 +130,8 @@ public sealed class ReplicaPublishedReplayTests
 
         public bool HasPublishedActivation(HandoffInterval intent, ulong decisionIndex) => throw new NotSupportedException();
 
+        public bool? IsSourceAssignedLocally(Guid source, ulong decisionIndex) => false;
+
         public bool? CanApplyActivation(HandoffInterval intent, ulong decisionIndex, string cache, string key) => throw new NotSupportedException();
     }
 }

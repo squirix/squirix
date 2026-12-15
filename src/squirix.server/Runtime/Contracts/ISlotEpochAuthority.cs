@@ -5,6 +5,12 @@ namespace Squirix.Server.Runtime.Contracts;
 /// <summary>Verifies newer committed authority for keys that a local replica group previously retired.</summary>
 internal interface ISlotEpochAuthority
 {
+    /// <summary>Checks the source placement before replaying an activation without an open local source log.</summary>
+    /// <param name="source">The source group of the handoff.</param>
+    /// <param name="decisionIndex">The catalog revision that authorized activation.</param>
+    /// <returns>True for a local assignment, false for a remote group, or null until placement is known.</returns>
+    bool? IsSourceAssignedLocally(Guid source, ulong decisionIndex);
+
     /// <summary>Checks whether this key is served by the given group at an epoch greater than the retained fence.</summary>
     /// <param name="group">The local replica group's storage identifier.</param>
     /// <param name="cache">The canonical namespace.</param>

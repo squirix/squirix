@@ -259,6 +259,8 @@ public sealed class ReplicaWipeOrderingTests : ServerUnitTestBase
         public bool IsPublishedSource(Guid source, ulong index, string cache, string key) =>
             CatalogOwnerLocator.CoversSourceEffect(Volatile.Read(ref _catalog), source, index, cache, key);
 
+        public bool? IsSourceAssignedLocally(Guid source, ulong decisionIndex) => false;
+
         public bool? CanApplyActivation(HandoffInterval intent, ulong decisionIndex, string cache, string key) => throw new NotSupportedException();
 
         public bool ServesAfter(string group, string cache, string key, int slot, ulong epoch) => false;

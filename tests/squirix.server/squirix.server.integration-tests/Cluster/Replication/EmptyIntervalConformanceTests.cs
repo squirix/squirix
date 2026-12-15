@@ -286,6 +286,8 @@ public sealed class EmptyIntervalConformanceTests
 
         public bool HasPublishedActivation(HandoffInterval intent, ulong decisionIndex) => false;
 
+        public bool? IsSourceAssignedLocally(Guid source, ulong decisionIndex) => false;
+
         public bool? CanApplyActivation(HandoffInterval intent, ulong decisionIndex, string cache, string key) =>
             Decision == 0 ? null : decisionIndex == Decision && intent == Intent;
     }
