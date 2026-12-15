@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
@@ -163,7 +164,16 @@ internal sealed class HeldCatalogHandoff
     {
         var (metadataHost, metadata) = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, token);
         var state = metadataHost.Services.Require<CatalogHostState>();
-        await state.WaitUntilAsync(static catalog => catalog.Current?.Slots != null, token);
+        try
+        {
+            await state.WaitUntilAsync(static catalog => catalog.Current?.Slots != null, token);
+        }
+        catch (TimeoutException error)
+        {
+            var progress = await DescribeBootstrapAsync(hosts);
+            throw new TimeoutException($"{error.Message} Waiting for initial slots on {state.LocalNodeId}.{progress}", error);
+        }
+
         var view = state.Current!;
         var slot = RedisHashSlot.GetSlot(moving);
         var owner = view.Slots!.Find(slot);
@@ -203,6 +213,52 @@ internal sealed class HeldCatalogHandoff
             },
             token);
         return result.GetValueOrDefault();
+    }
+
+    private static async Task<string> DescribeBootstrapAsync(ServerApplication[] hosts)
+    {
+        var report = new StringBuilder();
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2), TimeProvider.System);
+        foreach (var host in hosts)
+        {
+            var services = host.Services;
+            var state = services.Require<CatalogHostState>();
+            var view = state.Current;
+            _ = report.AppendLine().Append(CultureInfo.InvariantCulture, $"node={state.LocalNodeId} revision={view?.Revision} slots={view?.Slots != null} stopping={services.Require<INodeLifetime>().ApplicationStopping.IsCancellationRequested}");
+            await DescribeGroupAsync(services, CatalogLogCommand.GroupId, report, budget.Token);
+            if (view?.Groups is not { } groups)
+                continue;
+
+            foreach (var placement in groups.Placements)
+            {
+                _ = report.Append(CultureInfo.InvariantCulture, $" proof={placement.Proof != null}");
+                await DescribeGroupAsync(services, placement.StorageId, report, budget.Token);
+            }
+        }
+
+        return report.ToString();
+    }
+
+    private static async Task DescribeGroupAsync(IServiceProvider services, string group, StringBuilder report, CancellationToken token)
+    {
+        var leader = services.Require<IGroupLeaderTable>().Read(group);
+        _ = report.Append(CultureInfo.InvariantCulture, $" group={group} leader={leader.Known.NodeId} authority={leader.HasAuthority} term={leader.Term}");
+        if (!services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var log))
+        {
+            _ = report.Append(" log=not-open");
+            return;
+        }
+
+        try
+        {
+            var status = await log.GetStatusAsync(token);
+            var term = status.CommitIndex == 0 ? 0UL : await log.GetTermAtAsync(status.CommitIndex, token);
+            _ = report.Append(CultureInfo.InvariantCulture, $" state={status.MemberState}/{status.Readiness} logTerm={status.CurrentTerm} committed={status.CommitIndex}@{term} applied={status.LastAppliedIndex} voting={status.VotingConfiguration?.Index}");
+        }
+        catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or IOException or ArgumentOutOfRangeException)
+        {
+            _ = report.Append(CultureInfo.InvariantCulture, $" log={error.GetType().Name}");
+        }
     }
 
     private static string FindOtherKey(CatalogSlotMap slots, Guid moving)

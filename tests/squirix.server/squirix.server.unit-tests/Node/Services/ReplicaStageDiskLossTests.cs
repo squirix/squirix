@@ -101,6 +101,7 @@ public sealed class ReplicaStageDiskLossTests
         await log.OpenAsync(token);
         _ = await ReplicaOutcomeRecovery.RestoreAsync(log, TimeProvider.System, token, true);
         var authority = ISlotEpochAuthority.Mock(MockBehavior.Strict);
+        _ = authority.IsSourceAssignedLocally(Source, 12).Returns(false);
         _ = authority.IsPublishedSource(Target, 3, "cache", Key).Returns(false);
         _ = authority.CanApplyActivation(seal.Intent, 12, "cache", Key).Returns(true);
         var applier = new ReplicaGroupApplier(storage.Cache, NullLogger.Instance, Target.ToString("N"), "n1")

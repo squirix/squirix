@@ -6,7 +6,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
+using Squirix.Server.Logging;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -93,6 +96,29 @@ public sealed class RespKeySlotTests
         await CheckReplyAsync(stream, Encoding.UTF8.GetBytes(invalid + invalid), cancellationToken);
         var controls = RespTestHost.Command("GET", "valid") + RespTestHost.Command("SET", "valid", "value");
         await RespCacheTests.ExchangeAsync(stream, controls, retry + retry, cancellationToken);
+    }
+
+    /// <summary>A routing refusal keeps the public error generic and records only the operation, slot and failure classification.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task UnavailableReportsRoutingCause(CancellationToken cancellationToken)
+    {
+        const string key = "private{bar}";
+        var log = new EventRecordingLogger();
+        var authority = IRespSlotAuthority.Mock(MockBehavior.Strict);
+        _ = authority.ResolveAsync("resp", key, false, Arg.Any<CancellationToken>())
+            .ReturnsAsync(ValueTask.FromException<RespSlotRoute>(StaleOwnerFailure.Create("next", "previous", 3)));
+        await using var host = await RespTestHost.StartAsync(
+            cancellationToken,
+            register: services =>
+            {
+                _ = services.AddSingleton<IGroupLeaderTable>(new StaticLeaderTable("n1")).AddSingleton(authority.Object);
+                _ = services.AddSingleton<IServerLoggerFactory>(new FixedLoggerFactory(log));
+            });
+        await using var stream = await host.ConnectAsync(cancellationToken);
+        await RespCacheTests.ExchangeAsync(stream, RespTestHost.Command("GET", key), "-ERR cache operation unavailable\r\n", cancellationToken);
+        _ = await Assert.That(log.FindMessage(5013)).IsEqualTo(
+            "RESP cache operation unavailable operation=GetValue slot=5061 path=exception status=FailedPrecondition reason=stale-owner");
     }
 
     /// <summary>Rejects an unpaired surrogate code unit in a native key.</summary>

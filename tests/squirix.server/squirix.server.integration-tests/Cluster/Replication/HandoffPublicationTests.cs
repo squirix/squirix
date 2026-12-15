@@ -169,6 +169,8 @@ public sealed class HandoffPublicationTests
 
         public bool HasPublishedActivation(HandoffInterval intent, ulong decisionIndex) => false;
 
+        public bool? IsSourceAssignedLocally(Guid source, ulong decisionIndex) => false;
+
         public bool? CanApplyActivation(HandoffInterval intent, ulong decisionIndex, string cache, string key) =>
             intent.Target == Target && decisionIndex > intent.AttemptIndex;
     }

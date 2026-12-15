@@ -256,7 +256,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var index = listeners.Count;
         var clock = _services.Require<TimeProvider>();
         var cache = new CacheCommands(
-            _services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay, _services.Find<IRespSlotAuthority>(), _services.Find<OwnerRouteMetrics>());
+            _services.Require<CacheRequestDispatcher>(), validator, clock, _mutationReplay, logger, _services.Find<IRespSlotAuthority>(), _services.Find<OwnerRouteMetrics>());
         var discovery = _services.Find<IClusterTopologyDiscovery>();
         Func<Stream, IPEndPoint, CancellationToken, CancellationToken, Task> serve =
             (stream, _, graceful, abort) => new Session(validator, cache, Interlocked.Increment(ref _respConnectionSequence), clock, discovery, _topology.NodeId)

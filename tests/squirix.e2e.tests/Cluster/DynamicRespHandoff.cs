@@ -194,9 +194,10 @@ internal static class DynamicRespHandoff
         {
             return await observation;
         }
-        catch (RedisServerException error) when (string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal))
+        catch (RedisServerException error) when (string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal) || string.Equals(error.Message, "ERR cache operation unavailable", StringComparison.Ordinal))
         {
-            // The RESP reply deliberately omits the cause. Preserve event 4006 from the failed run without replaying the write.
+            // Capture the server-side cause without retrying the failed operation.
+            var marker = string.Equals(error.Message, "ERR commit outcome unknown", StringComparison.Ordinal) ? "Replica commit outcome is unknown" : "RESP cache operation unavailable";
             var details = new System.Text.StringBuilder(error.Message);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             foreach (var member in members)
@@ -205,7 +206,7 @@ internal static class DynamicRespHandoff
                 {
                     await member.StopAsync(timeout.Token);
                     var output = await member.ReadOutputAsync().WaitAsync(timeout.Token);
-                    var offset = output.LastIndexOf("Replica commit outcome is unknown", StringComparison.Ordinal);
+                    var offset = output.LastIndexOf(marker, StringComparison.Ordinal);
                     if (offset >= 0)
                         _ = details.AppendLine().Append(member.Uri).Append(' ').Append(output, offset, Math.Min(3000, output.Length - offset));
                 }

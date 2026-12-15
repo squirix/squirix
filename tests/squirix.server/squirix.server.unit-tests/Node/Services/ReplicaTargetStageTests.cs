@@ -262,6 +262,7 @@ public sealed class ReplicaTargetStageTests
         var intent = Intent with { Slot = RedisHashSlot.GetSlot("a{reverse}") };
         await AppendReverseMoveAsync(log, intent, partial, token);
         var authority = ISlotEpochAuthority.Mock(MockBehavior.Strict);
+        _ = authority.IsSourceAssignedLocally(Source, 12).Returns(false);
         _ = authority.IsPublishedSource(Target, 3, "cache", "z{reverse}").Returns(false);
         _ = authority.CanApplyActivation(intent, 12, "cache", "z{reverse}").Returns(true);
         if (partial)
