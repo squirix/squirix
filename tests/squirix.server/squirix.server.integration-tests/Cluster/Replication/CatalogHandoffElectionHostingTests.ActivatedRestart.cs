@@ -7,6 +7,8 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
+using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -47,8 +49,17 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var paused = await PauseAsync(hosts, true, token);
             var pending = await ActivateOnlyAsync(hosts, paused, token);
-            if (restart == RestartPoint.Published)
+            Action<TestServiceCollection>? recoveryProbe = null;
+            if (restart == RestartPoint.Activated)
+            {
+                var claim = paused.Claim;
+                await TracePhysicalValuesAsync(hosts, $"before-restart slot={claim.Slot} source={claim.Source:N} target={claim.Target:N}", token);
+                recoveryProbe = services => HandoffRecoveryProbe.Attach(services, claim.Slot);
+            }
+            else if (restart == RestartPoint.Published)
+            {
                 pending = await PublishAndWriteAsync(hosts, paused.Claim, pending, token);
+            }
 
             for (var index = 0; index < hosts.Length; index++)
             {
@@ -66,11 +77,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     null,
                     Path.Join(storage.Directory, node.NodeId),
                     token,
-                    configuration: (null, null, null, null, paused.Claim.Slot));
+                    configuration: (null, null, null, recoveryProbe, paused.Claim.Slot));
                 hosts[index] = (app, node.Uri);
             }
 
-            await VerifyPublicationAsync(hosts, paused, pending, token);
+            await VerifyPublicationAsync(hosts, paused, pending, token, recoveryProbe != null);
         }
 
         internal static async Task VerifyIdentityAsync(
@@ -171,7 +182,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private static async Task VerifyPublicationAsync(
-            (ServerApplication App, Uri Address)[] hosts, Paused paused, PendingPublication pending, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, Paused paused, PendingPublication pending, CancellationToken token, bool traceRecovery = false)
         {
             var claim = paused.Claim;
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(40));
@@ -194,8 +205,68 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var restored = (await log.ReadTargetStageAsync(claim.Slot, status.CommitIndex, token))!;
             _ = await Assert.That((restored.LastPosition, restored.ActivationDecisionIndex)).IsEqualTo((pending.Applied, claim.Batch!.DecisionIndex));
             _ = await Assert.That(restored.Ready).IsEqualTo(claim.Batch.Decision!.Ready);
+            if (traceRecovery)
+            {
+                var target = pair.Target.App.Services.Require<CatalogHostState>().LocalNodeId;
+                await TracePhysicalValuesAsync(hosts, $"before-client-read revision={settled.Revision} target-leader={target}", token);
+            }
+
             await VerifyValueAsync(pair.Target.Address, Key, pending.Expected, token);
             await CreateRace.VerifyAsync(pair, ("activated-unpublished", claim.Epoch, owner.Epoch), (null, true), Tag, token);
+        }
+
+        private static async Task TracePhysicalValuesAsync((ServerApplication App, Uri Address)[] hosts, string phase, CancellationToken token)
+        {
+            foreach (var (app, _) in hosts)
+            {
+                var node = app.Services.Require<CatalogHostState>().LocalNodeId;
+                var entry = DescribePhysicalValue(app.Services.Require<ILocalCacheRawReader<StoredValue>>(), token);
+                await TraceRecoveryAsync($"{phase} node={node} entry={entry}", token);
+            }
+        }
+
+        private static string DescribePhysicalValue(ILocalCacheRawReader<StoredValue> cache, CancellationToken token) =>
+            cache.GetEntryRaw(new CacheKey("default", Key), token)?.ReplicaOrigin is { } origin
+                ? $"{origin.Group:N}/{origin.Index}"
+                : "missing";
+
+        private static Task TraceRecoveryAsync(string message, CancellationToken token) =>
+            Console.Out.WriteLineAsync($"HandoffRestartProbe {message}".AsMemory(), token);
+
+        private sealed record HandoffRecoveryProbe(
+            IHandoffPeerHandler Inner, ILocalCacheRawReader<StoredValue> Cache, string Node, int Slot) : IHandoffPeerHandler
+        {
+            public async Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken)
+            {
+                if (request.Intent.Slot != Slot || request.Step is not (HandoffPeerStep.Activate or HandoffPeerStep.Retire or HandoffPeerStep.Release))
+                    return await Inner.ExecuteAsync(peer, request, cancellationToken);
+
+                var before = DescribePhysicalValue(Cache, cancellationToken);
+                var receipt = await Inner.ExecuteAsync(peer, request, cancellationToken);
+                if (receipt?.Position is { } position)
+                {
+                    var after = DescribePhysicalValue(Cache, cancellationToken);
+                    await TraceRecoveryAsync(
+                        $"{request.Step} node={Node} slot={Slot} attempt={request.Intent.AttemptIndex} term={position.Term} index={position.Index} before={before} after={after}",
+                        cancellationToken);
+                }
+
+                return receipt;
+            }
+
+            internal static void Attach(TestServiceCollection services, int slot)
+            {
+                var index = services.FindIndex(static entry => entry.ServiceType == typeof(IHandoffPeerHandler));
+                var registration = services[index];
+                var factory = registration.ImplementationFactory!;
+                services[index] = registration with
+                {
+                    ImplementationFactory = provider => factory(provider) is IHandoffPeerHandler inner
+                        ? new HandoffRecoveryProbe(
+                            inner, provider.Require<ILocalCacheRawReader<StoredValue>>(), provider.Require<CatalogHostState>().LocalNodeId, slot)
+                        : throw new InvalidOperationException("Missing handoff participant."),
+                };
+            }
         }
 
         private sealed record PendingPublication(CatalogCheckpoint Before, HandoffLogPosition Applied, string Expected = "catalog-ready");
