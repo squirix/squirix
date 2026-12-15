@@ -17,6 +17,7 @@ internal readonly record struct StoredValue
     private static readonly byte[] IntegerMarker = new byte[1];
     private static readonly byte[] ReferenceMarker = new byte[1];
     private static readonly byte[] DoubleMarker = new byte[1];
+    private static readonly byte[] AcorinMarker = new byte[1];
 
     private readonly byte[]? _payload;
 
@@ -28,6 +29,10 @@ internal readonly record struct StoredValue
 
     internal bool IsReference => ReferenceEquals(_payload, ReferenceMarker);
 
+    internal bool IsAcorinReference => ReferenceEquals(_payload, AcorinMarker);
+
+    internal StoredValueKind AcorinKind => Unsafe.BitCast<long, StoredValueKind>(Integer & 7);
+
     internal long ReferenceValue => Integer >>> 3;
 
     internal StoredValueKind ReferenceKind => Unsafe.BitCast<long, StoredValueKind>(Integer & 7);
@@ -38,6 +43,7 @@ internal readonly record struct StoredValue
     {
         null => Integer == 0 ? StoredValueKind.Null : StoredValueKind.Boolean,
         var marker when ReferenceEquals(marker, ReferenceMarker) => ReferenceKind,
+        var marker when ReferenceEquals(marker, AcorinMarker) => AcorinKind,
         var marker when ReferenceEquals(marker, IntegerMarker) => StoredValueKind.Integer,
         var marker when ReferenceEquals(marker, DoubleMarker) => StoredValueKind.Double,
         _ => Unsafe.BitCast<long, StoredValueKind>(IsSlice ? Integer & 7 : Integer),
@@ -70,7 +76,17 @@ internal readonly record struct StoredValue
 
     private int SliceLength => (Integer & PayloadSuffix) != 0 ? _payload!.Length - SliceOffset : int.CreateTruncating(Integer >>> 3) & 65535;
 
-    private byte[] OwnedBytes => Kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json ? _payload! : [];
+    private byte[] OwnedBytes
+    {
+        get
+        {
+            if (_payload is not { } payload || ReferenceEquals(payload, IntegerMarker) || ReferenceEquals(payload, DoubleMarker))
+                return [];
+
+            var kind = ReferenceEquals(payload, AcorinMarker) ? AcorinKind : Unsafe.BitCast<long, StoredValueKind>(Integer);
+            return kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json ? payload : [];
+        }
+    }
 
     internal static StoredValue FromPage(StoredValueKind kind, byte[] page, int offset, int length, bool record = false) =>
         new(page, long.MinValue | (record ? 1L << 24 : 0) | (long.CreateChecked(offset) << 32) | (long.CreateChecked(length) << 3) | Unsafe.BitCast<StoredValueKind, long>(kind));
@@ -96,8 +112,10 @@ internal readonly record struct StoredValue
     internal static StoredValue FromJson(ReadOnlyMemory<byte> json)
     {
         var bytes = MemoryMarshal.TryGetArray(json, out var slice) && slice.Array is { } array && slice.Count == array.Length ? array : json.ToArray();
-        return new StoredValue(bytes, Unsafe.BitCast<StoredValueKind, long>(StoredValueKind.Json));
+        return FromOwnedJson(bytes);
     }
+
+    internal static StoredValue FromOwnedJson(byte[] bytes) => new(bytes, Unsafe.BitCast<StoredValueKind, long>(StoredValueKind.Json));
 
     /// <summary>Builds a value from raw bits produced by an identical-layout slot value.</summary>
     /// <param name="payload">The payload array.</param>
