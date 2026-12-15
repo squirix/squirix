@@ -107,6 +107,14 @@ internal sealed class CacheRequestDispatcher
             call.ReportUnknownMutationOutcome = context.ReportUnknownMutationOutcome;
             response = await AdmitWithDeadlineAsync(operationName, request, method, context).ConfigureAwait(false);
         }
+        catch (ServerCallException error) when (call.DirectCall?.Operation == BinaryOperation.SetEntry &&
+                                                error.RefusedBeforeAppend &&
+                                                error.StatusCode == FrameStatus.Unavailable &&
+                                                string.Equals(error.Message, ServerOpContract.ExpirationPendingDetail, StringComparison.Ordinal))
+        {
+            // A plain SET checks relative time during preparation, before it takes a Raft index.
+            response = new BinaryResponse(FrameStatus.Unavailable, new BinaryCallError { Detail = ClusterNativeRedirect.ExpiryNotStarted });
+        }
         catch (ServerCallException error) when (call.ClusterDirectHint != null &&
                                                 (StaleRouteSignals.TryReadStale(error, out _) ||
                                                  (error.StatusCode == FrameStatus.Unavailable &&

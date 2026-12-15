@@ -9,6 +9,7 @@ using Squirix.Server.Node.Observability;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -36,6 +37,50 @@ public sealed class NativeRouteRefusalTests : IsolatedStorageTestBase
         var failure = StaleOwnerFailure.Create(leader, "self", 7);
         _ = await Assert.That(failure.FindTrailer(StaleOwnerMarkers.LeaderNodeIdMetadataKey)).IsEqualTo(expected ? leader : null);
         _ = await Assert.That(failure.FindTrailer(StaleOwnerMarkers.LeaderTermMetadataKey)).IsEqualTo(expected ? "7" : null);
+    }
+
+    /// <summary>The same pending detail without proof of a pre-append refusal cannot authorize a SET retry.</summary>
+    /// <param name="beforeAppend">Whether the clock check refused the write before append.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ClockRetryRequiresPreAppendEvidence(bool beforeAppend, CancellationToken token)
+    {
+        await using var journal = await StallableJournal.CreateAsync(Dir, false, token);
+        var harness = new FusedWriteHarness(Dir, journal);
+        var failure = new ServerCallException(FrameStatus.Unavailable, ServerOpContract.ExpirationPendingDetail) { RefusedBeforeAppend = beforeAppend };
+        var gate = IBackpressureGate.Mock(MockBehavior.Strict);
+        _ = gate.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Throws(failure);
+        var admission = new CacheRequestAdmission(gate.Object, SharedClientIdResolver.Instance);
+        var dispatcher = new CacheRequestDispatcher(harness.Adapter, admission, new ServerCallCorrelation(NullLogger<ServerCallCorrelation>.Instance, "node-a"));
+        var request = new SetEntryAsyncRequest
+        {
+            OperationId = RpcOperationIdentity.New(),
+            CacheName = FusedWriteHarness.CacheName,
+            Key = FusedWriteHarness.Key,
+            Entry = new CacheEntryWire { Value = CacheValue.FromOwnedBinary([1]), Expiration = TimeSpan.FromMinutes(20) },
+        };
+        var call = new CacheRequestContext
+        {
+            Path = "/direct",
+            RequestAborted = token,
+            DirectCall = new ClusterDirectCall { Operation = BinaryOperation.SetEntry, Hint = new ClusterDirectHint("group", 1, 6) },
+        };
+        var context = new CacheRequestDispatcher.Request(call, null, Task.CompletedTask);
+        var executed = dispatcher.ExecuteAsync(BinaryOperation.SetEntry, request.ToByteArray(), in context).AsTask();
+        if (beforeAppend)
+        {
+            var replied = await executed;
+            _ = await Assert.That(replied.Status).IsEqualTo(FrameStatus.Unavailable);
+            var error = await Assert.That(replied.Payload).IsTypeOf<BinaryCallError>();
+            _ = await Assert.That(error!.Detail).IsEqualTo(ClusterNativeRedirect.ExpiryNotStarted);
+        }
+        else
+        {
+            var actual = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(executed, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+            _ = await Assert.That(actual.Message).IsEqualTo(ServerOpContract.ExpirationPendingDetail);
+        }
     }
 
     /// <summary>Only a definite stale leader refusal gives a direct caller permission to refresh and retry.</summary>

@@ -33,6 +33,8 @@ internal sealed class ServerCallException : Exception
         Error = error;
     }
 
+    internal bool RefusedBeforeAppend { get; init; }
+
     internal FrameStatus StatusCode { get; }
 
     internal BinaryCallError Error { get; }

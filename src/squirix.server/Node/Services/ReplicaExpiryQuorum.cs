@@ -3,7 +3,9 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Errors;
+using Squirix.Server.Logging;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.Threading;
 
 namespace Squirix.Server.Node.Services;
 
@@ -50,12 +52,16 @@ internal sealed class ReplicaExpiryQuorum
     /// <summary>Uses the earliest upper bound backed by both voter majorities to start a relative TTL.</summary>
     /// <remarks>A slow leader cannot shorten a new TTL. An isolated fast vote cannot stretch it beyond the sample lifetime.</remarks>
     /// <param name="now">The leader's local UTC observation.</param>
+    /// <param name="logger">Reports the voting evidence on refusal.</param>
+    /// <param name="group">The replica group preparing the mutation.</param>
     /// <returns>The upper endpoint of the current quorum time interval.</returns>
     /// <exception cref="ServerCallException">A recent quorum cannot bound the start time.</exception>
-    internal DateTime RelativeStart(DateTime now)
+    internal DateTime RelativeStart(DateTime now, IServerLogger logger, string group)
     {
         Span<ulong> lower = stackalloc ulong[_samples.Length];
         Span<ulong> inverted = stackalloc ulong[_samples.Length];
+        ulong missing = 0;
+        ulong stale = 0;
         lower.Clear();
         inverted.Clear();
         lower[_leaderSlot] = ulong.CreateChecked(now.Ticks);
@@ -67,7 +73,13 @@ internal sealed class ReplicaExpiryQuorum
             {
                 var sample = _samples[slot];
                 if (!TryAge(sample.Sent, stamp, out var elapsed))
+                {
+                    if (sample.Sent == 0)
+                        missing |= 1UL << slot;
+                    else
+                        stale |= 1UL << slot;
                     continue;
+                }
 
                 lower[slot] = ulong.CreateChecked(sample.Utc);
                 inverted[slot] = ulong.MaxValue - ulong.CreateChecked(sample.Utc + elapsed);
@@ -79,9 +91,21 @@ internal sealed class ReplicaExpiryQuorum
         var latest = ulong.MaxValue - _voting.CommittableIndex(inverted);
         var bounded = earliest != 0 && latest >= earliest && latest <= ulong.CreateChecked(DateTime.MaxValue.Ticks) &&
             latest - earliest <= ulong.CreateChecked(_lifetime.Ticks);
-        return bounded
-            ? new DateTime(long.CreateChecked(latest), DateTimeKind.Utc)
-            : throw ServerOpContract.ExpirationPending(new InvalidOperationException("The voting clocks cannot bound the start of a relative expiration."));
+        if (bounded)
+            return new DateTime(long.CreateChecked(latest), DateTimeKind.Utc);
+
+        var followers = _voting.Voters & ~(1UL << _leaderSlot);
+        var evidence = (group, _term, _leaderSlot, _voting.OldVoters, _voting.NewVoters, missing & followers, stale & followers, now.Ticks, earliest, latest, _lifetime.Ticks);
+        _ = Isolated.Run((logger, evidence), static state =>
+        {
+            if (state.logger.IsEnabled(ServerLogLevel.Warning))
+                Events.ClockRefusal.Write(state.logger, ServerLogLevel.Warning, null, state.evidence);
+        });
+        throw new ServerCallException(
+            FrameStatus.Unavailable,
+            ServerOpContract.ExpirationPendingDetail,
+            new InvalidOperationException("The voting clocks cannot bound the start of a relative expiration."))
+        { RefusedBeforeAppend = true };
     }
 
     internal void RequireAgreement(DateTime? deadline, DateTime now)
@@ -117,4 +141,12 @@ internal sealed class ReplicaExpiryQuorum
 
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct Sample(long Sent, long Utc);
+
+    private static class Events
+    {
+        internal static readonly LogEvent ClockRefusal = new(
+            4089,
+            nameof(ClockRefusal),
+            "Replica TTL start refused before append group={Group} term={Term} leaderSlot={LeaderSlot} oldVoters={OldVoters} newVoters={NewVoters} missingMask={MissingMask} staleMask={StaleMask} leaderTicks={LeaderTicks} lowerTicks={LowerTicks} upperTicks={UpperTicks} lifetimeTicks={LifetimeTicks}");
+    }
 }

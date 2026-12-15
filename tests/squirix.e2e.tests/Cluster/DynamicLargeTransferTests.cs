@@ -52,7 +52,16 @@ public sealed class DynamicLargeTransferTests
             [],
             token);
         _ = await Assert.That(beforeSeed.Found).IsFalse();
-        await SeedAsync(cache, token);
+        try
+        {
+            await SeedAsync(cache, token);
+        }
+        catch (Exception error) when (error is SquirixTransportException or CommitOutcomeUnknownException)
+        {
+            await ReportClockRefusalsAsync(processes);
+
+            throw;
+        }
 
         using var candidate = new DynamicProcessNode("large-candidate");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
@@ -86,6 +95,30 @@ public sealed class DynamicLargeTransferTests
     }
 
     private static string Key(int index) => string.Create(CultureInfo.InvariantCulture, $"item-{index:D2}{{process4193}}");
+
+    private static async Task ReportClockRefusalsAsync(ServerProcess[] processes)
+    {
+        // Server stdout is drained on exit. Preserve the original failure even if a process cannot stop.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var member in processes)
+        {
+            try
+            {
+                await member.StopAsync(timeout.Token);
+                var output = await member.ReadOutputAsync().WaitAsync(timeout.Token);
+                var offset = output.LastIndexOf("Replica TTL start refused before append", StringComparison.Ordinal);
+                if (offset >= 0)
+                {
+                    var end = output.IndexOf('\n', offset);
+                    Console.WriteLine($"{member.Uri} {output[offset..(end < 0 ? output.Length : end)]}");
+                }
+            }
+            catch (Exception failure) when (failure is OperationCanceledException or InvalidOperationException or IOException)
+            {
+                Console.WriteLine($"{member.Uri} {failure.Message}");
+            }
+        }
+    }
 
     private static async Task SeedAsync(ICache<string> cache, CancellationToken token)
     {
