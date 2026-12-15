@@ -10,6 +10,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
@@ -98,8 +99,19 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
     public Task FiveVotersFenceCompetingCreates(bool both, CancellationToken token) =>
         RunHandoffAsync((!both, both, false, false), token, replicas: 5);
 
+    private static CatalogSlotRange FindUnrelatedRange(CatalogCheckpoint view, Guid source, Guid target)
+    {
+        foreach (var range in view.Slots!.Ranges)
+        {
+            if (range.GroupId != source && range.GroupId != target)
+                return range;
+        }
+
+        throw new InvalidOperationException("The test needs a data group outside the handoff.");
+    }
+
     private static async Task RunHandoffAsync(
-        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token, ReplicaNetworkFaults? network = null, int replicas = 3, CursorSchedule cursor = CursorSchedule.None, RestartPoint restart = RestartPoint.None)
+        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token, ReplicaNetworkFaults? network = null, int replicas = 3, CursorSchedule cursor = CursorSchedule.None, RestartPoint restart = RestartPoint.None, int? applyPrefix = null)
     {
         var nodes = new ClusterNode[replicas];
         for (var i = 0; i < nodes.Length; i++)
@@ -123,13 +135,17 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var cursorHandoff = cursor != CursorSchedule.None;
             var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
             var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader));
+            var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (restart == RestartPoint.SealingLeader || applyPrefix != null)
+                FullRestart.DelayWorkers(control, handoff.Task);
             await control.StartAllAsync(token);
-            if (restart != RestartPoint.None || cursorHandoff)
+            if (restart != RestartPoint.None || cursorHandoff || applyPrefix != null)
             {
                 await (restart switch
                 {
-                    RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, address => LargeStage.ParkVolume(directory, nodes, address), token),
+                    RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, (directory, nodes, handoff), token),
                     RestartPoint.Activated or RestartPoint.Published => FullRestart.ActivatedAsync(hosts, (owned, nodes, peers), (path, directory), restart, token),
+                    RestartPoint.None when applyPrefix is { } prefix => FullRestart.InterruptVoterAsync(hosts, control, handoff, prefix, token),
                     RestartPoint.None => CursorHandoff.RunAsync(hosts, (setup!, control), cursor, token),
                     _ => throw new ArgumentOutOfRangeException(nameof(restart)),
                 });
@@ -635,7 +651,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             }
         }
 
-        private static async Task<Paused> PauseAsync((ServerApplication App, Uri Address)[] hosts, bool decided, CancellationToken token)
+        private static async Task<Paused> PauseAsync((ServerApplication App, Uri Address)[] hosts, bool decided, CancellationToken token, string? additionalKey = null, TryAddEntryAsyncRequest? declined = null)
         {
             var slot = RedisHashSlot.GetSlot(Key);
             var state = hosts[0].App.Services.Require<CatalogHostState>();
@@ -645,7 +661,22 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var target = Other(start.Groups!, owner.GroupId);
             var source = await FindLeaderAsync(hosts, owner.GroupId.ToString("N"), null, token);
             using (var channel = CreateBinaryChannel(source.Address))
-                await VerifyWriteAsync(new CacheWireClient(channel), Key, token);
+            {
+                var client = new CacheWireClient(channel);
+                await VerifyWriteAsync(client, Key, token);
+                if (additionalKey != null)
+                {
+                    var second = CreateWrite(additionalKey);
+                    second.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "second-confirmed" } };
+                    _ = await client.SetEntryAsync(second, cancellationToken: token);
+                    if (declined != null)
+                    {
+                        // Exercise a committed refusal. Admission can answer an existing-key add with a fenced read alone.
+                        var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(DeclinedValue), Version = 1 };
+                        _ = await Assert.That(await source.Committer.CommitTryAddAsync(declined.OperationId, declined.CacheName, declined.Key, entry, token)).IsFalse();
+                    }
+                }
+            }
 
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var paused = await StartAsync(metadata, (slot, owner, target), source, token);
@@ -826,17 +857,6 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var receiver = await ResumeAsync(hosts, original.App, (slot, owner.Epoch, target, frozen.Revision), token);
             await VerifyValueAsync(receiver.Address, key, "catalog-ready", token);
             await VerifyValueAsync(elected.Address, stationaryKey, "without-metadata", token);
-        }
-
-        private static CatalogSlotRange FindUnrelatedRange(CatalogCheckpoint view, Guid source, Guid target)
-        {
-            foreach (var range in view.Slots!.Ranges)
-            {
-                if (range.GroupId != source && range.GroupId != target)
-                    return range;
-            }
-
-            throw new InvalidOperationException("The test needs a data group outside the handoff.");
         }
 
         private static async Task<Authority> ResumeAsync(

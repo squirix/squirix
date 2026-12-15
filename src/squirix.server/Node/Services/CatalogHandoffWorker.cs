@@ -185,11 +185,13 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
                     pressure |= HandoffPressure.Quorum;
 
                 throttle.Observe(progress, pressure);
-                if (_catalog.Current is { Groups.Placements.Length: > 3, Slots: not null } catalog)
+                if (_catalog.Current is { Groups: not null, Slots: not null } catalog)
                 {
                     nextSlot = ScheduleByPriority(metadata, catalog, active, nextSlot, throttle, retrying, token);
 
-                    if (throttle.CanStart && active.Count < throttle.Limit && await TryReserveAsync(metadata, catalog, token).ConfigureAwait(false))
+                    // A committed handoff must finish even when the cluster has only its initial groups.
+                    if (catalog.Groups.Placements.Length > 3 && throttle.CanStart && active.Count < throttle.Limit &&
+                        await TryReserveAsync(metadata, catalog, token).ConfigureAwait(false))
                         continue;
                 }
 

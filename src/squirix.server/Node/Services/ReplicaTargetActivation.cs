@@ -37,6 +37,8 @@ internal sealed class ReplicaTargetActivation
 
     internal Func<string, ulong, CancellationToken, Task>? PersistSource { get; init; }
 
+    internal Func<CancellationToken, ValueTask>? ItemApplied { get; set; }
+
     internal static GroupIdempotencyRecord AtTarget(in GroupIdempotencyRecord source, HandoffLogPosition target) =>
         source with { LogIndex = target.Index, Term = target.Term };
 
@@ -56,6 +58,7 @@ internal sealed class ReplicaTargetActivation
 
         var keys = new HashSet<(string Cache, string Key)>();
         var reader = new ReplicaHandoffImageReader(log, stage);
+        var observe = ItemApplied;
         while (await reader.ReadAsync(token).ConfigureAwait(false) is { } item)
         {
             if (item.Entry is { } entry)
@@ -71,18 +74,29 @@ internal sealed class ReplicaTargetActivation
                 await WriteAsync(entry, key, new ReplicaEntryOrigin(command.Intent.Target, command.Position.Index), token).ConfigureAwait(false);
                 _ = keys.Add((entry.CacheName, key));
             }
-            else if (item.Floor is { } floor)
+            else
             {
-                log.Idempotency.Floors.Advance(command.Intent.Slot, floor);
+                RestoreMetadata(log, in item, command);
             }
-            else if (item.Outcome is { } outcome && log.Idempotency.OutcomesRebuilt)
-            {
-                var restored = AtTarget(in outcome, command.Position);
-                log.Idempotency.RecordCommittedOutcome(in restored);
-            }
+
+            if (observe != null)
+                await observe(token).ConfigureAwait(false);
         }
 
         await RemoveAbsentAsync(command, keys, retirements, token).ConfigureAwait(false);
+    }
+
+    private static void RestoreMetadata(IFollowerLog log, in ReplicaHandoffImageItem item, ReplicaTargetStageRecord command)
+    {
+        if (item.Floor is { } floor)
+        {
+            log.Idempotency.Floors.Advance(command.Intent.Slot, floor);
+        }
+        else if (item.Outcome is { } outcome && log.Idempotency.OutcomesRebuilt)
+        {
+            var restored = AtTarget(in outcome, command.Position);
+            log.Idempotency.RecordCommittedOutcome(in restored);
+        }
     }
 
     private async Task PersistFreezeAsync(ReplicaTargetStageRecord command, CancellationToken token)
