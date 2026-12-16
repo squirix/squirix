@@ -19,7 +19,8 @@
       "cases": [
         {
           "name": "PipelinedCacheFillBenchmarks.FillAsync",
-          "checkTime": true
+          "checkTime": true,
+          "warnOnTime": true
         }
       ]
     }

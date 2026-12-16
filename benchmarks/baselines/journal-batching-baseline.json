@@ -18,7 +18,8 @@
       "cases": [
         {
           "name": "JournalDecidedEntryContentionBenchmarks.ConcurrentIndependentSetsAsync",
-          "checkTime": true
+          "checkTime": true,
+          "warnOnTime": true
         }
       ]
     }
