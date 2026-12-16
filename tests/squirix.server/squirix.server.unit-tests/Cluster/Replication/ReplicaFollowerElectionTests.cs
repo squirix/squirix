@@ -104,20 +104,20 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
         _ = await Assert.That(state.GrantAuthority(2UL)).IsTrue();
     }
 
-    /// <summary>On a ring of four nodes with three replicas, a configured node outside the replica set of the group gets no vote.</summary>
+    /// <summary>In a four-node cluster with three replicas, a configured node outside the replica set of the group gets no vote.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RingNodeOutsideGroupRefused(CancellationToken cancellationToken)
     {
-        string[] ring = ["n1", "n2", "n3", "n4"];
-        var locator = new ReplicaGroupLocator(new PhysicalNodeRing(ring), 3);
+        string[] voters = ["n1", "n2", "n3", "n4"];
+        var locator = new ReplicaGroupLocator(new ReplicaAssignments(voters), 3);
         var replicaSet = new string[3];
         locator.GetReplicaGroup(GroupId, replicaSet);
-        var outsider = ring[0];
-        for (var i = 0; i < ring.Length; i++)
+        var outsider = voters[0];
+        for (var i = 0; i < voters.Length; i++)
         {
-            if (Array.IndexOf(replicaSet, ring[i]) < 0)
-                outsider = ring[i];
+            if (Array.IndexOf(replicaSet, voters[i]) < 0)
+                outsider = voters[i];
         }
 
         using var dir = new TempDirectory("squirix-follower-election-ring-outsider");
@@ -291,7 +291,7 @@ public sealed class ReplicaFollowerElectionTests : ServerUnitTestBase
     }
 
     private static ReplicaMembership RingMembers(ReplicaGroupRegistry registry) =>
-        new(new ReplicaGroupLocator(new PhysicalNodeRing(["n1", "n2", "n3"]), 3), registry.GroupIds);
+        new(new ReplicaGroupLocator(new ReplicaAssignments(["n1", "n2", "n3"]), 3), registry.GroupIds);
 
     private static Task<ReplicaGroupRegistry> OpenRegistryAsync(TempDirectory dir, TimeProvider time, CancellationToken cancellationToken) =>
         OpenRegistryAsync(dir, time, Fingerprint, cancellationToken);

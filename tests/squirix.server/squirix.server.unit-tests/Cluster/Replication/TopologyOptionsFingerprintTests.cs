@@ -29,7 +29,6 @@ public sealed class TopologyOptionsFingerprintTests
             Uri = peers[0].Uri,
             ReplicaCount = 2,
             ConfigurationGeneration = 3,
-            VirtualNodes = 64,
         };
         var withPort = TopologyFingerprint.CreateFromTopology(topology, new MtlsOptions { InternalListenPort = 7001 });
         var withoutPort = TopologyFingerprint.CreateFromTopology(topology, new MtlsOptions());

@@ -63,8 +63,7 @@ internal static class Program
             await WriteConsoleLineAsync(Console.Out, $"  Cluster ID: {options.ClusterId}").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  Node ID: {options.NodeId}").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  URL: {options.Uri}").ConfigureAwait(false);
-            await WriteConsoleLineAsync(Console.Out, $"  Peers: {(options.Peers.Count == 0 ? 1 : options.Peers.Count).ToString(CultureInfo.InvariantCulture)} configured")
-                         .ConfigureAwait(false);
+            await WriteConsoleLineAsync(Console.Out, options.ReplicationEnabled ? "  Mode: dynamic cluster" : "  Mode: standalone").ConfigureAwait(false);
 
             await WriteConsoleLineAsync(Console.Out, string.Create(CultureInfo.InvariantCulture, $"  RESP port: {options.Resp.Port}")).ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, string.Create(CultureInfo.InvariantCulture, $"  Expiration sweep interval (ms): {options.ExpirationSweepIntervalMilliseconds}")).ConfigureAwait(false);

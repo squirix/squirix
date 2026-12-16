@@ -88,7 +88,7 @@ public sealed class ServerProjectArchitectureTests : ServerUnitTestBase
             "Squirix.Server.IntegrationTests",
             "Squirix.Server.TestKit",
             "Squirix.Server.Benchmarks",
-            "sqr-ring-distribution",
+            "sqr-slot-distribution",
             "DynamicProxyGenAssembly2",
         ];
 

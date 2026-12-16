@@ -59,7 +59,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <param name="gateway">Follower replication RPCs.</param>
     /// <param name="local">Local cache pipeline used for prepare reads and memory applies.</param>
     /// <param name="identity">The identifier of the group and the identifier of this node, which leads it and is a member of it.</param>
-    /// <param name="topology">Static topology fingerprint and configuration generation.</param>
+    /// <param name="topology">Replica identity fingerprint and configuration generation.</param>
     /// <param name="log">Logger for lifecycle failures.</param>
     internal ReplicaGroupCommitter(
         ReplicaGroupRegistry registry,
@@ -258,7 +258,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the current leadership of the group by election, or <see langword="null" /> while there is none.</summary>
     internal ReplicaLeaderTenure? Tenure => Volatile.Read(ref _tenure);
 
-    /// <summary>Gets the static topology fingerprint and configuration generation.</summary>
+    /// <summary>Gets the replica identity fingerprint and configuration generation.</summary>
     internal ReplicaTopologyStamp Topology { get; }
 
     /// <summary>Gets the hold that keeps the log from being compacted while a state transfer to a follower is alive.</summary>

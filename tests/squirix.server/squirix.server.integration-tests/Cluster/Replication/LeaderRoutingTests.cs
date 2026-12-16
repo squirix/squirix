@@ -17,6 +17,7 @@ using Squirix.Server.Serialization.Wire;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;

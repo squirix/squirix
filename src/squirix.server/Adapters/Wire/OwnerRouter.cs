@@ -77,7 +77,7 @@ internal sealed class OwnerRouter
         _invocationState = invocationState;
         _ringAgreement = ringAgreement;
         _table = table;
-        _soleOwner = (table as StaticLeaderTable)?.SoleOwner;
+        _soleOwner = (table as IDirectLeaderTable)?.SoleOwner;
         _leaderWait = leaderWait;
         _attemptBudget = leaderWait + ElectionTimerOptions.LeaderRefusalMargin > RpcAttemptTimeout.PerAttempt
             ? leaderWait + ElectionTimerOptions.LeaderRefusalMargin
@@ -163,7 +163,7 @@ internal sealed class OwnerRouter
 
         // An internal call is itself the single hop: it runs here or is refused. Elected right before it, this node may still wait for its own
         // authority. A static table never refutes a route, so a reroute could only repeat the refused attempt: one attempt, its refusal relayed.
-        return (Direct: expected != null, Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is StaticLeaderTable) switch
+        return (Direct: expected != null, Internal: (request?.Forwarded ?? _invocationState?.IsInternalOwnerInvocation) == true, Static: _table is IDirectLeaderTable) switch
         {
             (true, _, _) when IsSelf(in route) => local(state, cancellationToken),
             (true, _, _) => throw RefuseInternal(groupId, in route),
@@ -252,7 +252,7 @@ internal sealed class OwnerRouter
     private ServerCallException RefuseInternal(string groupId, in LeaderRoute route)
     {
         var self = _ownershipResolver.SelfNodeId;
-        if (_table is StaticLeaderTable)
+        if (_table is IDirectLeaderTable)
             return StaleOwnerFailure.Create(route.NodeId, self);
 
         var view = _table.Read(groupId);

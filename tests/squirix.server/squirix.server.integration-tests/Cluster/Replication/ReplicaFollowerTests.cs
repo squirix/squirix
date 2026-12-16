@@ -21,7 +21,7 @@ public sealed class ReplicaFollowerTests : NodeIntegrationTestBase
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
     /// <summary>The replica set of the group; every candidate of these tests is a member.</summary>
-    private static readonly ReplicaMembership Members = new(new ReplicaGroupLocator(new PhysicalNodeRing([GroupId, "node-b", "node-c"]), 3), [GroupId]);
+    private static readonly ReplicaMembership Members = new(new ReplicaGroupLocator(new ReplicaAssignments([GroupId, "node-b", "node-c"]), 3), [GroupId]);
 
     /// <summary>Accepted appends advance the durable log and are visible in status.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>

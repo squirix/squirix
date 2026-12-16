@@ -103,7 +103,7 @@ internal sealed class CatalogGroupDirectory
             if (!IsReady(owner, revision) || (i > 0 && owner == sorted[i - 1]))
                 return null;
 
-            var size = (RedisHashSlot.Count / sorted.Length) + (i < RedisHashSlot.Count % sorted.Length ? 1 : 0);
+            var size = SlotPartition.RangeSize(i, sorted.Length);
             ranges.Add(new CatalogSlotRange(start, start + size, owner, 1));
             start += size;
         }

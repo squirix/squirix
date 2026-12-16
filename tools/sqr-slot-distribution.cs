@@ -15,19 +15,18 @@ if (argv.Length == 0 || (argv.Length == 1 && (string.Equals(argv[0], "--help", S
                                               string.Equals(argv[0], "-h", StringComparison.OrdinalIgnoreCase) ||
                                               string.Equals(argv[0], "-?", StringComparison.OrdinalIgnoreCase))))
 {
-    await output.WriteLineAsync("sqr-ring-distribution — sample key ownership distribution in consistent hash ring.", CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync(CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync("Usage:", CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync("  dotnet run --file tools/sqr-ring-distribution.cs -- --nodes node-a,node-b,node-c [--sample-size 10000] [--virtual-nodes 128] [--cache default]", CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync(CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync("Exit codes: 0 ok, 2 usage, 3 internal", CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("sqr-slot-distribution — sample key ownership distribution across balanced Redis slot ranges (offline simulation).".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync(ReadOnlyMemory<char>.Empty, CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("Usage:".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("  dotnet run --file tools/sqr-slot-distribution.cs -- --nodes node-a,node-b,node-c [--sample-size 10000] [--cache default]".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync(ReadOnlyMemory<char>.Empty, CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("Exit codes: 0 ok, 2 usage, 3 internal".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     return 0;
 }
 
 string? nodesCsv = null;
 var cacheName = "default";
 var sampleSize = 10000;
-var virtualNodes = 128;
 var argIndex = 0;
 while (argIndex < argv.Length)
 {
@@ -46,15 +45,6 @@ while (argIndex < argv.Length)
     {
         if (argIndex + 1 >= argv.Length || !int.TryParse(argv[argIndex + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out sampleSize) || sampleSize <= 0)
             return await UsageAsync("invalid --sample-size value").ConfigureAwait(false);
-
-        argIndex += 2;
-        continue;
-    }
-
-    if (string.Equals(a, "--virtual-nodes", StringComparison.OrdinalIgnoreCase))
-    {
-        if (argIndex + 1 >= argv.Length || !int.TryParse(argv[argIndex + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out virtualNodes) || virtualNodes <= 0)
-            return await UsageAsync("invalid --virtual-nodes value").ConfigureAwait(false);
 
         argIndex += 2;
         continue;
@@ -91,18 +81,18 @@ try
     if (nodes.Length == 0)
         return await UsageAsync("--nodes must contain at least one node id").ConfigureAwait(false);
 
-    var ring = RuntimeServiceRegistration.CreateHashLocator(nodes, virtualNodes);
+    var partition = new SlotPartition(nodes);
     var distribution = new Dictionary<string, int>(StringComparer.Ordinal);
     for (var n = 0; n < nodes.Length; n++)
         distribution[nodes[n]] = 0;
 
     for (var i = 0; i < sampleSize; i++)
-        distribution[ring.GetOwner(cacheName, $"sample-key-{i.ToString(CultureInfo.InvariantCulture)}")]++;
+        distribution[partition.GetOwner(cacheName, $"sample-key-{i.ToString(CultureInfo.InvariantCulture)}")]++;
 
-    await output.WriteLineAsync("OK: ring distribution computed", CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync($"cache: {cacheName}", CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync($"virtualNodes: {virtualNodes.ToString(CultureInfo.InvariantCulture)}", CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync($"sampleSize: {sampleSize.ToString(CultureInfo.InvariantCulture)}", CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("OK: slot distribution computed".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync($"cache: {cacheName}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync($"slots: {Squirix.Transport.Wire.RedisHashSlot.Count.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync($"sampleSize: {sampleSize.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     var sortedKeys = new List<string>(distribution.Keys);
     sortedKeys.Sort(StringComparer.Ordinal);
     for (var k = 0; k < sortedKeys.Count; k++)
@@ -110,27 +100,27 @@ try
         var key = sortedKeys[k];
         var count = distribution[key];
         var share = Math.Round(1.0 * count / sampleSize, 6, MidpointRounding.ToEven);
-        await output.WriteLineAsync($"node.{key}.count: {count.ToString(CultureInfo.InvariantCulture)}", CancellationToken.None).ConfigureAwait(false);
-        await output.WriteLineAsync($"node.{key}.share: {share.ToString(CultureInfo.InvariantCulture)}", CancellationToken.None).ConfigureAwait(false);
+        await output.WriteLineAsync($"node.{key}.count: {count.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+        await output.WriteLineAsync($"node.{key}.share: {share.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     }
 
     return 0;
 }
 catch (InvalidOperationException ex)
 {
-    await output.WriteLineAsync("ERROR: unexpected internal failure", CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync(ex.Message, CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("ERROR: unexpected internal failure".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync(ex.Message.AsMemory(), CancellationToken.None).ConfigureAwait(false);
     return 3;
 }
 catch (ArgumentException ex)
 {
-    await output.WriteLineAsync("ERROR: unexpected internal failure", CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync(ex.Message, CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("ERROR: unexpected internal failure".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync(ex.Message.AsMemory(), CancellationToken.None).ConfigureAwait(false);
     return 3;
 }
 
 static async Task<int> UsageAsync(string message)
 {
-    await Console.Out.WriteLineAsync($"ERROR: {message}", CancellationToken.None).ConfigureAwait(false);
+    await Console.Out.WriteLineAsync($"ERROR: {message}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     return 2;
 }

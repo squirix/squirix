@@ -39,7 +39,7 @@ internal static class ReplicaReadinessProbe
     /// <param name="leaderReplicaIndex">Zero-based slot of the leader, which no probe verdict touches.</param>
     /// <param name="results">Per-slot probe outcomes; slots that were not probed carry the default unreachable verdict.</param>
     /// <param name="leader">Leader log status the probes were built from.</param>
-    /// <param name="fingerprint">Static topology fingerprint.</param>
+    /// <param name="fingerprint">Replica identity fingerprint.</param>
     /// <param name="generation">Static configuration generation.</param>
     /// <param name="coordinator">Running coordinator to re-base, or <see langword="null" /> before it exists.</param>
     internal static void ApplyAll(
@@ -65,7 +65,7 @@ internal static class ReplicaReadinessProbe
     /// <param name="replicaIndex">Zero-based follower slot.</param>
     /// <param name="result">The session result; its held index and term are the verified prefix.</param>
     /// <param name="leaderCommit">The leader commit index read under the commit gate.</param>
-    /// <param name="fingerprint">Static topology fingerprint.</param>
+    /// <param name="fingerprint">Replica identity fingerprint.</param>
     /// <param name="generation">Static configuration generation.</param>
     /// <param name="coordinator">Running coordinator whose quorum is raised to the held index before the slot may count.</param>
     /// <remarks>Runs under the commit gate. A slot that left the catching-up state meanwhile, verified by a probe, is left alone.</remarks>
@@ -95,7 +95,7 @@ internal static class ReplicaReadinessProbe
     /// <param name="eligibility">Participation gates of the owned group.</param>
     /// <param name="leaderReplicaIndex">Zero-based slot of the leader.</param>
     /// <param name="leader">Leader log status; an uncommitted tail is part of the leader's durable log and counts toward its slot.</param>
-    /// <param name="fingerprint">Static topology fingerprint.</param>
+    /// <param name="fingerprint">Replica identity fingerprint.</param>
     /// <param name="generation">Static configuration generation.</param>
     internal static void MarkLeaderReady(ReplicaEligibility eligibility, int leaderReplicaIndex, in FollowerLogStatus leader, ReadOnlyMemory<byte> fingerprint, ulong generation)
     {
@@ -217,7 +217,7 @@ internal static class ReplicaReadinessProbe
     /// <param name="replicaIndex">Zero-based follower slot.</param>
     /// <param name="result">Probe outcome.</param>
     /// <param name="leader">Leader log status the probe was built from.</param>
-    /// <param name="fingerprint">Static topology fingerprint.</param>
+    /// <param name="fingerprint">Replica identity fingerprint.</param>
     /// <param name="generation">Static configuration generation.</param>
     /// <param name="coordinator">Running coordinator whose quorum must be re-based before the slot may count, or <see langword="null" /> before it exists.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="result" /> carries an unsupported verdict.</exception>
@@ -260,7 +260,7 @@ internal static class ReplicaReadinessProbe
     /// <param name="eligibility">Participation gates of the owned group.</param>
     /// <param name="replicaIndex">Zero-based follower slot.</param>
     /// <param name="verified">The prefix the probe verified; zero when it verified none.</param>
-    /// <param name="fingerprint">Static topology fingerprint.</param>
+    /// <param name="fingerprint">Replica identity fingerprint.</param>
     /// <param name="generation">Static configuration generation.</param>
     /// <remarks>Behind, ahead, diverged or incomplete: never ready. Only a prefix an accepted probe verified is recorded as progress; a reported last index that may hold divergent entries must not become a monotonic floor.</remarks>
     private static void MarkCatchingUp(ReplicaEligibility eligibility, int replicaIndex, ulong verified, ReadOnlyMemory<byte> fingerprint, ulong generation)

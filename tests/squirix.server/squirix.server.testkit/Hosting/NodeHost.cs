@@ -17,7 +17,7 @@ internal static class NodeHost
         var services = TestNodeBuilder.CreateServices(options.ConsoleLogging);
 
         var configureArgs = new CompositionArgsConfigurator(options, cluster);
-        await TestNodeServices.ConfigureBuilderAsync(services, cluster, configureArgs.Configure, cancellationToken).ConfigureAwait(false);
+        await TransportFixture.ConfigureBuilderAsync(services, cluster, configureArgs.Configure, cancellationToken).ConfigureAwait(false);
 
         configureArgs.ConfigureServices(services);
 
@@ -28,7 +28,7 @@ internal static class NodeHost
             InFlightRequestTracker.AddTo(services);
 
         var app = services.BuildNode();
-        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token), cancellationToken).ConfigureAwait(false);
+        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => TransportFixture.OpenStorageAsync(node.Services, token), cancellationToken).ConfigureAwait(false);
         return app;
     }
 

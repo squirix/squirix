@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,7 +31,8 @@ public sealed class DoctorMemberStateTests : ServerUnitTestBase
         await WriteAsync(dir, "n3", GroupMemberState.Unseeded, false, cancellationToken);
         await WriteAsync(dir, "n4", GroupMemberState.Unseeded, true, cancellationToken);
 
-        var (hasMismatch, lines) = await ReplicaDoctorReportBuilder.BuildAsync(FingerprintHex, 5, 2, ["n1", "n2", "n3", "n4"], dir, cancellationToken);
+        var lines = new List<string>();
+        var hasMismatch = ReplicaDoctorReportBuilder.AppendGroupLines(dir, ["n1", "n2", "n3", "n4"], Convert.FromHexString(FingerprintHex), 5, lines, cancellationToken);
 
         var text = string.Join('\n', lines);
         _ = await Assert.That(hasMismatch).IsFalse();

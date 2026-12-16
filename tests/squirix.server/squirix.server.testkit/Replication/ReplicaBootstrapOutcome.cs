@@ -2,7 +2,7 @@ using System;
 using Squirix.Server.Attributes;
 using Squirix.Server.Storage.Replication;
 
-namespace Squirix.Server.Cluster.Replication;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>The outcome of one iteration of the first start of a replica group.</summary>
 /// <param name="Result">What the iteration did.</param>

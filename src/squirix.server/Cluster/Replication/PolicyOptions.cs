@@ -19,8 +19,8 @@ internal static class PolicyOptions
     /// <summary>Durability schema version included in the topology fingerprint.</summary>
     internal const int DurabilitySchemaVersion = 2;
 
-    /// <summary>Consistent-hash algorithm version for vnode ownership.</summary>
-    internal const int HashAlgorithmVersion = 1;
+    /// <summary>Redis hash slot algorithm version.</summary>
+    internal const int HashAlgorithmVersion = 2;
 
     /// <summary>Maximum supported replica factor for preview.8.</summary>
     internal const int MaxReplicaCount = TopologyConstraints.MaxReplicaCount;
@@ -29,7 +29,7 @@ internal static class PolicyOptions
     internal const string MinClusterPackageVersion = "0.1.0-preview.11";
 
     /// <summary>Physical replica placement algorithm version.</summary>
-    internal const int PlacementAlgorithmVersion = 1;
+    internal const int PlacementAlgorithmVersion = 2;
 
     /// <summary>Private replication protocol algorithm version.</summary>
     internal const int ProtocolAlgorithmVersion = 1;

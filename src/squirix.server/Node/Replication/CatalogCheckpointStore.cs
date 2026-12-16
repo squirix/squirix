@@ -21,6 +21,7 @@ namespace Squirix.Server.Node.Replication;
 [Immutable]
 internal sealed class CatalogCheckpointStore
 {
+    internal const string LearnerName = "cluster-catalog-learner-checkpoint";
     internal const string FirstName = "cluster-catalog-checkpoint.0";
     internal const string SecondName = "cluster-catalog-checkpoint.1";
     internal const string TempName = "cluster-catalog-checkpoint" + FileExtensions.Temp;

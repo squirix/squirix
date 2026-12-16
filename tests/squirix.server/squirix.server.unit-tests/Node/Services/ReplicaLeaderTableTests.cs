@@ -26,7 +26,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     private static readonly TimeSpan[] InvalidWaits =
         [TimeSpan.Zero, TimeSpan.FromMilliseconds(-5), Timeout.InfiniteTimeSpan, ElectionTimerOptions.MaxLeaderWaitTimeout + TimeSpan.FromTicks(1)];
 
-    private static readonly IReplicaGroupLocator Ring = OwnerRouters.Locator(Groups);
+    private static readonly IReplicaGroupLocator Membership = OwnerRouters.Locator(Groups);
 
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(2);
 
@@ -40,7 +40,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-table");
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         var led = registry.StateFor("n2");
         led.SetElectionDriven(true);
         _ = led.BecomeLeader(2UL);
@@ -66,7 +66,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-table-deposed");
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         var led = registry.StateFor("n2");
         led.SetElectionDriven(true);
         _ = led.BecomeLeader(2UL);
@@ -84,7 +84,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-wait-contact");
         await using var registry = await OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         var wait = table.WaitForLeaderAsync("n2", Wait, cancellationToken).AsTask();
         var pending = wait.IsCompleted;
 
@@ -102,7 +102,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-wait-authority");
         await using var registry = await OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         var state = registry.StateFor("n1");
         state.SetElectionDriven(true);
         _ = state.BecomeLeader(4UL);
@@ -123,7 +123,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-wait-refuted");
         await using var registry = await OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Ring);
+        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Membership);
         var state = registry.StateFor("n2");
         state.ObserveLeaderContact("n2", 3UL);
         table.Refute("n2", new LeaderRoute("n2", 3UL));
@@ -145,7 +145,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-leader-wait-timeout");
         var time = new FakeTimeProvider();
         await using var registry = await OpenTimedRegistryAsync(dir, time, cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         var wait = table.WaitForLeaderAsync("n2", Wait, cancellationToken).AsTask();
         time.Advance(Wait - TimeSpan.FromMilliseconds(1));
         var early = wait.IsCompleted;
@@ -163,7 +163,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-refuted-term");
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Ring);
+        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Membership);
         var state = registry.StateFor("n2");
         state.ObserveLeaderContact("n2", 3UL);
         table.Refute("n2", new LeaderRoute("n2", 3UL));
@@ -182,7 +182,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-refuted-self");
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Ring);
+        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Membership);
         var state = registry.StateFor("n1");
         state.SetElectionDriven(true);
         _ = state.BecomeLeader(2UL);
@@ -200,7 +200,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-unserved");
         await using var registry = await OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Ring);
+        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Membership);
         table.Refute("n4", new LeaderRoute("n4", 1UL));
 
         var wait = table.WaitForLeaderAsync("n4", Wait, cancellationToken);
@@ -244,7 +244,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
             ElectionClock = TimeProvider.System,
             Election = new ElectionTimerOptions { LeaderWaitTimeoutOverride = Timeout.InfiniteTimeSpan },
         };
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(registry, static r => _ = new ReplicaLeaderTable(r, "n1", Ring));
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(registry, static r => _ = new ReplicaLeaderTable(r, "n1", Membership));
         var bounded = new ElectionTimerOptions { LeaderWaitTimeoutOverride = ElectionTimerOptions.MaxLeaderWaitTimeout };
         ElectionTimerOptions.EnsureValidLeaderWait(bounded);
 
@@ -261,7 +261,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-refuted-highest");
         await using var registry = await OpenRegistryAsync(dir, Groups, null, cancellationToken);
-        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Ring);
+        IGroupLeaderTable table = new ReplicaLeaderTable(registry, "n1", Membership);
         var state = registry.StateFor("n2");
         state.ObserveLeaderContact("n2", 3UL);
         table.Refute("n2", new LeaderRoute("n2", 3UL));
@@ -288,7 +288,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-learned");
         await using var registry = await OpenRegistryAsync(dir, ["n1", "n4", "n5"], null, cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", new ReplicaGroupLocator(new PhysicalNodeRing(["n1", "n2", "n3", "n4", "n5"]), 3));
+        var table = new ReplicaLeaderTable(registry, "n1", new HintGroups());
         IGroupLeaderTable leaderTable = table;
         leaderTable.Learn("n2", new LeaderRoute("n3", 4UL));
         leaderTable.Learn("n2", new LeaderRoute("n4", 3UL));
@@ -316,7 +316,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-learned-zero");
         await using var registry = await OpenRegistryAsync(dir, ["n1", "n4", "n5"], null, cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", new ReplicaGroupLocator(new PhysicalNodeRing(["n1", "n2", "n3", "n4", "n5"]), 3));
+        var table = new ReplicaLeaderTable(registry, "n1", new HintGroups());
         IGroupLeaderTable leaderTable = table;
         leaderTable.Learn("n2", new LeaderRoute("n3", 0UL));
         leaderTable.Learn("n2", new LeaderRoute("n4", 2UL));
@@ -331,7 +331,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-wait-cancel");
         await using var registry = await OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var wait = table.WaitForLeaderAsync("n2", Timeout.InfiniteTimeSpan, cancel.Token);
         var pending = wait.IsCompleted;
@@ -349,7 +349,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-wait-candidate");
         await using var registry = await OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         var state = registry.StateFor("n2");
         state.ObserveLeaderContact("n3", 3UL);
         state.SetElectionDriven(true);
@@ -372,7 +372,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-wait-undriven");
         await using var registry = await OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         var state = registry.StateFor("n2");
         state.ObserveLeaderContact("n3", 3UL);
         state.SetElectionDriven(true);
@@ -393,7 +393,7 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-leader-wait-zero");
         await using var registry = await OpenTimedRegistryAsync(dir, new FakeTimeProvider(), cancellationToken);
-        var table = new ReplicaLeaderTable(registry, "n1", Ring);
+        var table = new ReplicaLeaderTable(registry, "n1", Membership);
         var none = table.WaitForLeaderAsync("n2", TimeSpan.Zero, cancellationToken);
         var noneResult = (none.IsCompleted, await none);
         registry.StateFor("n2").ObserveLeaderContact("n3", 3UL);
@@ -418,5 +418,21 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
         }
 
         return registry;
+    }
+
+    private sealed class HintGroups : IReplicaGroupLocator
+    {
+        public int ReplicaCount => 3;
+
+        public void GetReplicaGroup(string originalOwnerNodeId, Span<string> destination)
+        {
+            ReadOnlySpan<string> voters = originalOwnerNodeId switch
+            {
+                "n1" => ["n1", "n2", "n3"],
+                "n2" => ["n2", "n3", "n4"],
+                _ => throw new ArgumentOutOfRangeException(nameof(originalOwnerNodeId)),
+            };
+            voters.CopyTo(destination);
+        }
     }
 }

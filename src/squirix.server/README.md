@@ -7,7 +7,7 @@ standalone `squirix-server` CLI and `squirix` for client applications.
 | --- | --- |
 | `SquirixServer` | Starts a node and owns its asynchronous disposal |
 | `Configurator` | Loads and validates node settings |
-| `SquirixServerOptions` and `SquirixServerPeerOptions` | Configure listen origin, cluster topology and persistence |
+| `SquirixServerOptions` and `SquirixServerPeerOptions` | Configure the listen origin, catalog bootstrap or join seeds, and persistence |
 
 Start a node with explicit options:
 

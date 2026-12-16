@@ -124,9 +124,9 @@ internal static class CatalogHosting
     internal static void RegisterRoutes(NodeServices services, GenesisManifest manifest)
     {
         _ = services.Own(sp => new CatalogReplicaLocator(manifest, () => sp.Require<CatalogHostState>().Current));
-        _ = services.ReplaceFactory<IReplicaGroupLocator>(static sp => sp.Require<CatalogReplicaLocator>());
-        _ = services.ReplaceFactory<INodeLocator>(static sp => new CatalogOwnerLocator(sp.Require<CatalogHostState>()));
-        _ = services.ReplaceFactory<RingFingerprint>(_ => RingFingerprint.FromCatalogDigest(CatalogGenesisStore.ComputeDigest(manifest)));
+        _ = services.Own<IReplicaGroupLocator>(static sp => sp.Require<CatalogReplicaLocator>());
+        _ = services.Own<INodeLocator>(static sp => new CatalogOwnerLocator(sp.Require<CatalogHostState>()));
+        _ = services.Use(RingFingerprint.FromCatalogDigest(CatalogGenesisStore.ComputeDigest(manifest)));
         _ = services.Use(new ReadinessCheck("catalog_map", static sp => new ReadyMap(sp.Require<CatalogHostState>())));
     }
 

@@ -17,8 +17,6 @@ public sealed class RingFingerprintTests : ServerUnitTestBase
 {
     private const string ClusterId = "cluster";
 
-    private const int VirtualNodes = 128;
-
     /// <summary>An added node changes the fingerprint.</summary>
     [Test]
     public async Task AddedNodeChangesFingerprint()
@@ -32,7 +30,7 @@ public sealed class RingFingerprintTests : ServerUnitTestBase
     public async Task ClusterIdChangesFingerprint()
     {
         var baseline = Fingerprint(["n1", "n2"]);
-        _ = await Assert.That(RingFingerprint.Create("other", ["n1", "n2"], VirtualNodes).Value).IsNotEqualTo(baseline);
+        _ = await Assert.That(RingFingerprint.Create("other", ["n1", "n2"]).Value).IsNotEqualTo(baseline);
     }
 
     /// <summary>Duplicate node ids do not change the fingerprint.</summary>
@@ -51,8 +49,8 @@ public sealed class RingFingerprintTests : ServerUnitTestBase
         string[] second = ["n2", "n3", "n1"];
         _ = await Assert.That(Fingerprint(first)).IsEqualTo(Fingerprint(second));
 
-        var left = RuntimeServiceRegistration.CreateHashLocator(first);
-        var right = RuntimeServiceRegistration.CreateHashLocator(second);
+        var left = new SlotPartition(first);
+        var right = new SlotPartition(second);
         for (var i = 0; i < 200; i++)
         {
             var key = $"key-{i.ToString(CultureInfo.InvariantCulture)}";
@@ -64,8 +62,8 @@ public sealed class RingFingerprintTests : ServerUnitTestBase
     [Test]
     public async Task FingerprintMatchesGoldenVector()
     {
-        var value = RingFingerprint.Create(ClusterId, ["n2", "n1"], VirtualNodes, EntryLimits.MaxReplicatedValueBytes).Value;
-        _ = await Assert.That(value).IsEqualTo("68DB90625992DF0A486B61AD9B6BA86FD5F919B2A3C2D20D3946009D5513F3E8");
+        var value = RingFingerprint.Create(ClusterId, ["n2", "n1"], EntryLimits.MaxReplicatedValueBytes).Value;
+        _ = await Assert.That(value).IsEqualTo("3F9FD65AB60D328D417139FD9C69E97429F2E0949EAEAD1211409E10A5BFF211");
     }
 
     /// <summary>Node ids are compared ordinally, so case differences change the fingerprint.</summary>
@@ -116,12 +114,12 @@ public sealed class RingFingerprintTests : ServerUnitTestBase
         _ = await Assert.That(IsUppercaseHex64(baseline)).IsTrue();
     }
 
-    /// <summary>A different virtual node count changes the fingerprint.</summary>
+    /// <summary>The admitted value limit is part of peer agreement.</summary>
     [Test]
-    public async Task VirtualNodesChangeFingerprint()
+    public async Task ValueLimitChangesFingerprint()
     {
         var baseline = Fingerprint(["n1", "n2"]);
-        _ = await Assert.That(RingFingerprint.Create(ClusterId, ["n1", "n2"], VirtualNodes + 1).Value).IsNotEqualTo(baseline);
+        _ = await Assert.That(RingFingerprint.Create(ClusterId, ["n1", "n2"], 1).Value).IsNotEqualTo(baseline);
     }
 
     /// <summary>Whitespace around a node id does not change the fingerprint, because the ring trims ids.</summary>
@@ -132,7 +130,7 @@ public sealed class RingFingerprintTests : ServerUnitTestBase
         _ = await Assert.That(Fingerprint(["n1", " n2"])).IsEqualTo(trimmed);
     }
 
-    private static string Fingerprint(ReadOnlySpan<string> nodeIds) => RingFingerprint.Create(ClusterId, nodeIds, VirtualNodes).Value;
+    private static string Fingerprint(ReadOnlySpan<string> nodeIds) => RingFingerprint.Create(ClusterId, nodeIds).Value;
 
     private static bool IsUppercaseHex64(string value)
     {

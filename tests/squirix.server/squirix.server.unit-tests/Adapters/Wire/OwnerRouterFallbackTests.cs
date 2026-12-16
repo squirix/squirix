@@ -14,6 +14,7 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -39,7 +40,7 @@ public sealed class OwnerRouterFallbackTests
 
     private static readonly byte[] Fingerprint = [1];
 
-    private static readonly string[] Nodes = [Self, Owner, Next, Leader, "node-e"];
+    private static readonly string[] Voters = [Owner, Next, Leader];
 
     /// <summary>A forward that could not connect to the owner takes the reroute to the next member with the same request; that member is learned.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -248,7 +249,7 @@ public sealed class OwnerRouterFallbackTests
 
     private static ReplicaLeaderTable CreateTable(ReplicaGroupRegistry registry) => new(registry, Self, Locator());
 
-    private static ReplicaGroupLocator Locator() => new(new PhysicalNodeRing(Nodes), 3);
+    private static ReplicaGroupLocator Locator() => new(new ReplicaAssignments(Voters), 3);
 
     private static OwnerRouter CreateRouter(IGroupLeaderTable table)
     {

@@ -34,17 +34,6 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the cluster identifier.</summary>
     public string ClusterId { get; set; } = "cluster";
 
-    /// <summary>
-    /// Gets or sets the legacy topology generation for offline diagnostics.
-    /// Default is <c language="csharp">1</c>; must be greater than zero.
-    /// </summary>
-    /// <remarks>
-    /// The generation is an input of the topology fingerprint. The first RF&gt;1 start with persistence records it in the
-    /// activated topology stamp of the data directory, and every later RF&gt;1 start on that directory refuses a different
-    /// value: changing the activated topology of an existing data directory is not supported.
-    /// </remarks>
-    public ulong ConfigurationGeneration { get; set; } = 1;
-
     /// <summary>Gets or sets the interval in milliseconds between background expiry passes. The default of -1 disables the worker.</summary>
     public int ExpirationSweepIntervalMilliseconds { get; set; } = -1;
 
@@ -85,9 +74,6 @@ public sealed class SquirixServerOptions
 
     /// <summary>Gets or sets the local node identifier.</summary>
     public string NodeId { get; set; } = "node";
-
-    /// <summary>Gets or sets legacy peers for offline diagnostics. Server startup rejects configured peers.</summary>
-    public IReadOnlyList<SquirixServerPeerOptions> Peers { get; set; } = Array.Empty<SquirixServerPeerOptions>();
 
     /// <summary>Gets or sets the memory accounting override. <see langword="null" /> uses startup configuration, which defaults to disabled.</summary>
     [JsonIgnore]
@@ -147,9 +133,6 @@ public sealed class SquirixServerOptions
     /// <summary>Gets or sets the binary cache endpoint. Use tcp for plain TCP or https for TLS.</summary>
     public Uri Uri { get; set; } = new("tcp://localhost:5001");
 
-    /// <summary>Gets or sets the legacy virtual-node count for offline diagnostics.</summary>
-    public int VirtualNodes { get; set; } = 128;
-
     /// <summary>Gets or sets a value indicating whether startup waits for journal recovery before serving traffic.</summary>
     public bool WaitForRecovery { get; set; } = true;
 
@@ -157,19 +140,10 @@ public sealed class SquirixServerOptions
 
     internal string? SettingsFilePath { get; set; }
 
-    internal bool LegacyRingKeysPresent { get; set; }
-
-    internal string? LegacyStartupFailure => HasLegacyRingConfiguration
-        ? "Static cluster topology is not supported. Remove Peers, VirtualNodes and ConfigurationGeneration. To run a cluster, configure GenesisManifestPath or Join and a fresh data directory."
-        : null;
-
     /// <summary>Gets a value indicating whether startup requires the cluster catalog.</summary>
     internal bool UsesClusterCatalog =>
         GenesisManifestPath != null || Join != null || MetadataReplacement != null ||
-        (!HasLegacyRingConfiguration && (ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled));
-
-    private bool HasLegacyRingConfiguration =>
-        LegacyRingKeysPresent || Peers is { Count: > 0 } || VirtualNodes != 128 || ConfigurationGeneration != 1;
+        ReplicaCount > 1 || ReplicationEnabled || AutomaticFailoverEnabled || QuorumReadsEnabled;
 
     /// <summary>Validates the current configuration without throwing.</summary>
     /// <param name="errors">Validation errors when the method returns <see langword="false" />.</param>
@@ -192,37 +166,19 @@ public sealed class SquirixServerOptions
     /// <summary>Maps the options to the cluster topology the node host runs with, without validating them.</summary>
     /// <param name="options">Server options.</param>
     /// <returns>The cluster topology.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <see cref="Peers" /> or <see cref="Uri" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <see cref="Uri" /> is <see langword="null" />.</exception>
     internal static TopologyOptions BuildTopology(SquirixServerOptions options)
     {
-        var peerOptions = options.Peers;
+        ArgumentNullException.ThrowIfNull(options.Uri);
         var uri = options.Uri;
-        if (peerOptions == null)
-            throw new ArgumentNullException(nameof(options), "Peers cannot be null.");
 
-        if (uri == null)
-            throw new ArgumentNullException(nameof(options), "Uri cannot be null.");
-
-        var peers = new ServerPeer[peerOptions.Count == 0 ? 1 : peerOptions.Count];
-        if (peerOptions.Count == 0)
-        {
-            peers[0] = new ServerPeer { NodeId = options.NodeId, Uri = uri };
-        }
-        else
-        {
-            for (var i = 0; i < peerOptions.Count; i++)
-                peers[i] = new ServerPeer { NodeId = peerOptions[i].NodeId, Uri = peerOptions[i].Uri };
-        }
-
-        return new TopologyOptions(peers)
+        return new TopologyOptions(new ServerPeer { NodeId = options.NodeId, Uri = uri })
         {
             ClusterId = options.ClusterId,
             NodeId = options.NodeId,
             Uri = uri,
-            VirtualNodes = options.VirtualNodes,
             ReplicaCount = options.ReplicaCount,
             ReplicationEnabled = options.ReplicationEnabled,
-            ConfigurationGeneration = options.ConfigurationGeneration,
             AutomaticFailoverEnabled = options.AutomaticFailoverEnabled,
             QuorumReadsEnabled = options.QuorumReadsEnabled,
             RebalanceConcurrency = options.RebalanceConcurrency,
@@ -231,25 +187,17 @@ public sealed class SquirixServerOptions
         };
     }
 
-    internal static bool ContainsLegacyRingKeys(JsonElement cluster)
+    internal static bool ContainsStaticTopology(JsonElement cluster)
     {
         foreach (var property in cluster.EnumerateObject())
         {
-            if (string.Equals(property.Name, nameof(Peers), StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(property.Name, nameof(VirtualNodes), StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(property.Name, nameof(ConfigurationGeneration), StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(property.Name, "Peers", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(property.Name, "VirtualNodes", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(property.Name, "ConfigurationGeneration", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
 
         return false;
-    }
-
-    internal static void ValidateStartup(SquirixServerOptions options)
-    {
-        if (options.LegacyStartupFailure is { } failure)
-            throw new ArgumentException(failure, nameof(options));
-
-        Validate(options);
     }
 
     private static bool TryValidateOptions(SquirixServerOptions options, out IReadOnlyList<string> errors)
@@ -314,11 +262,11 @@ public sealed class SquirixServerOptions
     {
         { UsesClusterCatalog: false } => null,
         { PersistenceEnabled: false } => "Dynamic clustering requires persistence on a fresh or previously admitted volume.",
+        { AutomaticFailoverEnabled: true, QuorumReadsEnabled: false } => TopologyValidator.AutomaticFailoverRequiresQuorumReads,
+        { AutomaticFailoverEnabled: false, QuorumReadsEnabled: true } => TopologyValidator.QuorumReadsRequireAutomaticFailover,
         { ReplicationEnabled: false } or { AutomaticFailoverEnabled: false } or { QuorumReadsEnabled: false } =>
             "Dynamic clustering requires replication, automatic failover and quorum reads.",
         { ReplicaCount: < GenesisManifest.MetadataVoters or > TopologyConstraints.MaxReplicaCount } => "Dynamic data replicas require ReplicaCount between 3 and 5.",
-        { HasLegacyRingConfiguration: true } =>
-            "Dynamic clustering takes peer addresses and voting identities from the genesis manifest. Remove static Peers, VirtualNodes and ConfigurationGeneration.",
         { GenesisManifestPath: not null, Join: not null } => "Choose explicit genesis or an existing cluster to join.",
         { Join: not null } when !Guid.TryParse(options.ClusterId, out var clusterId) || clusterId == Guid.Empty =>
             "Joining an existing cluster requires its nonempty ClusterId UUID.",

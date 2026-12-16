@@ -14,67 +14,65 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Cluster;
 
-/// <summary>Tests that the hash locator agrees with an independent XXH64 ring.</summary>
+/// <summary>Tests that the hash locator agrees with an independent CRC16 slot model.</summary>
 [Immutable]
-public sealed class HashRingOwnerTests : ServerUnitTestBase
+public sealed class SlotOwnerTests : ServerUnitTestBase
 {
-    private const int LongKeyLength = 4096;
+    private const int LongKeyLength = 1024;
 
-    private const int VirtualNodes = 128;
-
-    /// <summary>Alternating cache names and keys always match an independent XXH64 ring.</summary>
+    /// <summary>Alternating cache names and keys always match an independent CRC16 slot model.</summary>
     [Test]
-    public async Task InterleavedLookupsMatchIndependentRing()
+    public async Task InterleavedLookupsMatchIndependentSlots()
     {
         string[] nodes = ["n1", "n2", "n3"];
-        var locator = RuntimeServiceRegistration.CreateHashLocator(nodes);
-        var reference = ReferenceRing.Create(nodes);
+        var locator = new SlotPartition(nodes);
+        var reference = new ReferenceSlots(nodes);
         var keys = SampleKeys();
         for (var i = 0; i < keys.Count * 2; i++)
         {
             var (cacheName, key) = keys[i % keys.Count];
-            _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(reference.OwnerOf(cacheName, key));
+            _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(reference.OwnerOf(key));
         }
     }
 
-    /// <summary>The same key under another cache name matches the independent ring.</summary>
+    /// <summary>The same key under another cache name matches the independent slot model.</summary>
     [Test]
-    public async Task OtherCacheNameMatchesIndependentRing()
+    public async Task OtherCacheNameMatchesIndependentSlots()
     {
         string[] nodes = ["n1", "n2", "n3", "n4"];
-        var locator = RuntimeServiceRegistration.CreateHashLocator(nodes);
-        var reference = ReferenceRing.Create(nodes);
+        var locator = new SlotPartition(nodes);
+        var reference = new ReferenceSlots(nodes);
         for (var i = 0; i < 200; i++)
         {
             var key = "key-" + i.ToString(CultureInfo.InvariantCulture);
-            _ = await Assert.That(locator.GetOwner("cache-a", key)).IsEqualTo(reference.OwnerOf("cache-a", key));
-            _ = await Assert.That(locator.GetOwner("cache-b", key)).IsEqualTo(reference.OwnerOf("cache-b", key));
+            _ = await Assert.That(locator.GetOwner("cache-a", key)).IsEqualTo(reference.OwnerOf(key));
+            _ = await Assert.That(locator.GetOwner("cache-b", key)).IsEqualTo(reference.OwnerOf(key));
         }
     }
 
     /// <summary>Repeated lookups of the same key return a stable owner.</summary>
     [Test]
-    public async Task RepeatedLookupsMatchIndependentRing()
+    public async Task RepeatedLookupsMatchIndependentSlots()
     {
         string[] nodes = ["n1", "n2", "n3"];
-        var locator = RuntimeServiceRegistration.CreateHashLocator(nodes);
-        var reference = ReferenceRing.Create(nodes);
+        var locator = new SlotPartition(nodes);
+        var reference = new ReferenceSlots(nodes);
         var keys = SampleKeys();
         for (var i = 0; i < keys.Count; i++)
         {
             var (cacheName, key) = keys[i];
-            var expected = reference.OwnerOf(cacheName, key);
+            var expected = reference.OwnerOf(key);
             for (var repeat = 0; repeat < 3; repeat++)
                 _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(expected);
         }
     }
 
-    /// <summary>Lookup reuse cannot carry an owner from another ring instance.</summary>
+    /// <summary>Lookup reuse cannot carry an owner from another partition instance.</summary>
     [Test]
-    public async Task InterleavedRingInstancesKeepTheirOwners()
+    public async Task InterleavedPartitionsKeepTheirOwners()
     {
-        var first = RuntimeServiceRegistration.CreateHashLocator(["first"]);
-        var second = RuntimeServiceRegistration.CreateHashLocator(["second"]);
+        var first = new SlotPartition(["first"]);
+        var second = new SlotPartition(["second"]);
         for (var i = 0; i < 10; i++)
         {
             var firstOwner = first.GetOwner("cache", "key");
@@ -91,11 +89,11 @@ public sealed class HashRingOwnerTests : ServerUnitTestBase
     public async Task EqualStringsKeepTheirOwners()
     {
         string[] nodes = ["n1", "n2", "n3"];
-        var locator = RuntimeServiceRegistration.CreateHashLocator(nodes);
-        var reference = ReferenceRing.Create(nodes);
+        var locator = new SlotPartition(nodes);
+        var reference = new ReferenceSlots(nodes);
         foreach (var (cacheName, key) in SampleKeys())
         {
-            var expected = reference.OwnerOf(cacheName, key);
+            var expected = reference.OwnerOf(key);
             _ = await Assert.That(locator.GetOwner(cacheName, key)).IsEqualTo(expected);
             _ = await Assert.That(locator.GetOwner(new string(cacheName.AsSpan()), new string(key.AsSpan()))).IsEqualTo(expected);
         }
@@ -103,15 +101,15 @@ public sealed class HashRingOwnerTests : ServerUnitTestBase
 
     /// <summary>Concurrent keys and namespaces keep matching independently calculated owners.</summary>
     [Test]
-    public async Task ConcurrentLookupsMatchIndependentRing()
+    public async Task ConcurrentLookupsMatchIndependentSlots()
     {
         string[] nodes = ["n1", "n2", "n3"];
-        var locator = RuntimeServiceRegistration.CreateHashLocator(nodes);
-        var reference = ReferenceRing.Create(nodes);
+        var locator = new SlotPartition(nodes);
+        var reference = new ReferenceSlots(nodes);
         var keys = SampleKeys();
         var expected = new string[keys.Count];
         for (var i = 0; i < keys.Count; i++)
-            expected[i] = reference.OwnerOf(keys[i].CacheName, keys[i].Key);
+            expected[i] = reference.OwnerOf(keys[i].Key);
 
         var tasks = new Task[8];
         for (var worker = 0; worker < tasks.Length; worker++)
@@ -119,7 +117,7 @@ public sealed class HashRingOwnerTests : ServerUnitTestBase
             tasks[worker] = Task.Factory.StartNew(
                 static state =>
                 {
-                    var input = state as Tuple<INodeLocator, List<(string CacheName, string Key)>, string[], int>;
+                    var input = state as Tuple<SlotPartition, List<(string CacheName, string Key)>, string[], int>;
                     var (sharedLocator, sharedKeys, owners, offset) = ThrowHelper.Required(input, "Lookup state is required.");
                     for (var i = 0; i < sharedKeys.Count * 4; i++)
                     {
@@ -147,6 +145,9 @@ public sealed class HashRingOwnerTests : ServerUnitTestBase
         {
             ("cache", string.Empty),
             ("cache", "a"),
+            ("cache", "prefix{account}suffix"),
+            ("other", "{account}"),
+            ("cache", "{}{account}"),
             ("cache", "k\u00e9y-\u4e2d\u6587-\ud83d\ude80"),
             ("\u00e7ache", "key"),
             ("cache", new string('x', LongKeyLength)),
@@ -158,40 +159,37 @@ public sealed class HashRingOwnerTests : ServerUnitTestBase
         return keys;
     }
 
-    private sealed class ReferenceRing
+    private sealed class ReferenceSlots
     {
-        private readonly (ulong Hash, string Node)[] _items;
+        private readonly string[] _slots = new string[16_384];
 
-        private ReferenceRing((ulong Hash, string Node)[] items)
+        internal ReferenceSlots(string[] nodes)
         {
-            _items = items;
+            var index = 0;
+            for (var i = 0; i < nodes.Length; i++)
+            {
+                var count = (_slots.Length / nodes.Length) + (i < _slots.Length % nodes.Length ? 1 : 0);
+                Array.Fill(_slots, nodes[i], index, count);
+                index += count;
+            }
         }
 
-        internal static ReferenceRing Create(string[] nodes)
+        internal string OwnerOf(string key)
         {
-            var items = new (ulong Hash, string Node)[nodes.Length * VirtualNodes];
-            for (var i = 0; i < items.Length; i++)
+            var start = key.IndexOf('{', StringComparison.Ordinal);
+            var end = key.IndexOf('}', start + 1);
+            if (start >= 0 && end > start + 1)
+                key = key[(start + 1)..end];
+
+            var crc = 0;
+            foreach (var value in Encoding.UTF8.GetBytes(key))
             {
-                var node = nodes[i / VirtualNodes];
-                items[i] = (Hash(node + "#" + (i % VirtualNodes).ToString(CultureInfo.InvariantCulture)), node);
+                crc ^= value << 8;
+                for (var bit = 0; bit < 8; bit++)
+                    crc = ((crc << 1) ^ ((crc & 0x8000) == 0 ? 0 : 0x1021)) & 0xffff;
             }
 
-            Array.Sort(items, static (a, b) => a.Hash.CompareTo(b.Hash));
-            return new ReferenceRing(items);
+            return _slots[crc % _slots.Length];
         }
-
-        internal string OwnerOf(string cacheName, string key)
-        {
-            var hash = Hash(cacheName.Length.ToString(CultureInfo.InvariantCulture) + ":" + cacheName + "\u001f" + key);
-            foreach (var item in _items)
-            {
-                if (item.Hash >= hash)
-                    return item.Node;
-            }
-
-            return _items[0].Node;
-        }
-
-        private static ulong Hash(string text) => XxHash64.Hash(Encoding.UTF8.GetBytes(text));
     }
 }

@@ -1,4 +1,4 @@
-namespace Squirix.Server.Cluster.Replication;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>What one iteration of the first start of a replica group did.</summary>
 internal enum ReplicaBootstrapResult

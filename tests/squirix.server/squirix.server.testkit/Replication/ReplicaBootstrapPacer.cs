@@ -5,7 +5,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Threading;
 
-namespace Squirix.Server.Node.Services;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>Decides when the next iteration of the first start of a replica group runs.</summary>
 /// <remarks>

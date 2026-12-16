@@ -8,6 +8,7 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -23,7 +24,7 @@ public sealed class ReplicaGroupMembershipTests : ServerUnitTestBase
 
     private static readonly byte[] Fingerprint = [9];
 
-    /// <summary>The served groups are exactly the owners whose replica group on the ring contains the node.</summary>
+    /// <summary>The served groups are exactly the owners whose replica group on the placement contains the node.</summary>
     /// <param name="replicaCount">Replica factor.</param>
     /// <returns>A task that completes when the assertions finish.</returns>
     [Test]
@@ -32,10 +33,10 @@ public sealed class ReplicaGroupMembershipTests : ServerUnitTestBase
     [Arguments(3)]
     [Arguments(4)]
     [Arguments(5)]
-    public async Task GroupsServedByMatchesRing(int replicaCount)
+    public async Task GroupsServedByMatchesAssignments(int replicaCount)
     {
-        var ring = new PhysicalNodeRing(Nodes);
-        var locator = new ReplicaGroupLocator(ring, replicaCount);
+        var assignment = new ReplicaAssignments(Nodes);
+        var locator = new ReplicaGroupLocator(assignment, replicaCount);
 
         for (var n = 0; n < Nodes.Length; n++)
         {
@@ -43,7 +44,7 @@ public sealed class ReplicaGroupMembershipTests : ServerUnitTestBase
             var group = new string[replicaCount];
             for (var o = 0; o < Nodes.Length; o++)
             {
-                ring.WriteReplicaGroup(Nodes[o], replicaCount, group);
+                assignment.WriteReplicaGroup(Nodes[o], replicaCount, group);
                 if (IndexOf(group, Nodes[n]) >= 0)
                     expected.Add(Nodes[o]);
             }
@@ -55,20 +56,20 @@ public sealed class ReplicaGroupMembershipTests : ServerUnitTestBase
         }
     }
 
-    /// <summary>The replica set of a served group holds exactly its ring members; a group the node does not serve has none.</summary>
+    /// <summary>The replica set of a served group holds exactly its assignment members; a group the node does not serve has none.</summary>
     /// <returns>A task that completes when the assertions finish.</returns>
     [Test]
-    public async Task MembersFollowRingReplicaSets()
+    public async Task MembersFollowAssignedReplicaSets()
     {
-        var ring = new PhysicalNodeRing(Nodes);
-        var locator = new ReplicaGroupLocator(ring, 2);
+        var assignment = new ReplicaAssignments(Nodes);
+        var locator = new ReplicaGroupLocator(assignment, 2);
         var served = ReplicaGroupMembership.GroupsServedBy(locator, Nodes, "c");
         var members = new ReplicaMembership(locator, served);
         var group = new string[2];
 
         for (var o = 0; o < Nodes.Length; o++)
         {
-            ring.WriteReplicaGroup(Nodes[o], 2, group);
+            assignment.WriteReplicaGroup(Nodes[o], 2, group);
             var isServed = IndexOf(served, Nodes[o]) >= 0;
             for (var n = 0; n < Nodes.Length; n++)
                 _ = await Assert.That(members.IsMember(Nodes[o], Nodes[n])).IsEqualTo(isServed && IndexOf(group, Nodes[n]) >= 0);
@@ -83,7 +84,7 @@ public sealed class ReplicaGroupMembershipTests : ServerUnitTestBase
     public async Task RegistryOpensOnlyMemberGroups(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-registry-members");
-        var locator = new ReplicaGroupLocator(new PhysicalNodeRing(Nodes), 2);
+        var locator = new ReplicaGroupLocator(new ReplicaAssignments(Nodes), 2);
         var served = ReplicaGroupMembership.GroupsServedBy(locator, Nodes, "c");
         await using var registry = new ReplicaGroupRegistry(dir, served, 2, Fingerprint, 1, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = TimeProvider.System };
 

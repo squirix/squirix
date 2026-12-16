@@ -1928,12 +1928,7 @@ select m]]></Query><Query Active="True" DisplayList="False" DisplayStat="False" 
 notmycode
 from t in Types
 where t.FullName == "Squirix.Server.Storage.Journaling.JournalSegmentPolicy"
-select t]]></Query><Query Active="True" DisplayList="False" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Exclude CreateHashLocator offline tool entry</Name>
-// Used by tools/sqr-ring-distribution.cs (file-based app outside analyzed assemblies).
-notmycode
-from m in Methods
-where m.FullName == "Squirix.Server.Cluster.RuntimeServiceRegistration.CreateHashLocator(ReadOnlySpan<String>,Int32)"
-select m]]></Query><Query Active="True" DisplayList="False" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Discard sample assemblies from JustMyCode</Name>
+select t]]></Query><Query Active="True" DisplayList="False" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False"><![CDATA[// <Name>Discard sample assemblies from JustMyCode</Name>
 // Smoke/sample apps under samples/ are not product-layer code. Folder layout need not match
 // RootNamespace (ND2103) and other naming rules should not gate sample harnesses.
 notmycode
