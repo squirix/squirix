@@ -81,11 +81,7 @@ internal static class DynamicJoinedFollower
         }
         finally
         {
-            foreach (var started in restored)
-            {
-                if (started.IsCompletedSuccessfully)
-                    await (await started).DisposeAsync();
-            }
+            await DynamicProcessNode.DisposeStartedAsync(restored);
         }
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -53,17 +54,19 @@ internal static class DynamicRouteMetrics
     internal static async Task<RespTraffic> ReadRespTrafficAsync(
         ServerProcess[] processes, ServerProcess? offline, CancellationToken token)
     {
+        var samples = await CollectAsync(processes, offline, ReadMetricsAsync, token);
+        return SumResp(samples);
+    }
+
+    internal static RespTraffic SumResp(string[] samples)
+    {
         var requests = 0L;
         var redirects = 0L;
         var askReplies = 0L;
         var askingRequests = 0L;
         var forwards = 0L;
-        foreach (var process in processes)
+        foreach (var body in samples)
         {
-            if (ReferenceEquals(process, offline))
-                continue;
-
-            var body = await process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), token);
             requests += Find(body, "squirix_resp_cluster_requests_total");
             redirects += Find(body, "squirix_resp_cluster_redirects_total");
             askReplies += Find(body, "squirix_resp_cluster_ask_replies_total");
@@ -76,20 +79,45 @@ internal static class DynamicRouteMetrics
 
     internal static async Task<(long Direct, long Forwards)> SumAsync(ServerProcess[] processes, ServerProcess? offline, CancellationToken token)
     {
+        var samples = await CollectAsync(processes, offline, ReadMetricsAsync, token);
+        return SumNative(samples);
+    }
+
+    internal static (long Direct, long Forwards) SumNative(string[] samples)
+    {
         var direct = 0L;
         var forwards = 0L;
-        foreach (var process in processes)
+        foreach (var body in samples)
         {
-            if (ReferenceEquals(process, offline))
-                continue;
-
-            var body = await process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), token);
             direct += Find(body, "squirix_native_direct_requests_total");
             forwards += Find(body, "squirix_owner_forwards_total");
         }
 
         return (direct, forwards);
     }
+
+    /// <summary>Collects one sample concurrently, completing only after every live node replies.</summary>
+    /// <typeparam name="T">Node handle.</typeparam>
+    /// <param name="nodes">Cluster members.</param>
+    /// <param name="offline">Stopped process to exclude by identity.</param>
+    /// <param name="read">Reads one metrics endpoint.</param>
+    /// <param name="token">Sample cancellation.</param>
+    internal static Task<string[]> CollectAsync<T>(
+        T[] nodes, T? offline, Func<T, CancellationToken, Task<string>> read, CancellationToken token)
+        where T : class
+    {
+        var pending = new List<Task<string>>(nodes.Length);
+        foreach (var node in nodes)
+        {
+            if (!ReferenceEquals(node, offline))
+                pending.Add(read(node, token));
+        }
+
+        return Task.WhenAll(pending);
+    }
+
+    private static Task<string> ReadMetricsAsync(ServerProcess process, CancellationToken token) =>
+        process.HttpClient.GetStringAsync(new Uri(process.ManagementUri, "/metrics"), token);
 
     private static async Task<int?> ReadAuthorityAsync(ServerProcess process, string group, CancellationToken token)
     {

@@ -286,11 +286,7 @@ internal static class DynamicRegisterHandoff
         }
         finally
         {
-            foreach (var started in starting)
-            {
-                if (started.IsCompletedSuccessfully)
-                    await (await started).DisposeAsync();
-            }
+            await DynamicProcessNode.DisposeStartedAsync(starting);
         }
     }
 

@@ -368,7 +368,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
             catch (SocketException exception)
             {
                 socket.Dispose();
-                throw new IOException($"Cannot bind the Squirix listener at {uri}.", exception);
+                throw new IOException($"Cannot bind the Squirix listener at {uri} ({address}, {exception.SocketErrorCode}, native error {exception.NativeErrorCode.ToString(CultureInfo.InvariantCulture)}).", exception);
             }
             catch
             {

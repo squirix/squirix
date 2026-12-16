@@ -48,6 +48,43 @@ public sealed class ProcessPortTests
         }
     }
 
+    /// <summary>A restartable node keeps its address even if the child fails before binding.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    /// <exception cref="InvalidOperationException">The failing configuration unexpectedly started a process.</exception>
+    [Test]
+    public async Task FailedStartKeepsCallerPort(CancellationToken cancellationToken)
+    {
+        using var port = ProcessPortReservation.Reserve();
+        try
+        {
+            await using var unexpected = await ServerProcess.StartAsync(false, cancellationToken, FailConfigurationAsync, port);
+            throw new InvalidOperationException("Configuration was expected to fail.");
+        }
+        catch (IOException exception) when (string.Equals(exception.Message, "Configuration refused.", StringComparison.Ordinal))
+        {
+            _ = await Assert.That(CanBind(port.Uri.Port)).IsFalse();
+        }
+    }
+
+    /// <summary>Disposing a child closes its listener but only the node may return the port to the pool.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    public async Task ProcessExitKeepsCallerPortUntilRestart(CancellationToken cancellationToken)
+    {
+        using var port = ProcessPortReservation.Reserve();
+        await using (var first = await ServerProcess.StartAsync(false, cancellationToken, clientPort: port))
+            _ = await Assert.That(first.Uri).IsEqualTo(port.Uri);
+
+        for (var index = 0; index < 800; index++)
+        {
+            using var next = ProcessPortReservation.Reserve();
+            _ = await Assert.That(next.Uri.Port).IsNotEqualTo(port.Uri.Port);
+        }
+
+        await using var restarted = await ServerProcess.StartAsync(false, cancellationToken, clientPort: port);
+        _ = await Assert.That(restarted.Uri).IsEqualTo(port.Uri);
+    }
+
     /// <summary>Repeated configuration failures return their socket and claim instead of exhausting the range.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

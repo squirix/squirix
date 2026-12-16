@@ -59,7 +59,7 @@ internal sealed class DynamicProcessNode : IDisposable
             for (var i = 0; i < starting.Length; i++)
             {
                 var task = starting[i];
-                Console.WriteLine($"Genesis {clusterId:D} node {nodes[i].NodeId} peer {nodes[i].PeerUri} startup {task.Status}");
+                Console.WriteLine($"Genesis {clusterId:D} node {nodes[i].NodeId} native {nodes[i].Uri} peer {nodes[i].PeerUri} RESP {nodes[i].RespUri} startup {task.Status}");
                 if (task.Exception is { } failure)
                 {
                     foreach (var error in failure.InnerExceptions)
@@ -69,6 +69,20 @@ internal sealed class DynamicProcessNode : IDisposable
 
             throw;
         }
+    }
+
+    /// <summary>After all starts settle, signal every live child before waiting for cleanup of the cluster.</summary>
+    /// <param name="starts">Completed startup tasks, including failures already handled by the launcher.</param>
+    internal static async Task DisposeStartedAsync(Task<ServerProcess>[] starts)
+    {
+        var stops = new Task[starts.Length];
+        for (var i = 0; i < starts.Length; i++)
+        {
+            var start = starts[i];
+            stops[i] = start.IsCompletedSuccessfully ? (await start).DisposeAsync().AsTask() : Task.CompletedTask;
+        }
+
+        await Task.WhenAll(stops);
     }
 
     internal JsonObject Describe() => new()

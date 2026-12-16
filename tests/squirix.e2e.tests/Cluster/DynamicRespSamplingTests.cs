@@ -1,6 +1,8 @@
 using System;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit;
 using StackExchange.Redis;
 using TUnit.Assertions;
@@ -35,6 +37,59 @@ public sealed class DynamicRespSamplingTests
         var failure = await NodeAsyncAssert.ThrowsAsync<RedisServerException>(sample, TimeSpan.FromSeconds(10), TimeProvider.System, token);
         _ = await Assert.That((failure.Message, command.Calls)).IsEqualTo((detail, 1));
     }
+
+    /// <summary>All five live requests start before any reply, and the final reply is required for both totals.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ParallelSampleWaitsForEveryLiveNode(CancellationToken token)
+    {
+        var nodes = new TaskCompletionSource<string>[6];
+        for (var i = 0; i < nodes.Length; i++)
+            nodes[i] = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var calls = 0;
+        var sample = DynamicRouteMetrics.CollectAsync(
+            nodes,
+            nodes[2],
+            (node, stopping) =>
+            {
+                calls++;
+                return node.Task.WaitAsync(stopping);
+            },
+            token);
+        _ = await Assert.That(calls).IsEqualTo(5);
+        for (var i = nodes.Length - 1; i > 0; i--)
+        {
+            if (i != 2)
+                nodes[i].SetResult(Metrics(i));
+        }
+
+        _ = await Assert.That(sample.IsCompleted).IsFalse();
+        nodes[0].SetResult(Metrics(6));
+        var responses = await sample.WaitAsync(TimeSpan.FromSeconds(2), TimeProvider.System, token);
+        _ = await Assert.That(responses.Length).IsEqualTo(5);
+        var traffic = DynamicRouteMetrics.SumResp(responses);
+        _ = await Assert.That(traffic).IsEqualTo(new DynamicRouteMetrics.RespTraffic(19, 38, 57, 76, 95));
+        _ = await Assert.That(DynamicRouteMetrics.SumNative(responses)).IsEqualTo((114L, 57L));
+    }
+
+    /// <summary>A missing node response invalidates the whole sample even if all other counters are present.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task FailedScrapeCannotProducePartialTraffic(CancellationToken token)
+    {
+        var slow = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string>[] replies = [Task.FromException<string>(new InvalidOperationException("unavailable")), slow.Task];
+        var sample = DynamicRouteMetrics.CollectAsync(replies, null, static (reply, _) => reply, token);
+        _ = await Assert.That(sample.IsCompleted).IsFalse();
+        slow.SetResult(Metrics(1));
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(sample, TimeSpan.FromSeconds(2), TimeProvider.System, token);
+        _ = await Assert.That(failure.Message).IsEqualTo("unavailable");
+    }
+
+    private static string Metrics(int count) => string.Create(
+        CultureInfo.InvariantCulture,
+        $"squirix_resp_cluster_requests_total {count}\nsquirix_resp_cluster_redirects_total {2 * count}\nsquirix_owner_forwards_total {3 * count}\nsquirix_resp_cluster_ask_replies_total {4 * count}\nsquirix_resp_cluster_asking_requests_total {5 * count}\nsquirix_native_direct_requests_total {6 * count}");
 
     private sealed class Command
     {
