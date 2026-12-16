@@ -96,6 +96,7 @@ internal sealed class MemoryStore : IDisposable
         var largeValueCache = _capacity.PromotionRoom >= LargeValueCache.Charge ? new LargeValueCache() : null;
         if (largeValueCache != null)
             _capacity.PromotionRoom -= LargeValueCache.Charge;
+        _residentIndex.ReadCache = immutableRecords ? ScratchReadCache.CreateIfAffordable(_residentIndex.StripeCount, ref _capacity.SharedCapacity) : null;
         _capacity.Limits = [.. _capacity.FreeBytes];
         _capacity.BaseLimits = [.. _capacity.Limits];
         var mediumMappings = new ValueAllocator.MediumMappings();
@@ -239,6 +240,7 @@ internal sealed class MemoryStore : IDisposable
             finally
             {
                 Array.Clear(_largeValues.Images);
+                _residentIndex.ReadCache = null;
                 foreach (var arena in _residentIndex.Arenas)
                     arena.DisposeMediumBlocks();
             }
@@ -396,6 +398,7 @@ internal sealed class MemoryStore : IDisposable
         {
             var spot = ResidentLookup.Locate(this, set, hash, key);
             ResidentReader.RemoveBackingRecord(this, hash, key);
+            _residentIndex.ReadCache?.Forget(set, hash, key);
             if (spot.Found)
                 ResidentWriter.Drop(this, spot.Index);
 
@@ -706,6 +709,7 @@ internal sealed class MemoryStore : IDisposable
         internal ValueAllocator[] Arenas;
 
         internal ulong[] ColdMasks;
+        internal ScratchReadCache? ReadCache;
 
         internal Entry[] Entries;
 
@@ -995,7 +999,7 @@ internal sealed class MemoryStore : IDisposable
                     return hit;
             }
 
-            var resident = ReadResident(owner, home, tag, key, now, destination);
+            var resident = ReadResident(owner, home, hash, key, now, destination);
             if (resident.Array != null)
                 return resident;
             var backing = ReadBacking(owner, key, now, hash);
@@ -1064,8 +1068,9 @@ internal sealed class MemoryStore : IDisposable
             var index = ResidentLookup.FindExisting(owner, home, hash, key, out var bytes);
             if (index < 0)
             {
-                matched = false;
-                return false;
+                var copy = owner._residentIndex.ReadCache?.Find(home, hash, key) ?? default;
+                matched = copy.Array != null && CopyPrefix(copy.AsSpan(), prefix);
+                return copy.Array != null;
             }
 
             var slot = owner._residentIndex.Entries[index].Slot;
@@ -1126,15 +1131,16 @@ internal sealed class MemoryStore : IDisposable
             return default;
         }
 
-        private static ArraySegment<byte> ReadResident(MemoryStore owner, int home, byte tag, ReadOnlySpan<byte> key, long now, ValueReadBuffer? destination)
+        private static ArraySegment<byte> ReadResident(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, long now, ValueReadBuffer? destination)
         {
+            var tag = ResidentLookup.Tag(hash);
             var lane = ResidentLookup.Gate(owner, home).Lane(((home >> owner._residentIndex.StripeShift) << 2) | (tag & 3));
             lock (lane.Gate)
             {
                 ObjectDisposedException.ThrowIf(owner._closed, owner);
                 var index = ResidentLookup.FindKey(owner, home, tag, key, out var bytes);
                 if (index < 0)
-                    return default;
+                    return owner._residentIndex.ReadCache?.Find(home, hash, key) ?? default;
 
                 lane.Wait(index);
                 ref var entry = ref owner._residentIndex.Entries[index];
@@ -1215,7 +1221,12 @@ internal sealed class MemoryStore : IDisposable
             var spot = ResidentLookup.LocateVacancy(owner, set, hash);
             var target = PromotionSlot(owner, set, spot.Index, request.Key.Length, value.Length, expiry);
             if (target < 0)
+            {
+                if (expiry == 0)
+                    owner._residentIndex.ReadCache?.Remember(set, hash, request.Key, value);
                 return;
+            }
+
             ResidentWriter.Install(owner, (set, target, hash, false), request.Key, value, expiry, false);
         }
 
@@ -1977,6 +1988,14 @@ internal sealed class MemoryStore : IDisposable
                 }
                 else
                 {
+                    if (owner._residentIndex.ReadCache?.Find(home, request.Hash, request.Key) is { Array: not null } copy)
+                    {
+                        if (copy.Count <= request.Destination.Length)
+                            copy.AsSpan().CopyTo(request.Destination);
+                        fromRam = true;
+                        return copy.Count;
+                    }
+
                     fromRam = false;
                     var disk = owner._disk.For(request.Hash);
                     if (disk.HasNoBackingRecord(request.Hash))
@@ -2044,6 +2063,8 @@ internal sealed class MemoryStore : IDisposable
         internal static void Install(MemoryStore owner, (int Set, int Index, ulong Hash, bool SameKey) target, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long deadline, bool dirty, ReadOnlySpan<byte> header = default)
         {
             var (set, index, hash, sameKey) = target;
+            if (!sameKey)
+                owner._residentIndex.ReadCache?.Forget(set, hash, key);
             ref var slot = ref owner._residentIndex.Entries[index].Slot;
             if (slot.Present && !sameKey)
                 InvalidatePreviousHome(owner, set, index, slot.KeySize);
@@ -2121,6 +2142,7 @@ internal sealed class MemoryStore : IDisposable
                 if (!CapacityLedger.Fits(owner, set, spot.Index, key.Length, value.Length, deadline))
                 {
                     owner._disk.For(hash).Set(hash, key, value, deadline);
+                    owner._residentIndex.ReadCache?.Forget(set, hash, key);
                     if (spot.Found)
                         Drop(owner, spot.Index);
 
