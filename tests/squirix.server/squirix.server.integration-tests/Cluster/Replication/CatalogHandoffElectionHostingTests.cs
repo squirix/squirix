@@ -181,6 +181,28 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         CatalogListenPorts.Return(ListenPortPool.IntegrationTests, nodes, manifest.Members);
     }
 
+    private static async Task WaitForInitialSlotsAsync(CatalogHostState catalog, CancellationToken token)
+    {
+        try
+        {
+            // Bootstrap includes a separate election and a committed readiness proof for every data group.
+            await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+        }
+        catch (TimeoutException error)
+        {
+            var snapshot = catalog.Current;
+            var placements = snapshot?.Groups?.Placements ?? [];
+            var ready = 0;
+            foreach (var placement in placements)
+            {
+                if (placement.Proof != null)
+                    ready++;
+            }
+
+            throw new TimeoutException($"Initial slots unavailable on {catalog.LocalNodeId}, revision {snapshot?.Revision}, ready groups {ready}/{placements.Length}.", error);
+        }
+    }
+
     private static async Task<RecoveryTarget?> ExerciseAsync(
         (ServerApplication App, Uri Address)[] hosts, (bool LoseSource, bool LoseBoth, bool LargeAfter, Action<Uri>? ParkVolume) loss, (ReplicaNetworkFaults? LateReplies, ReplicaNetworkFaults? Setup) network, CancellationToken token)
     {
@@ -188,8 +210,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         const string key = "survives" + tag;
         var slot = RedisHashSlot.GetSlot(key);
         var initial = hosts[0].App.Services.Require<CatalogHostState>();
-        await initial.WaitUntilAsync(
-            static view => view.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+        await WaitForInitialSlotsAsync(initial, token);
         var original = initial.Current!.Slots!.Find(slot);
         var target = Other(initial.Current.Groups!, original.GroupId);
         var groups = (Source: original.GroupId.ToString("N"), Target: target.ToString("N"));
@@ -655,7 +676,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         {
             var slot = RedisHashSlot.GetSlot(Key);
             var state = hosts[0].App.Services.Require<CatalogHostState>();
-            await state.WaitUntilAsync(static current => current.Current?.Slots != null, token);
+            await WaitForInitialSlotsAsync(state, token);
             var start = state.Current!;
             var owner = start.Slots!.Find(slot);
             var target = Other(start.Groups!, owner.GroupId);
