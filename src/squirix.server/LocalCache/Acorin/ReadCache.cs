@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace Squirix.Server.LocalCache.Acorin;
 
 /// <summary>Clean copies of small backing records that could not enter a resident slot.</summary>
-internal sealed class ScratchReadCache
+internal sealed class ReadCache
 {
     /// <summary>Includes the entry table, cursors and array headers in addition to the payloads.</summary>
     private const long Charge = 2L << 20;
@@ -16,18 +16,18 @@ internal sealed class ScratchReadCache
     private readonly Admission[] _admission = new Admission[Buckets];
     private readonly int _stripeMask;
 
-    private ScratchReadCache(int stripes)
+    private ReadCache(int stripes)
     {
         _stripeMask = stripes - 1;
     }
 
-    internal static ScratchReadCache? CreateIfAffordable(int stripes, ref long available)
+    internal static ReadCache? CreateIfAffordable(int stripes, ref long available)
     {
         if (available < Charge || stripes > Buckets)
             return null;
 
         available -= Charge;
-        return new ScratchReadCache(stripes);
+        return new ReadCache(stripes);
     }
 
     internal ArraySegment<byte> Find(int home, ulong hash, ReadOnlySpan<byte> key)

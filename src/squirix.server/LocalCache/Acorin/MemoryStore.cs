@@ -96,7 +96,7 @@ internal sealed class MemoryStore : IDisposable
         var largeValueCache = _capacity.PromotionRoom >= LargeValueCache.Charge ? new LargeValueCache() : null;
         if (largeValueCache != null)
             _capacity.PromotionRoom -= LargeValueCache.Charge;
-        _residentIndex.ReadCache = immutableRecords ? ScratchReadCache.CreateIfAffordable(_residentIndex.StripeCount, ref _capacity.SharedCapacity) : null;
+        _residentIndex.ReadCache = immutableRecords ? ReadCache.CreateIfAffordable(_residentIndex.StripeCount, ref _capacity.SharedCapacity) : null;
         _capacity.Limits = [.. _capacity.FreeBytes];
         _capacity.BaseLimits = [.. _capacity.Limits];
         var mediumMappings = new ValueAllocator.MediumMappings();
@@ -709,7 +709,7 @@ internal sealed class MemoryStore : IDisposable
         internal ValueAllocator[] Arenas;
 
         internal ulong[] ColdMasks;
-        internal ScratchReadCache? ReadCache;
+        internal ReadCache? ReadCache;
 
         internal Entry[] Entries;
 

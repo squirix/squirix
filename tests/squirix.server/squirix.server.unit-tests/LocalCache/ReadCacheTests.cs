@@ -10,7 +10,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.LocalCache;
 
 /// <summary>Checks scratch read admission under pressure and invalidation of clean copies.</summary>
-public sealed class ScratchReadCacheTests
+public sealed class ReadCacheTests
 {
     /// <summary>Only a repeated cold lookup earns a copy, without spilling another record.</summary>
     [Test]
@@ -117,9 +117,9 @@ public sealed class ScratchReadCacheTests
     public async Task BucketEvictionPreservesOwnedCopies()
     {
         var budget = 2L << 20;
-        var cache = ScratchReadCache.CreateIfAffordable(1, ref budget)!;
+        var cache = ReadCache.CreateIfAffordable(1, ref budget)!;
         _ = await Assert.That(budget).IsEqualTo(0L);
-        _ = await Assert.That(ScratchReadCache.CreateIfAffordable(1, ref budget)).IsNull();
+        _ = await Assert.That(ReadCache.CreateIfAffordable(1, ref budget)).IsNull();
         cache.Remember(0, 7, "one"u8, "first"u8);
         var retained = cache.Find(0, 7, "one"u8);
         cache.Remember(0, 7, "two"u8, "second"u8);
@@ -141,7 +141,7 @@ public sealed class ScratchReadCacheTests
     public async Task ScanAllowsHitsAndAdmitsNewKeys()
     {
         var budget = 2L << 20;
-        var cache = ScratchReadCache.CreateIfAffordable(1, ref budget)!;
+        var cache = ReadCache.CreateIfAffordable(1, ref budget)!;
         var hits = 0;
         for (var i = 0; i < 16; i++)
         {
@@ -162,7 +162,7 @@ public sealed class ScratchReadCacheTests
     public async Task VacancyTakesPriorityOverReplacement()
     {
         var budget = 2L << 20;
-        var cache = ScratchReadCache.CreateIfAffordable(1, ref budget)!;
+        var cache = ReadCache.CreateIfAffordable(1, ref budget)!;
         cache.Remember(0, 1, "a"u8, "one"u8);
         cache.Remember(0, 2, "b"u8, "two"u8);
         cache.Remember(0, 3, "c"u8, "three"u8);
