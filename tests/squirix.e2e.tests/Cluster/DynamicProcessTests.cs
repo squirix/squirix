@@ -212,6 +212,8 @@ public sealed class DynamicProcessTests
 
     private static async Task RunClusterAsync(string directory, DynamicProcessNode[] nodes, (Scenario Case, DynamicPeerRelays? Relays) fault, CancellationToken token)
     {
+        using var timing = fault.Case == Scenario.RespHandoff ? new RespHandoffTiming(nodes.Length) : null;
+
         // Force the retiring voter to be the preferred leader of slot zero.
         var clusterId = fault.Case == Scenario.JoinAndTargetLoss && nodes.Length == 5
             ? new Guid(0xf7bfba60, 0xbde7, 0x4d7e, 0xb3, 0x86, 0x46, 0x68, 0xd7, 0x09, 0xce, 0xcc)
@@ -234,6 +236,7 @@ public sealed class DynamicProcessTests
         try
         {
             var processes = await DynamicProcessNode.AwaitClusterStartupAsync(clusterId, nodes, starting);
+            timing?.Begin("metadata readiness");
             await VerifyMetadataGroupsAsync(processes, token);
             await (fault.Case switch
             {
@@ -243,7 +246,7 @@ public sealed class DynamicProcessTests
                 Scenario.MetadataReplacement => DynamicMetadataReplacementTests.VerifyAsync((directory, clusterId, operation), nodes, processes, token),
                 Scenario.DataQuorumLoss => VerifyDataQuorumLossAsync(directory, clusterId, (Nodes: nodes, Processes: processes), token),
                 Scenario.RegisterHandoff => DynamicRegisterHandoff.RunAsync(directory, clusterId, nodes, processes, token),
-                Scenario.RespHandoff => DynamicRespHandoff.RunAsync(directory, clusterId, nodes, processes, token),
+                Scenario.RespHandoff => DynamicRespHandoff.RunAsync(directory, clusterId, nodes, processes, timing!, token),
                 Scenario.Documentation => DynamicDocumentationTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.LargeTransfer => DynamicLargeTransferTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.ExpiryClockFault => DynamicClockProcessTests.VerifyAsync(directory, clusterId, nodes, token),
@@ -257,11 +260,8 @@ public sealed class DynamicProcessTests
         }
         finally
         {
-            foreach (var pending in starting)
-            {
-                if (pending.IsCompletedSuccessfully)
-                    await (await pending).DisposeAsync();
-            }
+            timing?.Begin("cluster shutdown");
+            await DynamicProcessNode.DisposeStartedAsync(starting);
         }
     }
 

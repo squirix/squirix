@@ -21,14 +21,14 @@ internal sealed class ServerProcess : IAsyncDisposable
     private readonly Task<string> _output;
     private readonly Task<string> _errors;
     private readonly SocketsHttpHandler _handler;
-    private readonly ProcessPortReservation _port;
+    private readonly ProcessPortReservation? _ownedPort;
     private readonly ProcessPortReservation _management;
 
-    private ServerProcess(Process process, DirectoryInfo directory, ProcessPortReservation port, ProcessPortReservation management, string? bearerToken, SslClientAuthenticationOptions? tls)
+    private ServerProcess(Process process, DirectoryInfo directory, ProcessPortReservation port, bool ownsPort, ProcessPortReservation management, string? bearerToken, SslClientAuthenticationOptions? tls)
     {
         _process = process;
         _directory = directory;
-        _port = port;
+        _ownedPort = ownsPort ? port : null;
         _management = management;
         Uri = port.Uri;
         BearerToken = bearerToken;
@@ -69,7 +69,7 @@ internal sealed class ServerProcess : IAsyncDisposable
                 await _process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             }
 
-            _port.Dispose();
+            _ownedPort?.Dispose();
             _management.Dispose();
             _ = await _output.ConfigureAwait(false);
             _ = await _errors.ConfigureAwait(false);
@@ -87,7 +87,7 @@ internal sealed class ServerProcess : IAsyncDisposable
     /// <param name="authenticated">Whether JWT authentication is enabled for this node.</param>
     /// <param name="cancellationToken">Cancellation token for startup.</param>
     /// <param name="configure">Optional child-process configuration applied before startup.</param>
-    /// <param name="clientPort">Optional preassigned client port transferred to the running process.</param>
+    /// <param name="clientPort">Optional caller-owned port retained across starts. The caller must keep it reserved until the last process exits.</param>
     /// <param name="tls">TLS trust settings for the management endpoint, when the fixture assigns its own certificate.</param>
     /// <param name="waitForReady">Whether to wait for readiness rather than process liveness.</param>
     /// <param name="hostPath">Optional released host assembly for a cross-version check.</param>
@@ -103,26 +103,19 @@ internal sealed class ServerProcess : IAsyncDisposable
         string? hostPath = null)
     {
         hostPath ??= FindHostPath();
-        var port = clientPort ?? ProcessPortReservation.Reserve();
-        DirectoryInfo directory;
-        try
-        {
-            directory = Directory.CreateTempSubdirectory("squirix-process-smoke-");
-        }
-        catch
-        {
-            port.Dispose();
-            throw;
-        }
 
-        var uri = port.Uri;
-        var settingsPath = Path.Join(directory.FullName, "appsettings.json");
-        var settings = $$$$"""{"Squirix":{"Cluster":{"ClusterId":"process-smoke","NodeId":"node-a","Uri":"{{{{uri}}}}","PersistenceEnabled":false}}}""";
+        // A dynamic node reuses its advertised endpoint across restarts, including failed starts.
+        var port = clientPort ?? ProcessPortReservation.Reserve();
+        DirectoryInfo? directory = null;
         ProcessPortReservation? management = null;
         Process? process = null;
         ServerProcess? server = null;
         try
         {
+            directory = Directory.CreateTempSubdirectory("squirix-process-smoke-");
+            var uri = port.Uri;
+            var settingsPath = Path.Join(directory.FullName, "appsettings.json");
+            var settings = $$$$"""{"Squirix":{"Cluster":{"ClusterId":"process-smoke","NodeId":"node-a","Uri":"{{{{uri}}}}","PersistenceEnabled":false}}}""";
             await File.WriteAllTextAsync(settingsPath, settings, cancellationToken).ConfigureAwait(false);
             management = ProcessPortReservation.Reserve();
             var start = CreateStartInfo(hostPath, directory.FullName, settingsPath);
@@ -134,7 +127,7 @@ internal sealed class ServerProcess : IAsyncDisposable
             port.ReleaseForStart();
             management.ReleaseForStart();
             process = Process.Start(start) ?? ThrowStartFailed();
-            server = new ServerProcess(process, directory, port, management, bearerToken, tls);
+            server = new ServerProcess(process, directory, port, clientPort == null, management, bearerToken, tls);
             await server.WaitForHealthAsync(waitForReady, clustered, cancellationToken).ConfigureAwait(false);
             return server;
         }
@@ -148,10 +141,11 @@ internal sealed class ServerProcess : IAsyncDisposable
             }
             else
             {
+                await DisposeFailedStartAsync(process).ConfigureAwait(false);
                 management?.Dispose();
-                process?.Dispose();
-                port.Dispose();
-                directory.Delete(true);
+                if (clientPort == null)
+                    port.Dispose();
+                directory?.Delete(true);
             }
 
             throw;
@@ -178,6 +172,19 @@ internal sealed class ServerProcess : IAsyncDisposable
         var stdout = await _output.ConfigureAwait(false);
         var stderr = await _errors.ConfigureAwait(false);
         return $"{Environment.NewLine}Child stdout tail:{Environment.NewLine}{Tail(stdout)}{Environment.NewLine}Child stderr tail:{Environment.NewLine}{Tail(stderr)}";
+    }
+
+    private static async Task DisposeFailedStartAsync(Process? process)
+    {
+        if (process == null)
+            return;
+
+        using (process)
+        {
+            if (!process.HasExited)
+                process.Kill(true);
+            await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     private static Process ThrowStartFailed() => throw new InvalidOperationException("The server process could not be started.");
