@@ -3,15 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.E2ETests.Fixtures;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
-using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -124,7 +121,7 @@ internal static class DynamicJoinedFollower
     }
 
     internal static Task WaitForCurrentCopyAsync((ServerProcess Leader, string Group, string Peer) follower, CancellationToken token) =>
-        follower.WaitUntilValueAsync(static (state, stopping) => FollowerIsCurrentAsync(state, stopping), TimeSpan.FromSeconds(25), token);
+        DynamicCopyProbe.WaitAsync(follower, [], token);
 
     private static async Task<(Uri Endpoint, ulong Term, ulong JoinerTermAtStop, long FaultAt, long RecoveredAt, long WrittenAt)> VerifyAfterJoinerLossAsync(
         (ServerProcess Joiner, ServerProcess Incumbent, string IncumbentId) live,
@@ -133,7 +130,7 @@ internal static class DynamicJoinedFollower
         ServerProcess[] survivors,
         CancellationToken token)
     {
-        await WaitForCurrentCopyAsync((live.Joiner, placement.Group, live.IncumbentId), token);
+        await DynamicCopyProbe.WaitAsync((live.Joiner, placement.Group, live.IncumbentId), [live.Incumbent, .. survivors], token);
         var (joinerTermAtStop, found, value) = await DynamicLeaderNativeProbe.ReadFromLeaderAsync(
             live.Joiner.Uri, (placement.Group, placement.Epoch), register.Name, Key, token);
         _ = await Assert.That(found).IsTrue();
@@ -153,42 +150,6 @@ internal static class DynamicJoinedFollower
         var confirmed = await DynamicLeaderNativeProbe.ReadFromLeaderAsync(endpoint, (placement.Group, placement.Epoch), register.Name, Key, token);
         _ = await Assert.That(confirmed).IsEqualTo((term, true, BySuccessor));
         return (endpoint, term, joinerTermAtStop, faultAt, recoveredAt, writtenAt);
-    }
-
-    private static async ValueTask<bool> FollowerIsCurrentAsync((ServerProcess Leader, string Group, string Peer) state, CancellationToken token)
-    {
-        try
-        {
-            using var response = await state.Leader.HttpClient.GetAsync(new Uri(state.Leader.ManagementUri, "/health/ready/details"), token);
-            await using var stream = await response.Content.ReadAsStreamAsync(token);
-            using var details = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-            return FollowerIsCurrent(details.RootElement, state.Group, state.Peer);
-        }
-        catch (HttpRequestException)
-        {
-            // The observation is unavailable while the node updates its published replica status.
-            return false;
-        }
-    }
-
-    private static bool FollowerIsCurrent(JsonElement details, string groupId, string nodeId)
-    {
-        foreach (var group in details.GetProperty("replicaGroups").EnumerateArray())
-        {
-            if (!string.Equals(group.GetProperty("groupId").GetString(), groupId, StringComparison.Ordinal))
-                continue;
-
-            foreach (var copy in group.GetProperty("copies").EnumerateArray())
-            {
-                if (string.Equals(copy.GetProperty("nodeId").GetString(), nodeId, StringComparison.Ordinal))
-                {
-                    return string.Equals(copy.GetProperty("state").GetString(), "ready", StringComparison.Ordinal) &&
-                           copy.GetProperty("lagEntries").GetUInt64() == 0;
-                }
-            }
-        }
-
-        return false;
     }
 
     private static (int[] Stale, int[] Fresh) PickOtherVoters(DynamicProcessNode[] nodes, string[] voters, Uri incumbent)
