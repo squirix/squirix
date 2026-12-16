@@ -109,14 +109,10 @@ public sealed class RespHostingTests
             Resp = new RespOptions { Enabled = true },
             ReplicaCount = replicas,
             ReplicationEnabled = replicas > 1,
+            AutomaticFailoverEnabled = replicas > 1,
+            QuorumReadsEnabled = replicas > 1,
             PersistenceEnabled = true,
         };
-        options.Peers =
-        [
-            new SquirixServerPeerOptions { NodeId = options.NodeId, Uri = options.Uri },
-            new SquirixServerPeerOptions { NodeId = "node-b", Uri = new Uri("https://localhost:6098") },
-            new SquirixServerPeerOptions { NodeId = "node-c", Uri = new Uri("https://localhost:6099") },
-        ];
 
         _ = await Assert.That(options.TryValidate(out var errors)).IsTrue();
         _ = await Assert.That(errors.Count).IsEqualTo(0);

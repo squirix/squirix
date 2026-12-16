@@ -14,6 +14,7 @@ using Squirix.Server.Errors;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -102,7 +103,7 @@ public sealed class OwnerRouterTests
     [Test]
     [Arguments(true)]
     [Arguments(false)]
-    public async Task StaticTopologyRoutesToExpectedPeer(bool singlePeer)
+    public async Task TransportFixtureRoutesToExpectedPeer(bool singlePeer)
     {
         var self = new ServerPeer { NodeId = Self, Uri = new Uri("https://localhost:6001") };
         var remote = new ServerPeer { NodeId = Remote, Uri = new Uri("https://localhost:6002") };
@@ -114,7 +115,7 @@ public sealed class OwnerRouterTests
             _ = ownership.GetOwner("cache", "key").Returns(Remote);
         }
 
-        await using var provider = new NodeProvider(new NodeServices().AddSquirixClusterLocator(topology));
+        await using var provider = new NodeProvider(new NodeServices().Use<IGroupLeaderTable>(new StaticLeaderTable(Self, singlePeer)).AddSquirixClusterLocator(topology));
         var context = new CacheRequestContext { Path = "/cache/Get" };
         var router = new OwnerRouter(
             ownership.Object,

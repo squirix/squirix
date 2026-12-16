@@ -28,7 +28,7 @@ internal sealed class CatalogHostState
     {
         _genesisStore = new CatalogGenesisStore(directory);
         _checkpointStore = new CatalogCheckpointStore(directory);
-        _learnerCheckpointStore = new CatalogCheckpointStore(directory, "cluster-catalog-learner-checkpoint");
+        _learnerCheckpointStore = new CatalogCheckpointStore(directory, CatalogCheckpointStore.LearnerName);
         _joinStore = new CatalogJoinStore(directory);
         Manifest = manifest;
         ProposedMetadataLearner = proposedMetadataLearner;

@@ -5,7 +5,7 @@ using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Services;
 
-namespace Squirix.Server.Node.Hosting;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>Registers the first start of the replica group this node owns.</summary>
 internal static class ReplicaGroupBootstrapRegistration

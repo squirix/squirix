@@ -230,7 +230,7 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     [Test]
     public async Task NonMemberVoteIsRefusedAsync(CancellationToken cancellationToken)
     {
-        var members = new ReplicaMembership(new ReplicaGroupLocator(new PhysicalNodeRing(["node-b", "node-c", "node-d"]), 3), ["node-b"]);
+        var members = new ReplicaMembership(new ReplicaGroupLocator(new ReplicaAssignments(["node-b", "node-c", "node-d"]), 3), ["node-b"]);
         await using var follower = await CreateFollowerScopeAsync("node-b", true, members, cancellationToken);
         follower.Header.Term = 2;
         var request = new ReplicaVoteRequest { Header = follower.Header };

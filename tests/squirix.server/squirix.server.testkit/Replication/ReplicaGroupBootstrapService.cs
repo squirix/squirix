@@ -4,10 +4,11 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
-namespace Squirix.Server.Node.Services;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>Runs the first start of the replica group this node owns until its copy is complete or incomplete.</summary>
 /// <remarks>

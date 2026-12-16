@@ -17,8 +17,8 @@ public sealed class TopologyFingerprintTests
     /// <param name="quorumReads">Whether quorum reads are enabled.</param>
     /// <param name="expected">The golden uppercase hex digest.</param>
     [Test]
-    [Arguments(false, false, "5860A5D7DF805567C548B8A0DF94E2B81018C0EA92D6FC5AE6F354DBC8746B35")]
-    [Arguments(true, true, "874BE8347215DC03611DD714EA959F022903B3D5E45B547EF43C535051DA6E76")]
+    [Arguments(false, false, "D5BFED715587A39B75C6506BD4F5066185AC096A39EAAA813899B3183F86F1D5")]
+    [Arguments(true, true, "E3B19EE8FD77C747B62E53D56C2DB83041D304CD0CD728EDF5AFA2C4C727BB58")]
     public async Task ComputeMatchesGoldenVector(bool failover, bool quorumReads, string expected)
     {
         var inputs = new FingerprintInputs
@@ -26,7 +26,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = "cluster",
             ConfigurationGeneration = 1,
             ReplicaCount = 1,
-            VirtualNodes = 128,
             Peers = [new FingerprintPeer("node-a", new Uri("https://localhost:6001/"), new Uri("https://localhost:6001/"))],
             Policy = FingerprintPolicy.Default,
             MinClusterPackageVersion = "0.1.0-preview.9",
@@ -106,7 +105,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = "cluster",
             ConfigurationGeneration = 2,
             ReplicaCount = 2,
-            VirtualNodes = 128,
             Peers = peers,
             Policy = FingerprintPolicy.Default,
             MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
@@ -129,7 +127,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = "cluster",
             ConfigurationGeneration = 1,
             ReplicaCount = 2,
-            VirtualNodes = 128,
             Peers = peers,
             Policy = FingerprintPolicy.Default with { RfIdempotencyMaxInFlightRecords = PolicyOptions.RfIdempotencyMaxInFlightRecords + 1 },
             MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
@@ -152,7 +149,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = "cluster",
             ConfigurationGeneration = 1,
             ReplicaCount = 2,
-            VirtualNodes = 128,
             Peers = peers,
             Policy = FingerprintPolicy.Default with { RfIdempotencyMinRetentionTicks = PolicyOptions.RfIdempotencyMinRetentionTicks + 1 },
             MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
@@ -175,7 +171,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = "cluster",
             ConfigurationGeneration = 1,
             ReplicaCount = 2,
-            VirtualNodes = 128,
             Peers = peers,
             Policy = FingerprintPolicy.Default with { RfIdempotencyMaxOutcomeBytes = PolicyOptions.RfIdempotencyMaxOutcomeBytes + 1 },
             MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
@@ -202,7 +197,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = "cluster",
             ConfigurationGeneration = 1,
             ReplicaCount = 2,
-            VirtualNodes = 128,
             Peers = peers,
             Policy = FingerprintPolicy.Default,
             MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion + "-legacy",
@@ -235,7 +229,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = "cluster",
             ConfigurationGeneration = 1,
             ReplicaCount = 2,
-            VirtualNodes = 128,
             Peers = peers,
             Policy = FingerprintPolicy.Default with { ProtocolAlgorithmVersion = PolicyOptions.ProtocolAlgorithmVersion + 1 },
             MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,
@@ -298,7 +291,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = current.ClusterId,
             ConfigurationGeneration = current.ConfigurationGeneration,
             ReplicaCount = current.ReplicaCount,
-            VirtualNodes = current.VirtualNodes,
             Peers = current.Peers,
             Policy = current.Policy with { DurabilitySchemaVersion = 1 },
             MinClusterPackageVersion = "0.1.0-preview.10",
@@ -323,7 +315,6 @@ public sealed class TopologyFingerprintTests
             ClusterId = "cluster",
             ConfigurationGeneration = 1,
             ReplicaCount = replicaCount,
-            VirtualNodes = 128,
             Peers = copy,
             Policy = FingerprintPolicy.Default,
             MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,

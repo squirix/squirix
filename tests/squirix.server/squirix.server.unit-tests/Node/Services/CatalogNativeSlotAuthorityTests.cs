@@ -23,6 +23,25 @@ public sealed class CatalogNativeSlotAuthorityTests
     private static readonly CatalogGroupPlan Source = new(Id(10), Id(11), "n1", ["n1", "n2", "n3"]);
     private static readonly CatalogGroupPlan Target = new(Id(12), Id(13), "n4", ["n2", "n3", "n4"]);
 
+    /// <summary>Routing never substitutes a local partition for an absent or incomplete catalog.</summary>
+    [Test]
+    public void MissingPlacementRefusesOwnership()
+    {
+        var view = CreateView();
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws(Key, static key => _ = CatalogOwnerLocator.ResolveOwner(null, "default", key));
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws(view with { Slots = null }, static state => _ = CatalogOwnerLocator.ResolveOwner(state, "default", Key));
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws(view with { Groups = null }, static state => _ = CatalogOwnerLocator.ResolveOwner(state, "default", Key));
+    }
+
+    /// <summary>Keys in one slot can have different owners only according to the committed handoff cursor.</summary>
+    [Test]
+    public async Task CommittedIntervalOverridesSlotOwner()
+    {
+        var view = CreateView();
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "default", Key)).IsEqualTo(Target.StorageId);
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "default", "z{moving}")).IsEqualTo(Source.StorageId);
+    }
+
     /// <summary>Discovery returns an ASK with the target term while the stable map still names the source.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]

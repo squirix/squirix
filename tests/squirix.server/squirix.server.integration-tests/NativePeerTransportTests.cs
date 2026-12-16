@@ -189,7 +189,7 @@ public sealed class NativePeerTransportTests
         var options = new TopologyOptions(peers) { NodeId = name, Uri = port.HttpUri };
         var material = await identity.ResolveNodeStartupForBindAsync(options, TestNodeProfile.Normal, null, cancellationToken);
         var services = TestNodeBuilder.CreateServices();
-        await TestNodeServices.ConfigureBuilderAsync(services, options, Configure, cancellationToken);
+        await TransportFixture.ConfigureBuilderAsync(services, options, Configure, cancellationToken);
 
         var host = services.BuildNode();
         port.Dispose();

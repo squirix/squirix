@@ -16,8 +16,8 @@ internal static class StaticLeaderTerm
     /// <returns><see langword="true" /> when the log term is at most the static term.</returns>
     internal static bool TryResolve(in FollowerLogStatus status, out ulong term)
     {
-        var unraised = status.CurrentTerm <= StaticLeaderTable.StaticTerm;
-        term = unraised ? StaticLeaderTable.StaticTerm : 0;
+        var unraised = status.CurrentTerm <= StandaloneLeaderTable.LocalTerm;
+        term = unraised ? StandaloneLeaderTable.LocalTerm : 0;
         return unraised;
     }
 }

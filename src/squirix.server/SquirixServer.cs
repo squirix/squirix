@@ -53,7 +53,7 @@ public sealed class SquirixServer : IAsyncDisposable
         }
 
         Configurator.ApplyRuntimeDefaults(options);
-        SquirixServerOptions.ValidateStartup(options);
+        options.Validate();
 
         var services = new NodeServices();
         var environment = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") ?? "Production";

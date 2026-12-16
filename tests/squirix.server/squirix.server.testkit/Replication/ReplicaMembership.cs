@@ -2,17 +2,18 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Replication;
 
-namespace Squirix.Server.Cluster.Replication;
+namespace Squirix.Server.TestKit.Replication;
 
-/// <summary>Default <see cref="IReplicaMembership" />: the static replica sets of the served groups, resolved once from the ring.</summary>
+/// <summary>Default <see cref="IReplicaMembership" />: the static replica sets of the served groups, resolved once from the fixture.</summary>
 [Immutable]
 internal sealed class ReplicaMembership : IReplicaMembership
 {
     private readonly FrozenDictionary<string, string[]> _members;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaMembership" /> class.</summary>
-    /// <param name="locator">Replica group locator over the ring.</param>
+    /// <param name="locator">Replica group locator for the fixture.</param>
     /// <param name="groupIds">The groups this node serves; any other group has no members here.</param>
     internal ReplicaMembership(IReplicaGroupLocator locator, IReadOnlyList<string> groupIds)
     {

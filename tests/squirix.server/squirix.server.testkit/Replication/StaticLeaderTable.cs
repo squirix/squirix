@@ -2,8 +2,9 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster;
 
-namespace Squirix.Server.Cluster;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>The leader table of a node whose groups no election leads: the ring owner of every group leads it, always in term one.</summary>
 /// <remarks>
@@ -11,7 +12,7 @@ namespace Squirix.Server.Cluster;
 /// route is ever refuted or learned, and a leader is always known, so nothing waits.
 /// </remarks>
 [Immutable]
-internal sealed class StaticLeaderTable : IGroupLeaderTable
+internal sealed class StaticLeaderTable : IDirectLeaderTable
 {
     /// <summary>The term every static leader leads.</summary>
     internal const ulong StaticTerm = 1;
@@ -29,7 +30,7 @@ internal sealed class StaticLeaderTable : IGroupLeaderTable
     }
 
     /// <summary>Gets the owner shared by every key in a single-node ring.</summary>
-    internal string? SoleOwner { get; }
+    public string? SoleOwner { get; }
 
     /// <inheritdoc />
     public bool HasLocalAuthority(string groupId, out ulong term)

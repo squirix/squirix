@@ -1,9 +1,11 @@
 using System;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
@@ -57,11 +59,10 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         ];
 
         var (onTopology, onHosted) = await BuildHostAsync(nodes, true, cancellationToken);
-        var (offTopology, offHosted) = await BuildHostAsync(nodes, false, cancellationToken);
 
         _ = await Assert.That((onTopology.AutomaticFailoverEnabled, onTopology.QuorumReadsEnabled)).IsEqualTo((true, true));
-        _ = await Assert.That((offTopology.AutomaticFailoverEnabled, offTopology.QuorumReadsEnabled)).IsEqualTo((false, false));
-        _ = await Assert.That(onHosted - offHosted).IsEqualTo(1);
+        _ = await Assert.That(onHosted).IsGreaterThan(0);
+        _ = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(BuildHostAsync(nodes, false, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
     }
 
     /// <summary>RF=1 starts with planning services and network replication disabled.</summary>
@@ -139,7 +140,7 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         const string json =
             "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
             "\"AutomaticFailoverEnabled\":true,\"QuorumReadsEnabled\":true," +
-            "\"Peers\":[{\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\"},{\"NodeId\":\"n2\",\"Uri\":\"https://localhost:6002\"},{\"NodeId\":\"n3\",\"Uri\":\"https://localhost:6003\"}]}}}";
+            "\"ReplicationEnabled\":true}}}";
         await File.WriteAllTextAsync(path, json, cancellationToken);
 
         var options = await Configurator.LoadAsync(path, cancellationToken);
@@ -151,10 +152,10 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         _ = await Assert.That((topology.AutomaticFailoverEnabled, topology.QuorumReadsEnabled)).IsEqualTo((true, true));
     }
 
-    /// <summary>Settings JSON round-trips ReplicaCount and ConfigurationGeneration.</summary>
+    /// <summary>Obsolete static settings fail on input.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SettingsRoundTripReplicaCountGeneration(CancellationToken cancellationToken)
+    public async Task SettingsRejectStaticTopology(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-rf-settings-roundtrip");
         var path = Path.Join(dir, "appsettings.json");
@@ -162,9 +163,9 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
             "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":1,\"ConfigurationGeneration\":7,\"Peers\":[{\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\"},{\"NodeId\":\"n2\",\"Uri\":\"https://localhost:6002\"},{\"NodeId\":\"n3\",\"Uri\":\"https://localhost:6003\"}]}}}";
         await File.WriteAllTextAsync(path, json, cancellationToken);
 
-        var options = await Configurator.LoadAsync(path, cancellationToken);
-        _ = await Assert.That(options.ReplicaCount).IsEqualTo(1);
-        _ = await Assert.That(options.ConfigurationGeneration).IsEqualTo(7u);
+        var (success, _, error) = await Configurator.LoadFromFileAsync(path, cancellationToken);
+        _ = await Assert.That(success).IsFalse();
+        _ = await Assert.That(error).Contains("Static cluster topology", StringComparison.Ordinal);
     }
 
     /// <summary>The public RF1 hosting path cannot activate the test-only replication mode.</summary>
@@ -225,10 +226,17 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
     private static async Task<(TopologyOptions Topology, int HostedServices)> BuildHostAsync(ClusterNode[] nodes, bool switches, CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-failover-host-path");
-        var peers = new SquirixServerPeerOptions[nodes.Length];
+        using var settings = new TempDirectory("squirix-catalog-config");
+        var path = Path.Join(settings, "genesis.json");
+        var voters = new CatalogNodeIdentity[nodes.Length];
         for (var i = 0; i < nodes.Length; i++)
-            peers[i] = new SquirixServerPeerOptions { NodeId = nodes[i].NodeId, Uri = nodes[i].Uri };
+        {
+            var id = nodes[i].NodeId;
+            voters[i] = new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}:5001"), nodes[i].Uri, new Uri($"rediss://{id}:7001"));
+        }
 
+        var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Guid.NewGuid(), [.. voters]);
+        await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), cancellationToken);
         var (identity, mtlsOptions, certificate) = await ClusterIdentity.ResolveForNodeAsync(
             null,
             new TopologyOptions([new ServerPeer { NodeId = nodes[0].NodeId, Uri = nodes[0].Uri }, new ServerPeer { NodeId = nodes[1].NodeId, Uri = nodes[1].Uri }])
@@ -246,7 +254,7 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
             {
                 options.NodeId = nodes[0].NodeId;
                 options.Uri = nodes[0].Uri;
-                options.Peers = peers;
+                options.GenesisManifestPath = path;
                 options.ReplicaCount = 3;
                 options.ReplicationEnabled = true;
                 options.AutomaticFailoverEnabled = switches;
@@ -269,6 +277,7 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
         }
 
         await using var app = services.BuildNode();
+        _ = await Assert.That(app.Services.GetRequiredService<IReplicaGroupLocator>()).IsTypeOf<CatalogReplicaLocator>();
         return (app.Services.GetRequiredService<TopologyOptions>(), hostedServices);
     }
 }

@@ -18,14 +18,7 @@ internal sealed class CatalogOwnerLocator : INodeLocator, ISlotEpochAuthority
         _catalog = catalog;
     }
 
-    public string GetOwner(string cacheName, string key)
-    {
-        if (_catalog.Current is not { Slots: not null, Groups: { } groups } catalog)
-            throw ServerOpContract.NoLeaderAuthority();
-
-        var (group, _) = Resolve(catalog, cacheName, key, RedisHashSlot.GetSlot(key));
-        return groups.StorageIdFor(group);
-    }
+    public string GetOwner(string cacheName, string key) => ResolveOwner(_catalog.Current, cacheName, key);
 
     public bool ServesAfter(string group, string cache, string key, int slot, ulong epoch)
     {
@@ -62,6 +55,15 @@ internal sealed class CatalogOwnerLocator : INodeLocator, ISlotEpochAuthority
             return false;
 
         return owner == intent.Target && epoch >= intent.Epoch ? true : null;
+    }
+
+    internal static string ResolveOwner(CatalogCheckpoint? current, string cacheName, string key)
+    {
+        if (current is not { Slots: not null, Groups: { } groups } catalog)
+            throw ServerOpContract.NoLeaderAuthority();
+
+        var (group, _) = Resolve(catalog, cacheName, key, RedisHashSlot.GetSlot(key));
+        return groups.StorageIdFor(group);
     }
 
     internal static bool CoversSourceEffect(CatalogCheckpoint catalog, Guid source, ulong index, string cache, string key)

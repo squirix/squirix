@@ -33,7 +33,7 @@ public sealed class ActivatedTopologyStampStoreTests : ServerUnitTestBase
 
         _ = await Assert.That(description).IsEqualTo(
             $"topology fingerprint changed (stamped {Hex(0xAB)}, configured {Hex(0x0C)}) while generation and replica count match, " +
-            "so the cluster id, virtual nodes, peers (including internode addresses), minimum cluster package version, replication policy constants, " +
+            "so the cluster id, slot layout, peers (including internode addresses), minimum cluster package version, replication policy constants, " +
             "or the automatic failover and quorum read switches differ");
     }
 

@@ -21,7 +21,6 @@ internal static class TopologyValidator
     private const int MaxIdentifierLength = 128;
     private const int MaxPeers = 1024;
     private const int MaxUrlLength = 2048;
-    private const int MaxVirtualNodes = 16384;
     private const string NodeIdRequired = "NodeId is required.";
     private const string NodeIdTooLong = "NodeId cannot exceed 128 characters.";
     private const string PeersDuplicateNodeId = "Peers contains duplicate NodeId.";
@@ -40,8 +39,6 @@ internal static class TopologyValidator
     private const string UriSchemeRequired = "Uri must be an absolute tcp or https URI.";
     private const string UriOriginRequired = "Uri must be an origin URI without credentials, path, query, or fragment.";
     private const string UriTooLong = "Uri cannot exceed 2048 characters.";
-    private const string VirtualNodesMustBePositive = "VirtualNodes must be greater than zero.";
-    private const string VirtualNodesTooLarge = "VirtualNodes cannot exceed 16384.";
 
     private static readonly IReadOnlyList<string> NoValidationErrors = [];
 
@@ -63,7 +60,6 @@ internal static class TopologyValidator
             ClusterId = options.ClusterId,
             NodeId = options.NodeId,
             NodeUri = options.Uri,
-            VirtualNodes = options.VirtualNodes,
             ReplicaCount = options.ReplicaCount,
             ConfigurationGeneration = options.ConfigurationGeneration,
             AutomaticFailoverEnabled = options.AutomaticFailoverEnabled,
@@ -96,7 +92,7 @@ internal static class TopologyValidator
     private static int CountDistinctPeerNodes<TPeer>(Func<TPeer, (string? NodeId, Uri? Uri)> readPeer, IReadOnlyList<TPeer> peers)
         where TPeer : notnull
     {
-        // Empty peer list is single-node mode (matches PhysicalNodeRing input synthesized elsewhere).
+        // Empty peer list is single-node mode.
         if (peers.Count == 0)
             return 1;
 
@@ -104,7 +100,7 @@ internal static class TopologyValidator
         for (var i = 0; i < peers.Count; i++)
             nodeIds[i] = readPeer(peers[i]).NodeId ?? string.Empty;
 
-        // Same distinct count PhysicalNodeRing / ReplicaGroupLocator use for RF bounds.
+        // The same member cannot count twice toward a quorum.
         return DistinctNodeIds.InInsertionOrder(nodeIds).Length;
     }
 
@@ -206,7 +202,6 @@ internal static class TopologyValidator
         ValidateIdentifier(failures, args.ClusterId, ClusterIdRequired, ClusterIdTooLong);
         ValidateIdentifier(failures, args.NodeId, NodeIdRequired, NodeIdTooLong);
         ValidateUri(failures, args.NodeUri, UriSchemeRequired, UriTooLong, UriHostRequired, UriOriginRequired);
-        ValidateVirtualNodes(failures, args.VirtualNodes);
         ValidatePersistenceSettings(failures, args);
 
         if (peers.Count > MaxPeers)
@@ -226,22 +221,6 @@ internal static class TopologyValidator
         }
 
         CollectOriginFailures(failures, value, tooLongMessage, hostRequiredMessage, originRequiredMessage);
-    }
-
-    private static void ValidateVirtualNodes(List<string> failures, int virtualNodes)
-    {
-        // Virtual node count bounds the consistent-hash ring size configured for this process.
-        switch (virtualNodes)
-        {
-            case <= 0:
-                failures.Add(VirtualNodesMustBePositive);
-                break;
-            case > MaxVirtualNodes:
-                failures.Add(VirtualNodesTooLarge);
-                break;
-            default:
-                return;
-        }
     }
 
     [Immutable]
@@ -264,7 +243,5 @@ internal static class TopologyValidator
         internal required bool QuorumReadsEnabled { get; init; }
 
         internal required int ReplicaCount { get; init; }
-
-        internal required int VirtualNodes { get; init; }
     }
 }

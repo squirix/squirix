@@ -29,7 +29,6 @@ public sealed class CatalogSettingsTests
 
         _ = await Assert.That(copied.UsesClusterCatalog).IsTrue();
         _ = await Assert.That(copied.GenesisManifestPath).IsEqualTo("genesis.json");
-        _ = await Assert.That(copied.Peers.Count).IsEqualTo(0);
     }
 
     /// <summary>Advertised endpoints and seed identities survive copying without aliasing mutable settings.</summary>
@@ -80,9 +79,6 @@ public sealed class CatalogSettingsTests
     /// <param name="fault">The incompatible configuration field.</param>
     /// <exception cref="InvalidOperationException">The requested fixture is unknown.</exception>
     [Test]
-    [Arguments("peers")]
-    [Arguments("ring")]
-    [Arguments("generation")]
     [Arguments("reads")]
     [Arguments("persistence")]
     [Arguments("failover")]
@@ -93,21 +89,9 @@ public sealed class CatalogSettingsTests
         string expected;
         switch (fault)
         {
-            case "peers":
-                options.Peers = [new SquirixServerPeerOptions { NodeId = options.NodeId, Uri = options.Uri }];
-                expected = "Remove static Peers";
-                break;
-            case "ring":
-                options.VirtualNodes = 24;
-                expected = "VirtualNodes";
-                break;
-            case "generation":
-                options.ConfigurationGeneration = 4;
-                expected = "ConfigurationGeneration";
-                break;
             case "reads":
                 options.QuorumReadsEnabled = false;
-                expected = "quorum reads";
+                expected = "QuorumReadsEnabled";
                 break;
             case "persistence":
                 options.PersistenceEnabled = false;
@@ -115,7 +99,7 @@ public sealed class CatalogSettingsTests
                 break;
             case "failover":
                 options.AutomaticFailoverEnabled = false;
-                expected = "automatic failover";
+                expected = "AutomaticFailoverEnabled";
                 break;
             default:
                 throw new InvalidOperationException("Unknown settings fixture.");
@@ -131,6 +115,7 @@ public sealed class CatalogSettingsTests
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Arguments("peers", "[]")]
+    [Arguments("VirtualNodes", "24")]
     [Arguments("VirtualNodes", "128")]
     [Arguments("ConfigurationGeneration", "1")]
     public async Task RejectsLegacyRingKeys(string key, string value, CancellationToken token)
@@ -143,11 +128,8 @@ public sealed class CatalogSettingsTests
         _ = await Assert.That(success).IsFalse();
         _ = await Assert.That(error!).Contains("Static cluster topology is not supported", StringComparison.Ordinal);
 
-        var options = await Configurator.LoadAsync(path, token);
-        var copied = new SquirixServerOptions();
-        Configurator.CopyOptions(options, copied);
-        var failure = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(
-            SquirixServer.StartAsync(copied, token).AsTask(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            Configurator.LoadAsync(path, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(failure.Message).Contains("configure GenesisManifestPath or Join", StringComparison.Ordinal);
     }
 
@@ -160,12 +142,11 @@ public sealed class CatalogSettingsTests
         var legacy = Path.Join(directory, Ledger.CurrentFileName);
         byte[] original = [11, 12, 13];
         await File.WriteAllBytesAsync(legacy, original, token);
-        var options = Bootstrap();
-        options.Peers = [new SquirixServerPeerOptions { NodeId = options.NodeId, Uri = options.Uri }];
-        options.DataDirectory = directory;
-
-        var failure = await NodeAsyncAssert.ThrowsAsync<ArgumentException>(
-            SquirixServer.StartAsync(options, token).AsTask(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        var path = Path.Join(directory, "appsettings.json");
+        var json = $$$$"""{"Squirix":{"Cluster":{"DataDirectory":"{{{{directory.ToString().Replace('\\', '/')}}}}","Peers":[]}}}""";
+        await File.WriteAllTextAsync(path, json, token);
+        var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            Configurator.LoadAsync(path, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(failure.Message).Contains("Static cluster topology is not supported", StringComparison.Ordinal);
         _ = await Assert.That(File.Exists(Path.Join(directory, DataDirectoryLock.LockFileName))).IsFalse();
         var after = await File.ReadAllBytesAsync(legacy, token);

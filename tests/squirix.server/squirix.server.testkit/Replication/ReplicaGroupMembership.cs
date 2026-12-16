@@ -1,13 +1,14 @@
 using System;
 using System.Collections.Generic;
+using Squirix.Server.Cluster.Replication;
 
-namespace Squirix.Server.Cluster.Replication;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>Resolves which replica groups a node is a member of.</summary>
 internal static class ReplicaGroupMembership
 {
     /// <summary>Gets the owners whose replica group contains <paramref name="nodeId" />.</summary>
-    /// <param name="locator">Replica group locator over the ring.</param>
+    /// <param name="locator">Replica group locator for the fixture.</param>
     /// <param name="owners">Candidate original owners, in the order the result keeps.</param>
     /// <param name="nodeId">The node whose memberships are resolved.</param>
     /// <returns>The owners whose replica group includes the node, in <paramref name="owners" /> order.</returns>

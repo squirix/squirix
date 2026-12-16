@@ -24,10 +24,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
         {
             NodeId = "node-a",
             Uri = new Uri("https://localhost:5001"),
-            Peers =
-            [
-                new SquirixServerPeerOptions { NodeId = "node-a", Uri = new Uri("https://localhost:5001") },
-            ],
         };
 
         Configurator.ApplyCommandLineOverrides(options, null, Dir, true);
@@ -41,11 +37,11 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
         var options = new SquirixServerOptions
         {
             NodeId = "node-a",
+            ReplicaCount = 3,
+            PersistenceEnabled = true,
+            AutomaticFailoverEnabled = true,
+            QuorumReadsEnabled = true,
             Uri = new Uri("https://localhost:5001"),
-            Peers =
-            [
-                new SquirixServerPeerOptions { NodeId = "node-a", Uri = new Uri("https://localhost:5001") },
-            ],
         };
 
         Configurator.ApplyCommandLineOverrides(options, null, null, false, true);
@@ -60,10 +56,6 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
         {
             NodeId = "node-a",
             Uri = new Uri("https://localhost:5001"),
-            Peers =
-            [
-                new SquirixServerPeerOptions { NodeId = "node-a", Uri = new Uri("https://localhost:5001") },
-            ],
         };
 
         var ex = NodeExceptionAssert.For<ArgumentException>().Throws(options, static value => Configurator.ApplyCommandLineOverrides(value, null, "../data", true));
@@ -80,17 +72,13 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
             Uri = new Uri("https://localhost:5001"),
             ReplicaCount = 3,
             ReplicationEnabled = true,
-            ConfigurationGeneration = 9,
-            Peers =
-            [
-                new SquirixServerPeerOptions { NodeId = "node-a", Uri = new Uri("https://localhost:5001") },
-            ],
+            GenesisManifestPath = "genesis.json",
         };
         var target = new SquirixServerOptions();
         Configurator.CopyOptions(source, target);
         _ = await Assert.That(target.ReplicaCount).IsEqualTo(3);
         _ = await Assert.That(target.ReplicationEnabled).IsTrue();
-        _ = await Assert.That(target.ConfigurationGeneration).IsEqualTo(9u);
+        _ = await Assert.That(target.GenesisManifestPath).IsEqualTo("genesis.json");
     }
 
     /// <summary>CopyOptions preserves an explicit opt-out of memory accounting.</summary>
@@ -134,7 +122,7 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
         await File.WriteAllTextAsync(path, json, cancellationToken);
         var (success, _, error) = await Configurator.LoadFromFileAsync(path, cancellationToken);
         _ = await Assert.That(success).IsFalse();
-        _ = await Assert.That(error).Contains("local NodeId", StringComparison.Ordinal);
+        _ = await Assert.That(error).Contains("Static cluster topology", StringComparison.Ordinal);
     }
 
     /// <summary>A discovered settings file that fails validation makes the default loader throw instead of falling back.</summary>
@@ -205,7 +193,7 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     public async Task LoadFromFileReadsClusterSection(CancellationToken cancellationToken)
     {
         const string json =
-            """{"Squirix":{"Cluster":{"ClusterId":"c1","ExpirationSweepIntervalMilliseconds":25,"NodeId":"node-a","Uri":"https://localhost:5001","VirtualNodes":128,"Peers":[{"NodeId":"node-a","Uri":"https://localhost:5001"}]}}}""";
+            """{"Squirix":{"Cluster":{"ClusterId":"c1","ExpirationSweepIntervalMilliseconds":25,"NodeId":"node-a","Uri":"https://localhost:5001"}}}""";
         var path = PathKit.Combine(Dir, "appsettings.json");
         await File.WriteAllTextAsync(path, json, cancellationToken);
         var options = await Configurator.LoadAsync(path, cancellationToken);
@@ -268,7 +256,7 @@ public sealed class ConfiguratorTests : IsolatedStorageTestBase
     [Test]
     public async Task ValidateReturnsErrorsWithoutThrowing()
     {
-        var options = new SquirixServerOptions { NodeId = string.Empty, VirtualNodes = 0 };
+        var options = new SquirixServerOptions { NodeId = string.Empty };
         var ok = options.TryValidate(out var errors);
         _ = await Assert.That(ok).IsFalse();
         _ = await Assert.That(errors.Count >= 2).IsTrue();

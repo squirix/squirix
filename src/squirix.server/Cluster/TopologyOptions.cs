@@ -56,6 +56,4 @@ internal sealed class TopologyOptions
     internal bool ReplicationEnabled { get; init; }
 
     internal required Uri Uri { get; init; } = new("tcp://localhost:6001");
-
-    internal int VirtualNodes { get; init; } = 128;
 }

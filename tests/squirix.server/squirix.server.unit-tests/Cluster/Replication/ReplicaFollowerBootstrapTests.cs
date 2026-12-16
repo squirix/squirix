@@ -125,7 +125,7 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-follower-bootstrap-ballot-outsider");
         await using var registry = await OpenRegistryAsync(dir, true, cancellationToken);
-        var follower = new ReplicaFollower(registry, new ReplicaMembership(new ReplicaGroupLocator(new PhysicalNodeRing(["n1", "n2", "n3"]), 3), registry.GroupIds));
+        var follower = new ReplicaFollower(registry, new ReplicaMembership(new ReplicaGroupLocator(new ReplicaAssignments(["n1", "n2", "n3"]), 3), registry.GroupIds));
         var ballot = new ElectionVoteRequest(OutsiderId, 5UL, 0UL, 0UL);
 
         var preVote = await follower.PreVoteAsync(GroupId, Fingerprint, 1UL, ballot, cancellationToken);
@@ -202,7 +202,7 @@ public sealed class ReplicaFollowerBootstrapTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-follower-bootstrap-outsider");
         await using var registry = await OpenRegistryAsync(dir, true, cancellationToken);
-        var follower = new ReplicaFollower(registry, new ReplicaMembership(new ReplicaGroupLocator(new PhysicalNodeRing(["n1", "n2", "n3"]), 3), registry.GroupIds));
+        var follower = new ReplicaFollower(registry, new ReplicaMembership(new ReplicaGroupLocator(new ReplicaAssignments(["n1", "n2", "n3"]), 3), registry.GroupIds));
 
         var append = await follower.AppendAsync(GroupId, Fingerprint, 1UL, Batch(OutsiderId), cancellationToken);
 

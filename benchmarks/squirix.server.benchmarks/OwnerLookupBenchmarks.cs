@@ -24,11 +24,11 @@ public class OwnerLookupBenchmarks
     [Params(1, 4, 7)]
     public int Lookups { get; set; }
 
-    /// <summary>Builds the ring and distinct request keys.</summary>
+    /// <summary>Builds the slot map and distinct request keys.</summary>
     [GlobalSetup]
     public void Setup()
     {
-        _locator = RuntimeServiceRegistration.CreateHashLocator(["n1", "n2", "n3"]);
+        _locator = new BenchmarkSlotCatalog(false);
         for (var i = 0; i < _keys.Length; i++)
             _keys[i] = i.ToString("D4", CultureInfo.InvariantCulture) + new string('x', KeyLength - 4);
     }

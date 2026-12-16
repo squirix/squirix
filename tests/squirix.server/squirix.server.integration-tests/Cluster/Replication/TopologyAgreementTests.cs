@@ -84,7 +84,7 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
         var exception = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException, ITestNodeHost>(cluster.StartNodeAsync(new ClusterNode("n1", uriA), changed, opt, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(exception.Message).Contains(": topology fingerprint changed (stamped ", StringComparison.Ordinal);
-        _ = await Assert.That(exception.Message).Contains(") while generation and replica count match, so the cluster id, virtual nodes, peers", StringComparison.Ordinal);
+        _ = await Assert.That(exception.Message).Contains(") while generation and replica count match, so the cluster id, slot layout, peers", StringComparison.Ordinal);
         _ = await Assert.That(exception.Message).DoesNotContain("generation changed", StringComparison.Ordinal);
         _ = await Assert.That(exception.Message).Contains(Unsupported, StringComparison.Ordinal);
     }

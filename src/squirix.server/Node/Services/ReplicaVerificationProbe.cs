@@ -42,7 +42,7 @@ internal sealed class ReplicaVerificationProbe
     /// <param name="locator">Replica group locator resolving the owned group members.</param>
     /// <param name="gateway">Follower replication RPCs.</param>
     /// <param name="identity">The replica group identifier and this node identifier, the leader of the group and a member of it.</param>
-    /// <param name="topologyFingerprint">Static topology fingerprint.</param>
+    /// <param name="topologyFingerprint">Replica identity fingerprint.</param>
     /// <param name="generation">Static configuration generation.</param>
     /// <param name="log">Logger for the blocked tail report.</param>
     /// <exception cref="InvalidOperationException">This node is not a member of the group.</exception>

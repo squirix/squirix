@@ -6,9 +6,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
 
-namespace Squirix.Server.Cluster.Replication;
+namespace Squirix.Server.TestKit.Replication;
 
 /// <summary>The first start of the replica group this node owns: seeds the copy of the owner once every other member can be seeded with it.</summary>
 /// <remarks>

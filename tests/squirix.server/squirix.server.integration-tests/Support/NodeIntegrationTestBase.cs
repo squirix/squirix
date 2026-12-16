@@ -76,7 +76,6 @@ public abstract class NodeIntegrationTestBase : IDisposable
         {
             NodeId = bootstrapPeer.NodeId,
             Uri = bootstrapPeer.Uri,
-            VirtualNodes = 128,
         };
         (Identity, _, var material) = await ClusterIdentity.ResolveForNodeAsync(Identity, cluster, cancellationToken).ConfigureAwait(false);
         return material is not { Enabled: true, TrustAnchor: not null }
@@ -105,7 +104,6 @@ public abstract class NodeIntegrationTestBase : IDisposable
         {
             NodeId = callerNodeId,
             Uri = callerPrimaryUrl,
-            VirtualNodes = 128,
         };
         (Identity, _, var material) = await ClusterIdentity.ResolveForNodeAsync(Identity, cluster, cancellationToken).ConfigureAwait(false);
         return material is not { Enabled: true }
@@ -489,7 +487,6 @@ public abstract class NodeIntegrationTestBase : IDisposable
         {
             NodeId = selfNodeId,
             Uri = canonicalUri,
-            VirtualNodes = 128,
             ReplicaCount = options.ReplicaCount,
             ReplicationEnabled = options.EnableReplication,
             ConfigurationGeneration = options.ConfigurationGeneration,

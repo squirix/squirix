@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Composition;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -56,6 +57,7 @@ public sealed class StaticLeaderTableTests : ServerUnitTestBase
         await using var elected = new NodeProvider(replaced);
         await using var kept = new NodeProvider(new NodeServices().Use<IGroupLeaderTable>(election).AddSquirixClusterLocator(cluster));
 
+        _ = await Assert.That(fallback.Require<IGroupLeaderTable>().TryGetLeader("remote", out _)).IsFalse();
         _ = await Assert.That(fallback.Require<IGroupLeaderTable>().HasLocalAuthority("n1", out _)).IsTrue();
         _ = await Assert.That(elected.Require<IGroupLeaderTable>()).IsSameReferenceAs(election);
         _ = await Assert.That(elected.All<IGroupLeaderTable>()).Count().IsEqualTo(1);

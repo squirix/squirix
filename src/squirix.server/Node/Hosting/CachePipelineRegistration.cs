@@ -134,12 +134,12 @@ internal static class CachePipelineRegistration
                 sp.Require<TopologyOptions>().NodeId,
                 sp.Require<INodeLocator>(),
                 leaders,
-                leaders is not StaticLeaderTable,
+                leaders is not IDirectLeaderTable,
                 sp.Require<BackpressureCacheDecorator<StoredValue>>(),
                 sp.Find<IRoutedKeyContext>());
         });
         _ = services.Own(static sp => new ValidationCacheDecorator<StoredValue>(
-            sp.Require<IGroupLeaderTable>() is StaticLeaderTable { SoleOwner: not null }
+            sp.Require<IGroupLeaderTable>() is IDirectLeaderTable { SoleOwner: not null }
                 ? sp.Require<BackpressureCacheDecorator<StoredValue>>()
                 : sp.Require<OwnershipGuardCacheDecorator<StoredValue>>(),
             EntryLimits.ValueBytes(sp.Require<FeatureState>().NetworkReplicationEnabled),

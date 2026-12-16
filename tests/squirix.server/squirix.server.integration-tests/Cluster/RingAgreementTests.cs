@@ -28,13 +28,13 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     /// <summary>The most times a forwarded call is sent while its forward times out.</summary>
     private const int MaxSends = 5;
 
-    /// <summary>A call forwarded by a node whose ring differs from the owner is refused before it executes, and both nodes stop serving.</summary>
+    /// <summary>A call forwarded by a node whose slot partition differs from the owner is refused before it executes, and both nodes stop serving.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardFromNodeWithOtherRingIsRefused(CancellationToken cancellationToken)
     {
         await using var cluster = await StartDivergentClusterAsync(cancellationToken);
-        var key = FindKeyBothRingsAssign("n2");
+        var key = FindKeySharedByPartitions("n2");
         var operationId = RpcOperationIdentity.New();
 
         using var channel = CreateBinaryChannel(cluster["n1"].Uri);
@@ -51,7 +51,7 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
         await AssertNotReadyAsync(cluster["n1"], cancellationToken);
         await AssertNotReadyAsync(cluster["n2"], cancellationToken);
 
-        var later = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = FindKeyBothRingsAssign("n1") }, cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var later = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(client.GetValueAsync(new GetValueAsyncRequest { CacheName = CacheName, Key = FindKeySharedByPartitions("n1") }, cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(later.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(later.FindTrailer("squirix-error-code")).IsEqualTo(RingFencedCode);
@@ -63,7 +63,7 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     public async Task ForwardIntoNodeWithOtherRingIsRefused(CancellationToken cancellationToken)
     {
         await using var cluster = await StartDivergentClusterAsync(cancellationToken);
-        var key = FindKeyBothRingsAssign("n1");
+        var key = FindKeySharedByPartitions("n1");
         var operationId = RpcOperationIdentity.New();
 
         using var channel = CreateBinaryChannel(cluster["n2"].Uri);
@@ -87,7 +87,7 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     public async Task GetOrAddForwardIsRefused(CancellationToken cancellationToken)
     {
         await using var cluster = await StartDivergentClusterAsync(cancellationToken);
-        var key = FindKeyBothRingsAssign("n2");
+        var key = FindKeySharedByPartitions("n2");
 
         using var channel = CreateBinaryChannel(cluster["n1"].Uri);
         var client = new CacheWireClient(channel);
@@ -115,7 +115,7 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     {
         var options = new IntegrationStartOptions { TimeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow) };
         await using var cluster = await StartClusterAsync("n1", "n2", options, cancellationToken);
-        var key = FindKeyOwnedByInShortRing("n2");
+        var key = FindKeyInTwoNodePartition("n2");
 
         using var channel = CreateBinaryChannel(cluster["n1"].Uri);
         var client = new CacheWireClient(channel);
@@ -136,32 +136,32 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
         Entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("must-not-run"), Version = 1 }.MapToWire(),
     };
 
-    private static string FindKeyOwnedByInShortRing(string owner)
+    private static string FindKeyInTwoNodePartition(string owner)
     {
-        var shortRing = RuntimeServiceRegistration.CreateHashLocator(["n1", "n2"]);
+        var twoNodes = new SlotPartition(["n1", "n2"]);
         for (var i = 0; i < 10_000; i++)
         {
             var candidate = $"ring-agreement-{i}";
-            if (string.Equals(shortRing.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal))
+            if (string.Equals(twoNodes.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal))
                 return candidate;
         }
 
         throw new InvalidOperationException($"No key owned by '{owner}' was found.");
     }
 
-    private static string FindKeyBothRingsAssign(string owner)
+    private static string FindKeySharedByPartitions(string owner)
     {
-        var shortRing = RuntimeServiceRegistration.CreateHashLocator(["n1", "n2"]);
-        var longRing = RuntimeServiceRegistration.CreateHashLocator(["n1", "n2", "n3"]);
+        var twoNodes = new SlotPartition(["n1", "n2"]);
+        var threeNodes = new SlotPartition(["n1", "n2", "n3"]);
         for (var i = 0; i < 10_000; i++)
         {
             var candidate = $"ring-agreement-{i}";
-            if (string.Equals(shortRing.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal) &&
-                string.Equals(longRing.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal))
+            if (string.Equals(twoNodes.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal) &&
+                string.Equals(threeNodes.GetOwner(CacheName, candidate), owner, StringComparison.Ordinal))
                 return candidate;
         }
 
-        throw new InvalidOperationException($"No key owned by '{owner}' in both rings was found.");
+        throw new InvalidOperationException($"No key owned by '{owner}' in both partitions was found.");
     }
 
     /// <summary>Sends a forwarded call again while it times out, and returns the refusal it ends with.</summary>

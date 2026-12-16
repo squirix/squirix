@@ -152,17 +152,13 @@ public sealed class FailoverOptionsValidationTests : IsolatedStorageTestBase
 
     private static SquirixServerOptions ServerOptions(int replicaCount, bool failover, bool quorumReads)
     {
-        var peers = new SquirixServerPeerOptions[Math.Max(replicaCount, 3)];
-        for (var i = 0; i < peers.Length; i++)
-            peers[i] = new SquirixServerPeerOptions { NodeId = "n" + (i + 1).ToString(CultureInfo.InvariantCulture), Uri = PeerUri(i + 1) };
-
         var options = new SquirixServerOptions
         {
             ClusterId = "c1",
             NodeId = "n1",
-            Uri = peers[0].Uri,
+            Uri = PeerUri(1),
             ReplicaCount = replicaCount,
-            Peers = peers,
+            ReplicationEnabled = true,
             AutomaticFailoverEnabled = failover,
             QuorumReadsEnabled = quorumReads,
         };
@@ -193,7 +189,7 @@ public sealed class FailoverOptionsValidationTests : IsolatedStorageTestBase
         var json =
             "{\"Squirix\":{\"Cluster\":{\"ClusterId\":\"c1\",\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\",\"ReplicaCount\":3,\"PersistenceEnabled\":true," +
             $"\"AutomaticFailoverEnabled\":{failover},\"QuorumReadsEnabled\":{quorumReads}," +
-            "\"Peers\":[{\"NodeId\":\"n1\",\"Uri\":\"https://localhost:6001\"},{\"NodeId\":\"n2\",\"Uri\":\"https://localhost:6002\"},{\"NodeId\":\"n3\",\"Uri\":\"https://localhost:6003\"}]}}}";
+            "\"ReplicationEnabled\":true}}}";
         await File.WriteAllTextAsync(path, json, cancellationToken);
         return path;
     }
