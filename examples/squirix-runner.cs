@@ -199,16 +199,10 @@ static int NextFreePort()
 
 static Task WriteSettingsFileAsync(string directory, string endpoint, CancellationToken cancellationToken)
 {
-    var peer = new JsonObject
-    {
-        ["NodeId"] = "runner",
-        ["Uri"] = endpoint,
-    };
     var cluster = new JsonObject
     {
         ["NodeId"] = "runner",
         ["Uri"] = endpoint,
-        ["Peers"] = new JsonArray(peer),
     };
     var settings = new JsonObject
     {
