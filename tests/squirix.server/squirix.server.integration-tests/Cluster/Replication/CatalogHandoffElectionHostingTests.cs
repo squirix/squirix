@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -111,7 +112,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
     }
 
     private static async Task RunHandoffAsync(
-        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token, ReplicaNetworkFaults? network = null, int replicas = 3, CursorSchedule cursor = CursorSchedule.None, RestartPoint restart = RestartPoint.None, int? applyPrefix = null)
+        (bool LoseSource, bool LoseBoth, bool LargeAfter, bool LoseVolume) scenario, CancellationToken token, ReplicaNetworkFaults? network = null, int replicas = 3, CursorSchedule cursor = CursorSchedule.None, RestartPoint restart = RestartPoint.None, (int Prefix, ConcurrentQueue<string> Ballots)? apply = null)
     {
         var nodes = new ClusterNode[replicas];
         for (var i = 0; i < nodes.Length; i++)
@@ -136,16 +137,16 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var setup = network ?? (scenario.LoseBoth || cursorHandoff ? new ReplicaNetworkFaults() : null);
             var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, setup, cursorHandoff || scenario.LoseBoth || restart == RestartPoint.SealingLeader));
             var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (restart == RestartPoint.SealingLeader || applyPrefix != null)
-                FullRestart.DelayWorkers(control, handoff.Task);
+            if (restart == RestartPoint.SealingLeader || apply != null)
+                FullRestart.DelayWorkers(control, handoff.Task, apply?.Ballots);
             await control.StartAllAsync(token);
-            if (restart != RestartPoint.None || cursorHandoff || applyPrefix != null)
+            if (restart != RestartPoint.None || cursorHandoff || apply != null)
             {
                 await (restart switch
                 {
                     RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, (directory, nodes, handoff), token),
                     RestartPoint.Activated or RestartPoint.Published => FullRestart.ActivatedAsync(hosts, (owned, nodes, peers), (path, directory), restart, token),
-                    RestartPoint.None when applyPrefix is { } prefix => FullRestart.InterruptVoterAsync(hosts, control, handoff, prefix, token),
+                    RestartPoint.None when apply is { } interruption => FullRestart.InterruptVoterAsync(hosts, control, handoff, interruption.Prefix, token),
                     RestartPoint.None => CursorHandoff.RunAsync(hosts, (setup!, control), cursor, token),
                     _ => throw new ArgumentOutOfRangeException(nameof(restart)),
                 });
@@ -693,8 +694,18 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                     if (declined != null)
                     {
                         // Exercise a committed refusal. Admission can answer an existing-key add with a fenced read alone.
+                        // The wire writes may have crossed an election. The direct committer cannot follow a redirect.
+                        source = await FindLeaderAsync(hosts, owner.GroupId.ToString("N"), null, token);
                         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(DeclinedValue), Version = 1 };
-                        _ = await Assert.That(await source.Committer.CommitTryAddAsync(declined.OperationId, declined.CacheName, declined.Key, entry, token)).IsFalse();
+                        try
+                        {
+                            _ = await Assert.That(await source.Committer.CommitTryAddAsync(declined.OperationId, declined.CacheName, declined.Key, entry, token)).IsFalse();
+                        }
+                        catch (SquirixException error) when (error.Code == SquirixErrorCode.CommitOutcomeUnknown)
+                        {
+                            await ReportVotersAsync(hosts, source.Committer.GroupId, token);
+                            throw;
+                        }
                     }
                 }
             }
@@ -709,6 +720,25 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 token);
             _ = await Assert.That(paused.Transfers[0].Batch!.Decision != null).IsEqualTo(decided);
             return new Paused(owner, paused.Transfers[0], paused.Revision, metadata.Term);
+        }
+
+        private static async Task ReportVotersAsync((ServerApplication App, Uri Address)[] hosts, string group, CancellationToken token)
+        {
+            using var diagnostic = new TimedCancellation(TimeSpan.FromSeconds(1), TimeProvider.System, token);
+            foreach (var (app, address) in hosts)
+            {
+                try
+                {
+                    if (app.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var log))
+                        Console.WriteLine($"Voter {address} {await log.GetStatusAsync(diagnostic.Token)}");
+                    else
+                        Console.WriteLine($"Voter {address} has no log for {group}.");
+                }
+                catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or IOException)
+                {
+                    Console.WriteLine($"Voter {address} status unavailable for {group}: {error}");
+                }
+            }
         }
 
         private static async Task FinishAsync((ServerApplication App, Uri Address)[] hosts, Paused paused, CancellationToken token)

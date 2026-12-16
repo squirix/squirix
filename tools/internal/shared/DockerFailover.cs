@@ -19,6 +19,7 @@ namespace Squirix.Tools;
 internal sealed class DockerFailover
 {
     private const string GroupId = "groupId";
+    private const string CatalogGroup = "cluster-catalog";
     private const string Copies = "copies";
     private const int ManagementPort = 5002;
     private static readonly string[] Nodes = ["a", "b", "c"];
@@ -102,19 +103,10 @@ internal sealed class DockerFailover
                 async () =>
                 {
                     var snapshots = await this.SnapshotAsync(http, ports, "ready", cancellationToken).ConfigureAwait(false);
-                    var count = 0;
-                    foreach (var (_, group) in Leaders(snapshots))
-                    {
-                        if (!Ready(group, false))
-                            return false;
-
-                        count++;
-                    }
-
-                    return count == 3;
+                    return ClusterReady(snapshots);
                 },
                 TimeSpan.FromSeconds(120),
-                "Three replica groups did not become ready",
+                "The catalog and three data groups did not become ready",
                 cancellationToken).ConfigureAwait(false);
             await this.ExerciseAsync(http, ports, entryHost, cancellationToken).ConfigureAwait(false);
         }
@@ -145,6 +137,32 @@ internal sealed class DockerFailover
                 await this.ComposeAsync(["down", "--volumes", "--remove-orphans"], 120, CancellationToken.None).ConfigureAwait(false);
             }
         }
+    }
+
+    internal static bool ClusterReady(JsonObject states)
+    {
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (_, group) in Leaders(states))
+        {
+            var id = group[GroupId]?.GetValue<string>();
+            if (string.IsNullOrEmpty(id) || !groups.Add(id) || group[Copies]!.AsArray().Count != Nodes.Length - 1 || !Ready(group, false))
+                return false;
+        }
+
+        return groups.Contains(CatalogGroup) && groups.Count == Nodes.Length + 1;
+    }
+
+    internal static (string Node, JsonNode Group) SelectVictim(JsonObject before, string entryHost)
+    {
+        foreach (var (node, group) in Leaders(before))
+        {
+            if (!string.Equals(group[GroupId]!.GetValue<string>(), CatalogGroup, StringComparison.Ordinal)
+                && !string.Equals($"squirix-node-{node}", entryHost, StringComparison.Ordinal)
+                && group["retainedEntries"]!.GetValue<long>() > 1 && group[Copies]!.AsArray().Count == 2 && Ready(group, true))
+                return (node, group);
+        }
+
+        throw new IOException("No eligible leader with replicated data and two caught-up followers outside the client entry node.");
     }
 
     private static async Task WaitUntilAsync(Func<Task<bool>> condition, TimeSpan limit, string description, CancellationToken cancellationToken)
@@ -243,18 +261,6 @@ internal sealed class DockerFailover
             ServerCertificateCustomValidationCallback = static (request, _, _, _) => request.RequestUri?.IsLoopback == true,
 #pragma warning restore MA0039
         };
-    }
-
-    private static (string Node, JsonNode Group) SelectVictim(JsonObject before, string entryHost)
-    {
-        foreach (var (node, group) in Leaders(before))
-        {
-            if (!string.Equals($"squirix-node-{node}", entryHost, StringComparison.Ordinal)
-                && group["retainedEntries"]!.GetValue<long>() > 1 && group[Copies]!.AsArray().Count == 2 && Ready(group, true))
-                return (node, group);
-        }
-
-        throw new IOException("No eligible leader with replicated data and two caught-up followers outside the client entry node.");
     }
 
     private async Task ExerciseAsync(HttpClient http, Dictionary<string, int> ports, string entryHost, CancellationToken cancellationToken)

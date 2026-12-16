@@ -233,7 +233,7 @@ public sealed class DynamicProcessTests
 
         try
         {
-            var processes = await Task.WhenAll(starting);
+            var processes = await DynamicProcessNode.AwaitClusterStartupAsync(clusterId, nodes, starting);
             await VerifyMetadataGroupsAsync(processes, token);
             await (fault.Case switch
             {

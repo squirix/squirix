@@ -5,6 +5,7 @@ using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -84,6 +85,35 @@ internal sealed class ServerStartupProbe
         {
             return $"{resources} Readiness details unavailable: {error.Message}";
         }
+    }
+
+    internal async Task<string> DescribeReplicationAsync(CancellationToken token)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        budget.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            var metrics = await _client.GetStringAsync(new Uri(_endpoint, "/metrics"), budget.Token).ConfigureAwait(false);
+            return ReplicationDetails(metrics);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException || (error is OperationCanceledException && !token.IsCancellationRequested))
+        {
+            return $" Replica observations unavailable: {error.Message}";
+        }
+    }
+
+    private static string ReplicationDetails(string metrics)
+    {
+        var result = new StringBuilder();
+        foreach (var line in metrics.AsSpan().EnumerateLines())
+        {
+            if (line.StartsWith("squirix_replication_role{") || line.StartsWith("squirix_replication_term{") ||
+                line.StartsWith("squirix_replication_commit_index{") || line.StartsWith("squirix_replication_applied_index{") ||
+                line.StartsWith("squirix_replication_ready{") || line.StartsWith("squirix_replication_quorum_available{"))
+                _ = result.AppendLine().Append(line);
+        }
+
+        return result.Length == 0 ? " No replica observations." : result.ToString();
     }
 
     private async Task<bool> CheckAsync(CancellationToken token)
