@@ -75,6 +75,8 @@ internal static class ReplicaDoctorReportBuilder
     {
         var fingerprintMatch = ReplicaTopologyMatch.MatchesFingerprint(meta.TopologyFingerprint, expectedFingerprint);
         var generationMatch = ReplicaTopologyMatch.MatchesGeneration(meta.ConfigurationGeneration, expectedGeneration);
+        if (!fingerprintMatch)
+            lines.Add($"group '{groupId}': stored fingerprint {Convert.ToHexString(meta.TopologyFingerprint.Span)}");
         var applyLag = meta.CommitIndex >= meta.LastAppliedIndex ? meta.CommitIndex - meta.LastAppliedIndex : 0UL;
         lines.Add(
             $"group '{groupId}': term {meta.CurrentTerm.ToString(CultureInfo.InvariantCulture)}" + $" commit {meta.CommitIndex.ToString(CultureInfo.InvariantCulture)}" +

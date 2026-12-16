@@ -559,7 +559,17 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 
             using var channel = CreateBinaryChannel(primary != null ? addresses.First : addresses.Second);
             var tag = placement.Key[placement.Key.IndexOf('{', StringComparison.Ordinal)..];
-            var image = await LargeReplicaImage.StoreAsync(new CacheWireClient(channel), tag, token);
+            LargeReplicaImage image;
+            try
+            {
+                image = await LargeReplicaImage.StoreAsync(new CacheWireClient(channel), tag, token);
+            }
+            catch (ServerCallException ex)
+            {
+                var details = await CatalogElectionDiagnostics.DescribeAsync([(hosts.First, addresses.First), (hosts.Second, addresses.Second)], group, null, token);
+                throw new InvalidOperationException($"Snapshot write refused via {(primary != null ? addresses.First : addresses.Second)} for {tag}: {ex.Message} {details}", ex);
+            }
+
             _ = await Assert.That(committer.Registry.TryGetLog(group, out var log)).IsTrue();
             var boundary = (await log!.GetStatusAsync(token)).CommitIndex;
             var journal = leader.Services.Require<IJournalCoordinator>();

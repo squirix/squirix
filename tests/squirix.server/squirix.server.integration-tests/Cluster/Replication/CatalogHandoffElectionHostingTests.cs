@@ -482,24 +482,33 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         (ServerApplication App, Uri Address)[] hosts, string group, ServerApplication? removed, CancellationToken token, TimeSpan? timeout = null)
     {
         Authority? found = null;
-        await hosts.WaitUntilAsync(
-            cluster =>
-            {
-                foreach (var (app, address) in cluster)
+        try
+        {
+            await hosts.WaitUntilAsync(
+                cluster =>
                 {
-                    if (app == removed ||
-                        app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group) is not { Tenure: { Authorized: true } tenure } elected)
-                        continue;
+                    foreach (var (app, address) in cluster)
+                    {
+                        if (app == removed ||
+                            app.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group) is not { Tenure: { Authorized: true } tenure } elected)
+                            continue;
 
-                    found = new Authority(app, address, elected, tenure.Term);
-                    return true;
-                }
+                        found = new Authority(app, address, elected, tenure.Term);
+                        return true;
+                    }
 
-                return false;
-            },
-            timeout ?? TimeSpan.FromSeconds(10),
-            TimeProvider.System,
-            token);
+                    return false;
+                },
+                timeout ?? TimeSpan.FromSeconds(10),
+                TimeProvider.System,
+                token);
+        }
+        catch (TimeoutException ex)
+        {
+            var details = await CatalogElectionDiagnostics.DescribeAsync(hosts, group, removed, token);
+            throw new TimeoutException($"No authorized leader. {details}", ex);
+        }
+
         return found!;
     }
 
