@@ -158,17 +158,10 @@ finally
 
 static string BuildSettingsJson(string uri)
 {
-    var peer = new JsonObject
-    {
-        ["NodeId"] = "external-smoke",
-        ["Uri"] = uri,
-    };
     var cluster = new JsonObject
     {
         ["NodeId"] = "external-smoke",
         ["Uri"] = uri,
-        ["VirtualNodes"] = 128,
-        ["Peers"] = new JsonArray(peer),
     };
     var settings = new JsonObject
     {

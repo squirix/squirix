@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -11,6 +12,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -42,9 +44,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
     private static partial class FullRestart
     {
-        internal static void DelayWorkers(CursorHosts hosts, Task resume) =>
+        internal static void DelayWorkers(CursorHosts hosts, Task resume, ConcurrentQueue<string>? ballots) =>
             hosts.EnableWorker(RedisHashSlot.GetSlot(Key), services =>
             {
+                if (ballots != null)
+                    new ElectionRoundCounter { ObserveBallot = ballots.Enqueue }.Register(services);
+
                 for (var index = 0; index < services.Count; index++)
                 {
                     var registration = services[index];

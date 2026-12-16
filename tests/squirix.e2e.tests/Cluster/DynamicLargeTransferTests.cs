@@ -109,9 +109,8 @@ public sealed class DynamicLargeTransferTests
                 var offset = output.LastIndexOf("Replica TTL start refused before append", StringComparison.Ordinal);
                 if (offset >= 0)
                 {
-                    var message = output.AsSpan(offset);
-                    var end = message.IndexOf('\n');
-                    Console.WriteLine($"{member.Uri} {(end < 0 ? message : message[..end])}");
+                    var length = output.AsSpan(offset).IndexOf('\n');
+                    Console.WriteLine($"{member.Uri} {output[offset..(length < 0 ? output.Length : offset + length)]}");
                 }
             }
             catch (Exception failure) when (failure is OperationCanceledException or InvalidOperationException or IOException)

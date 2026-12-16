@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -36,7 +37,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
     [Arguments(5)]
     [Timeout(60_000)]
     public Task TargetVoterStopsDuringApply(int prefix, CancellationToken token) =>
-        RunHandoffAsync(default, token, applyPrefix: prefix);
+        FullRestart.RunInterruptedApplyAsync(3, prefix, token);
 
     /// <summary>Stops one target leader at each boundary of two entries and three operation receipts.</summary>
     /// <param name="prefix">Number of completed image items.</param>
@@ -49,11 +50,27 @@ public sealed partial class CatalogHandoffElectionHostingTests
     [Arguments(5)]
     [Timeout(60_000)]
     public Task FiveVoterTargetStopsDuringApply(int prefix, CancellationToken token) =>
-        RunHandoffAsync(default, token, replicas: 5, applyPrefix: prefix);
+        FullRestart.RunInterruptedApplyAsync(5, prefix, token);
 
     private static partial class FullRestart
     {
         private const string DeclinedValue = "must-never-appear";
+
+        internal static async Task RunInterruptedApplyAsync(int replicas, int prefix, CancellationToken token)
+        {
+            var ballots = new ConcurrentQueue<string>();
+            try
+            {
+                await RunHandoffAsync(default, token, replicas: replicas, apply: (prefix, ballots));
+            }
+            catch (Exception)
+            {
+                foreach (var ballot in ballots)
+                    Console.WriteLine(ballot);
+
+                throw;
+            }
+        }
 
         internal static async Task InterruptVoterAsync(
             (ServerApplication App, Uri Address)[] hosts, CursorHosts control, TaskCompletionSource start, int prefix, CancellationToken token)
@@ -76,7 +93,17 @@ public sealed partial class CatalogHandoffElectionHostingTests
             start.SetResult();
             var position = await StopApplyingAsync(target, claim, gate, token);
             var live = Array.FindAll(hosts, host => host.App != target.App);
-            var successor = await FindLeaderAsync(live, group, null, token, TimeSpan.FromSeconds(15));
+            Authority successor;
+            try
+            {
+                successor = await FindLeaderAsync(live, group, null, token, TimeSpan.FromSeconds(15));
+            }
+            catch (TimeoutException)
+            {
+                await ReportVotersAsync(live, group, token);
+                throw;
+            }
+
             _ = await Assert.That(successor.Term).IsGreaterThan(target.Term);
             var state = successor.App.Services.Require<CatalogHostState>();
             await (state, claim).WaitUntilAsync(

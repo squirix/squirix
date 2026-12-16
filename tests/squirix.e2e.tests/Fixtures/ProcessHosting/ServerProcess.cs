@@ -265,6 +265,9 @@ internal sealed class ServerProcess : IAsyncDisposable
         catch (OperationCanceledException error) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             var details = await probe.DescribeAsync(BearerToken, cancellationToken).ConfigureAwait(false);
+            if (clustered && waitForReady && BearerToken == null)
+                details += await probe.DescribeReplicationAsync(cancellationToken).ConfigureAwait(false);
+
             throw new TimeoutException($"Server process {_process.Id} did not pass {endpoint} within {budget}. {details}", error);
         }
         catch (InvalidOperationException error) when (_process.HasExited)

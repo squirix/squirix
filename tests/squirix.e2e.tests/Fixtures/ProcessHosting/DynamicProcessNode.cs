@@ -47,6 +47,30 @@ internal sealed class DynamicProcessNode : IDisposable
         _resp.Dispose();
     }
 
+    internal static async Task<ServerProcess[]> AwaitClusterStartupAsync(Guid clusterId, DynamicProcessNode[] nodes, Task<ServerProcess>[] starting)
+    {
+        try
+        {
+            return await Task.WhenAll(starting);
+        }
+        catch (Exception)
+        {
+            // Await surfaces just one failure. The first voter to time out may be waiting for another node that failed to start.
+            for (var i = 0; i < starting.Length; i++)
+            {
+                var task = starting[i];
+                Console.WriteLine($"Genesis {clusterId:D} node {nodes[i].NodeId} peer {nodes[i].PeerUri} startup {task.Status}");
+                if (task.Exception is { } failure)
+                {
+                    foreach (var error in failure.InnerExceptions)
+                        Console.WriteLine(error.Message);
+                }
+            }
+
+            throw;
+        }
+    }
+
     internal JsonObject Describe() => new()
     {
         [nameof(NodeId)] = NodeId,

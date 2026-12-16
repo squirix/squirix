@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
@@ -21,6 +22,8 @@ internal sealed class ElectionRoundCounter
     private readonly ConcurrentDictionary<(string GroupId, string Sender, string Target), int> _preVotes = new();
 
     internal Action<string, string, string, string, ulong>? Observe { get; init; }
+
+    internal Action<string>? ObserveBallot { get; init; }
 
     internal bool DropHints { get; init; }
 
@@ -125,7 +128,36 @@ internal sealed class ElectionRoundCounter
                 return PreVoteCoreAsync(nodeId, header, last, replyBudget, cancellationToken);
 
             ObserveVote(nodeId, in header);
-            return _inner.AskVoteAsync(false, nodeId, header, last, replyBudget, cancellationToken);
+            return _counter.ObserveBallot is { } report
+                ? TraceBallotAsync(nodeId, header, last, replyBudget, report, cancellationToken)
+                : _inner.AskVoteAsync(false, nodeId, header, last, replyBudget, cancellationToken);
+        }
+
+        private async Task<FollowerLogVoteResult> TraceBallotAsync(
+            string nodeId,
+            ReplicaRpcHeader header,
+            (ulong Index, ulong Term) last,
+            (TimeSpan Timeout, TimeProvider Clock) replyBudget,
+            Action<string> report,
+            CancellationToken cancellationToken)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var outcome = "no reply";
+            try
+            {
+                var result = await _inner.AskVoteAsync(false, nodeId, header, last, replyBudget, cancellationToken);
+                outcome = $"granted={result.Granted} term={result.CurrentTerm} refusal={result.RefusalCode}";
+                return result;
+            }
+            catch (Exception error)
+            {
+                outcome = $"roundCancelled={cancellationToken.IsCancellationRequested} {error}";
+                throw;
+            }
+            finally
+            {
+                report($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} {outcome}");
+            }
         }
 
         private async Task<FollowerLogVoteResult> PreVoteCoreAsync(
