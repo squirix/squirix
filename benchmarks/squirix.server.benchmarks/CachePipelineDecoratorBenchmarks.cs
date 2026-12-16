@@ -202,7 +202,7 @@ public class CachePipelineDecoratorBenchmarks
         public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
         {
             _core.OnCompleted(continuation, state, token, flags);
-            _ = ThreadPool.UnsafeQueueUserWorkItem(this, false);
+            _ = ThreadPool.UnsafeQueueUserWorkItem(this, true);
         }
 
         internal ValueTask BeginAsync() => new(this, _core.Version);
