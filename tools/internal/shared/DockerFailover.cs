@@ -43,6 +43,32 @@ internal sealed class DockerFailover
         this.compose = ["docker", "compose", "-p", project, "-f", Path.Join(output, "compose.json")];
     }
 
+    internal static bool ClusterReady(JsonObject states)
+    {
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (_, group) in Leaders(states))
+        {
+            var id = group[GroupId]?.GetValue<string>();
+            if (string.IsNullOrEmpty(id) || !groups.Add(id) || group[Copies]!.AsArray().Count != Nodes.Length - 1 || !Ready(group, false))
+                return false;
+        }
+
+        return groups.Contains(CatalogGroup) && groups.Count == Nodes.Length + 1;
+    }
+
+    internal static (string Node, JsonNode Group) SelectVictim(JsonObject before, string entryHost)
+    {
+        foreach (var (node, group) in Leaders(before))
+        {
+            if (!string.Equals(group[GroupId]!.GetValue<string>(), CatalogGroup, StringComparison.Ordinal)
+                && !string.Equals($"squirix-node-{node}", entryHost, StringComparison.Ordinal)
+                && group["retainedEntries"]!.GetValue<long>() > 1 && group[Copies]!.AsArray().Count == 2 && Ready(group, true))
+                return (node, group);
+        }
+
+        throw new IOException("No eligible leader with replicated data and two caught-up followers outside the client entry node.");
+    }
+
     /// <summary>Runs the demo and removes all resources in its Compose project on exit.</summary>
     /// <param name="cancellationToken">Cancels the demonstration.</param>
     /// <returns>A task that completes when the demonstration and cleanup finish.</returns>
@@ -137,32 +163,6 @@ internal sealed class DockerFailover
                 await this.ComposeAsync(["down", "--volumes", "--remove-orphans"], 120, CancellationToken.None).ConfigureAwait(false);
             }
         }
-    }
-
-    internal static bool ClusterReady(JsonObject states)
-    {
-        var groups = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (_, group) in Leaders(states))
-        {
-            var id = group[GroupId]?.GetValue<string>();
-            if (string.IsNullOrEmpty(id) || !groups.Add(id) || group[Copies]!.AsArray().Count != Nodes.Length - 1 || !Ready(group, false))
-                return false;
-        }
-
-        return groups.Contains(CatalogGroup) && groups.Count == Nodes.Length + 1;
-    }
-
-    internal static (string Node, JsonNode Group) SelectVictim(JsonObject before, string entryHost)
-    {
-        foreach (var (node, group) in Leaders(before))
-        {
-            if (!string.Equals(group[GroupId]!.GetValue<string>(), CatalogGroup, StringComparison.Ordinal)
-                && !string.Equals($"squirix-node-{node}", entryHost, StringComparison.Ordinal)
-                && group["retainedEntries"]!.GetValue<long>() > 1 && group[Copies]!.AsArray().Count == 2 && Ready(group, true))
-                return (node, group);
-        }
-
-        throw new IOException("No eligible leader with replicated data and two caught-up followers outside the client entry node.");
     }
 
     private static async Task WaitUntilAsync(Func<Task<bool>> condition, TimeSpan limit, string description, CancellationToken cancellationToken)
