@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -58,6 +59,13 @@ internal static partial class PerformanceComparison
                     !string.IsNullOrEmpty(caseName) && cases.Add(caseName)
                     && item?["checkTime"] is JsonValue checkTime && checkTime.TryGetValue<bool>(out _),
                     "Benchmark cases must have unique names and an explicit timing policy.");
+                if (item!.AsObject().ContainsKey("warnOnTime"))
+                {
+                    Require(
+                        item["warnOnTime"] is JsonValue flag && flag.TryGetValue<bool>(out var warn)
+                        && (!warn || item["checkTime"]!.GetValue<bool>()),
+                        "warnOnTime must be a boolean and requires timing to be enabled when true.");
+                }
             }
         }
 
@@ -69,11 +77,13 @@ internal static partial class PerformanceComparison
     /// <param name="manifest">The validated comparison policy and expected cases.</param>
     /// <param name="baselineDirectory">The baseline suite results.</param>
     /// <param name="currentDirectory">The current suite results.</param>
-    /// <returns>The report, failures by benchmark, and host identity of the matched runs.</returns>
-    internal static async Task<(string Markdown, SortedDictionary<string, List<string>> Failures, JsonArray Host)> CompareAsync(
+    /// <returns>The report, blocking failures, host identity and advisory timing findings.</returns>
+    internal static async Task<(string Markdown, SortedDictionary<string, List<string>> Failures, JsonArray Host, List<string> Warnings)> CompareAsync(
         JsonObject manifest, string baselineDirectory, string currentDirectory)
     {
-        var cases = ExpectedCases(manifest);
+        var advisory = new HashSet<string>(StringComparer.Ordinal);
+        var cases = ExpectedCases(manifest, advisory);
+        var warnings = new List<string>();
         var minSamples = manifest["minSamples"]!.GetValue<int>();
         var (baselineHost, baseline) = await ReadResultsAsync(baselineDirectory, cases, minSamples).ConfigureAwait(false);
         var (currentHost, current) = await ReadResultsAsync(currentDirectory, cases, minSamples).ConfigureAwait(false);
@@ -91,7 +101,7 @@ internal static partial class PerformanceComparison
             string.Empty,
             $"Baseline commit: {manifest["baselineCommit"]}.",
             string.Create(CultureInfo.InvariantCulture, $"Time budget: +{timeTolerance:0%}; allocation budget: +{allocationTolerance:0%}."),
-            "Times are medians from native child processes on this runner; these are local hot paths, not RPC p99.",
+            "Times are medians from native child processes on this runner. Timing warnings do not affect allocation checks.",
             string.Empty,
             "| Benchmark | Release ns/op | Current ns/op | Time change | Release B/op | Current B/op | Result |",
             "|---|---:|---:|---:|---:|---:|---|",
@@ -105,14 +115,16 @@ internal static partial class PerformanceComparison
             if (sample.Allocated > old.Allocated * (1 + allocationTolerance))
                 reasons.Add("allocation regression");
 
+            var warn = advisory.Contains(name);
+            List<string> timing = warn ? [] : reasons;
             if (checkTime)
             {
                 if (old.Mean == 0 || (old.Error / old.Mean) > noise)
-                    reasons.Add("noisy release measurement; rerun");
+                    timing.Add("noisy release measurement; rerun");
                 if (sample.Mean == 0 || (sample.Error / sample.Mean) > noise)
-                    reasons.Add("noisy current measurement; rerun");
+                    timing.Add("noisy current measurement; rerun");
                 if (old.Median == 0 || change > timeTolerance + 1e-12)
-                    reasons.Add("time regression");
+                    timing.Add("time regression");
             }
 
             if (reasons.Count > 0)
@@ -120,20 +132,43 @@ internal static partial class PerformanceComparison
 
             var delta = change == null ? "allocation only" : change.Value.ToString("+0.0%;-0.0%;+0.0%", CultureInfo.InvariantCulture);
             var verdict = reasons.Count == 0 ? "ok" : string.Join(", ", reasons);
+            if (warn && timing.Count > 0)
+            {
+                var warning = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Timing warning — {string.Join(", ", timing)} (change {delta}, baseline RSE {old.Error / old.Mean:P2}, current RSE {sample.Error / sample.Mean:P2})");
+                warnings.Add($"{name}: {warning}");
+                verdict = reasons.Count == 0 ? warning : $"{verdict}; {warning}";
+            }
+
             lines.Add(string.Create(
                 CultureInfo.InvariantCulture,
                 $"| {name} | {old.Median:F3} | {sample.Median:F3} | {delta} | {old.Allocated:g6} | {sample.Allocated:g6} | {verdict} |"));
         }
 
-        return (string.Join('\n', lines) + "\n", failures, baselineHost);
+        return (string.Join('\n', lines) + "\n", failures, baselineHost, warnings);
     }
 
-    private static SortedDictionary<string, bool> ExpectedCases(JsonObject manifest)
+    internal static async Task WriteWarningsAsync(List<string> warnings, CancellationToken cancellationToken)
+    {
+        foreach (var warning in warnings)
+        {
+            var message = new StringBuilder(warning).Replace("%", "%25").Replace("\r", "%0D").Replace("\n", "%0A");
+            await Console.Out.WriteLineAsync($"::warning::{message}".AsMemory(), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static SortedDictionary<string, bool> ExpectedCases(JsonObject manifest, HashSet<string> advisory)
     {
         var cases = new SortedDictionary<string, bool>(StringComparer.Ordinal);
         foreach (var suite in manifest["suites"]!.AsArray())
             foreach (var item in suite!["cases"]!.AsArray())
-                cases.Add(item!["name"]!.GetValue<string>(), item["checkTime"]!.GetValue<bool>());
+            {
+                var name = item!["name"]!.GetValue<string>();
+                cases.Add(name, item["checkTime"]!.GetValue<bool>());
+                if (item["warnOnTime"]?.GetValue<bool>() == true)
+                    _ = advisory.Add(name);
+            }
 
         return cases;
     }

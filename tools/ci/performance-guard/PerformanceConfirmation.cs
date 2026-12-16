@@ -19,10 +19,10 @@ internal static class PerformanceConfirmation
     /// <param name="reports">The directory containing the initial measurements.</param>
     /// <param name="runPair">Runs one suite in the specified confirmation pair.</param>
     /// <returns>The original and confirmation reports and the final failures.</returns>
-    internal static async Task<(string Markdown, SortedDictionary<string, List<string>> Failures)> ConfirmAsync(
+    internal static async Task<(string Markdown, SortedDictionary<string, List<string>> Failures, List<string> Warnings)> ConfirmAsync(
         JsonObject manifest, string reports, Func<int, JsonNode, int, string, Task> runPair)
     {
-        var (initialMarkdown, initial, initialHost) = await ComparePairAsync(manifest, reports).ConfigureAwait(false);
+        var (initialMarkdown, initial, initialHost, warnings) = await ComparePairAsync(manifest, reports).ConfigureAwait(false);
         var suspects = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (name, reasons) in initial)
         {
@@ -31,7 +31,7 @@ internal static class PerformanceConfirmation
         }
 
         if (suspects.Count == 0)
-            return (initialMarkdown, initial);
+            return (initialMarkdown, initial, warnings);
 
         var suites = SelectSuites(manifest["suites"]!.AsArray(), suspects);
         var subset = manifest.DeepClone().AsObject();
@@ -48,7 +48,7 @@ internal static class PerformanceConfirmation
             "### Independent process confirmation\n",
             "Three pairs; a regression requires the same budget to be exceeded in at least two pairs. "
                 + "Pair 2 reverses the original order; pair 3 restores it. "
-                + "Invalid or noisy confirmation measurements fail the guard.\n",
+                + "Invalid reports and noisy strict timings fail the guard.\n",
         };
         for (var attempt = 2; attempt <= 3; attempt++)
         {
@@ -56,8 +56,9 @@ internal static class PerformanceConfirmation
             foreach (var (index, suite) in suites)
                 await runPair(index, suite, attempt, directory).ConfigureAwait(false);
 
-            var (markdown, repeated, host) = await ComparePairAsync(subset, directory).ConfigureAwait(false);
+            var (markdown, repeated, host, repeatedWarnings) = await ComparePairAsync(subset, directory).ConfigureAwait(false);
             ValidateHost(initialHost, host);
+            warnings.AddRange(repeatedWarnings);
             sections.Add(string.Create(CultureInfo.InvariantCulture, $"#### Pair {attempt}\n"));
             sections.Add(markdown);
             attempts[attempt - 1] = repeated;
@@ -111,10 +112,10 @@ internal static class PerformanceConfirmation
                 final.Add(name, [.. verdictReasons]);
         }
 
-        return (string.Join('\n', sections) + "\n", final);
+        return (string.Join('\n', sections) + "\n", final, warnings);
     }
 
-    private static Task<(string Markdown, SortedDictionary<string, List<string>> Failures, JsonArray Host)> ComparePairAsync(
+    private static Task<(string Markdown, SortedDictionary<string, List<string>> Failures, JsonArray Host, List<string> Warnings)> ComparePairAsync(
         JsonObject manifest, string directory) =>
         PerformanceComparison.CompareAsync(manifest, Path.Join(directory, "baseline"), Path.Join(directory, "current"));
 

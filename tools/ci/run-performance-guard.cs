@@ -115,12 +115,14 @@ static async Task<int> RunAsync(string manifestPath, string artifactsPath, Cance
             },
         };
         await WriteMetadataAsync(Path.Join(artifacts, "run.json"), metadata, cancellationToken).ConfigureAwait(false);
-        var (markdown, failures) = await PerformanceConfirmation.ConfirmAsync(manifest, reports, RunPairAsync).ConfigureAwait(false);
+        var (markdown, failures, warnings) = await PerformanceConfirmation.ConfirmAsync(manifest, reports, RunPairAsync).ConfigureAwait(false);
         await File.WriteAllTextAsync(Path.Join(artifacts, "summary.md"), markdown, cancellationToken).ConfigureAwait(false);
         await Console.Out.WriteLineAsync(markdown.AsMemory(), cancellationToken).ConfigureAwait(false);
         var summary = Environment.GetEnvironmentVariable("GITHUB_STEP_SUMMARY");
         if (!string.IsNullOrEmpty(summary))
             await File.AppendAllTextAsync(summary, markdown, cancellationToken).ConfigureAwait(false);
+
+        await PerformanceComparison.WriteWarningsAsync(warnings, cancellationToken).ConfigureAwait(false);
 
         foreach (var (name, reasons) in failures)
             await Console.Error.WriteLineAsync($"{name}: {string.Join(", ", reasons)}.".AsMemory(), cancellationToken).ConfigureAwait(false);

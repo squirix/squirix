@@ -90,16 +90,53 @@ try
 
     await SaveReportAsync(current, Report(130, 100)).ConfigureAwait(false);
     var attempts = new List<int>();
-    var (isolated, oneSpike) = await PerformanceConfirmation.ConfirmAsync(
+    var (isolated, oneSpike, _) = await PerformanceConfirmation.ConfirmAsync(
         manifest, scratch.FullName, (_, suite, attempt, directory) => RepeatAsync(suite, attempt, directory, false)).ConfigureAwait(false);
     Check(
         oneSpike.Count == 0 && isolated.Contains("time regression: 1/3", StringComparison.Ordinal),
         "An isolated spike must clear after two good repeats.");
     Check(attempts.Count == 2 && attempts[0] == 2 && attempts[1] == 3, "Exactly two independent pairs must be requested.");
 
-    var (_, persistent) = await PerformanceConfirmation.ConfirmAsync(
+    var (_, persistent, _) = await PerformanceConfirmation.ConfirmAsync(
         manifest, scratch.FullName, (_, suite, attempt, directory) => RepeatAsync(suite, attempt, directory, true)).ConfigureAwait(false);
     Check(persistent[name].Contains("time regression"), "Two breaches of the same budget must fail.");
+
+    var ioPolicy = manifest.DeepClone().AsObject();
+    var ioCase = ioPolicy["suites"]![0]!["cases"]![0]!;
+    ioCase["warnOnTime"] = true;
+    await WriteAsync(path, ioPolicy).ConfigureAwait(false);
+    var io = await PerformanceComparison.LoadManifestAsync(path).ConfigureAwait(false);
+    ioCase["checkTime"] = false;
+    await WriteAsync(path, ioPolicy).ConfigureAwait(false);
+    await MustRejectAsync(path, PerformanceComparison.LoadManifestAsync, "warnOnTime").ConfigureAwait(false);
+
+    await SaveReportAsync(baseline, Report(100, 100, 8)).ConfigureAwait(false);
+    await SaveReportAsync(current, Report(130, 105, 10)).ConfigureAwait(false);
+    var (summary, failures, warnings) = await PerformanceConfirmation.ConfirmAsync(
+        io, scratch.FullName, static (_, _, _, _) => throw new InvalidOperationException("Timing warnings must not trigger confirmation.")).ConfigureAwait(false);
+    Check(
+        failures.Count == 0 && warnings.Count == 1
+        && summary.Contains("Timing warning", StringComparison.Ordinal)
+        && warnings[0].Contains("noisy release", StringComparison.Ordinal)
+        && warnings[0].Contains("noisy current", StringComparison.Ordinal)
+        && warnings[0].Contains("time regression", StringComparison.Ordinal),
+        "Report noisy I/O and timing overruns as warnings.");
+
+    await SaveReportAsync(current, Report(130, 106)).ConfigureAwait(false);
+    var (_, mixedFailures, mixedWarnings) = await PerformanceConfirmation.ConfirmAsync(
+        io,
+        scratch.FullName,
+        static async (_, _, _, directory) =>
+        {
+            await SaveReportAsync(Path.Join(directory, "baseline"), Report(100, 100, includeAllocationOnly: false)).ConfigureAwait(false);
+            await SaveReportAsync(Path.Join(directory, "current"), Report(130, 106, includeAllocationOnly: false)).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+    Check(
+        mixedFailures[name] is ["allocation regression"] && mixedWarnings.Count == 3,
+        "I/O warnings must preserve confirmed allocation failures across all pairs.");
+    await SaveReportAsync(current, Report(0, 100)).ConfigureAwait(false);
+    await MustRejectAsync(io, m => PerformanceComparison.CompareAsync(m, baseline, current), "no measurable execution time").ConfigureAwait(false);
+
     var child = Path.Join(AppContext.BaseDirectory, "test-performance-guard.dll");
     var log = Path.Join(scratch.FullName, "timeout.log");
     var timedOut = false;

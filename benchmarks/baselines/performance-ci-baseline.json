@@ -235,15 +235,18 @@
         },
         {
           "name": "SnapshotLoadBenchmarks.LoadSmall100KAsync",
-          "checkTime": false
+          "checkTime": true,
+          "warnOnTime": true
         },
         {
           "name": "SnapshotLoadBenchmarks.LoadJson100KAsync",
-          "checkTime": false
+          "checkTime": true,
+          "warnOnTime": true
         },
         {
           "name": "JournalRecoveryScanBenchmarks.DetermineNextSequence",
-          "checkTime": false
+          "checkTime": true,
+          "warnOnTime": true
         },
         {
           "name": "KeyValidationBenchmarks.ValidateKey(KeyLength=16)",
