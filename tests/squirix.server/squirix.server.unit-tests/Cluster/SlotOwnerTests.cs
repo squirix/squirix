@@ -177,7 +177,7 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
         internal string OwnerOf(string key)
         {
             var start = key.IndexOf('{', StringComparison.Ordinal);
-            var end = key.IndexOf('}', start + 1);
+            var end = key.AsSpan(start + 1).IndexOf('}') + start + 1;
             if (start >= 0 && end > start + 1)
                 key = key[(start + 1)..end];
 

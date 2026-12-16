@@ -76,7 +76,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
             var state = metadata.App.Services.Require<CatalogHostState>();
-            await state.WaitUntilAsync(static current => current.Current?.Slots != null, token);
+            try
+            {
+                await state.WaitUntilAsync(static current => current.Current?.Slots != null, token);
+            }
+            catch (TimeoutException ex)
+            {
+                var details = await CatalogElectionDiagnostics.DescribeAsync(hosts, CatalogLogCommand.GroupId, null, token);
+                throw new TimeoutException($"Initial slots missing on {state.LocalNodeId} (selected term {metadata.Term}). {details}", ex);
+            }
+
             var starting = state.Current!;
             var slot = RedisHashSlot.GetSlot(Key);
             var owner = starting.Slots!.Find(slot);

@@ -249,10 +249,10 @@ public sealed class SquirixReplicationServiceAdapterTests : ServerUnitTestBase
         // The adapter should report the node's own topology fingerprint and configuration generation,
         // not the caller-supplied header values.
         // Golden oracle: precomputed SHA-256 over the documented canonical layout for the
-        // single-peer topology above (node-a, https://localhost:6001, generation 1).
+        // v2 layout with 16,384 slots (node-a, https://localhost:6001, generation 1).
         // Must stay a constant: recomputing it via TopologyFingerprint here would mask
         // a broken fingerprint implementation identically on both sides.
-        const string expectedFingerprint = "68C8EBCF68FAC7F82CF6306D51D09E3015AA16A00C30E61617BF7E63E4608E2C";
+        const string expectedFingerprint = "C9AA9F67342EA45B55ABB510EFE39D95BAF3DC11B9938B43A3B108B7A02B8B73";
         var actualFingerprint = Convert.ToHexString(result.TopologyFingerprint.ToArray());
         _ = await Assert.That(actualFingerprint).IsEqualTo(expectedFingerprint, StringComparer.Ordinal);
         _ = await Assert.That(result.ConfigurationGeneration).IsEqualTo(topology.ConfigurationGeneration);

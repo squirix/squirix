@@ -148,7 +148,7 @@ public static class Configurator
         {
             var path = ResolveSettingsPath(settingsPath);
             var missingCluster = settingsPath == null ? MissingCluster.UseDefaults : MissingCluster.Reject;
-            options = await LoadHostingSettingsAsync(path, missingCluster, cancellationToken).ConfigureAwait(false);
+            options = await LoadHostingSettingsAsync(path, missingCluster, cancellationToken, configure != null).ConfigureAwait(false);
         }
         else
         {
@@ -313,7 +313,8 @@ public static class Configurator
         string path,
         MissingCluster missingCluster,
         bool applyRespEnvironment,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool validateAfterOverrides = false)
     {
         string validatedPath;
         try
@@ -354,6 +355,11 @@ public static class Configurator
                 options.Resp = RespSettings.ApplyEnvironment(options.Resp);
 
             ApplyRuntimeDefaults(options);
+
+            // The host validates the effective options after applying CLI overrides such as --enable-replication.
+            if (validateAfterOverrides)
+                return (true, options, null);
+
             return options.TryValidate(out var failures) ? (true, options, null) : (false, null, string.Join(Environment.NewLine, failures));
         }
         catch (ArgumentException ex)
@@ -370,7 +376,7 @@ public static class Configurator
         }
     }
 
-    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(string? path, MissingCluster missingCluster, CancellationToken cancellationToken)
+    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(string? path, MissingCluster missingCluster, CancellationToken cancellationToken, bool validateAfterOverrides = false)
     {
         if (path == null)
         {
@@ -379,7 +385,7 @@ public static class Configurator
             return defaults;
         }
 
-        var (success, loaded, error) = await LoadFromFileAsync(path, missingCluster, true, cancellationToken).ConfigureAwait(false);
+        var (success, loaded, error) = await LoadFromFileAsync(path, missingCluster, true, cancellationToken, validateAfterOverrides).ConfigureAwait(false);
         if (!success)
             throw new InvalidOperationException(error);
 
