@@ -1,6 +1,6 @@
 {
-  "baselineTag": "develop@a02e17e9e488",
-  "baselineCommit": "a02e17e9e4884a1d8979b24edb127cf04d273b2e",
+  "baselineTag": "dynamic-cluster@77a49869de7c",
+  "baselineCommit": "77a49869de7c73e3b67d6c3c0a38869546a4ccbd",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,
@@ -201,7 +201,9 @@
         "*SnapshotLoadBenchmarks.LoadSmall100KAsync",
         "*SnapshotLoadBenchmarks.LoadJson100KAsync",
         "*JournalRecoveryScanBenchmarks.DetermineNextSequence",
-        "*KeyValidationBenchmarks.ValidateKey*",
+        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 16)",
+        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 128)",
+        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 1024)",
         "*KeyValidationBenchmarks.ForCacheRepeatedName(KeyLength: 16)"
       ],
       "cases": [

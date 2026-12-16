@@ -67,8 +67,9 @@ internal static class FollowerLogSnapshotRecovery
             // the same instance cannot operate on inconsistent state. See F37.
             await ReconcileSnapshotMetadataAsync(journal, owner, snapshot.Value, cancellationToken).ConfigureAwait(false);
             owner.Idempotency.RestoreFromSnapshot(snapshot.Value.CommittedOutcomes, snapshot.Value.CapturedUtc, []);
+            owner.Idempotency.Floors.Merge(snapshot.Value.OperationFloorImage.Span);
 
-            owner.RestoreBaseline(new SnapshotBaseline(snapshot.Value.LastIncludedIndex, snapshot.Value.LastIncludedTerm));
+            owner.RestoreBaseline(SnapshotBaseline.From(snapshot.Value));
             journal.SnapshotWalPosition = snapshot.Value.WalPosition;
             return snapshot.Value.LastIncludedIndex;
         }

@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.Threading;
+using Squirix.Networking.Scurry;
 
 namespace Squirix.Server.Cluster;
 
@@ -15,7 +15,7 @@ internal interface IServerClientPool : IAsyncDisposable
     /// <param name="nodeId">Target peer node identifier.</param>
     /// <param name="cancellationToken">The caller's token; the lease links it with the pool's disposal.</param>
     /// <returns>The lease; dispose it once the call completed.</returns>
-    /// <exception cref="KeyNotFoundException">Thrown when the peer is not pooled.</exception>
+    /// <exception cref="ServerCallException">Thrown with <see cref="FrameStatus.Unavailable" /> when the peer channel has not been registered.</exception>
     /// <exception cref="ObjectDisposedException">Thrown when the pool started to dispose.</exception>
     ServerChannelLease LeaseChannel(string nodeId, CancellationToken cancellationToken);
 }

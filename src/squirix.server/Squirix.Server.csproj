@@ -9,7 +9,7 @@
         <RootNamespace>Squirix.Server</RootNamespace>
         <PackageId>squirix.server</PackageId>
         <Authors>Squirix Team</Authors>
-        <Description>Embed a Squirix distributed cache node in a .NET application. Nodes route cache keys using consistent hashing and support TLS for client and cluster traffic. Optional persistence uses a durable journal and snapshots for recovery. Health checks, Prometheus metrics, and OpenTelemetry journal traces help monitor nodes.</Description>
+        <Description>Embed a Squirix distributed cache node in a .NET application. Nodes route cache keys using Redis-compatible hash slots and support TLS for client and cluster traffic. Optional persistence uses a durable journal and snapshots for recovery. Health checks, Prometheus metrics, and OpenTelemetry journal traces help monitor nodes.</Description>
         <RepositoryUrl>https://github.com/squirix/squirix</RepositoryUrl>
         <PackageProjectUrl>https://github.com/squirix/squirix</PackageProjectUrl>
         <PackageTags>dotnet;cache;distributed-cache;csharp;tls;server;durability;journal;snapshot;opentelemetry</PackageTags>
@@ -34,7 +34,13 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\EntryVersionWire.cs" Link="Networking\Scurry\EntryVersionWire.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\RedisHashSlot.cs" Link="Transport\Wire\RedisHashSlot.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterNativeRedirect.cs" Link="Networking\Scurry\ClusterNativeRedirect.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterDirectHint.cs" Link="Networking\Scurry\ClusterDirectHint.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\ClusterScanContract.cs" Link="Transport\Wire\ClusterScanContract.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\AtomicSlotContract.cs" Link="Transport\Wire\AtomicSlotContract.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterDirectCall.cs" Link="Networking\Scurry\ClusterDirectCall.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\CacheMessages.g.cs" Link="Networking\Scurry\CacheMessages.g.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\CacheWritePayload.cs" Link="Networking\Scurry\CacheWritePayload.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\GetDistributedAsyncResponse.cs" Link="Networking\Scurry\GetDistributedAsyncResponse.cs"/>

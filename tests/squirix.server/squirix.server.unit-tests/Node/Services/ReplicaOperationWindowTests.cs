@@ -1,0 +1,66 @@
+using System;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+/// <summary>Checks the admission boundary of a dynamic mutation with no retained outcome.</summary>
+public sealed class ReplicaOperationWindowTests : ServerUnitTestBase
+{
+    /// <summary>Delayed handoff images cannot lower an imported rejection floor.</summary>
+    [Test]
+    public async Task IntervalFloorIsMonotonic()
+    {
+        var epoch = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+        var floors = new OperationFloors();
+        var item = new ReplicaHandoffImageItem(Floor: epoch.ToUnixTimeMilliseconds());
+        var bytes = ReplicaHandoffImageCodec.Encode(in item);
+        var decoded = ReplicaHandoffImageCodec.Decode(bytes.AsMemory(ReplicaHandoffImageCodec.PrefixLength));
+        floors.Advance(0, decoded.Floor!.Value);
+        var id = Guid.CreateVersion7(epoch).ToString("N");
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(id, epoch, floors.Read(0))).IsFalse();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(id, epoch, floors.Read(1))).IsTrue();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(Guid.CreateVersion7(epoch.AddMilliseconds(1)).ToString("N"), epoch, floors.Read(0))).IsTrue();
+        var snapshot = floors.Capture();
+        floors.Advance(0, epoch.ToUnixTimeMilliseconds() + 1);
+        floors.Merge(snapshot);
+        _ = await Assert.That(floors.Read(0)).IsEqualTo(epoch.ToUnixTimeMilliseconds() + 1);
+        _ = await Assert.That(OperationFloors.IsValid(snapshot.AsSpan(1))).IsFalse();
+        _ = await Assert.That(OperationFloors.IsValid([.. snapshot, .. snapshot])).IsFalse();
+    }
+
+    /// <summary>A fast client and a slow successor cannot jointly reopen an expired operation.</summary>
+    [Test]
+    public async Task CollectedIdRefusedAtSkewBoundary()
+    {
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+        var skew = PolicyOptions.RfIdempotencyClockSkewAllowance;
+        var retention = TimeSpan.FromTicks(PolicyOptions.RfIdempotencyMinRetentionTicks);
+        var latest = Guid.CreateVersion7(now + skew).ToString("N");
+        var successor = now + retention - skew;
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(latest, now)).IsTrue();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(latest, now.AddMilliseconds(-1))).IsFalse();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(latest, successor.AddMilliseconds(-1))).IsTrue();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(latest, successor)).IsFalse();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(Guid.CreateVersion7(successor).ToString("N"), successor)).IsTrue();
+    }
+
+    /// <summary>Only fresh versioned client identities can create a new effect.</summary>
+    [Test]
+    public async Task ClientIdentityIsAdmissibleOnceIssued()
+    {
+        var current = RpcOperationIdentity.New();
+        var now = TimeProvider.System.GetUtcNow();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(current, now)).IsTrue();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(current, now + PolicyOptions.RfIdempotencyRetryWindow)).IsFalse();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(Guid.NewGuid().ToString("N"), now)).IsFalse();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(string.Empty, now)).IsFalse();
+    }
+}

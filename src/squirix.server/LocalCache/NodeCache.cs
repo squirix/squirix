@@ -56,8 +56,8 @@ internal sealed class NodeCache<T> : ILocalCacheOwner<T>
     public IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateLiveAsync(CancellationToken cancellationToken) =>
         _engine.EnumerateLiveAsync(cancellationToken);
 
-    IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken) =>
-        OwnerCache.EnumerateLiveKeysAsync(cancellationToken);
+    IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken, bool includeExpired) =>
+        OwnerCache.EnumerateLiveKeysAsync(cancellationToken, includeExpired);
 
     public NodeCacheEntry<T>? GetEntry(CacheKey key, CancellationToken cancellationToken) =>
         _engine.GetEntry(key, cancellationToken);

@@ -19,7 +19,7 @@ string[] cache =
     "SetEntryAsyncRequest String:CacheName String:Key ?CacheEntryWire:Entry ?OperationId:OperationId",
     "SetAsyncResponse",
     "GetEntryAsyncRequest String:CacheName String:Key",
-    "GetEntryAsyncResponse Bool:Found ?CacheEntryWire:Entry ?Duration:Remaining",
+    "GetEntryAsyncResponse Bool:Found ?CacheEntryWire:Entry ?Duration:Remaining ?Bytes:EntryVersion",
     "GetValueAsyncRequest String:CacheName String:Key",
     "RemoveAsyncRequest String:CacheName String:Key ?OperationId:OperationId",
     "RemoveAsyncResponse Bool:Removed",
@@ -29,7 +29,7 @@ string[] cache =
     "TouchAsyncResponse Bool:Found",
     "RemoveExpirationAsyncRequest String:CacheName String:Key ?OperationId:OperationId",
     "RemoveExpirationAsyncResponse Bool:Found",
-    "UpdateAsyncRequest String:CacheName String:Key ?CacheEntryWire:Entry ?OperationId:OperationId",
+    "UpdateAsyncRequest String:CacheName String:Key ?CacheEntryWire:Entry ?OperationId:OperationId ?Bytes:ExpectedVersion",
     "UpdateAsyncResponse Bool:Updated",
     "GetExpirationAsyncRequest String:CacheName String:Key",
     "GetExpirationAsyncResponse Bool:Found Bool:HasExpiration ?Duration:Remaining",
@@ -41,22 +41,32 @@ string[] cache =
     "RefreshDistributedAsyncRequest String:CacheName String:Key ?OperationId:OperationId",
     "RefreshDistributedAsyncResponse",
     "Trailer String:Key |String:Text |Bytes:Binary",
+    "ClusterTopologyRequest UInt32:Version",
+    "ClusterTopologyResponse UInt32:Version String:ClusterId UInt64:Revision *ClusterTopologyNode:Nodes *ClusterTopologyGroup:Groups *ClusterTopologyRange:Ranges",
+    "ClusterTopologyNode String:NodeId String:NativeAddress String:RespAddress String:PeerAddress",
+    "ClusterTopologyGroup String:GroupId String:LeaderNodeId UInt64:LeaderTerm *ClusterTopologyVoter:Voters",
+    "ClusterTopologyVoter String:NodeId",
+    "ClusterTopologyRange UInt32:FirstSlot UInt32:EndSlot String:GroupId UInt64:Epoch",
+    "ClusterScanRequest String:CacheName String:ClusterId String:GroupId UInt64:Revision String:AfterKey UInt32:Limit",
+    "ClusterScanResponse UInt64:Revision Bool:More String:AfterKey *String:Keys",
+    "AtomicRemoveRequest String:CacheName *String:Keys ?OperationId:OperationId",
+    "AtomicRemoveResponse UInt32:Removed",
 ];
 string[] replication =
 [
-    "AppendReplicaEntriesResponse UInt64:Term UInt64:LastLogIndex Bool:Success String:RefusalCode Bool:MemoryPressure",
+    "AppendReplicaEntriesResponse UInt64:Term UInt64:LastLogIndex Bool:Success String:RefusalCode Bool:MemoryPressure UInt64:ObservedUtcTicks",
     "GetReplicaStatusRequest ?EnvelopeHeader:Header",
-    "GetReplicaStatusResponse UInt64:Term String:Role UInt64:LastLogIndex UInt64:CommitIndex String:Readiness Bytes:TopologyFingerprint UInt64:ConfigurationGeneration String:RefusalCode UInt64:LastLogTerm UInt64:AppliedIndex String:MemberState",
+    "GetReplicaStatusResponse UInt64:Term String:Role UInt64:LastLogIndex UInt64:CommitIndex String:Readiness Bytes:TopologyFingerprint UInt64:ConfigurationGeneration String:RefusalCode UInt64:LastLogTerm UInt64:AppliedIndex String:MemberState OptionalTrailingBytes:CommittedVoting",
     "OfferReplicaBootstrapRequest ?EnvelopeHeader:Header",
     "OfferReplicaBootstrapResponse Bool:Accepted String:MemberState String:RefusalCode",
     "TransferReplicaStateRequest ?EnvelopeHeader:Header OperationId:TransferId UInt32:Sequence |ReplicaTransferBegin:Begin |ReplicaTransferSnapshot:Snapshot |ReplicaTransferWipe:Wipe |ReplicaTransferEntries:Entries |ReplicaTransferEnd:End |ReplicaTransferAbort:Abort",
-    "ReplicaTransferBegin UInt64:Index UInt64:IndexTerm UInt32:SnapshotBytes UInt32:SnapshotChecksum Bool:CeilingChecked",
+    "ReplicaTransferBegin UInt64:Index UInt64:IndexTerm UInt32:SnapshotBytes UInt32:SnapshotChecksum Bool:CeilingChecked ?Bytes:EffectiveVoting",
     "ReplicaTransferSnapshot UInt64:Offset Bytes:Chunk",
     "ReplicaTransferWipe",
     "ReplicaTransferEnd UInt64:EntryCount UInt32:EntriesCrc32C",
     "ReplicaTransferAbort",
     "TransferReplicaStateResponse UInt64:Term Bool:Success String:RefusalCode Bool:More",
-    "ReplicaVoteRequest ?EnvelopeHeader:Header UInt64:LastLogIndex UInt64:LastLogTerm",
+    "ReplicaVoteRequest ?EnvelopeHeader:Header UInt64:LastLogIndex UInt64:LastLogTerm OptionalTrailingBytes:EffectiveVoting",
     "ReplicaVoteResponse UInt64:Term Bool:Granted String:RefusalCode",
 ];
 string[] cacheValueMembers =
@@ -163,7 +173,7 @@ static Task GenerateAsync(string[] schema, string messageNamespace, string path,
         output.AddRange(["internal enum NullValue : byte { NullValue }", string.Empty, "internal enum BinaryOperation", "{"]);
         string[] operations = [
             "Unspecified", "SetEntry", "GetEntry", "GetValue", "Remove", "TryAddEntry", "Touch", "RemoveExpiration", "Update",
-            "GetExpiration", "GetOrAdd", "SetDistributed", "GetDistributed", "RefreshDistributed",
+            "GetExpiration", "GetOrAdd", "SetDistributed", "GetDistributed", "RefreshDistributed", "ClusterTopology", "ClusterCall", "ClusterScan", "AtomicRemove",
         ];
         for (var i = 0; i < operations.Length; i++)
             output.Add(string.Create(CultureInfo.InvariantCulture, $"    {operations[i]} = {i},"));
@@ -183,6 +193,10 @@ static Task GenerateAsync(string[] schema, string messageNamespace, string path,
         for (var i = 0; i < fields.Length; i++)
         {
             var kind = fields[i].Kind;
+            if (string.Equals(BareKind(kind), "OptionalTrailingBytes", StringComparison.Ordinal) &&
+                (!string.Equals(kind, "OptionalTrailingBytes", StringComparison.Ordinal) || nested.Contains(name) || i != fields.Length - 1))
+                throw new InvalidDataException($"Optional trailing bytes must be the last field of a top-level message: {name}.");
+
             if (string.Equals(BareKind(kind), "TailBytes", StringComparison.Ordinal)
                 && (!string.Equals(kind, "TailBytes", StringComparison.Ordinal) || nested.Contains(name) || i != fields.Length - 1))
                 throw new InvalidDataException("Tail bytes must be the final field of a top-level frame.");
@@ -440,13 +454,17 @@ static void AddEncoder(
                 "            " + Write(kind[1..], "item"),
             ]);
         }
+        else if (string.Equals(kind, "OptionalTrailingBytes", StringComparison.Ordinal))
+        {
+            lines.AddRange([$"        if (!{field}.IsEmpty)", $"            writer.Bytes({field});"]);
+        }
         else if (flags.TryGetValue(field, out var flag))
         {
             var expression = kind switch
             {
                 "?Timestamp" or "?Duration" when inline => Backing(field),
                 "?Timestamp" or "?Duration" => field + ".Value",
-                "?CacheEntryWire" => $"{field}.GetValueOrDefault()",
+                "?CacheEntryWire" or "?Bytes" => $"{field}.GetValueOrDefault()",
                 "?OperationId" => "operationId",
                 _ => field,
             };
@@ -552,9 +570,13 @@ static void AddDecoder(
         if (kind.StartsWith('*'))
         {
             lines.AddRange([
-                "        var count = reader.ItemCount();", "        for (var i = 0; i < count; i++)",
+                $"        var count{field} = reader.ItemCount();", $"        for (var i = 0; i < count{field}; i++)",
                 $"            message.{field}.Add({Read(kind[1..])});",
             ]);
+        }
+        else if (string.Equals(kind, "OptionalTrailingBytes", StringComparison.Ordinal))
+        {
+            lines.AddRange(["        if (reader.Remaining != 0)", $"            message.{field} = reader.Bytes(out _);"]);
         }
         else if (flags.TryGetValue(field, out var flag))
         {
@@ -646,7 +668,7 @@ static string Declaration(string kind)
         "Trailer" => "Types.Trailer",
         "Null" => "NullValue",
         "String" or "OperationId" => "string",
-        "Bytes" or "TailBytes" => "ReadOnlyMemory<byte>",
+        "Bytes" or "TailBytes" or "OptionalTrailingBytes" => "ReadOnlyMemory<byte>",
         "Int64" => "long",
         "UInt32" => "uint",
         "UInt64" => "ulong",

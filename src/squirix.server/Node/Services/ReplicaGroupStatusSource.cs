@@ -55,7 +55,9 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ReplicaStatusSnapshot>> GetSnapshotsAsync(CancellationToken cancellationToken)
     {
-        var expected = TopologyFingerprint.CreateFromTopology(_topology, _mtls);
+        var expected = _registry.ExplicitMetadataGenesis
+            ? TopologyFingerprint.FromDigest(_registry.TopologyFingerprint.Span)
+            : TopologyFingerprint.CreateFromTopology(_topology, _mtls);
         var groupIds = _registry.GroupIds;
         var snapshots = new List<ReplicaStatusSnapshot>(groupIds.Count);
         for (var i = 0; i < groupIds.Count; i++)
@@ -117,10 +119,11 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
             ? Elected(elected, status.CurrentTerm)
             : Static(groupId, readyMembers * 2 > eligibility.ReplicaCount, status.CurrentTerm);
         var running = role is ReplicaElectionRole.Leader or ReplicaElectionRole.AuthorizedLeader ? _coordinators(groupId) : null;
+        var participants = running?.Eligibility ?? eligibility;
         return new ReplicaStatusSnapshot(
             _nodeId,
             groupId,
-            eligibility.ReplicaCount,
+            participants.ReplicaCount,
             status.CurrentTerm,
             observedTerm,
             status.LastLogIndex,
@@ -141,8 +144,8 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
             Role = role,
             HasAuthority = role == ReplicaElectionRole.AuthorizedLeader,
             ReportsCopies = running != null,
-            Peers = running != null ? ReadPeers(groupId, eligibility, running, status.LastLogIndex) : [],
-            WriteQuorumAvailable = running != null && eligibility.HasWriteMajority(),
+            Peers = running != null ? ReadPeers(groupId, participants, running, status.LastLogIndex) : [],
+            WriteQuorumAvailable = running != null && participants.HasWriteMajority(running.VotingRecord?.Voting),
         };
     }
 
@@ -154,8 +157,9 @@ internal sealed class ReplicaGroupStatusSource : IReplicaStatusSource
     /// <returns>One entry per other copy, in slot order.</returns>
     private ReplicaPeerStatus[] ReadPeers(string groupId, ReplicaEligibility eligibility, ReplicaCommitCoordinator coordinator, ulong lastLogIndex)
     {
-        var members = new string[eligibility.ReplicaCount];
-        _locator.GetReplicaGroup(groupId, members);
+        var members = coordinator.VotingRecord is { } voting
+            ? voting.Members.AsSpan()
+            : _locator.GetReplicaMembers(groupId).AsSpan();
         var peers = new ReplicaPeerStatus[members.Length];
         var count = 0;
         for (var replica = 0; replica < members.Length; replica++)

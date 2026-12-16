@@ -14,6 +14,7 @@ using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Composition;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -108,14 +109,10 @@ public sealed class RespHostingTests
             Resp = new RespOptions { Enabled = true },
             ReplicaCount = replicas,
             ReplicationEnabled = replicas > 1,
+            AutomaticFailoverEnabled = replicas > 1,
+            QuorumReadsEnabled = replicas > 1,
             PersistenceEnabled = true,
         };
-        options.Peers =
-        [
-            new SquirixServerPeerOptions { NodeId = options.NodeId, Uri = options.Uri },
-            new SquirixServerPeerOptions { NodeId = "node-b", Uri = new Uri("https://localhost:6098") },
-            new SquirixServerPeerOptions { NodeId = "node-c", Uri = new Uri("https://localhost:6099") },
-        ];
 
         _ = await Assert.That(options.TryValidate(out var errors)).IsTrue();
         _ = await Assert.That(errors.Count).IsEqualTo(0);
@@ -327,7 +324,7 @@ public sealed class RespHostingTests
     {
         await using var host = await RespTestHost.StartAsync(cancellationToken);
         var services = host.Server.Services;
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false);
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), null, TimeProvider.System, false, NullLogger.Instance);
         var session = new Session(null, cache, 1, TimeProvider.System);
         var requests = RespTestHost.Command("PING") + RespTestHost.Command("PING");
         await using var stream = new StalledReplyStream(Encoding.UTF8.GetBytes(requests));

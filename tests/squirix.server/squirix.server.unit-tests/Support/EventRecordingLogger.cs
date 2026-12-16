@@ -11,6 +11,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.Replication;
 
 namespace Squirix.Server.UnitTests.Support;
 

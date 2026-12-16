@@ -6,6 +6,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Errors;
 using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
@@ -94,7 +95,8 @@ internal sealed class ReplicaCommitBatchFormer
         mutation.OperationScope,
         mutation.OperationId,
         mutation.OperationFingerprint.Length,
-        mutation.OutcomePayload.Length);
+        mutation.OutcomePayload.Length,
+        mutation.RoutingKey.Length);
 
     /// <summary>Takes the head of the queue into the batch, unless the batch is full or the head repeats a key or an identity of it.</summary>
     /// <param name="candidate">The head of the queue.</param>
@@ -122,6 +124,15 @@ internal sealed class ReplicaCommitBatchFormer
     /// <returns><see langword="true" /> when the batch can take another write.</returns>
     private async Task<bool> DecideAsync(ReplicaCommitRequestBase candidate, bool queued, ulong index, CancellationToken cancellationToken)
     {
+        if (_committer.Applier.SourceAuthority?.Blocks(candidate.Scope, candidate.Key) == true)
+        {
+            candidate.Fail(ServerOpContract.SlotTransferInProgress());
+            if (queued)
+                _committer.Combiner.RemoveHead(candidate);
+
+            return true;
+        }
+
         var retained = _log != null && _log.Idempotency.Lookup(candidate.Scope, candidate.OperationId, [], out _) != GroupIdempotencyLookup.Miss;
         if (retained && Entries.Count > 0)
         {
@@ -129,7 +140,7 @@ internal sealed class ReplicaCommitBatchFormer
             return false;
         }
 
-        if (retained && candidate.ReplayBeforePrepare && _committer.TryReplayRetained(candidate))
+        if (ReplayOrRefuse(candidate, retained))
         {
             if (queued)
                 _committer.Combiner.RemoveHead(candidate);
@@ -155,6 +166,21 @@ internal sealed class ReplicaCommitBatchFormer
             _committer.Combiner.RemoveHead(candidate);
 
         return more;
+    }
+
+    private bool ReplayOrRefuse(ReplicaCommitRequestBase candidate, bool retained)
+    {
+        var dynamicGroup = _committer.Registry.EntryPolicy.IsDynamic;
+        if (retained && (dynamicGroup || candidate.ReplayBeforePrepare) && _committer.TryReplayRetained(candidate))
+            return true;
+
+        // A miss can mean collection on a previous owner. Only a fresh identity can start a new effect.
+        if (!dynamicGroup || (_log != null && ReplicaOperationWindow.CanStart(
+            candidate.OperationId, _committer.Clock.GetUtcNow(), _log.Idempotency.Floors.Read(RedisHashSlot.GetSlot(candidate.Key)))))
+            return false;
+
+        candidate.Fail(ServerOpContract.CommitOutcomeUnknown());
+        return true;
     }
 
     private bool Fits(long charge, int payloadBytes) =>

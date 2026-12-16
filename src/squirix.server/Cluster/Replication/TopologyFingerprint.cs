@@ -44,6 +44,8 @@ internal sealed class TopologyFingerprint : IEquatable<TopologyFingerprint>
     /// <inheritdoc />
     public bool Equals([NotNullWhen(true)] TopologyFingerprint? other) => other != null && _digest.Equals(other._digest);
 
+    internal static TopologyFingerprint FromDigest(ReadOnlySpan<byte> digest) => new(digest);
+
     /// <summary>Computes a topology fingerprint from canonical inputs.</summary>
     /// <param name="inputs">Fingerprint inputs.</param>
     /// <returns>A fixed-length topology fingerprint.</returns>
@@ -67,7 +69,7 @@ internal sealed class TopologyFingerprint : IEquatable<TopologyFingerprint>
         AppendString(hasher, inputs.ClusterId);
         AppendInt32(hasher, inputs.ReplicaCount);
         AppendInt32(hasher, inputs.Policy.MaxReplicaCount);
-        AppendInt32(hasher, inputs.VirtualNodes);
+        AppendInt32(hasher, Squirix.Transport.Wire.RedisHashSlot.Count);
         AppendUInt64(hasher, inputs.ConfigurationGeneration);
         AppendString(hasher, inputs.MinClusterPackageVersion);
         AppendInt32(hasher, inputs.AutomaticFailoverEnabled ? 1 : 0);
@@ -117,7 +119,6 @@ internal sealed class TopologyFingerprint : IEquatable<TopologyFingerprint>
                 ClusterId = topology.ClusterId,
                 ConfigurationGeneration = topology.ConfigurationGeneration,
                 ReplicaCount = topology.ReplicaCount,
-                VirtualNodes = topology.VirtualNodes,
                 Peers = fingerprintPeers,
                 Policy = FingerprintPolicy.Default,
                 MinClusterPackageVersion = PolicyOptions.MinClusterPackageVersion,

@@ -42,11 +42,44 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
     [Test]
     public async Task AppendReplyCarriesMemoryPressure()
     {
-        var flagged = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9, MemoryPressure = true });
-        var plain = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9 });
+        var flagged = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9, MemoryPressure = true }, 1);
+        var plain = ReplicaRpcGateway.MapAppendResponse(new AppendReplicaEntriesResponse { Success = true, Term = 3, LastLogIndex = 9 }, 1);
 
         _ = await Assert.That((flagged.Success, flagged.CurrentTerm, flagged.LastLogIndex, flagged.MemoryPressure)).IsEqualTo((true, 3UL, 9UL, true));
         _ = await Assert.That(plain.MemoryPressure).IsFalse();
+    }
+
+    /// <summary>The time sample survives serialization only for an accepted append with usable clocks.</summary>
+    /// <param name="success">Whether the follower accepted the append.</param>
+    /// <param name="ticks">The UTC ticks supplied by the follower.</param>
+    /// <param name="sent">Local monotonic timestamp before the request.</param>
+    /// <param name="sampled">Whether the response can supply a clock observation.</param>
+    [Test]
+    [Arguments(true, 638700000000000000UL, 123L, true)]
+    [Arguments(false, 638700000000000000UL, 123L, false)]
+    [Arguments(true, 638700000000000000UL, 0L, false)]
+    [Arguments(true, 0UL, 123L, false)]
+    [Arguments(true, 3155378976000000000UL, 123L, false)]
+    [Arguments(true, ulong.MaxValue, 123L, false)]
+    public async Task AppendClockSampleRoundTrips(bool success, ulong ticks, long sent, bool sampled)
+    {
+        var refusal = success ? string.Empty : FollowerLogRefusal.LogMismatch;
+        var response = new AppendReplicaEntriesResponse
+        {
+            Success = success,
+            Term = 7,
+            LastLogIndex = 23,
+            MemoryPressure = true,
+            RefusalCode = refusal,
+            ObservedUtcTicks = ticks,
+        };
+        var decoded = AppendReplicaEntriesResponse.Parser.ParseBorrowed(response.ToByteArray());
+        _ = await Assert.That(decoded.ObservedUtcTicks).IsEqualTo(ticks);
+        var result = ReplicaRpcGateway.MapAppendResponse(decoded, sent);
+        _ = await Assert.That((result.Success, result.CurrentTerm, result.LastLogIndex, result.RefusalCode)).IsEqualTo((success, 7UL, 23UL, refusal));
+        _ = await Assert.That(result.MemoryPressure).IsTrue();
+        _ = await Assert.That(result.ObservedUtcTicks).IsEqualTo(sampled ? long.CreateChecked(ticks) : 0);
+        _ = await Assert.That(result.SentTimestamp).IsEqualTo(sampled ? sent : 0);
     }
 
     /// <summary>The request of a batch carries each entry as its position and the bytes of the entry, which are the very buffer of the entry.</summary>
@@ -82,6 +115,47 @@ public sealed class ReplicaRpcGatewayTests : ServerUnitTestBase
         await SequenceAssert.EqualAsync(fingerprint, mapped.TopologyFingerprint.ToArray());
         await SequenceAssert.EqualAsync(fingerprint, request.Header!.TopologyFingerprint.ToArray());
         _ = await Assert.That(request.Header.TopologyFingerprint.Equals(fingerprint)).IsTrue().Because("The fingerprint must be wrapped, not copied.");
+    }
+
+    /// <summary>Maps the leader identity through the append wire request and leaves older static requests unchanged.</summary>
+    [Test]
+    public async Task AppendRoundTripsEffectiveVoting()
+    {
+        var stable = ReplicaVotingConfiguration.Stable(3);
+        var configuration = new ReplicaVotingRecord(1, 1, [PeerNodeId, "n1", "n2"], in stable);
+        var header = Header();
+        var plain = ReplicaRpcGateway.MapRequest(in header, Batch());
+        var staticBytes = new byte[plain.CalculateSize()];
+        plain.WriteTo(staticBytes);
+
+        var dynamicHeader = header with { EffectiveVotingBytes = ReplicaVotingRecordCodec.Encode(configuration) };
+        var request = ReplicaRpcGateway.MapRequest(in dynamicHeader, Batch());
+        var bytes = new byte[request.CalculateSize()];
+        request.WriteTo(bytes);
+        var parsed = AppendReplicaEntriesRequest.Parser.ParseFrom(bytes, 0, bytes.Length);
+        var batch = SquirixReplicationServiceAdapter.BuildFollowerBatch(parsed, parsed.Header!);
+        _ = await Assert.That(batch.EffectiveVoting!.SameConfiguration(configuration)).IsTrue();
+        _ = await Assert.That((parsed.PrevLogIndex, parsed.PrevLogTerm, parsed.LeaderCommitIndex)).IsEqualTo((plain.PrevLogIndex, plain.PrevLogTerm, plain.LeaderCommitIndex));
+        _ = await Assert.That((staticBytes[0] & 32) == 0).IsTrue();
+        _ = await Assert.That((bytes[0] & 32) != 0).IsTrue();
+        _ = await Assert.That(AppendReplicaEntriesRequest.Parser.ParseFrom(staticBytes, 0, staticBytes.Length).EffectiveVoting.IsEmpty).IsTrue();
+    }
+
+    /// <summary>An append to a learner whose channel is pending registration reports transport unavailability.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task AppendToUnregisteredPeerIsUnavailable(CancellationToken cancellationToken)
+    {
+        using var meter = new Meter("Squirix");
+        using var parking = new ParkingClient();
+        await using var pool = CreatePool(parking, meter);
+        var gateway = new ReplicaRpcGateway(pool);
+
+        var call = gateway.AppendEntriesAsync("n4", Header(), Batch(), cancellationToken);
+
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(parking.Arrived.IsCompleted).IsFalse();
     }
 
     /// <summary>Disposing the pool cancels a replication call in flight, which fails, and disposes the call's client only after that.</summary>

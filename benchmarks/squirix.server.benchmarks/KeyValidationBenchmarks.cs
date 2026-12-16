@@ -14,6 +14,7 @@ namespace Squirix.Server.Benchmarks;
 public class KeyValidationBenchmarks
 {
     private const string CacheName = "orders-cache";
+    private const int ValidationsPerInvoke = 16;
     private string _key = string.Empty;
     private ReadOnlyMemory<byte> _asciiKey;
     private ReadOnlyMemory<byte> _multibyteKey;
@@ -35,10 +36,17 @@ public class KeyValidationBenchmarks
         _ = _operations.ForCache(CacheName);
     }
 
-    /// <summary>Validates the key.</summary>
-    /// <returns>Whether the key is valid.</returns>
-    [Benchmark]
-    public bool ValidateKey() => CacheKeyValidator.TryValidate(_key, out _);
+    /// <summary>Amortizes the harness overhead of validating short keys.</summary>
+    /// <returns>Whether every validation succeeded.</returns>
+    [Benchmark(OperationsPerInvoke = ValidationsPerInvoke)]
+    public bool ValidateKey()
+    {
+        var valid = true;
+        for (var index = 0; index < ValidationsPerInvoke; index++)
+            valid &= CacheKeyValidator.TryValidate(_key, out _);
+
+        return valid;
+    }
 
     /// <summary>Prepares an ASCII key from its UTF-8 representation.</summary>
     /// <returns>Whether the key is valid.</returns>

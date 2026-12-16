@@ -72,10 +72,13 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         _senders = senders;
         _lagging = lagging;
         Term = term;
+        VotingConfiguration = status.VotingConfiguration;
         _prevLogIndex = status.LastLogIndex;
         _prevLogTerm = status.LastLogTerm;
         _commitIndex = status.CommitIndex;
     }
+
+    internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
     /// <summary>Gets the group log index after the last entry this pipeline appended locally, or after the seeded status.</summary>
     /// <remarks>Read by the committer under its gate, between commits, once the commit that last appended has completed.</remarks>
@@ -84,9 +87,31 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     /// <summary>Gets the leader term the pipeline appends and replicates in.</summary>
     internal ulong Term { get; }
 
+    internal ReplicaVotingRecord? VotingConfiguration { get; }
+
+    internal ReplicaExpiryQuorum? ExpiryQuorum { get; init; }
+
     /// <summary>Initializes the read-index rounds of an elected leader, which observe every follower reply; none for a static leader.</summary>
     /// <remarks>The pipeline closes them together with its senders.</remarks>
     internal ReplicaReadIndexRound? ReadIndex { private get; init; }
+
+    /// <summary>Gets a value indicating whether the read index is delaying a foreground read.</summary>
+    internal bool HasSlowRead => ReadIndex?.HasSlowRead == true;
+
+    /// <summary>Gets a value indicating whether a follower sender has built up a large pending queue.</summary>
+    internal bool HasFollowerBacklog
+    {
+        get
+        {
+            foreach (var sender in _senders)
+            {
+                if (sender.HasBacklogPressure)
+                    return true;
+            }
+
+            return false;
+        }
+    }
 
     /// <summary>Initializes a value indicating whether an elected tenure prevents reuse of a lost local index in the same term after restart.</summary>
     internal bool AllowEarlyReplication { private get; init; }
@@ -167,16 +192,18 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
         var count = mutations.Count;
         var first = mutations[0];
+        var groupId = EntryPolicy.IsDynamic ? _log.GroupId : string.Empty;
         var entries = new FollowerLogEntry[count];
         for (var i = 0; i < count; i++)
         {
             var mutation = mutations[i];
             if (mutation.Term != first.Term || mutation.LogIndex != _prevLogIndex + 1 + ulong.CreateChecked(i))
                 throw new InvalidOperationException("Prepared mutations must be a dense run of one term that follows the last appended entry.");
-            if (!ReplicaLogCodec.IsWellFormed(mutation.CanonicalPayload.Span, mutation.LogIndex, mutation.Term))
-                throw new InvalidOperationException("Prepared mutation carries an undecodable canonical payload.");
+            var entry = new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload);
+            if (!EntryPolicy.IsWellFormed(groupId, in entry))
+                throw new InvalidOperationException("Prepared mutation is not permitted by the group's record format.");
 
-            entries[i] = new FollowerLogEntry(mutation.LogIndex, mutation.Term, mutation.CanonicalPayload);
+            entries[i] = entry;
         }
 
         var commitIndex = _commitIndex;
@@ -210,7 +237,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     /// <inheritdoc />
     /// <remarks>Every entry the coordinator applies, its own and those a late majority commits, advances the committer's applied index.</remarks>
     public ValueTask ApplyMemoryAsync(PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
-        _applier.ApplyAsync(mutation.LogIndex, mutation.CanonicalPayload, cancellationToken);
+        _applier.ApplyAsync(mutation.LogIndex, mutation.CanonicalPayload, cancellationToken, _log);
 
     /// <inheritdoc />
     /// <remarks>Called under the commit gate and from background follower observation; it never waits and never throws.</remarks>

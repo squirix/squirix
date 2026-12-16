@@ -74,4 +74,7 @@ internal enum PeerOperation : byte
 
     /// <summary>Requests a pre-vote on behalf of a retired leader.</summary>
     TransferPreVote = 23,
+
+    /// <summary>Executes one authorized action of an immutable catalog handoff interval.</summary>
+    SlotHandoff = 24,
 }

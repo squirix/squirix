@@ -1372,8 +1372,8 @@ jobs:
                     set -euo pipefail
                     filters=(
                       '*ReplicaPlacementBenchmarks.*'
-                      '*ReplicaPlacementBenchmarks.GetReplicaGroupRfOne'
-                      '*ReplicaPlacementBenchmarks.GetReplicaGroupRfTwo'
+                      '*ReplicaPlacementBenchmarks.RouteKeyRfThree'
+                      '*ReplicaPlacementBenchmarks.RouteKeyRfFive'
                       '*ReplicaPlacementBenchmarks.GetReplicaGroupRfThree'
                       '*ReplicaPlacementBenchmarks.GetReplicaGroupRfFive'
                       '*FollowerAppendBenchmarks.*'

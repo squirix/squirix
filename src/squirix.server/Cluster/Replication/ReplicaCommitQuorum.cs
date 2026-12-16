@@ -3,10 +3,11 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
-/// <summary>Tracks identity-verified contiguous durable progress for a fixed replica group.</summary>
+/// <summary>Tracks identity-verified contiguous durable progress for a replica configuration.</summary>
 [ThreadSafe]
 internal sealed class ReplicaCommitQuorum
 {
@@ -14,6 +15,7 @@ internal sealed class ReplicaCommitQuorum
     internal const int MaxBufferedAcks = 64;
 
     private readonly ReplicaEligibility? _eligibility;
+    private readonly ReplicaVotingConfiguration _voting;
     private readonly Dictionary<int, HashSet<ulong>> _futureAcks = [];
     private readonly ulong[] _matchIndexes;
     private readonly Lock _sync = new();
@@ -25,16 +27,24 @@ internal sealed class ReplicaCommitQuorum
     /// <param name="initialMatchIndex">Initial contiguous durable index for every replica.</param>
     /// <param name="eligibility">Optional authority that excludes non-ready participants.</param>
     internal ReplicaCommitQuorum(int replicaCount, ulong initialMatchIndex = 0, ReplicaEligibility? eligibility = null)
+        : this(StableConfiguration(replicaCount), initialMatchIndex, eligibility)
     {
-        if (replicaCount is < 1 or > PolicyOptions.MaxReplicaCount)
-            throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount}.");
-        if (eligibility != null && eligibility.ReplicaCount != replicaCount)
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="ReplicaCommitQuorum" /> class.</summary>
+    /// <param name="voting">The configuration whose durable majorities certify commitment.</param>
+    /// <param name="initialMatchIndex">Initial contiguous durable index for every replica.</param>
+    /// <param name="eligibility">Optional authority that excludes non-ready participants.</param>
+    internal ReplicaCommitQuorum(in ReplicaVotingConfiguration voting, ulong initialMatchIndex = 0, ReplicaEligibility? eligibility = null)
+    {
+        if (eligibility != null && eligibility.ReplicaCount != voting.SlotCount)
             throw new ArgumentException("Eligibility replica count must match the quorum replica count.", nameof(eligibility));
 
-        ReplicaCount = replicaCount;
+        ArgumentOutOfRangeException.ThrowIfZero(voting.SlotCount);
+        ReplicaCount = voting.SlotCount;
         _eligibility = eligibility;
-        RequiredCopies = (replicaCount / 2) + 1;
-        _matchIndexes = new ulong[replicaCount];
+        _voting = voting;
+        _matchIndexes = new ulong[ReplicaCount];
         if (initialMatchIndex == 0)
             return;
 
@@ -59,7 +69,7 @@ internal sealed class ReplicaCommitQuorum
 
     internal int ReplicaCount { get; }
 
-    internal int RequiredCopies { get; }
+    internal int RequiredCopies => _voting.NewMajority;
 
     /// <summary>Raises the recorded match index of a replica to a leader-verified durable position.</summary>
     /// <param name="replicaIndex">Zero-based replica slot.</param>
@@ -111,8 +121,7 @@ internal sealed class ReplicaCommitQuorum
             for (var i = 0; i < matches.Length; i++)
                 matches[i] = _eligibility?.CanCountInWriteQuorum(i) != false ? _matchIndexes[i] : 0UL;
 
-            matches.Sort();
-            var majorityIndex = matches[^RequiredCopies];
+            var majorityIndex = _voting.CommittableIndex(matches);
             return Math.Max(currentCommitIndex, Math.Min(lastLogIndex, majorityIndex));
         }
     }
@@ -193,6 +202,11 @@ internal sealed class ReplicaCommitQuorum
 
         return changed.WaitAsync(cancellationToken);
     }
+
+    private static ReplicaVotingConfiguration StableConfiguration(int replicaCount) =>
+        replicaCount is >= 1 and <= PolicyOptions.MaxReplicaCount
+            ? ReplicaVotingConfiguration.Stable(replicaCount)
+            : throw new ArgumentOutOfRangeException(nameof(replicaCount), $"Replica count must be between 1 and {PolicyOptions.MaxReplicaCount}.");
 
     /// <summary>Advances one replica through buffered future indexes while they form a contiguous run.</summary>
     /// <param name="replicaIndex">Zero-based replica slot.</param>

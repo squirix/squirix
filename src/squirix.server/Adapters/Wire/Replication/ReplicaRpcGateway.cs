@@ -27,15 +27,22 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         using var lease = _pool.LeaseChannel(nodeId, cancellationToken);
-        var response = await lease.Client.SendAsync(PeerOperation.AppendReplicaEntries, MapRequest(in header, in batch), AppendReplicaEntriesResponse.Parser, lease.Token).ConfigureAwait(false);
-        return MapAppendResponse(response);
+        var request = MapRequest(in header, in batch);
+        var sentTimestamp = TimeProvider.System.GetTimestamp();
+        var response = await lease.Client.SendAsync(PeerOperation.AppendReplicaEntries, request, AppendReplicaEntriesResponse.Parser, lease.Token).ConfigureAwait(false);
+        return MapAppendResponse(response, sentTimestamp);
     }
 
     /// <inheritdoc />
     public async Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
     {
         using var lease = _pool.LeaseChannel(target, cancellationToken);
-        var request = new LeadershipTransferRequest { Header = MapHeader(in header), Target = target };
+        var request = new LeadershipTransferRequest
+        {
+            Header = MapHeader(in header),
+            Target = target,
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
+        };
         _ = await lease.Client.SendAsync(PeerOperation.TransferLeadership, request, ReplicaVoteResponse.Parser, lease.Token).ConfigureAwait(false);
     }
 
@@ -73,11 +80,18 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
 
     /// <summary>Maps the wire reply of an append to the outcome the leader works with.</summary>
     /// <param name="response">The wire reply.</param>
-    /// <returns>The outcome, which carries the memory pressure flag of the follower; an older node never sets it.</returns>
-    internal static FollowerLogAppendResult MapAppendResponse(AppendReplicaEntriesResponse response)
+    /// <param name="sentTimestamp">The leader's local monotonic timestamp immediately before sending the request.</param>
+    /// <returns>The append outcome and an optional time sample from a successful responder.</returns>
+    internal static FollowerLogAppendResult MapAppendResponse(AppendReplicaEntriesResponse response, long sentTimestamp)
     {
         ArgumentNullException.ThrowIfNull(response);
-        return new FollowerLogAppendResult(response.Success, response.RefusalCode, response.Term, response.LastLogIndex) { MemoryPressure = response.MemoryPressure };
+        var sampled = response.Success && sentTimestamp > 0 && response.ObservedUtcTicks > 0 && response.ObservedUtcTicks <= ulong.CreateChecked(DateTime.MaxValue.Ticks);
+        return new FollowerLogAppendResult(response.Success, response.RefusalCode, response.Term, response.LastLogIndex)
+        {
+            MemoryPressure = response.MemoryPressure,
+            ObservedUtcTicks = sampled ? long.CreateChecked(response.ObservedUtcTicks) : 0,
+            SentTimestamp = sampled ? sentTimestamp : 0,
+        };
     }
 
     /// <summary>Maps an append batch to its wire request; the entry payloads are wrapped, not copied.</summary>
@@ -87,6 +101,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
     internal static AppendReplicaEntriesRequest MapRequest(in ReplicaRpcHeader header, in FollowerBatch batch) => new()
     {
         Header = MapHeader(in header),
+        EffectiveVoting = header.EffectiveVotingBytes,
         PrevLogIndex = batch.PrevLogIndex,
         PrevLogTerm = batch.PrevLogTerm,
         LeaderCommitIndex = batch.LeaderCommitIndex,
@@ -110,6 +125,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
             },
             LastLogIndex = lastLogIndex,
             LastLogTerm = lastLogTerm,
+            EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
         };
     }
 

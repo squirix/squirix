@@ -24,7 +24,13 @@ internal static class FollowerLogSnapshot
             lastIncludedIndex,
             lastIncludedIndex,
             outcomes,
-            capturedUtc);
+            capturedUtc)
+        {
+            VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+            OperationFloorImage = owner.Idempotency.Floors.Capture(),
+            SourceFenceImage = CaptureSourceFences(journal, lastIncludedIndex),
+            TargetStageImage = CaptureTargetStages(journal, lastIncludedIndex),
+        };
     }
 
     /// <summary>Captures the durable prefix and its offsets while the log gate is held.</summary>
@@ -36,7 +42,7 @@ internal static class FollowerLogSnapshot
     {
         var eligible = index != 0UL && index == owner.Meta.LastAppliedIndex && index <= owner.Meta.CommitIndex && index <= owner.LastLogIndex &&
                        index >= journal.SnapshotBaseline.LastIncludedIndex;
-        if (!eligible)
+        if (!eligible || journal.TargetStages.Pins(index))
             return (GroupCompactionOutcome.NotReady, null);
 
         if (owner.Idempotency.HasUnresolvedThrough(index))
@@ -207,6 +213,18 @@ internal static class FollowerLogSnapshot
             : null;
     }
 
+    private static ReadOnlyMemory<byte> CaptureTargetStages(FollowerLogJournal journal, ulong through)
+    {
+        var stages = journal.TargetStages.At(through);
+        return stages.IsEmpty ? default : ReplicaTargetStageCheckpoint.Pack(stages);
+    }
+
+    private static ReadOnlyMemory<byte> CaptureSourceFences(FollowerLogJournal journal, ulong through)
+    {
+        var fences = journal.SourceHandoff.At(through);
+        return fences.IsEmpty ? default : ReplicaSourceHandoffCodec.Pack(fences);
+    }
+
     private static GroupSnapshot BuildSnapshotFromBaseline(FollowerLogJournal journal, IFollowerLogContext owner, ulong lastIncludedIndex)
     {
         // The covered index may be the snapshot base itself, whose frame was already compacted away.
@@ -222,7 +240,13 @@ internal static class FollowerLogSnapshot
             lastIncludedIndex,
             lastIncludedIndex,
             outcomes,
-            capturedUtc);
+            capturedUtc)
+        {
+            VotingConfiguration = journal.Voting.At(lastIncludedIndex),
+            OperationFloorImage = owner.Idempotency.Floors.Capture(),
+            SourceFenceImage = CaptureSourceFences(journal, lastIncludedIndex),
+            TargetStageImage = CaptureTargetStages(journal, lastIncludedIndex),
+        };
     }
 
     private static async Task<GroupCompactionResult> CompactAsync(
@@ -244,9 +268,7 @@ internal static class FollowerLogSnapshot
         if (RefuseCompactionSnapshot(owner, journal, in snapshotValue) is { } refusal)
             return new GroupCompactionResult(false, null, refusal);
 
-        var included = snapshotValue.LastIncludedIndex;
-
-        journal.AdvanceBaseline(new SnapshotBaseline(included, snapshotValue.LastIncludedTerm));
+        journal.AdvanceBaseline(SnapshotBaseline.From(in snapshotValue));
         var removedBytes = retained.Offset - GroupLogSlots.HeaderSize;
         await RetainWalAsync(journal, owner, retained, removedBytes, snapshotValue, preparedWal, cancellationToken).ConfigureAwait(false);
 
@@ -263,7 +285,7 @@ internal static class FollowerLogSnapshot
         Guid preparedWal = default)
     {
         var snapshot = capture.Snapshot;
-        owner.RestoreBaseline(new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm));
+        owner.RestoreBaseline(SnapshotBaseline.From(in snapshot));
         var compacted = await CompactAsync(journal, owner, (capture.RetainedOffset, capture.PreviousIndex + 1UL), verified, preparedWal, cancellationToken).ConfigureAwait(false);
         return compacted.Success ? GroupCompactionOutcome.Compacted : GroupCompactionOutcome.NotReady;
     }
@@ -313,6 +335,7 @@ internal static class FollowerLogSnapshot
         try
         {
             owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, snapshot.LastIncludedIndex, owner.LastLogIndex);
+            owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
         }
         catch
         {

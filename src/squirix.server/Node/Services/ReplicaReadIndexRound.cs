@@ -1,5 +1,5 @@
 using System;
-using System.Numerics;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -30,7 +30,7 @@ namespace Squirix.Server.Node.Services;
 internal sealed class ReplicaReadIndexRound
 {
     private readonly int _leaderSlot;
-    private readonly int _majority;
+    private readonly ReplicaVotingConfiguration _voting;
     private readonly Lock _sync = new();
     private readonly ulong _term;
     private Round? _current;
@@ -43,15 +43,37 @@ internal sealed class ReplicaReadIndexRound
     /// <param name="replicaCount">The number of replicas of the group, the leader included; at most 64.</param>
     /// <param name="leaderSlot">The slot of the leader, which counts toward every majority without answering.</param>
     internal ReplicaReadIndexRound(ulong term, int replicaCount, int leaderSlot)
+        : this(term, ReplicaVotingConfiguration.Stable(replicaCount), leaderSlot)
+    {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="ReplicaReadIndexRound" /> class.</summary>
+    /// <param name="term">The leader term of the pipeline.</param>
+    /// <param name="voting">The voting configuration that must confirm the read.</param>
+    /// <param name="leaderSlot">The lead voter slot.</param>
+    internal ReplicaReadIndexRound(ulong term, in ReplicaVotingConfiguration voting, int leaderSlot)
     {
         ArgumentOutOfRangeException.ThrowIfZero(term);
-        ArgumentOutOfRangeException.ThrowIfLessThan(replicaCount, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(replicaCount, 64);
         ArgumentOutOfRangeException.ThrowIfNegative(leaderSlot);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(leaderSlot, replicaCount);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(leaderSlot, voting.SlotCount);
+        if (!voting.Contains(leaderSlot))
+            throw new ArgumentException("The read leader must belong to the voting configuration.", nameof(leaderSlot));
+
         _term = term;
-        _majority = (replicaCount / 2) + 1;
+        _voting = voting;
         _leaderSlot = leaderSlot;
+    }
+
+    internal ReplicaExpiryQuorum? ExpiryQuorum { private get; init; }
+
+    /// <summary>Gets a value indicating whether a foreground read has waited on this round for at least ten milliseconds.</summary>
+    internal bool HasSlowRead
+    {
+        get
+        {
+            lock (_sync)
+                return _current is { } round && Stopwatch.GetElapsedTime(round.Started) >= TimeSpan.FromMilliseconds(10);
+        }
     }
 
     /// <summary>Waits until a round that started after this call confirms the leader term, and returns its read index.</summary>
@@ -121,6 +143,8 @@ internal sealed class ReplicaReadIndexRound
         if (!IsFollowerContact(slot, in reply))
             return;
 
+        // Publish the clock sample before a quorum can wake a TTL reader on another thread.
+        ExpiryQuorum?.Observe(slot, in reply);
         Round confirmed;
         TaskCompletionSource? idle;
         lock (_sync)
@@ -129,7 +153,7 @@ internal sealed class ReplicaReadIndexRound
                 return;
 
             round.Acknowledged |= 1UL << slot;
-            if (BitOperations.PopCount(round.Acknowledged) + 1 < _majority)
+            if (!_voting.HasQuorum(round.Acknowledged | (1UL << _leaderSlot)))
                 return;
 
             confirmed = round;
@@ -154,7 +178,7 @@ internal sealed class ReplicaReadIndexRound
     /// <param name="reply">The reply.</param>
     /// <returns><see langword="false" /> for another term, the leader's own slot, a slot out of range, or a reply that is not a contact.</returns>
     private bool IsFollowerContact(int slot, in FollowerLogAppendResult reply) =>
-        reply.CurrentTerm == _term && slot != _leaderSlot && slot is >= 0 and < 64 && IsContact(in reply);
+        reply.CurrentTerm == _term && slot != _leaderSlot && _voting.Contains(slot) && IsContact(in reply);
 
     /// <summary>Creates the refusal of one reader of a failed round.</summary>
     /// <returns>The refusal.</returns>
@@ -196,7 +220,7 @@ internal sealed class ReplicaReadIndexRound
             var readIndex = commitIndex(state);
             var sequence = _started + 1;
             Volatile.Write(ref _started, sequence);
-            if (_majority <= 1)
+            if (_voting.HasQuorum(1UL << _leaderSlot))
                 return (Task.FromResult(true), readIndex, null, false);
 
             _current = new Round(sequence, readIndex);
@@ -247,6 +271,8 @@ internal sealed class ReplicaReadIndexRound
         internal ulong ReadIndex { get; }
 
         internal long Sequence { get; }
+
+        internal long Started { get; } = Stopwatch.GetTimestamp();
     }
 
     /// <summary>Follower transport that hands every reply, with the ticket taken before its request, to the rounds.</summary>

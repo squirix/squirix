@@ -4,18 +4,21 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Text.Unicode;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Core;
 
 /// <summary>Central validation for user cache entry keys.</summary>
 internal static class CacheKeyValidator
 {
-    /// <summary>Maximum allowed length for a cache key (Unicode scalar values; .NET string length).</summary>
-    internal const int MaxLength = 1024;
+    /// <summary>Maximum allowed length for a cache key in UTF-16 code units.</summary>
+    internal const int MaxLength = RedisHashSlot.MaxKeyLength;
 
     /// <summary>Maps U+0000 through U+001F and U+0080 through U+009F to zero. DEL is checked separately.</summary>
     private const ushort ControlRangeMask = 0xFF60;
     private const ushort DeleteControl = 0x007F;
+    private const ushort FirstPrintable = ' ';
+    private const ushort PrintableWidth = '~' - FirstPrintable;
 
     private const string TooLongMessage = "Cache key exceeds the maximum length of 1024 characters.";
 
@@ -28,6 +31,7 @@ internal static class CacheKeyValidator
         ServerKeyValidationError.Required => "Cache key is required.",
         ServerKeyValidationError.TooLong => TooLongMessage,
         ServerKeyValidationError.ControlCharacters => "Cache key contains control characters.",
+        ServerKeyValidationError.InvalidEncoding => "Cache key contains invalid UTF-16.",
         _ => throw new ArgumentOutOfRangeException(nameof(error), "Unsupported cache key validation error."),
     };
 
@@ -49,9 +53,22 @@ internal static class CacheKeyValidator
             return false;
         }
 
+        // Printable ASCII excludes both control characters and UTF-16 surrogates.
+        if (IsPrintableAscii(key))
+        {
+            error = default;
+            return true;
+        }
+
         if (ContainsControl(key))
         {
             error = ServerKeyValidationError.ControlCharacters;
+            return false;
+        }
+
+        if (!RedisHashSlot.IsWellFormedUtf16(key))
+        {
+            error = ServerKeyValidationError.InvalidEncoding;
             return false;
         }
 
@@ -95,6 +112,50 @@ internal static class CacheKeyValidator
     /// <exception cref="ArgumentException">Thrown when <paramref name="key" /> is invalid.</exception>
     internal static string Validate(string? key, string parameterName, IRoutedKeyContext? routing = null) =>
         TryValidate(key, routing, out var error) ? key! : throw new ArgumentException(GetMessage(error), parameterName);
+
+    private static bool IsPrintableAscii(ReadOnlySpan<char> key)
+    {
+        // Unsigned subtraction puts both control characters and non-ASCII units above the printable range.
+        var units = MemoryMarshal.Cast<char, ushort>(key);
+        if (Vector256.IsHardwareAccelerated && units.Length >= Vector256<ushort>.Count)
+        {
+            var start = Vector256.Create(FirstPrintable);
+            var limit = Vector256.Create(PrintableWidth);
+            var last = units.Length - Vector256<ushort>.Count;
+            for (var offset = 0; offset < last; offset += Vector256<ushort>.Count)
+            {
+                if (Vector256.GreaterThanAny(Vector256.Create(units[offset..]) - start, limit))
+                    return false;
+            }
+
+            return !Vector256.GreaterThanAny(Vector256.Create(units[last..]) - start, limit);
+        }
+
+        if (Vector128.IsHardwareAccelerated && units.Length >= Vector128<ushort>.Count)
+            return IsPrintableAscii128(units);
+
+        foreach (var unit in units)
+        {
+            if (unit is < ' ' or > '~')
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsPrintableAscii128(ReadOnlySpan<ushort> units)
+    {
+        var start = Vector128.Create(FirstPrintable);
+        var limit = Vector128.Create(PrintableWidth);
+        var last = units.Length - Vector128<ushort>.Count;
+        for (var offset = 0; offset < last; offset += Vector128<ushort>.Count)
+        {
+            if (Vector128.GreaterThanAny(Vector128.Create(units[offset..]) - start, limit))
+                return false;
+        }
+
+        return !Vector128.GreaterThanAny(Vector128.Create(units[last..]) - start, limit);
+    }
 
     /// <summary>Checks the key for C0 and C1 control characters.</summary>
     /// <param name="key">The key to inspect.</param>

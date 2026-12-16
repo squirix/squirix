@@ -10,6 +10,9 @@ namespace Squirix;
 [Immutable]
 public readonly record struct CacheEntryResult<T>(bool Found, CacheEntry<T>? Entry)
 {
+    /// <summary>Gets the opaque version of an entry in a dynamic cluster, when available.</summary>
+    public string? VersionToken { get; init; }
+
     /// <summary>Gets the absolute expiration time when found.</summary>
     public DateTime? ExpiresUtc => Entry?.ExpiresUtc;
 

@@ -124,11 +124,11 @@ internal static class RuntimeServiceRegistration
             _ = services.Own(sp => new NodeCache<StoredValue>(
                 sp.Require<TimeProvider>(),
                 sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),
+                (sp.Require<PayloadStore>(), sp.Find<CatalogHostState>() != null),
                 sp.Require<EvictionOptions>(),
                 sp.Require<CacheExpiryAuthority>(),
                 (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null,
-                localWriteLimit,
-                sp.Require<PayloadStore>()));
+                localWriteLimit));
             _ = services.Own<ILocalCacheOwner<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
             _ = services.Own<ILocalCache<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
             _ = services.Own<ILocalCacheReadOperations<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
@@ -149,6 +149,7 @@ internal static class RuntimeServiceRegistration
             _ = services.Own(static sp => new ReplicaCatchUpMetrics(sp.Find<Meter>()));
             _ = services.Own(static sp => new ServerCallPolicyMetrics(sp.Find<Meter>()));
             _ = services.Own(static sp => new ServerClientPoolMetrics(sp.Find<Meter>()));
+            _ = services.Own(static sp => new OwnerRouteMetrics(sp.Find<Meter>()));
             _ = services.Own(static sp => new ServerRpcTimeoutMetrics(sp.Find<Meter>()));
             _ = services.Own(static sp => new ServerCallPolicyInstrumentation(
                 sp.Require<ServerCallPolicyMetrics>(),
@@ -169,5 +170,9 @@ internal static class RuntimeServiceRegistration
         sp.Require<IGroupLeaderTable>(),
         (sp.Find<ElectionTimerOptions>() ?? new ElectionTimerOptions()).LeaderWaitTimeout,
         sp.Require<TimeProvider>(),
-        sp.Require<IReplicaGroupLocator>());
+        sp.Require<IReplicaGroupLocator>())
+    {
+        ClusterDirectAuthority = sp.Find<IClusterDirectAuthority>(),
+        Routes = sp.Find<OwnerRouteMetrics>(),
+    };
 }

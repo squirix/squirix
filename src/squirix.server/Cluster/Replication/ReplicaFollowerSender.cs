@@ -89,6 +89,16 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         }
     }
 
+    /// <summary>Gets a value indicating whether pending replication bytes occupy at least half of the sender budget.</summary>
+    internal bool HasBacklogPressure
+    {
+        get
+        {
+            lock (_sync)
+                return _backlog.PendingBytes >= Limits.MaxPendingBytes / 2;
+        }
+    }
+
     /// <summary>Gets a token canceled once the sender starts draining or closes.</summary>
     /// <remarks>
     /// A drain runs under the commit gate and waits for an active catch-up lease, so a lease holder waiting for that gate links this
@@ -577,6 +587,8 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         /// <summary>Gets the number of waiting entries.</summary>
         internal int Count => _pending.Count;
 
+        internal long PendingBytes => _pendingBytes;
+
         /// <summary>Acknowledges entries the follower already holds, without a request.</summary>
         /// <param name="entries">The entries.</param>
         internal static void Acknowledge(List<PendingAppend> entries)
@@ -906,8 +918,11 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             try
             {
                 var result = await AppendAsync(request, CancellationToken.None).ConfigureAwait(false);
-                accepted = result.Success;
-                Backlog.Complete(batch, in result, _owner.NodeId);
+                accepted = result.Success && result.CurrentTerm == request.LeaderTerm;
+                var appendResult = result.Success && !accepted
+                    ? result with { Success = false, RefusalCode = FollowerLogRefusal.StaleTerm }
+                    : result;
+                Backlog.Complete(batch, in appendResult, _owner.NodeId);
 
                 // After the entries are answered: an observer that throws faults only this request task, never an acknowledged entry.
                 _owner.ReplyObserver?.Invoke(_owner.ReplicaIndex, result);

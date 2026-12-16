@@ -17,7 +17,7 @@ internal static class NodeHost
         var services = TestNodeBuilder.CreateServices(options.ConsoleLogging);
 
         var configureArgs = new CompositionArgsConfigurator(options, cluster);
-        await TestNodeServices.ConfigureBuilderAsync(services, cluster, configureArgs.Configure, cancellationToken).ConfigureAwait(false);
+        await TransportFixture.ConfigureBuilderAsync(services, cluster, configureArgs.Configure, cancellationToken).ConfigureAwait(false);
 
         configureArgs.ConfigureServices(services);
 
@@ -28,7 +28,7 @@ internal static class NodeHost
             InFlightRequestTracker.AddTo(services);
 
         var app = services.BuildNode();
-        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => ServerHostingComposition.OpenStorageAsync(node.Services, token), cancellationToken).ConfigureAwait(false);
+        await SquirixServer.ApplicationHandle.StartWithRollbackAsync(app, static (node, token) => TransportFixture.OpenStorageAsync(node.Services, token), cancellationToken).ConfigureAwait(false);
         return app;
     }
 
@@ -46,7 +46,8 @@ internal static class NodeHost
 
         internal void Configure(CompositionArgs args)
         {
-            args.RespUri = _options.Resp?.ToListenUri(_cluster.Uri);
+            args.RespUri = _options.DynamicGenesis?.RequireMember(_cluster.NodeId).RespAddress ?? _options.Resp?.ToListenUri(_cluster.Uri);
+            args.DynamicGenesis = _options.DynamicGenesis;
             args.ManagementUri = _options.ManagementUri ?? new Uri("https://127.0.0.1:0");
             args.ServerCertificate = _options.ServerCertificate ?? DevelopmentCertificate.Shared;
             args.WaitForRecovery = _options.WaitForRecovery;

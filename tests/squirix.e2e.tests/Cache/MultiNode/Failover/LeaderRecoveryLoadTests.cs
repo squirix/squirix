@@ -27,7 +27,7 @@ public sealed class LeaderRecoveryLoadTests
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    [ParallelLimiter<FailoverLimit>]
+    [NotInParallel]
     public async Task MixedLoadSurvivesLeaderLoss(CancellationToken cancellationToken)
     {
         const string testName = nameof(MixedLoadSurvivesLeaderLoss);
@@ -43,6 +43,7 @@ public sealed class LeaderRecoveryLoadTests
         var calls = new List<Task>(durations.Length);
         var stopping = Task.CompletedTask;
         var started = Stopwatch.GetTimestamp();
+        var gcPause = GC.GetTotalPauseDuration();
         TimeSpan generated;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
         try
@@ -50,6 +51,9 @@ public sealed class LeaderRecoveryLoadTests
             for (var batch = 0; batch < Batches; batch++)
             {
                 _ = await timer.WaitForNextTickAsync(cancellationToken);
+                if (batch % 10 == 0)
+                    ReportLoad(probe, batch <= 50 ? FailoverSteps.ThreeNodes : survivors, calls, failures.Count, started, gcPause);
+
                 if (batch == 50)
                     stopping = cluster.AbruptShutdownNodeAsync(former).AsTask();
 
@@ -84,6 +88,25 @@ public sealed class LeaderRecoveryLoadTests
         _ = await Assert.That(leader).IsNotEqualTo(former);
     }
 
+    private static void ReportLoad(
+        ClusterLeaderProbe<ClusterStartOptions> probe,
+        IReadOnlyList<string> nodes,
+        List<Task> calls,
+        int failures,
+        long started,
+        TimeSpan gcPause)
+    {
+        var (observedLeader, observedTerm) = probe.Ledger(Group).Observe(nodes);
+        var pending = 0;
+        for (var i = 0; i < calls.Count; i++)
+        {
+            if (!calls[i].IsCompleted)
+                pending++;
+        }
+
+        Console.WriteLine($"elapsed_s={Stopwatch.GetElapsedTime(started).TotalSeconds:F2}, sent={calls.Count}, pending={pending}, failures={failures}, leader={observedLeader}, term={observedTerm}, queued={ThreadPool.PendingWorkItemCount}, threads={ThreadPool.ThreadCount}, gc_pause_ms={(GC.GetTotalPauseDuration() - gcPause).TotalMilliseconds:F2}");
+    }
+
     private static async Task<(string[][] Writes, string[] Reads)> SeedAsync(ICache<long> cache, CancellationToken cancellationToken)
     {
         var keys = new string[3][];
@@ -116,7 +139,7 @@ public sealed class LeaderRecoveryLoadTests
         }
         catch (Exception exception) when (exception is SquirixTransportException or CommitOutcomeUnknownException)
         {
-            failures.Enqueue($"{operation.Index}: {exception.Message}");
+            failures.Enqueue($"{operation.Index}: write={operation.Write}, group={FailoverSteps.ThreeNodes[operation.Index % 3]}, ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F2}, {exception.GetType().Name}: {exception.Message}");
         }
         finally
         {

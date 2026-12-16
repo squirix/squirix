@@ -11,4 +11,7 @@ internal enum CacheKeyValidationError
 
     /// <summary>Key contains Unicode or ASCII control characters.</summary>
     ControlCharacters = 2,
+
+    /// <summary>Key has an unpaired UTF-16 surrogate.</summary>
+    InvalidEncoding = 3,
 }

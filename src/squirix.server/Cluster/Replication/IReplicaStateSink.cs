@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Cluster.Replication;
 
@@ -51,6 +52,21 @@ internal interface IReplicaStateSink
     /// <param name="groupId">Replica group identifier.</param>
     /// <param name="index">The applied index.</param>
     void ResetAppliedTo(string groupId, ulong index);
+
+    /// <summary>Checks whether the local ownership map covers all activated intervals in a data snapshot.</summary>
+    /// <param name="snapshot">The incoming data snapshot.</param>
+    /// <returns>Whether the snapshot may replace local state, including keys absent from its image.</returns>
+    bool ValidatesData(in GroupSnapshot snapshot) => snapshot.TargetStageImage.IsEmpty;
+
+    /// <summary>Checks the incoming metadata snapshot without changing the live catalog.</summary>
+    /// <param name="snapshot">The complete incoming Raft snapshot.</param>
+    /// <returns>Whether the image describes this cluster at the exact snapshot boundary.</returns>
+    bool ValidatesCatalog(in GroupSnapshot snapshot) => false;
+
+    /// <summary>Makes the catalog from an atomically installed snapshot visible while its apply driver is still held.</summary>
+    /// <param name="snapshot">The validated snapshot just installed.</param>
+    /// <exception cref="InvalidOperationException">The receiver does not serve a metadata catalog.</exception>
+    void AdoptCatalog(in GroupSnapshot snapshot) => throw new InvalidOperationException("This receiver does not serve a metadata catalog.");
 
     /// <summary>Releases the apply driver of the group and drops what the transfer kept; safe to call from a timer callback.</summary>
     /// <param name="groupId">Replica group identifier.</param>

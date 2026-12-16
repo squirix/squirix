@@ -8,6 +8,7 @@ using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -40,7 +41,6 @@ public sealed class ServerDisposalRegistrationTests : NodeIntegrationTestBase
         {
             NodeId = nodeId,
             Uri = uri,
-            VirtualNodes = 128,
             ReplicaCount = 1,
         };
 
@@ -65,7 +65,7 @@ public sealed class ServerDisposalRegistrationTests : NodeIntegrationTestBase
         CancellationToken cancellationToken)
     {
         var services = new TestServiceCollection();
-        await TestNodeServices.ConfigureBuilderAsync(services, cluster, Configure, cancellationToken);
+        await TransportFixture.ConfigureBuilderAsync(services, cluster, Configure, cancellationToken);
         var offenders = new List<string>(services.Count);
         foreach (var descriptor in services)
         {

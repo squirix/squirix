@@ -247,6 +247,36 @@ public sealed class ReplicaVoteRoundTests
         _ = await Assert.That(outcome).IsEqualTo((2, 9UL));
     }
 
+    /// <summary>Joint elections require both majorities and never ask a learner to vote.</summary>
+    /// <param name="preVote">Whether to run a pre-vote.</param>
+    /// <param name="grants">The follower that grants its vote.</param>
+    /// <param name="wins">Whether the combined votes form both majorities.</param>
+    [Test]
+    [Arguments(true, "n2", true)]
+    [Arguments(true, "n3", false)]
+    [Arguments(true, "n4", false)]
+    [Arguments(false, "n2", true)]
+    [Arguments(false, "n3", false)]
+    [Arguments(false, "n4", false)]
+    public async Task JointElectionRequiresBothMajorities(bool preVote, string grants, bool wins)
+    {
+        var voters = new ScriptedVoters();
+        voters.Answer("n2", Refusal());
+        voters.Answer("n3", Refusal());
+        voters.Answer("n4", Refusal());
+        voters.Answer(grants, Grant(preVote));
+        voters.Throw("n5");
+
+        var voting = new ReplicaVotingConfiguration(5, 0b0_0111, 0b0_1011);
+        string[] ids = ["n1", "n2", "n3", "n4", "n5"];
+        var state = new ReplicaGroupState(ids.Length, Timing, new FakeTimeProvider());
+        var round = new ReplicaVoteRound(voters.Gateway, ids, 0, state, in voting);
+        var header = new ReplicaRpcHeader("g", Fingerprint, 1UL, CandidateTerm, string.Empty, ids[0]);
+        var (granted, _, hasQuorum) = await round.RunAsync(preVote, header, CandidateTerm, (0UL, 0UL), CancellationToken.None);
+        _ = await Assert.That(granted).IsEqualTo(2);
+        _ = await Assert.That(hasQuorum).IsEqualTo(wins);
+    }
+
     private static FollowerLogVoteResult Grant(bool preVote) => new(true, string.Empty, preVote ? 0UL : CandidateTerm);
 
     private static FollowerLogVoteResult Refusal() => new(false, "refused", CandidateTerm);
@@ -271,13 +301,14 @@ public sealed class ReplicaVoteRoundTests
         internal Task<(int Granted, ulong Highest)> RunAsync(bool preVote, ulong term, CancellationToken cancellationToken) =>
             RunAsync(preVote, term, term, cancellationToken);
 
-        internal Task<(int Granted, ulong Highest)> RunAsync(bool preVote, ulong term, ulong ownTerm, CancellationToken cancellationToken)
+        internal async Task<(int Granted, ulong Highest)> RunAsync(bool preVote, ulong term, ulong ownTerm, CancellationToken cancellationToken)
         {
             var header = new ReplicaRpcHeader("g", Fingerprint, 1UL, term, string.Empty, "n1");
             var running = _round.RunAsync(preVote, header, ownTerm, (0UL, 0UL), cancellationToken);
 
             // A regression that waits for a silent voter must fail the test instead of hanging it.
-            return running.WaitAsync(HangGuard, TimeProvider.System, CancellationToken.None);
+            var (granted, highest, _) = await running.WaitAsync(HangGuard, TimeProvider.System, CancellationToken.None);
+            return (granted, highest);
         }
     }
 

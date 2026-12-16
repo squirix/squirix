@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -9,8 +10,11 @@ using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
+using Squirix.Server.Logging;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Threading;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Networking.Resp;
@@ -27,20 +31,35 @@ internal sealed partial class CacheCommands
     private static readonly Response PermissionDenied = Response.Encoded([.. "-NOPERM cache operation denied\r\n"u8]);
     private static readonly Response WrongType = Response.Encoded([.. "-WRONGTYPE operation against a key holding the wrong kind of value\r\n"u8]);
     private static readonly Response CommitOutcomeUnknown = Response.Encoded([.. "-ERR commit outcome unknown\r\n"u8]);
+    private static readonly Response CrossSlot = Response.Encoded([.. "-CROSSSLOT Keys in request do not hash to the same slot\r\n"u8]);
+    private static readonly Response RetrySlot = Response.Encoded([.. "-TRYAGAIN Slot transfer or election in progress\r\n"u8]);
     private static readonly Response Unavailable = Response.Encoded([.. "-ERR cache operation unavailable\r\n"u8]);
     private static readonly Response TooLarge = Response.Encoded([.. "-ERR cached value exceeds the RESP value limit\r\n"u8]);
 
+    private readonly IServerLogger _logger;
     private readonly CacheRequestDispatcher _dispatch;
     private readonly TimeProvider _clock;
     private readonly NativeConnectionAuthenticationValidator? _validator;
     private readonly bool _mutationReplay;
+    private readonly IRespSlotAuthority? _authority;
+    private readonly OwnerRouteMetrics? _routes;
 
-    internal CacheCommands(CacheRequestDispatcher dispatch, NativeConnectionAuthenticationValidator? validator, TimeProvider clock, bool mutationReplay)
+    internal CacheCommands(
+        CacheRequestDispatcher dispatch,
+        NativeConnectionAuthenticationValidator? validator,
+        TimeProvider clock,
+        bool mutationReplay,
+        IServerLogger logger,
+        IRespSlotAuthority? authority = null,
+        OwnerRouteMetrics? routes = null)
     {
+        _logger = logger;
         _dispatch = dispatch;
         _validator = validator;
         _clock = clock;
         _mutationReplay = mutationReplay;
+        _authority = authority;
+        _routes = routes;
     }
 
     internal static BinaryOperation Identify(RequestReader request) => request.Count switch
@@ -48,6 +67,7 @@ internal sealed partial class CacheCommands
         _ when request.IsCommand(0, "GET"u8) => BinaryOperation.GetValue,
         _ when request.IsCommand(0, "SET"u8) || request.IsCommand(0, "SETNX"u8) => WriteArguments.IdentifySet(request),
         _ when request.IsCommand(0, "SETEX"u8) || request.IsCommand(0, "PSETEX"u8) => BinaryOperation.SetEntry,
+        > 2 when request.IsCommand(0, "DEL"u8) => BinaryOperation.AtomicRemove,
         _ when request.IsCommand(0, "DEL"u8) || request.IsCommand(0, "UNLINK"u8) => BinaryOperation.Remove,
         _ when request.IsCommand(0, "EXISTS"u8) || request.IsCommand(0, "TTL"u8) || request.IsCommand(0, "PTTL"u8) => BinaryOperation.GetExpiration,
         _ when IsExpirationChange(request) => request.Count == 3 && ExpirationArguments.IsImmediate(request[2].Span) ? BinaryOperation.Remove : BinaryOperation.Touch,
@@ -55,7 +75,13 @@ internal sealed partial class CacheCommands
         _ => BinaryOperation.Unspecified,
     };
 
-    internal async ValueTask<Response> ExecuteAsync(BinaryOperation operation, RequestReader request, string connectionId, AuthenticatedConnection? identity, CancellationToken cancellationToken)
+    internal async ValueTask<Response> ExecuteAsync(
+        BinaryOperation operation,
+        RequestReader request,
+        string connectionId,
+        AuthenticatedConnection? identity,
+        bool asking,
+        CancellationToken cancellationToken)
     {
         if (_validator != null && identity == null)
             return Response.NoAuth;
@@ -72,15 +98,21 @@ internal sealed partial class CacheCommands
             };
             var status = await AuthorizeAsync(operation, identity, call).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            return status == FrameStatus.Ok ? await DispatchAsync(operation, request, call).ConfigureAwait(false) : FromStatus(status);
+            if (status != FrameStatus.Ok)
+                return FromStatus(request, status, null, false, "authorize");
+
+            if (asking)
+                _routes?.RespAskingRequests?.Add(1);
+
+            return await DispatchAsync(operation, request, call, asking).ConfigureAwait(false);
         }
         catch (ServerCallException error)
         {
-            return FromStatus(error.StatusCode, error.Error.Detail);
+            return FromStatus(request, error.StatusCode, error.Error, _authority != null, "exception");
         }
-        catch (IOException)
+        catch (IOException error)
         {
-            return Unavailable;
+            return ReportUnavailable(request, FrameStatus.Unavailable, "io", error.GetType().Name);
         }
         finally
         {
@@ -89,36 +121,40 @@ internal sealed partial class CacheCommands
         }
     }
 
-    private static Response FromStatus(FrameStatus status, string? detail = null) => status switch
-    {
-        FrameStatus.Unauthenticated => Response.NoAuth,
-        FrameStatus.PermissionDenied => PermissionDenied,
-        FrameStatus.InvalidArgument => InvalidArgument,
-        FrameStatus.OutOfRange => TooLarge,
-        FrameStatus.ResourceExhausted => Response.Busy,
-        FrameStatus.Unavailable when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(detail) => CommitOutcomeUnknown,
-        _ => Unavailable,
-    };
+    private static bool IsRetryableDuringElection(string? detail) =>
+        string.Equals(detail, ServerOpContract.LeaderChangedDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.NoWriteMajorityDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.ReadQuorumUnconfirmedDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.ReadIndexUnappliedDetail, StringComparison.Ordinal) ||
+        string.Equals(detail, ServerOpContract.ExpirationPendingDetail, StringComparison.Ordinal);
 
-    private static Response FromBinaryResult(RequestReader request, BinaryResponse result) =>
-        result.Status == FrameStatus.Ok ? ValueReply(request, result.Payload) : FromStatus(result.Status, (result.Payload as BinaryCallError)?.Detail);
-
-    private static Response ValueReply(RequestReader request, WireMessage? payload) => payload switch
+    private static string FailureReason(BinaryCallError? error)
     {
-        GetValueAsyncResponse { Found: false } => default,
-        GetValueAsyncResponse { Value: { KindCase: CacheValue.KindOneofCase.BinaryValue } value } => Response.Bulk(value.BinaryValue),
-        GetValueAsyncResponse => WrongType,
-        GetExpirationAsyncResponse expiration when request.IsCommand(0, "EXISTS"u8) => Response.Integer(expiration.Found ? 1 : 0),
-        GetExpirationAsyncResponse expiration => ExpirationArguments.ReadTtl(request, expiration),
-        TouchAsyncResponse touch => Response.Integer(touch.Found ? 1 : 0),
-        RemoveExpirationAsyncResponse persist => Response.Integer(persist.Found ? 1 : 0),
-        RemoveAsyncResponse removed => Response.Integer(removed.Removed ? 1 : 0),
-        TryAddAsyncResponse add when request.IsCommand(0, "SETNX"u8) => Response.Integer(add.Added ? 1 : 0),
-        TryAddAsyncResponse add => add.Added ? Response.Ok : default,
-        UpdateAsyncResponse replacement => replacement.Updated ? Response.Ok : default,
-        SetAsyncResponse => Response.Ok,
-        _ => Unavailable,
-    };
+        if (error == null)
+            return "no-error-payload";
+
+        // Never log arbitrary error text, keys, or trailer values.
+        for (var index = 0; index < error.Trailers.Count; index++)
+        {
+            var trailer = error.Trailers[index];
+            if (string.Equals(trailer.Key, StaleOwnerMarkers.ErrorCodeMetadataKey, StringComparison.Ordinal) &&
+                (string.Equals(trailer.Text, StaleOwnerMarkers.StaleOwnerErrorCodeValue, StringComparison.Ordinal) ||
+                 string.Equals(trailer.Text, StaleOwnerMarkers.StaleTermErrorCodeValue, StringComparison.Ordinal)))
+                return trailer.Text;
+        }
+
+        return error.Detail switch
+        {
+            ClusterNativeRedirect.RouteUnavailable => "route-unavailable",
+            ServerOpContract.OwnerUnreachableDetail => "owner-unreachable",
+            ServerOpContract.RingFencedDetail => "ring-fenced",
+            ServerOpContract.RingMismatchDetail => "ring-mismatch",
+            "replica_apply_pending" => "apply-pending",
+            "" => "empty-detail",
+            _ => "unclassified",
+        };
+    }
 
     private static bool HasValidArity(BinaryOperation operation, RequestReader request) => operation switch
     {
@@ -144,6 +180,72 @@ internal sealed partial class CacheCommands
         }
     }
 
+    private Response FromStatus(RequestReader request, FrameStatus status, BinaryCallError? error, bool dynamicCluster, string path) => status switch
+    {
+        FrameStatus.Unauthenticated => Response.NoAuth,
+        FrameStatus.PermissionDenied => PermissionDenied,
+        FrameStatus.InvalidArgument => InvalidArgument,
+        FrameStatus.OutOfRange => TooLarge,
+        FrameStatus.FailedPrecondition when string.Equals(error?.Detail, AtomicSlotContract.CrossSlotDetail, StringComparison.Ordinal) => CrossSlot,
+        FrameStatus.ResourceExhausted => Response.Busy,
+        FrameStatus.Unavailable when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(error?.Detail) => CommitOutcomeUnknown,
+        FrameStatus.Unavailable when string.Equals(error?.Detail, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal) => RetrySlot,
+        FrameStatus.Unavailable when dynamicCluster && IsRetryableDuringElection(error?.Detail) => RetrySlot,
+        _ => ReportUnavailable(request, status, path, FailureReason(error)),
+    };
+
+    private Response ValueReply(RequestReader request, WireMessage? payload) => payload switch
+    {
+        GetValueAsyncResponse { Found: false } => default,
+        GetValueAsyncResponse { Value: { KindCase: CacheValue.KindOneofCase.BinaryValue } value } => Response.Bulk(value.BinaryValue),
+        GetValueAsyncResponse => WrongType,
+        GetExpirationAsyncResponse expiration when request.IsCommand(0, "EXISTS"u8) => Response.Integer(expiration.Found ? 1 : 0),
+        GetExpirationAsyncResponse expiration => ExpirationArguments.ReadTtl(request, expiration),
+        TouchAsyncResponse touch => Response.Integer(touch.Found ? 1 : 0),
+        RemoveExpirationAsyncResponse persist => Response.Integer(persist.Found ? 1 : 0),
+        RemoveAsyncResponse removed => Response.Integer(removed.Removed ? 1 : 0),
+        TryAddAsyncResponse add when request.IsCommand(0, "SETNX"u8) => Response.Integer(add.Added ? 1 : 0),
+        TryAddAsyncResponse add => add.Added ? Response.Ok : default,
+        UpdateAsyncResponse replacement => replacement.Updated ? Response.Ok : default,
+        SetAsyncResponse => Response.Ok,
+        _ => ReportUnavailable(request, FrameStatus.Ok, "payload", "unexpected-reply"),
+    };
+
+    private Response ReportUnavailable(RequestReader request, FrameStatus status, string path, string reason)
+    {
+        if (_authority != null)
+        {
+            _ = Isolated.Run((_logger, request, status, path, reason), static item =>
+            {
+                if (!item._logger.IsEnabled(ServerLogLevel.Warning))
+                    return;
+
+                var slot = item.request.Count > 1 ? RedisHashSlot.GetSlot(item.request[1].Span) : -1;
+                Events.OperationUnavailable.Write(item._logger, ServerLogLevel.Warning, null, (Identify(item.request), slot, item.path, item.status, item.reason));
+            });
+        }
+
+        return Unavailable;
+    }
+
+    private Response Redirect(in RespSlotRoute route)
+    {
+        if (route.Address is not { } target)
+            return RetrySlot;
+
+        if (route.Kind == RespSlotRouteKind.Ask)
+            _routes?.RespAskReplies?.Add(1);
+
+        var kind = route.Kind == RespSlotRouteKind.Ask ? "ASK" : "MOVED";
+        var message = string.Create(CultureInfo.InvariantCulture, $"-{kind} {route.Slot} {target.Host}:{target.Port}\r\n");
+        return Response.Encoded(Encoding.UTF8.GetBytes(message));
+    }
+
+    private Response FromBinaryResult(RequestReader request, BinaryResponse result) =>
+        result.Status == FrameStatus.Ok
+            ? ValueReply(request, result.Payload)
+            : FromStatus(request, result.Status, result.Payload as BinaryCallError, _authority != null, "dispatch");
+
     private async ValueTask<FrameStatus> AuthorizeAsync(BinaryOperation operation, AuthenticatedConnection? identity, CacheRequestContext call)
     {
         if (_validator == null)
@@ -164,8 +266,11 @@ internal sealed partial class CacheCommands
         return await _validator.AuthorizeAsync(identity!, fullEntry, call.RequestAborted).ConfigureAwait(false);
     }
 
-    private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call)
+    private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call, bool asking)
     {
+        if (operation == BinaryOperation.AtomicRemove)
+            return await RemoveAtomicAsync(request, call, asking).ConfigureAwait(false);
+
         if (!HasValidArity(operation, request))
             return Response.Arity;
         if (operation == BinaryOperation.GetValue && _dispatch.HasSoleOwner)
@@ -174,6 +279,15 @@ internal sealed partial class CacheCommands
         var key = ReadKey(request[1].Span);
         if (key == null)
             return InvalidKey;
+
+        if (_authority != null)
+        {
+            var route = await _authority.ResolveAsync(CacheName, key, asking, call.RequestAborted).ConfigureAwait(false);
+            if (route.Kind != RespSlotRouteKind.Local)
+                return Redirect(in route);
+
+            call.RequiredLocalGroup = route.LocalGroup;
+        }
 
         var deadline = new ServerDeadlineBudget(TimeProvider.System, RpcAttemptTimeout.OperationDeadline, TimeProvider.System.GetTimestamp());
         var context = new CacheRequestDispatcher.Request(call, deadline, Task.CompletedTask, ReportUnknownMutationOutcome: true);
@@ -274,4 +388,10 @@ internal sealed partial class CacheCommands
     }
 
     private string NewOperationId() => _mutationReplay ? RpcOperationIdentity.New() : string.Empty;
+
+    private static class Events
+    {
+        internal static readonly LogEvent OperationUnavailable = new(
+            5013, nameof(OperationUnavailable), "RESP cache operation unavailable operation={Operation} slot={Slot} path={Path} status={Status} reason={Reason}");
+    }
 }

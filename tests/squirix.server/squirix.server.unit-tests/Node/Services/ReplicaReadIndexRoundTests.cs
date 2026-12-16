@@ -27,6 +27,7 @@ public sealed class ReplicaReadIndexRoundTests : ServerUnitTestBase
     private const int FiveReplicas = 5;
 
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
+    private static readonly ReplicaVotingConfiguration Joint = new(5, 0b0_0111, 0b0_1011);
 
     /// <summary>The round takes the commit index, sends one heartbeat, and completes with that index once a follower answers in the term.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -176,6 +177,39 @@ public sealed class ReplicaReadIndexRoundTests : ServerUnitTestBase
         _ = await Assert.That((later.StatusCode, later.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
     }
 
+    /// <summary>A delayed majority confirms only the old index, even if delivered twice after a newer write.</summary>
+    /// <param name="replicas">Data group size.</param>
+    /// <param name="token">Test cancellation token.</param>
+    [Test]
+    [Arguments(ThreeReplicas)]
+    [Arguments(FiveReplicas)]
+    public async Task PostAckReadersRequireFreshMajority(int replicas, CancellationToken token)
+    {
+        var leader = new Leader(7, replicas);
+        var old = leader.ConfirmAsync(token);
+        var held = await leader.NextBeatAsync(token);
+        var majority = replicas / 2;
+        for (var slot = 1; slot < majority; slot++)
+            leader.Rounds.Observe(held, slot, Accepted(Term));
+
+        leader.Commit = 8;
+        var fresh = leader.ConfirmAsync(token);
+        _ = await Assert.That(old.IsCompleted || fresh.IsCompleted).IsFalse();
+        leader.Rounds.Observe(held, majority, Accepted(Term));
+        _ = await Assert.That(await old.WaitAsync(HangGuard, TimeProvider.System, token)).IsEqualTo(7UL);
+        var current = await leader.NextBeatAsync(token);
+        _ = await Assert.That(current).IsGreaterThan(held);
+        for (var slot = 1; slot < replicas; slot++)
+            leader.Rounds.Observe(held, slot, Accepted(Term));
+
+        for (var slot = 1; slot < majority; slot++)
+            leader.Rounds.Observe(current, slot, Accepted(Term));
+
+        _ = await Assert.That(fresh.IsCompleted).IsFalse();
+        leader.Rounds.Observe(current, majority, Accepted(Term));
+        _ = await Assert.That(await fresh.WaitAsync(HangGuard, TimeProvider.System, token)).IsEqualTo(8UL);
+    }
+
     /// <summary>A reader that arrives while a round is in flight does not share it: it starts the next round, at the commit index of its arrival.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -237,6 +271,48 @@ public sealed class ReplicaReadIndexRoundTests : ServerUnitTestBase
         _ = await Assert.That((heldBack, await waiting.WaitAsync(HangGuard, TimeProvider.System, cancellationToken))).IsEqualTo((true, 9UL));
     }
 
+    /// <summary>A read round refuses old-only, new-only and learner contacts.</summary>
+    /// <param name="other">The old-only, new-only or learner slot.</param>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    [Arguments(4)]
+    public async Task SingleMajorityCannotRead(int other, CancellationToken cancellationToken)
+    {
+        var leader = new Leader(11, in Joint);
+        var confirming = leader.ConfirmAsync(cancellationToken);
+        var ticket = await leader.NextBeatAsync(cancellationToken);
+        leader.Rounds.Observe(ticket, other, Accepted(Term));
+        leader.Rounds.Close();
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(confirming, HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.ReadQuorumUnconfirmedDetail);
+    }
+
+    /// <summary>The common majority confirms, and delayed contacts cannot confirm a later read.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task OnlyFreshJointMajorityConfirms(CancellationToken cancellationToken)
+    {
+        var leader = new Leader(11, in Joint);
+        var accepted = Accepted(Term);
+        var first = leader.ConfirmAsync(cancellationToken);
+        var ticket = await leader.NextBeatAsync(cancellationToken);
+        leader.Rounds.Observe(ticket, 1, in accepted);
+        _ = await Assert.That(await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(11UL);
+
+        leader.Commit = 12;
+        var second = leader.ConfirmAsync(cancellationToken);
+        var nextTicket = await leader.NextBeatAsync(cancellationToken);
+        leader.Rounds.Observe(ticket, 1, in accepted);
+        leader.Rounds.Observe(nextTicket, 2, in accepted);
+        leader.Rounds.Close();
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(second, HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(failure.Message).IsEqualTo(ServerOpContract.ReadQuorumUnconfirmedDetail);
+    }
+
     private static FollowerLogAppendResult Accepted(ulong term) => new(true, string.Empty, term, 0UL);
 
     private static FollowerLogAppendResult Rejected(string refusal) => new(false, refusal, Term, 0UL);
@@ -278,6 +354,12 @@ public sealed class ReplicaReadIndexRoundTests : ServerUnitTestBase
         {
             Commit = commit;
             Rounds = new ReplicaReadIndexRound(Term, replicaCount, 0);
+        }
+
+        internal Leader(ulong commit, in ReplicaVotingConfiguration voting)
+        {
+            Commit = commit;
+            Rounds = new ReplicaReadIndexRound(Term, in voting, 0);
         }
 
         internal ulong Commit { get; set; }

@@ -99,6 +99,9 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     /// <summary>Gets the leader clock that decides expiry and times the expiration sweep.</summary>
     internal TimeProvider Clock { get; }
 
+    /// <summary>Gets a value indicating whether the fixed local group has already passed its one-time seed check.</summary>
+    internal bool OwnSeeded => Volatile.Read(ref _ownSeeded);
+
     /// <summary>Gets the committers of the led groups: a snapshot, which a promotion or a retirement replaces.</summary>
     internal IReadOnlyList<ReplicaGroupCommitter> LedCommitters => Snapshot().Committers;
 
@@ -139,13 +142,28 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     public ReplicaApplyProgress ApplyProgress(string groupId) => Created(groupId)?.ApplyProgress() ?? default;
 
     /// <inheritdoc />
-    public async Task<bool> FenceTransferAsync(string groupId, ulong term, CancellationToken cancellationToken)
+    public async Task<bool> FenceTransferAsync(
+        string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null)
     {
         if (Created(groupId) is not { } committer)
             return false;
 
         using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        return committer.FenceTransfer(term);
+        if (startup is not { } candidate)
+            return committer.FenceTransfer(term);
+
+        if (committer.Election is not { } state || !committer.Registry.TryGetLog(groupId, out var log))
+            return false;
+
+        var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        var firstTerm = await log.GetTermAtAsync(candidate.Voting.Index + 1, cancellationToken).ConfigureAwait(false);
+        var leaderSlot = candidate.Voting.Members.IndexOf(_selfId);
+        var recent = state.Options.ElectionTimeout;
+        return state.HasAuthority && state.HighestObservedTerm == term && status.CurrentTerm == term && firstTerm == term &&
+               status.CommitIndex > candidate.Voting.Index && ReplicaVotingRecord.Matches(candidate.Voting, status.VotingConfiguration) &&
+               leaderSlot >= 0 && state.HasQuorumContact(leaderSlot, recent) && state.ElectableContacts.CanStand(candidate.Slot, recent) &&
+               committer.ReadCoordinator()?.MatchIndexFor(candidate.Slot) >= status.LastLogIndex &&
+               committer.FenceTransfer(term);
     }
 
     /// <inheritdoc />
@@ -197,7 +215,7 @@ internal sealed class ReplicaGroupCommitters : IReplicaLeadership, IAsyncDisposa
     /// <remarks>A copy never becomes unseeded again, so the first complete status is remembered and later reads cost nothing.</remarks>
     internal async ValueTask EnsureSeededAsync(CancellationToken cancellationToken)
     {
-        if (_ownOnly == null || Volatile.Read(ref _ownSeeded))
+        if (_ownOnly == null || OwnSeeded)
             return;
 
         var seeded = _ownOnly.Registry.TryGetLog(_ownOnly.GroupId, out var log) && (await log.GetStatusAsync(cancellationToken).ConfigureAwait(false)).MemberState == GroupMemberState.Complete;

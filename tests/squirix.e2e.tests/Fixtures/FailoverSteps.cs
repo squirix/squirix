@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Transport;
 
 namespace Squirix.E2ETests.Fixtures;
@@ -17,7 +18,7 @@ internal static class FailoverSteps
     /// <summary>The nodes of the three-node cluster; with three replicas each of them is a member of every group.</summary>
     internal static readonly string[] ThreeNodes = ["nodeA", "nodeB", "nodeC"];
 
-    /// <summary>The nodes of the five-node cluster, in the order that defines the members of a group: an owner and the nodes after it, wrapping around.</summary>
+    /// <summary>The nodes of the five-node failover fixture.</summary>
     internal static readonly string[] FiveNodes = ["nodeA", "nodeB", "nodeC", "nodeD", "nodeE"];
 
     /// <summary>The longest wait of a step the test does not measure: a stable leader before the fault, convergence and a quiet group after it.</summary>
@@ -32,18 +33,15 @@ internal static class FailoverSteps
     /// <returns>The other members, in order.</returns>
     internal static string[] Except(string[] members, string nodeId) => Array.FindAll(members, id => !string.Equals(id, nodeId, StringComparison.Ordinal));
 
-    /// <summary>Gets the members of the group an owner heads: the owner and the next nodes of the ring, wrapping around.</summary>
-    /// <param name="nodes">The nodes of the cluster, in ring order.</param>
+    /// <summary>Resolves the complete group using the same assignment policy as the transport fixture.</summary>
+    /// <param name="nodes">The configured nodes of the cluster.</param>
     /// <param name="ownerId">The owner, which names the group.</param>
     /// <param name="replicaCount">The replica factor, which is the size of the group.</param>
     /// <returns>The members, the owner first.</returns>
     internal static string[] MembersOf(string[] nodes, string ownerId, int replicaCount)
     {
         var members = new string[replicaCount];
-        var start = Array.IndexOf(nodes, ownerId);
-        for (var i = 0; i < replicaCount; i++)
-            members[i] = nodes[(start + i) % nodes.Length];
-
+        new ReplicaAssignments(nodes).WriteReplicaGroup(ownerId, replicaCount, members);
         return members;
     }
 

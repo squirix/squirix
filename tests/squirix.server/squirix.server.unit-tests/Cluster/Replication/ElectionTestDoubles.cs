@@ -47,21 +47,38 @@ internal static class ElectionTestDoubles
     /// <param name="options">The election timing; <see cref="Options" /> unless set.</param>
     /// <param name="seeded">Whether the copy is complete; otherwise it stays unseeded, as on a fresh disk.</param>
     /// <param name="assessed">Whether the apply loop already looked at the group; otherwise the node waits for it before it campaigns.</param>
+    /// <param name="preference">The preferred catalog voter and whether the first tenure can transfer to it.</param>
     /// <returns>The opened scope.</returns>
-    internal static async Task<ElectionScope> OpenAsync(string groupId, int replicaCount, IReplicaVoteGateway votes, ElectionTimerOptions? options = null, bool seeded = true, bool assessed = true)
+    internal static async Task<ElectionScope> OpenAsync(
+        string groupId,
+        int replicaCount,
+        IReplicaVoteGateway votes,
+        ElectionTimerOptions? options = null,
+        bool seeded = true,
+        bool assessed = true,
+        (string Voter, bool Restore)? preference = null)
     {
         var dir = new TempDirectory("squirix-election-driver");
         FollowerLog? log = null;
         try
         {
-            log = new FollowerLog(dir, groupId, GroupComposition.Create(groupId), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+            log = new FollowerLog(
+                dir,
+                groupId,
+                GroupComposition.Create(groupId),
+                NullLogger<FollowerLog>.Instance,
+                new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System, LocalNodeId = "n1" });
             if (seeded)
                 await log.OpenSeededAsync(CancellationToken.None);
             else
                 await log.OpenAsync(CancellationToken.None);
 
             var time = new FakeTimeProvider();
-            var state = new ReplicaGroupState(replicaCount, options ?? Options, time);
+            var state = new ReplicaGroupState(replicaCount, options ?? Options, time)
+            {
+                PreferredInitialLeader = preference?.Voter,
+                RestoreStartupPreference = preference?.Restore == true,
+            };
             if (assessed)
                 state.ApplyBlock.Assess();
 
@@ -118,10 +135,12 @@ internal static class ElectionTestDoubles
 
         internal List<string> TransferTargets { get; } = [];
 
+        internal Func<ReplicaRpcHeader, Task>? TransferReply { get; set; }
+
         public Task SendTransferAsync(string target, ReplicaRpcHeader header, CancellationToken cancellationToken)
         {
             TransferTargets.Add(target);
-            return Task.CompletedTask;
+            return TransferReply?.Invoke(header) ?? Task.CompletedTask;
         }
 
         /// <inheritdoc />
@@ -204,8 +223,18 @@ internal static class ElectionTestDoubles
 
         internal ulong[] MatchIndexes { get; }
 
-        public Task<bool> FenceTransferAsync(string groupId, ulong term, CancellationToken cancellationToken) =>
-            RetireAsync(groupId, cancellationToken).WaitAsync(cancellationToken);
+        internal Action? DuringRetirement { get; set; }
+
+        public Task<bool> FenceTransferAsync(
+            string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null)
+        {
+            if (startup is not { } candidate)
+                return RetireAsync(groupId, cancellationToken).WaitAsync(cancellationToken);
+
+            var ready = MatchIndexes[candidate.Slot] > candidate.Voting.Index;
+            Record($"startup-fence:{term}:{ready}");
+            return Task.FromResult(ready);
+        }
 
         public ulong? MatchIndex(string groupId, int slot) => MatchIndexes[slot];
 
@@ -242,6 +271,7 @@ internal static class ElectionTestDoubles
             lock (_sync)
             {
                 _calls.Add($"retire:{_state.HasAuthority}");
+                DuringRetirement?.Invoke();
                 return RetireHold?.Task ?? Task.FromResult(!_retirements.TryDequeue(out var retired) || retired);
             }
         }

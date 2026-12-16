@@ -77,7 +77,6 @@ public static class Configurator
             options.DataDirectory = FilePathValidator.ResolveValidatedDirectoryPath(dataDirectory);
 
         ApplyRuntimeDefaults(options);
-        AlignLocalPeerWithNodeUrl(options);
         options.Validate();
     }
 
@@ -104,11 +103,14 @@ public static class Configurator
         target.ExpirationSweepIntervalMilliseconds = source.ExpirationSweepIntervalMilliseconds;
         target.Resp = source.Resp;
         target.ClusterId = source.ClusterId;
+        target.RebalanceConcurrency = source.RebalanceConcurrency;
+        target.RebalanceDiagnosticSlot = source.RebalanceDiagnosticSlot;
+        target.GenesisManifestPath = source.GenesisManifestPath;
+        target.Join = source.Join?.Snapshot();
+        target.MetadataReplacement = source.MetadataReplacement?.Snapshot();
         target.NodeId = source.NodeId;
         target.Uri = source.Uri;
-        target.VirtualNodes = source.VirtualNodes;
         target.ReplicaCount = source.ReplicaCount;
-        target.ConfigurationGeneration = source.ConfigurationGeneration;
         target.AutomaticFailoverEnabled = source.AutomaticFailoverEnabled;
         target.QuorumReadsEnabled = source.QuorumReadsEnabled;
         target.WaitForRecovery = source.WaitForRecovery;
@@ -127,7 +129,6 @@ public static class Configurator
             GroupCommitMaxBatch = source.Journal.GroupCommitMaxBatch,
             GroupCommitMaxWait = source.Journal.GroupCommitMaxWait,
         };
-        target.Peers = SquirixServerPeerOptions.Copy(source.Peers);
     }
 
     /// <summary>Creates hosting options from an optional settings file and configuration callback.</summary>
@@ -147,7 +148,7 @@ public static class Configurator
         {
             var path = ResolveSettingsPath(settingsPath);
             var missingCluster = settingsPath == null ? MissingCluster.UseDefaults : MissingCluster.Reject;
-            options = await LoadHostingSettingsAsync(path, missingCluster, cancellationToken).ConfigureAwait(false);
+            options = await LoadHostingSettingsAsync(path, missingCluster, cancellationToken, configure != null).ConfigureAwait(false);
         }
         else
         {
@@ -312,7 +313,8 @@ public static class Configurator
         string path,
         MissingCluster missingCluster,
         bool applyRespEnvironment,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool validateAfterOverrides = false)
     {
         string validatedPath;
         try
@@ -337,10 +339,14 @@ public static class Configurator
             if (!hasCluster && missingCluster == MissingCluster.Reject)
                 return (false, null, "Settings file must define Squirix.Cluster.");
 
+            if (hasCluster && cluster.ValueKind == JsonValueKind.Object && SquirixServerOptions.ContainsStaticTopology(cluster))
+                return (false, null, "Static cluster topology is not supported. Remove Peers, VirtualNodes and ConfigurationGeneration. To run a cluster, configure GenesisManifestPath or Join and a fresh data directory.");
+
             var options = hasCluster
                 ? ThrowHelper.Required(cluster.Deserialize(SquirixServerHostingJsonContext.Default.SquirixServerOptions), "Cannot deserialize Squirix.Cluster.")
                 : CreateDefaultOptions(missingCluster);
             options.SettingsFilePath = validatedPath;
+
             options.Eviction = EvictionSettings.Read(squirix);
             if (squirix.TryGetProperty("Resp", out var resp))
                 options.Resp = ThrowHelper.Required(resp.Deserialize(SquirixServerHostingJsonContext.Default.RespFileSettings), "Cannot deserialize Squirix.Resp.").ToOptions();
@@ -349,6 +355,11 @@ public static class Configurator
                 options.Resp = RespSettings.ApplyEnvironment(options.Resp);
 
             ApplyRuntimeDefaults(options);
+
+            // The host validates the effective options after applying CLI overrides such as --enable-replication.
+            if (validateAfterOverrides)
+                return (true, options, null);
+
             return options.TryValidate(out var failures) ? (true, options, null) : (false, null, string.Join(Environment.NewLine, failures));
         }
         catch (ArgumentException ex)
@@ -365,7 +376,7 @@ public static class Configurator
         }
     }
 
-    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(string? path, MissingCluster missingCluster, CancellationToken cancellationToken)
+    private static async Task<SquirixServerOptions> LoadHostingSettingsAsync(string? path, MissingCluster missingCluster, CancellationToken cancellationToken, bool validateAfterOverrides = false)
     {
         if (path == null)
         {
@@ -374,7 +385,7 @@ public static class Configurator
             return defaults;
         }
 
-        var (success, loaded, error) = await LoadFromFileAsync(path, missingCluster, true, cancellationToken).ConfigureAwait(false);
+        var (success, loaded, error) = await LoadFromFileAsync(path, missingCluster, true, cancellationToken, validateAfterOverrides).ConfigureAwait(false);
         if (!success)
             throw new InvalidOperationException(error);
 
@@ -383,25 +394,6 @@ public static class Configurator
         options.PrometheusMetricsEnabled = metrics.Enabled;
         options.PrometheusMetricsPath = metrics.Path;
         return options;
-    }
-
-    /// <summary>Aligns the local peer URI with the node URI after command-line overrides.</summary>
-    /// <param name="options">Server options to update.</param>
-    private static void AlignLocalPeerWithNodeUrl(SquirixServerOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-
-        for (var i = 0; i < options.Peers.Count; i++)
-        {
-            var peer = options.Peers[i];
-            if (!string.Equals(peer.NodeId, options.NodeId, StringComparison.Ordinal))
-                continue;
-
-            if (!string.Equals(peer.Uri.AbsoluteUri, options.Uri.AbsoluteUri, StringComparison.OrdinalIgnoreCase))
-                peer.Uri = options.Uri;
-
-            return;
-        }
     }
 
     private static SquirixServerOptions CreateDefaultOptions(MissingCluster missingCluster)

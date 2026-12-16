@@ -65,7 +65,7 @@ public sealed class RingAgreementTests : ServerUnitTestBase
     {
         var log = new EventRecordingLogger();
         var agreement = Create(log);
-        var other = RingFingerprint.Create("cluster", ["n1", "n2", "n3"], 128).Value;
+        var other = RingFingerprint.Create("cluster", ["n1", "n2", "n3"]).Value;
 
         var failure = NodeExceptionAssert.For<ServerCallException>().Throws((agreement, other), static s => s.agreement.EnsureInboundAgreement(s.other, "n2"));
 
@@ -81,7 +81,7 @@ public sealed class RingAgreementTests : ServerUnitTestBase
     public async Task BinaryFingerprintKeepsRingFenceSemantics()
     {
         var local = LocalFingerprint();
-        var other = RingFingerprint.Create("cluster", ["n1", "n2", "n3"], 128);
+        var other = RingFingerprint.Create("cluster", ["n1", "n2", "n3"]);
         var agreement = Create(new EventRecordingLogger());
         agreement.EnsureInboundDigestAgreement(local.Digest.Span, "n2");
         _ = await Assert.That(agreement.IsFenced).IsFalse();
@@ -161,5 +161,5 @@ public sealed class RingAgreementTests : ServerUnitTestBase
 
     private static RingAgreement Create(EventRecordingLogger log) => new(LocalFingerprint(), log);
 
-    private static RingFingerprint LocalFingerprint() => RingFingerprint.Create("cluster", ["n1", "n2"], 128);
+    private static RingFingerprint LocalFingerprint() => RingFingerprint.Create("cluster", ["n1", "n2"]);
 }
