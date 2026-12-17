@@ -1,6 +1,6 @@
 {
-  "baselineTag": "json-wire@c291628b2add",
-  "baselineCommit": "c291628b2add6ef4086218e7181309d58a8b19ca",
+  "baselineTag": "json-wire@475eef0ad7a4",
+  "baselineCommit": "475eef0ad7a40347bfa23ee55c5b145684916307",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,
