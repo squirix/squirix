@@ -7,7 +7,6 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -141,7 +140,7 @@ internal sealed class ValueAllocator
     internal ArraySegment<byte> GetSharedBytes(Region region, int offset, int length) =>
         region.Length == 0
             ? new ArraySegment<byte>([])
-            : new ArraySegment<byte>(_pages[region.Page].Buffer ?? ThrowHelper.Throw<byte[]>(new InvalidOperationException("Acorin record has no backing array.")), offset + sizeof(int), length);
+            : new ArraySegment<byte>(_pages[region.Page].Buffer ?? EngineThrowHelper.Throw<byte[]>(new InvalidOperationException("Acorin record has no backing array.")), offset + sizeof(int), length);
 
     internal bool CanAllocate(int length, long budget, Region previous) => RequiredBudget(length, previous) <= budget;
 

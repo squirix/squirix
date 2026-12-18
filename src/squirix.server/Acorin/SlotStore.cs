@@ -1,9 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Threading;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Acorin;
@@ -395,7 +396,7 @@ internal sealed class SlotStore<T>
     /// <summary>Tracks resident keys by Redis slot and ordinal scan position under the group lock.</summary>
     internal sealed class KeyInventory
     {
-        private readonly SlotInventory<CacheKey> _slots = new();
+        private readonly SlotIndex _slots = new();
         private readonly ScanKeyInventory _scanKeys = new();
 
         internal void Add(CacheKey key)
@@ -415,6 +416,31 @@ internal sealed class SlotStore<T>
 
         internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> destination) =>
             _scanKeys.CopyAfter(cacheName, afterKey, destination);
+
+        private sealed class SlotIndex
+        {
+            private readonly Dictionary<int, HashSet<CacheKey>> _keysBySlot = [];
+
+            internal void Add(int slot, CacheKey key)
+            {
+                if (!_keysBySlot.TryGetValue(slot, out var keys))
+                {
+                    keys = [];
+                    _keysBySlot.Add(slot, keys);
+                }
+
+                _ = keys.Add(key);
+            }
+
+            internal void Remove(int slot, CacheKey key)
+            {
+                if (_keysBySlot.TryGetValue(slot, out var keys) && keys.Remove(key) && keys.Count == 0)
+                    _ = _keysBySlot.Remove(slot);
+            }
+
+            internal bool TryGetKeys(int slot, [NotNullWhen(true)] out HashSet<CacheKey>? keys) =>
+                _keysBySlot.TryGetValue(slot, out keys);
+        }
     }
 
     /// <summary>Keeps small indexes in one array and allocates pages on demand for larger indexes.</summary>

@@ -7,7 +7,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -192,7 +191,7 @@ internal sealed class PayloadStore : IDisposable
         }
 
         return !(AllowsResidentFallback || recovering)
-            && ThrowHelper.Throw<bool>(new ResourceExhaustedException(BackingWriteRefused, quotaLimit));
+            && EngineThrowHelper.Throw<bool>(new ResourceExhaustedException(BackingWriteRefused, quotaLimit));
     }
 
     internal bool TryRetireKeyed(ReadOnlySpan<byte> key, ReadOnlySpan<byte> expected = default, ulong? hash = null)
@@ -245,7 +244,7 @@ internal sealed class PayloadStore : IDisposable
     private StoredValue RefuseBacking(StoredValue value, bool recovering) =>
         AllowsResidentFallback || recovering
             ? value
-            : ThrowHelper.Throw<StoredValue>(new ResourceExhaustedException(BackingWriteRefused));
+            : EngineThrowHelper.Throw<StoredValue>(new ResourceExhaustedException(BackingWriteRefused));
 
     private StoredValue WriteRecord(StoredValue value, StoredValue previous)
     {
@@ -327,7 +326,7 @@ internal sealed class PayloadStore : IDisposable
         var payload = MemoryStore.OwnedRecords.Read(BackingStore!, key, 0);
         return payload.Array is { } bytes
             ? StoredValue.FromPayloadSuffix(kind, bytes, payload.Offset)
-            : ThrowHelper.Throw<StoredValue>(new InvalidDataException("Acorin payload is missing."));
+            : EngineThrowHelper.Throw<StoredValue>(new InvalidDataException("Acorin payload is missing."));
     }
 
     private StoredValue ReadScalar(ReadOnlySpan<byte> key, StoredValueKind kind)

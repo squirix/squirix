@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
-using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Acorin;
@@ -46,7 +45,7 @@ internal sealed partial class CacheGroup<T>
         lock (_lock)
         {
             var inventory = _store.Inventory ??
-                            ThrowHelper.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
+                            EngineThrowHelper.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
             return inventory.CopyScanKeysAfter(cacheName, afterKey, page);
         }
     }

@@ -9,7 +9,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using Squirix.Server.Core;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -142,7 +141,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         using var encoded = new EncodedKey(in lookup, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
         var record = _payloads.ReadKeyed(encoded.Bytes, prepared.Hash, prepared.Destination);
         return record.Array == null || Revision(record.AsSpan()) != marker.ReferenceValue
-            ? ThrowHelper.Throw<T?>(new InvalidDataException("Acorin record does not match its metadata."))
+            ? EngineThrowHelper.Throw<T?>(new InvalidDataException("Acorin record does not match its metadata."))
             : SlotPayload<T>.AsGeneric(Decode(record, marker.ReferenceKind));
     }
 
