@@ -142,7 +142,7 @@ public sealed class StorageCompactionTests
         const int budget = (128 << 20) + (128 << 10);
         using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
         var original = store.Write(StoredValue.FromText("value"), default);
-        _ = await Assert.That(original.IsAcorinReference).IsTrue();
+        _ = await Assert.That(original.IsReference).IsTrue();
 
         _ = NodeExceptionAssert.For<ResourceExhaustedException>().Throws((store, original), static state =>
         {
@@ -158,7 +158,7 @@ public sealed class StorageCompactionTests
     {
         using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, 128L << 20, true);
         var value = store.Write(StoredValue.FromText("committed"), default);
-        _ = await Assert.That(value.IsAcorinReference).IsFalse();
+        _ = await Assert.That(value.IsReference).IsFalse();
         _ = await Assert.That(value.Memory.Span.SequenceEqual("committed"u8)).IsTrue();
     }
 
@@ -248,7 +248,7 @@ public sealed class StorageCompactionTests
         _ = await Assert.That(FindKeyRecord(store, key)).IsNotNull();
         _ = await Assert.That(cache.GetValue(key, token).Value.Memory.Span.SequenceEqual("before"u8)).IsTrue();
         var pressure = store.Write(StoredValue.FromBinary(new byte[16 << 20]), default);
-        _ = await Assert.That(pressure.IsAcorinReference).IsTrue();
+        _ = await Assert.That(pressure.IsReference).IsTrue();
 
         cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("after")), token);
         var result = cache.GetValue(key, token);

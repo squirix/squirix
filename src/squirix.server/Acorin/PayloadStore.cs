@@ -128,12 +128,12 @@ internal sealed class PayloadStore : IDisposable
     internal StoredValue Read(StoredValue value)
     {
         Span<byte> key = stackalloc byte[sizeof(long)];
-        BinaryPrimitives.WriteInt64LittleEndian(key, value.AcorinRecord);
-        var kind = value.AcorinKind;
+        BinaryPrimitives.WriteInt64LittleEndian(key, value.ReferenceValue);
+        var kind = value.ReferenceKind;
         if (kind <= StoredValueKind.Double)
             return ReadScalar(key, kind);
 
-        var record = value.AcorinRecord;
+        var record = value.ReferenceValue;
         var index = SnapshotIndex(record);
         if (_snapshots?[index] is { } snapshot && snapshot.Record == record)
             return snapshot.Value;
@@ -151,7 +151,7 @@ internal sealed class PayloadStore : IDisposable
 
     internal void Remove(StoredValue value)
     {
-        var record = value.AcorinRecord;
+        var record = value.ReferenceValue;
         InvalidateSnapshot(record);
         RetryRetirements();
         if (_pendingRetirements is not { Count: > 0 } && TryRetire(record))
@@ -250,7 +250,7 @@ internal sealed class PayloadStore : IDisposable
 
     private StoredValue WriteRecord(StoredValue value, StoredValue previous)
     {
-        var record = previous.IsAcorinReference ? previous.AcorinRecord : checked(++_nextRecord);
+        var record = previous.IsReference ? previous.ReferenceValue : checked(++_nextRecord);
         Span<byte> key = stackalloc byte[sizeof(long)];
         BinaryPrimitives.WriteInt64LittleEndian(key, record);
         var kind = value.Kind;
@@ -266,7 +266,7 @@ internal sealed class PayloadStore : IDisposable
         }
 
         InvalidateSnapshot(record);
-        return StoredValue.FromAcorin(record, kind);
+        return StoredValue.FromReference(record, kind);
     }
 
     private void RetryRetirements()

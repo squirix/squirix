@@ -59,7 +59,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
             var outcome = node.Read(out read);
             return outcome switch
             {
-                CacheReadOutcome.Present when SlotPayload<T>.AsStored(read.Value).IsAcorinReference => CacheReadOutcome.Unsure,
+                CacheReadOutcome.Present when SlotPayload<T>.AsStored(read.Value).IsReference => CacheReadOutcome.Unsure,
                 CacheReadOutcome.Absent => CheckMiss(placement),
                 _ => outcome,
             };
@@ -75,10 +75,10 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         if (!node.Exists || node.Read(out read) != CacheReadOutcome.Present)
             return CacheReadOutcome.Unsure;
         var marker = SlotPayload<T>.AsStored(read.Value);
-        if (!marker.IsAcorinReference || marker.AcorinRecord != Revision(header))
+        if (!marker.IsReference || marker.ReferenceValue != Revision(header))
             return CacheReadOutcome.Unsure;
 
-        read = read with { Value = SlotPayload<T>.AsGeneric(Decode(record, marker.AcorinKind)) };
+        read = read with { Value = SlotPayload<T>.AsGeneric(Decode(record, marker.ReferenceKind)) };
         return CacheReadOutcome.Present;
     }
 
@@ -103,17 +103,17 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         using var encoded = new EncodedKey(in lookup, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
         if (WriteRecord(encoded.Bytes, in node, in stored, revision, recovering, prepared.Hash))
-            return SlotPayload<T>.AsGeneric(StoredValue.FromAcorin(revision, stored.Kind));
+            return SlotPayload<T>.AsGeneric(StoredValue.FromReference(revision, stored.Kind));
 
         var previous = SlotPayload<T>.AsStored(node.Value);
-        if (previous.IsAcorinReference)
-            retiredRevision = previous.AcorinRecord;
+        if (previous.IsReference)
+            retiredRevision = previous.ReferenceValue;
         return value;
     }
 
     internal void CompleteWrite(in CacheSlot<T> node, CacheKey key, T? value, long retiredRevision)
     {
-        var backed = SlotPayload<T>.AsStored(value).IsAcorinReference;
+        var backed = SlotPayload<T>.AsStored(value).IsReference;
         if (backed && _resident == null)
             return;
 
@@ -135,15 +135,15 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
     internal T? ReadValue(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default)
     {
         var marker = SlotPayload<T>.AsStored(node.Value);
-        if (!marker.IsAcorinReference)
+        if (!marker.IsReference)
             return node.Value;
         var key = node.Key;
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         using var encoded = new EncodedKey(in lookup, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
         var record = _payloads.ReadKeyed(encoded.Bytes, prepared.Hash, prepared.Destination);
-        return record.Array == null || Revision(record.AsSpan()) != marker.AcorinRecord
+        return record.Array == null || Revision(record.AsSpan()) != marker.ReferenceValue
             ? ThrowHelper.Throw<T?>(new InvalidDataException("Acorin record does not match its metadata."))
-            : SlotPayload<T>.AsGeneric(Decode(record, marker.AcorinKind));
+            : SlotPayload<T>.AsGeneric(Decode(record, marker.ReferenceKind));
     }
 
     internal void Retire(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared)
@@ -152,10 +152,10 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         RemoveResident(key);
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         var marker = SlotPayload<T>.AsStored(node.Value);
-        if (!marker.IsAcorinReference)
+        if (!marker.IsReference)
             return;
         using var encoded = new EncodedKey(in lookup, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
-        RetireRecord(in node, encoded.Bytes, marker.AcorinRecord, prepared.Hash);
+        RetireRecord(in node, encoded.Bytes, marker.ReferenceValue, prepared.Hash);
     }
 
     private static long Revision(ReadOnlySpan<byte> record) => BinaryPrimitives.ReadInt64LittleEndian(record[(sizeof(int) + sizeof(long))..]);
