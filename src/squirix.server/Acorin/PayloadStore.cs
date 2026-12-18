@@ -7,7 +7,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
@@ -27,7 +26,7 @@ internal sealed class PayloadStore : IDisposable
 
     private readonly ScratchDirectory? _scratch;
     private readonly long _backingWriteBudget;
-    private readonly IServerLogger _logger;
+    private readonly IEngineLogger _logger;
     private IDisposable? _keyedIndex;
     private Snapshot[]? _snapshots;
     private Queue<long>? _pendingRetirements;
@@ -35,7 +34,7 @@ internal sealed class PayloadStore : IDisposable
     private long _retryBackingAt;
     private long _nextRecord;
 
-    private PayloadStore(ScratchDirectory? scratch, long backingWriteBudget, bool allowResidentFallback, IServerLogger logger)
+    private PayloadStore(ScratchDirectory? scratch, long backingWriteBudget, bool allowResidentFallback, IEngineLogger logger)
     {
         _scratch = scratch;
         _backingWriteBudget = backingWriteBudget;
@@ -79,7 +78,7 @@ internal sealed class PayloadStore : IDisposable
         }
     }
 
-    internal static PayloadStore Create(IServerLogger logger, long backingWriteBudget = DefaultBackingWriteBudget, bool allowResidentFallback = false, string? scratchRoot = null)
+    internal static PayloadStore Create(IEngineLogger logger, long backingWriteBudget = DefaultBackingWriteBudget, bool allowResidentFallback = false, string? scratchRoot = null)
     {
         try
         {
@@ -221,7 +220,7 @@ internal sealed class PayloadStore : IDisposable
         }
     }
 
-    private static PayloadStore CreateWithScratch(IServerLogger logger, long backingWriteBudget, bool allowResidentFallback, string root)
+    private static PayloadStore CreateWithScratch(IEngineLogger logger, long backingWriteBudget, bool allowResidentFallback, string root)
     {
         var scratch = ScratchDirectory.Create(logger, root);
         try
@@ -356,7 +355,7 @@ internal sealed class PayloadStore : IDisposable
 
         private readonly MemoryStore _store;
         private readonly long _budget;
-        private readonly IServerLogger _logger;
+        private readonly IEngineLogger _logger;
         private readonly Lock _gate = new();
         private Thread? _pending;
         private ExceptionDispatchInfo? _failure;
@@ -368,7 +367,7 @@ internal sealed class PayloadStore : IDisposable
         private long _watermark;
         private long _lastBytes = -1;
 
-        internal BackingCompaction(MemoryStore store, long budget, IServerLogger logger)
+        internal BackingCompaction(MemoryStore store, long budget, IEngineLogger logger)
         {
             _store = store;
             _budget = budget;

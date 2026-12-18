@@ -10,7 +10,6 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
@@ -51,7 +50,7 @@ internal sealed class DiskStore : IDisposable
 
     private readonly LargeValueCache? _largeValueCache;
 
-    private readonly IServerLogger _logger;
+    private readonly IEngineLogger _logger;
 
     private readonly Lock[] _stripes = CreateStripes();
 
@@ -67,7 +66,7 @@ internal sealed class DiskStore : IDisposable
 
     private Writeback _writeback;
 
-    internal DiskStore(IServerLogger logger, string path, in Options options, LargeValueCache? largeValueCache, ScratchSpace? scratchSpace = null)
+    internal DiskStore(IEngineLogger logger, string path, in Options options, LargeValueCache? largeValueCache, ScratchSpace? scratchSpace = null)
     {
         _logger = logger;
         _generation.Stem = Path.GetFullPath(path);

@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
@@ -14,9 +13,9 @@ internal sealed class ScratchDirectory : IDisposable
     private const int MaxRootLinks = 40;
 
     private readonly SafeFileHandle _lease;
-    private readonly IServerLogger _logger;
+    private readonly IEngineLogger _logger;
 
-    private ScratchDirectory(string path, SafeFileHandle lease, IServerLogger logger)
+    private ScratchDirectory(string path, SafeFileHandle lease, IEngineLogger logger)
     {
         Path = path;
         _lease = lease;
@@ -34,9 +33,9 @@ internal sealed class ScratchDirectory : IDisposable
             Release(_logger, Path, _lease);
     }
 
-    internal static ScratchDirectory Create(IServerLogger logger, string root) => Create(logger, root, OpenNewLease);
+    internal static ScratchDirectory Create(IEngineLogger logger, string root) => Create(logger, root, OpenNewLease);
 
-    internal static ScratchDirectory Create(IServerLogger logger, string root, Func<string, SafeFileHandle> createLease)
+    internal static ScratchDirectory Create(IEngineLogger logger, string root, Func<string, SafeFileHandle> createLease)
     {
         root = ResolveRoot(System.IO.Path.GetFullPath(root), MaxRootLinks);
         DirectorySymlinkGuard.EnsureNoSymlinksInChain(root, null);
@@ -124,7 +123,7 @@ internal sealed class ScratchDirectory : IDisposable
         return result == wouldBlock;
     }
 
-    private static void Reclaim(IServerLogger logger, string root)
+    private static void Reclaim(IEngineLogger logger, string root)
     {
         foreach (var marker in Directory.EnumerateFiles(root, Prefix + "*" + LeaseSuffix))
         {
@@ -154,7 +153,7 @@ internal sealed class ScratchDirectory : IDisposable
         }
     }
 
-    private static void Release(IServerLogger logger, string path, SafeFileHandle lease)
+    private static void Release(IEngineLogger logger, string path, SafeFileHandle lease)
     {
         try
         {
@@ -166,7 +165,7 @@ internal sealed class ScratchDirectory : IDisposable
         }
     }
 
-    private static void DeleteScratch(IServerLogger logger, string path)
+    private static void DeleteScratch(IEngineLogger logger, string path)
     {
         try
         {

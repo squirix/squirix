@@ -3,7 +3,6 @@ using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Logging;
 
 namespace Squirix.Server.Acorin;
 
@@ -27,7 +26,7 @@ internal sealed class BackingStores : IDisposable
     private readonly long _emptySegmentBytes;
     private long _maintenanceTurn = -1;
 
-    internal BackingStores(string path, in DiskStore.Options options, LargeValueCache? values, long? scratchBudget, int residentSets, int residentGroups, IServerLogger logger)
+    internal BackingStores(string path, in DiskStore.Options options, LargeValueCache? values, long? scratchBudget, int residentSets, int residentGroups, IEngineLogger logger)
     {
         _residentSets = residentSets;
         var segmentOptions = options;

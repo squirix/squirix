@@ -9,7 +9,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Core;
-using Squirix.Server.Logging;
 
 namespace Squirix.Server.Acorin;
 
@@ -56,12 +55,12 @@ internal sealed class MemoryStore : IDisposable
     private long _readConflicts;
     private ResidentIndex _residentIndex;
 
-    internal MemoryStore(IServerLogger logger, string path, int buckets, long totalBudget, int slotSize = 4096, int historySlots = 4096, int maxSets = 1 << 20, long seed = 317)
+    internal MemoryStore(IEngineLogger logger, string path, int buckets, long totalBudget, int slotSize = 4096, int historySlots = 4096, int maxSets = 1 << 20, long seed = 317)
         : this(logger, path, buckets, totalBudget, new OpenOptions(slotSize, historySlots, maxSets, seed, false))
     {
     }
 
-    private MemoryStore(IServerLogger logger, string path, int buckets, long totalBudget, in OpenOptions options)
+    private MemoryStore(IEngineLogger logger, string path, int buckets, long totalBudget, in OpenOptions options)
     {
         var (slotSize, historySlots, maxSets, hashSeed, reopenExisting, flushOnDispose, immutableRecords, scratchBudget) = options;
         _residentIndex.ImmutableRecords = immutableRecords;
@@ -205,14 +204,14 @@ internal sealed class MemoryStore : IDisposable
         }
     }
 
-    internal static MemoryStore CreateScratch(IServerLogger logger, string path, int buckets, long totalBudget, int maxSets, long? scratchBudget = null) => new(
+    internal static MemoryStore CreateScratch(IEngineLogger logger, string path, int buckets, long totalBudget, int maxSets, long? scratchBudget = null) => new(
         logger,
         path,
         buckets,
         totalBudget,
         new OpenOptions(4096, 4096, maxSets, 317, false, false, true, scratchBudget));
 
-    internal static MemoryStore Reopen(IServerLogger logger, string path, int buckets, long totalBudget, int maxSets = 1 << 20) => new(
+    internal static MemoryStore Reopen(IEngineLogger logger, string path, int buckets, long totalBudget, int maxSets = 1 << 20) => new(
         logger,
         path,
         buckets,
