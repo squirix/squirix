@@ -6,7 +6,7 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>Mutating operations for the process-local physical cache store.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-internal interface ILocalCacheMutationOperations<T>
+internal interface ICacheMutationOperations<T>
 {
     bool Remove(CacheKey key, CancellationToken cancellationToken);
 

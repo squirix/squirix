@@ -102,11 +102,11 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
         _ = await Assert.That(BytesOf(cache)).IsEqualTo(Cost(KeyA, first) + Cost(KeyB, second));
     }
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
     private static long Cost(CacheKey key, NodeCacheEntry<string> entry) => 40 + Estimator.EstimateBytes(key, entry, false);
 
-    private static int CountOf(ILocalCacheStats stats) => stats.EntryCount;
+    private static int CountOf(ICacheStats stats) => stats.EntryCount;
 
     private static ICacheEntrySizeEstimator<string> CreateFailingEstimator(Func<bool> armed)
     {

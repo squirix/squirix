@@ -70,7 +70,7 @@ internal static class EntryMemoryMeasurement
 
         double entryCount = entries;
         var growth = (HeapAfterFullCollection() - before) / entryCount;
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var estimate = stats.EstimatedBytes / entryCount;
         var remaining = entries / 10;
         for (var i = remaining; i < entries; i++)

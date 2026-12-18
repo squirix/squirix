@@ -162,7 +162,7 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
     /// <param name="host">The node.</param>
     /// <returns>The local cache chain.</returns>
     private static IRequestCache<StoredValue> LocalChain(ITestNodeHost host) =>
-        host.Services.GetRequiredService<OwnerLocalCache>().Value;
+        host.Services.GetRequiredService<OwnerCache>().Value;
 
     /// <summary>Replaces the group log maintenance schedule.</summary>
     /// <param name="services">The node service collection.</param>

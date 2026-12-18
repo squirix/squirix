@@ -260,7 +260,7 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
             ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload).GetValueOrDefault(),
             cancellationToken);
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
     private static string Describe(NodeCacheEntry<StoredValue>? entry)
     {

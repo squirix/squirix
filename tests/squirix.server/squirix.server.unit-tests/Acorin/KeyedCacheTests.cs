@@ -70,7 +70,7 @@ public sealed class KeyedCacheTests
     public async Task Utf8AndTextReachTheSameRecord(CancellationToken cancellationToken)
     {
         using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
-        ILocalCacheOwner<StoredValue> cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
+        ICacheOwner<StoredValue> cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
         const string key = "café 🐿";
         var first = new CacheKey("first", key);
         var second = new CacheKey("second", key);
@@ -92,7 +92,7 @@ public sealed class KeyedCacheTests
     {
         using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var clock = new FakeTimeProvider();
-        ILocalCacheOwner<StoredValue> cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
+        ICacheOwner<StoredValue> cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
         var key = new CacheKey("lookup", new string('é', 256));
         var utf8 = new Utf8CacheKey(Encoding.UTF8.GetBytes(key.Key), key.GetHashCode());
         var duration = TimeSpan.FromSeconds(1);
@@ -212,7 +212,7 @@ public sealed class KeyedCacheTests
         if (evict)
         {
             _ = await Assert.That(cache.GetValue(firstVictim, cancellationToken).Found).IsFalse();
-            ILocalCacheStats stats = cache;
+            ICacheStats stats = cache;
             _ = await Assert.That(stats.EntryCount).IsEqualTo(2);
         }
 

@@ -43,7 +43,7 @@ public sealed class MemoryAccountingModeTests : NodeIntegrationTestBase
         await cache.SetEntryAsync(string.Empty, new CacheKey("users", "alice"), BuildEntry("ok"), cancellationToken);
         var read = await cache.GetValueAsync(new CacheKey("users", "alice"), cancellationToken);
         _ = await Assert.That(read.Found).IsTrue();
-        _ = await Assert.That(node.GetRequiredService<ILocalCacheStats>().EstimatedBytes).IsEqualTo(0L);
+        _ = await Assert.That(node.GetRequiredService<ICacheStats>().EstimatedBytes).IsEqualTo(0L);
     }
 
     /// <summary>A RAM node reports each refused growing write once and retains the preceding entry.</summary>

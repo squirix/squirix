@@ -168,7 +168,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
         var cache = existingCache ?? new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var deps = new CoordinatorDependencies(
-            new LocalCacheSnapshotCapture(cache),
+            new CacheSnapshotCapture(cache),
             StoreFactory.CreateWriter(persistence),
             journal.Ledger,
             "n",

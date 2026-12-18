@@ -13,7 +13,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Frees cache entries while the estimated resident size exceeds the node's high threshold.</summary>
 internal sealed class MemoryEvictionService : NodeWorkerBase
 {
-    private readonly ILocalCacheOwner<StoredValue> _cache;
+    private readonly ICacheOwner<StoredValue> _cache;
     private readonly IMemoryPressureStateEvaluator _evaluator;
     private readonly IRequestCache<StoredValue> _local;
     private readonly ReplicaGroupCommitters? _groups;
@@ -22,7 +22,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
     private int _nextGroup;
 
     internal MemoryEvictionService(
-        ILocalCacheOwner<StoredValue> cache,
+        ICacheOwner<StoredValue> cache,
         IMemoryPressureStateEvaluator evaluator,
         IRequestCache<StoredValue> local,
         ReplicaGroupCommitters? groups,
@@ -39,7 +39,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
 
     internal async Task SweepAsync(CancellationToken token)
     {
-        ILocalCacheStats stats = _cache;
+        ICacheStats stats = _cache;
         for (var i = 0; i < 256 && _evaluator.Evaluate(stats.EstimatedBytes) != PressureLevel.Normal; i++)
         {
             token.ThrowIfCancellationRequested();

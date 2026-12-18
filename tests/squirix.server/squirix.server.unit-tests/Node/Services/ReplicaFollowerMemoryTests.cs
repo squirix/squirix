@@ -77,7 +77,7 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
         await CommitAsync(committer, 3, cancellationToken);
         await gateway.AppendedAsync("n2", 3).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         await copy.CatchUpAsync(followers.Logs["n2"], cancellationToken);
-        ILocalCacheStats stats = copy.Cache;
+        ICacheStats stats = copy.Cache;
         var filledBytes = stats.EstimatedBytes;
         var filledEntries = stats.EntryCount;
         var options = new PressureOptions { MaxEstimatedCacheBytes = filledBytes };
@@ -108,9 +108,9 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
         }
     }
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
-    private static int CountOf(ILocalCacheStats stats) => stats.EntryCount;
+    private static int CountOf(ICacheStats stats) => stats.EntryCount;
 
     private static Task SetLedKeyAsync(MemoryAdmissionCacheDecorator<StoredValue> admission, CancellationToken cancellationToken) =>
         admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "led"), Entry("led"), cancellationToken).AsTask();

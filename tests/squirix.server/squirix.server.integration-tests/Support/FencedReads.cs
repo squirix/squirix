@@ -18,7 +18,7 @@ internal static class FencedReads
     /// <returns>The fenced cache.</returns>
     internal static ReplicatedCache Fenced(ITestNodeHost host) =>
         new(
-            host.Services.GetRequiredService<OwnerLocalCache>().Value,
+            host.Services.GetRequiredService<OwnerCache>().Value,
             host.GetRequiredService<ReplicaGroupCommitters>(),
             true);
 

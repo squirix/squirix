@@ -184,7 +184,7 @@ internal static class ServerHostingComposition
         if (feature != FeatureState.Activated && args.ExpirationSweepInterval is { } interval)
         {
             _ = services.RunService(sp => new LocalExpirationSweepService(
-                sp.Require<ILocalCacheExpiredKeys>(),
+                sp.Require<ICacheExpiredKeys>(),
                 sp.Require<TimeProvider>(),
                 sp.Require<IServerLoggerFactory>().CreateLogger<LocalExpirationSweepService>())
             {
@@ -195,9 +195,9 @@ internal static class ServerHostingComposition
         if (args.Eviction?.EvictOnMemoryPressure == true)
         {
             _ = services.RunService(sp => new MemoryEvictionService(
-                sp.Require<ILocalCacheOwner<StoredValue>>(),
+                sp.Require<ICacheOwner<StoredValue>>(),
                 sp.Require<IMemoryPressureStateEvaluator>(),
-                sp.Require<OwnerLocalCache>().Value,
+                sp.Require<OwnerCache>().Value,
                 feature.NetworkReplicationEnabled ? sp.Require<ReplicaGroupCommitters>() : null,
                 sp.Require<TimeProvider>(),
                 sp.Require<IServerLoggerFactory>().CreateLogger<MemoryEvictionService>()));
@@ -464,7 +464,7 @@ internal static class ServerHostingComposition
             {
                 _ = services.RunService(sp => new ReplicaExpirationSweepService(
                     sp.Require<ReplicaGroupCommitters>(),
-                    sp.Require<ILocalCacheExpiredKeys>(),
+                    sp.Require<ICacheExpiredKeys>(),
                     sp.Require<INodeLocator>(),
                     sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaExpirationSweepService>())
                 {
@@ -500,7 +500,7 @@ internal static class ServerHostingComposition
         /// <param name="services">Node component registrations.</param>
         private static void AddReplicaGroupAppliers(NodeServices services) => _ = services.Own(static sp => new ReplicaGroupAppliers(
             sp.Require<ReplicaGroupRegistry>(),
-            sp.Require<OwnerLocalCache>().Value,
+            sp.Require<OwnerCache>().Value,
             sp.Require<TopologyOptions>().NodeId,
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
@@ -532,12 +532,12 @@ internal static class ServerHostingComposition
         private static ReplicaGroupCommitter CreateCommitter(IServiceProvider sp, ImmutableArray<byte> fingerprint, string groupId, ReplicaGroupState? election)
         {
             var topology = sp.Require<TopologyOptions>();
-            var physical = sp.Require<ILocalCacheOwner<StoredValue>>();
+            var physical = sp.Require<ICacheOwner<StoredValue>>();
             return new ReplicaGroupCommitter(
                 sp.Require<ReplicaGroupRegistry>(),
                 sp.Require<IReplicaGroupLocator>(),
                 sp.Require<IReplicaRpcGateway>(),
-                sp.Require<OwnerLocalCache>().Value,
+                sp.Require<OwnerCache>().Value,
                 (groupId, topology.NodeId),
                 new ReplicaTopologyStamp(fingerprint.AsMemory(), topology.ConfigurationGeneration),
                 sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupCommitter>())

@@ -21,12 +21,12 @@ namespace Squirix.Server.Node.App.Decorators;
 [Immutable]
 internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>, IReplicaCacheMutations<T>
 {
-    private readonly ILocalCacheOwner<T>? _capacityCache;
+    private readonly ICacheOwner<T>? _capacityCache;
     private readonly DurableMutationExecutor _executor;
     private readonly IRequestCache<T> _inner;
     private readonly IJournalCoordinator _journal;
     private readonly string? _orderedReadCacheName;
-    private readonly ILocalCacheRawReader<T> _rawReader;
+    private readonly ICacheRawReader<T> _rawReader;
     private readonly TimeProvider _timeProvider;
 
     internal JournalLoggingCacheDecorator(
@@ -34,9 +34,9 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
         IJournalCoordinator journal,
         DurableMutationExecutor durableMutations,
         TimeProvider timeProvider,
-        ILocalCacheRawReader<T> rawReader,
+        ICacheRawReader<T> rawReader,
         string? orderedReadCacheName = null,
-        ILocalCacheOwner<T>? capacityCache = null)
+        ICacheOwner<T>? capacityCache = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(journal);

@@ -92,7 +92,7 @@ public sealed class AdmissionDeadlineAgreementTests : DisposableServerUnitTestBa
     /// <inheritdoc />
     protected override void DisposeManaged() => _testMeter.Dispose();
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
     private static Task SetAsync<T>(MemoryAdmissionCacheDecorator<T> cache, NodeCacheEntry<T> entry, CancellationToken cancellationToken) =>
         cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), entry, cancellationToken).AsTask();

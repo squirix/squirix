@@ -53,5 +53,5 @@ public sealed class NodeCacheUpdateFootprintTests : ServerUnitTestBase
         _ = await Assert.That(BytesOf(cache)).IsEqualTo(Estimator.EstimateBytes(Key, new NodeCacheEntry<StoredValue>(updated, stored!.Version, expiresUtc, tags: tags), false));
     }
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 }

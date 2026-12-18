@@ -16,7 +16,7 @@ namespace Squirix.Server.Acorin;
 /// candidates under the scope's own gate. Raw reads and snapshot enumeration do not affect policy order.
 /// Each namespace and original owner has its own index. Committed-record caches only apply removals selected by the leader.
 /// </remarks>
-internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnapshotReader<T>
+internal sealed partial class CacheGroup<T> : ICacheStats, ICacheSnapshotReader<T>
 {
     private readonly DeadlineIndex _deadlines;
     private readonly CacheEviction<T> _eviction;
@@ -58,7 +58,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         Reader = new CacheReader(this);
     }
 
-    int ILocalCacheStats.EntryCount
+    int ICacheStats.EntryCount
     {
         get
         {
@@ -67,12 +67,12 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         }
     }
 
-    long ILocalCacheStats.EstimatedBytes => _footprint?.Read() ?? 0;
+    long ICacheStats.EstimatedBytes => _footprint?.Read() ?? 0;
 
     /// <summary>Gets the keys past their deadline that no committed record removed yet, read from the deadline index.</summary>
-    internal ILocalCacheExpiredKeys ExpiredKeys => _deadlines;
+    internal ICacheExpiredKeys ExpiredKeys => _deadlines;
 
-    internal ILocalCacheSnapshotReader<T> Snapshot => this;
+    internal ICacheSnapshotReader<T> Snapshot => this;
 
     internal bool IsEmpty
     {
@@ -89,7 +89,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
 
     private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
-    async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> ILocalCacheSnapshotReader<T>.EnumerateLiveAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> ICacheSnapshotReader<T>.EnumerateLiveAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         const int yieldEvery = 256;
 
@@ -116,7 +116,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         }
     }
 
-    async IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    async IAsyncEnumerable<CacheKey> ICacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         const int yieldEvery = 256;
         CacheKey[] keys;
@@ -456,7 +456,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     /// the entry is due. An oversized heap is drained incrementally into a new heap on writes and removals. Both heaps remain ordered by their original priorities.
     /// Every member but <see cref="ListExpired" /> and <see cref="RemoveExpired" /> runs under the cache lock.
     /// </remarks>
-    internal sealed class DeadlineIndex : ILocalCacheExpiredKeys
+    internal sealed class DeadlineIndex : ICacheExpiredKeys
     {
         private const int RemoveBatchSize = 1024;
 

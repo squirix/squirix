@@ -41,7 +41,7 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
         time.Advance(TimeSpan.FromSeconds(2));
 
         var target = new List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>();
-        await new LocalCacheSnapshotCapture(cache).CaptureEntriesAsync(target, time.GetUtcNow().UtcDateTime, cancellationToken);
+        await new CacheSnapshotCapture(cache).CaptureEntriesAsync(target, time.GetUtcNow().UtcDateTime, cancellationToken);
 
         var (capturedKey, capturedEntry) = await Assert.That(target).HasSingleItem();
         _ = await Assert.That(capturedKey).IsEqualTo(new CacheKey("ns", "tagged"));
@@ -61,7 +61,7 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
         time.Advance(TimeSpan.FromSeconds(2));
 
         var target = new List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>();
-        await new LocalCacheSnapshotCapture(cache, CacheExpiryAuthority.CommittedRecords).CaptureEntriesAsync(target, time.GetUtcNow().UtcDateTime, cancellationToken);
+        await new CacheSnapshotCapture(cache, CacheExpiryAuthority.CommittedRecords).CaptureEntriesAsync(target, time.GetUtcNow().UtcDateTime, cancellationToken);
 
         var (_, capturedEntry) = await Assert.That(target).HasSingleItem();
         _ = await Assert.That(capturedEntry.ExpiresUtc).IsEqualTo(deadline);

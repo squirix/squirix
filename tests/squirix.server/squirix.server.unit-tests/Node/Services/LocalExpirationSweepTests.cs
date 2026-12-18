@@ -39,7 +39,7 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
         var clock = new FakeTimeProvider(Start);
         var estimator = new CacheEntrySizeEstimator<object?>();
         var physical = new NodeCache<object?>(clock, estimator);
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
         physical.Set(new CacheKey(CacheName, "a"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
         physical.Set(new CacheKey(CacheName, "b"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
         physical.Set(new CacheKey(CacheName, "live"), new NodeCacheEntry<object?>("v"), cancellationToken);
@@ -75,7 +75,7 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
         _ = sweep.SweepOnce();
         await admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "d"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
 
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(storedBytes);
     }
 

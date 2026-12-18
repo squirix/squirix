@@ -47,7 +47,7 @@ public sealed class SlotInventoryTests
         _ = await Assert.That(await ReadSlotAsync(cache.Inventory, slot, token)).IsEmpty();
     }
 
-    private static async Task<List<CacheKey>> ReadSlotAsync(ILocalCacheSlotInventory<StoredValue> inventory, int slot, CancellationToken token)
+    private static async Task<List<CacheKey>> ReadSlotAsync(ICacheSlotInventory<StoredValue> inventory, int slot, CancellationToken token)
     {
         var keys = new List<CacheKey>();
         await foreach (var (key, _) in inventory.EnumerateSlotAsync(slot, token))

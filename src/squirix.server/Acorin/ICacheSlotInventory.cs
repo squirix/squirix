@@ -6,7 +6,7 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>Enumerates physical inventory for slot handoff and ordered cluster scans.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-internal interface ILocalCacheSlotInventory<T>
+internal interface ICacheSlotInventory<T>
 {
     IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, CancellationToken cancellationToken);
 

@@ -151,7 +151,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         _ = await leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken);
 
         var captured = new List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>();
-        await new LocalCacheSnapshotCapture(leader.Physical, CacheExpiryAuthority.CommittedRecords).CaptureEntriesAsync(captured, clock.GetUtcNow().UtcDateTime, cancellationToken);
+        await new CacheSnapshotCapture(leader.Physical, CacheExpiryAuthority.CommittedRecords).CaptureEntriesAsync(captured, clock.GetUtcNow().UtcDateTime, cancellationToken);
 
         var (capturedKey, _) = await Assert.That(captured).HasSingleItem();
         _ = await Assert.That(capturedKey.Key).IsEqualTo("other");

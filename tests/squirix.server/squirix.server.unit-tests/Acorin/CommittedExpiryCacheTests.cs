@@ -64,7 +64,7 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
         _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(deadline);
         _ = await Assert.That(value.Found).IsTrue();
         _ = await Assert.That(withDeadline).IsEqualTo(new NodeCacheValueRead<string>(true, "old", deadline));
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That(stats.EntryCount).IsEqualTo(1);
     }
 

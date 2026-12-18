@@ -125,7 +125,7 @@ public class NodeCacheTableBenchmarks
 
     private void VerifyEntries(int count, CacheKey key, NodeCacheEntry<string> expected)
     {
-        ILocalCacheStats stats = _cache;
+        ICacheStats stats = _cache;
         if (stats.EntryCount != count || !string.Equals(_cache.GetValue(key, CancellationToken.None).Value, expected.Value, StringComparison.Ordinal))
             throw new InvalidOperationException("Unexpected entry count or stored value after the batch.");
     }

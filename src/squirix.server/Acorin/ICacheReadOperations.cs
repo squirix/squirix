@@ -5,7 +5,7 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>Read-oriented operations for the process-local physical cache store.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-internal interface ILocalCacheReadOperations<T>
+internal interface ICacheReadOperations<T>
 {
     NodeCacheEntry<T>? GetEntry(CacheKey key, CancellationToken cancellationToken);
 

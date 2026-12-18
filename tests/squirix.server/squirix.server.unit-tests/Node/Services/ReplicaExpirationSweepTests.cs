@@ -183,7 +183,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         var second = (await sweep.SweepPassAsync(cancellationToken)).Expired;
 
         _ = await Assert.That((first, second)).IsEqualTo((2, 1));
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
         _ = await Assert.That(stats.EntryCount).IsEqualTo(0);
     }
 
@@ -296,7 +296,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         _ = await sweep.SweepPassAsync(cancellationToken);
         await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "d"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
 
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(storedBytes);
     }
 
@@ -323,7 +323,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
 
         var expired = (await sweep.SweepPassAsync(cancellationToken)).Expired;
 
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
         _ = await Assert.That(expired).IsEqualTo(burst);
         _ = await Assert.That(committer.LocalAppends.Snapshot().Appended - appended).IsEqualTo(ulong.CreateChecked(chunks));
         _ = await Assert.That(stats.EntryCount).IsEqualTo(0);
@@ -339,7 +339,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var physical = new NodeCache<StoredValue>(clock, estimator, expiry: EngineExpiryAuthority.CommittedRecords);
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new RequestCacheAdapter<StoredValue>(physical), clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         await committer.CommitSetAsync(NewOperationId(), CacheName, "b", new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -376,7 +376,7 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         clock.Advance(Ttl);
         var listings = new CountingExpiredKeys(physical.ExpiredKeys, listingsOfThreePassesAndNextTick);
         using var sweep = new ReplicaExpirationSweepService(LeadOwn(committer), listings, LocatorOf("n1"), new EventRecordingLogger()) { MaxPerPass = 2, Interval = TimeSpan.FromMilliseconds(25) };
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
 
         await sweep.StartAsync(cancellationToken);
         _ = await Assert.That(await clock.TimerCreated.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken)).IsTrue();
@@ -462,16 +462,16 @@ public sealed class ReplicaExpirationSweepTests : ServerUnitTestBase
         physical.RawReader.GetEntryRaw(new CacheKey(CacheName, key), cancellationToken);
 
     /// <summary>Expired-key lookup that counts its listings, signals the listing it is asked to, and can put a fixed key first in every list.</summary>
-    private sealed class CountingExpiredKeys : ILocalCacheExpiredKeys
+    private sealed class CountingExpiredKeys : ICacheExpiredKeys
     {
-        private readonly ILocalCacheExpiredKeys _inner;
+        private readonly ICacheExpiredKeys _inner;
         private readonly TaskCompletionSource _firstListing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly CacheKey? _leading;
         private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly int _signalAt;
         private int _calls;
 
-        internal CountingExpiredKeys(ILocalCacheExpiredKeys inner, int signalAt, CacheKey? leading = null)
+        internal CountingExpiredKeys(ICacheExpiredKeys inner, int signalAt, CacheKey? leading = null)
         {
             _inner = inner;
             _signalAt = signalAt;

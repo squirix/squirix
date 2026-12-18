@@ -29,7 +29,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
         var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var key = CacheKey.Default("retry");
         cache.Set(key, new NodeCacheEntry<string>("original", 1, Start.AddMinutes(1).UtcDateTime), cancellationToken);
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var bytes = stats.EstimatedBytes;
         clock.Fail = true;
         _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(cache, static c => _ = c.Remove(CacheKey.Default("retry"), CancellationToken.None));
@@ -56,7 +56,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
 
         var removed = cache.ExpiredKeys.RemoveExpired();
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var liveBytes = estimator.EstimateBytes(CacheKey.Default("forever"), new NodeCacheEntry<object?>("v"), false);
         _ = await Assert.That(removed).IsEqualTo(3);
         _ = await Assert.That(stats.EntryCount).IsEqualTo(1);
@@ -79,7 +79,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
         clock.Advance(TimeSpan.FromSeconds(60));
         var late = cache.ExpiredKeys.RemoveExpired();
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That((early, late, stats.EntryCount)).IsEqualTo((0, 2, 0));
     }
 
@@ -97,7 +97,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
 
         var removed = cache.ExpiredKeys.RemoveExpired();
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That((removed, stats.EntryCount)).IsEqualTo((2, 0));
     }
 
@@ -116,7 +116,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
 
         var removed = cache.ExpiredKeys.RemoveExpired();
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That((removed, stats.EntryCount)).IsEqualTo((0, 2));
     }
 
@@ -133,7 +133,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
 
         var removed = cache.ExpiredKeys.RemoveExpired();
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That((removed, stats.EntryCount, stats.EstimatedBytes)).IsEqualTo((2049, 0, 0L));
     }
 
@@ -148,7 +148,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
 
         var removed = cache.ExpiredKeys.RemoveExpired();
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var listed = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
         _ = await Assert.That((removed, stats.EntryCount, listed.Count)).IsEqualTo((0, 1, 1));
     }
@@ -210,7 +210,7 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
 
         if (localClock)
         {
-            ILocalCacheStats stats = cache;
+            ICacheStats stats = cache;
             _ = await Assert.That((cache.ExpiredKeys.RemoveExpired(), stats.EntryCount)).IsEqualTo((2, 2));
             return;
         }

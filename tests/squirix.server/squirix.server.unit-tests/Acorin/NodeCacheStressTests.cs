@@ -143,7 +143,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
         return true;
     }
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
     private static async Task<int> CountLiveEntriesAsync(NodeCache<string> cache, CancellationToken cancellationToken)
     {
@@ -163,7 +163,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
         return keys;
     }
 
-    private static int EntryCountOf(ILocalCacheStats stats) => stats.EntryCount;
+    private static int EntryCountOf(ICacheStats stats) => stats.EntryCount;
 
     private static void RunMixedLoadWorker(object? state)
     {

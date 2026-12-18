@@ -134,7 +134,7 @@ public class JournalLoggingCacheDecoratorBenchmarks
     }
 
     /// <summary>Cache stub: keys are absent except in the existing cache, which makes update preconditions pass; the sized caches hold entries with a deadline.</summary>
-    private sealed class FakeCache : IRequestCache<string>, ILocalCacheRawReader<string>
+    private sealed class FakeCache : IRequestCache<string>, ICacheRawReader<string>
     {
         private static readonly NodeCacheEntry<string> Existing = new() { Value = "v" };
 

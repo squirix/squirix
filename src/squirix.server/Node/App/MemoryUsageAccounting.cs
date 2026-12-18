@@ -10,12 +10,12 @@ namespace Squirix.Server.Node.App;
 [ThreadSafe]
 internal sealed class MemoryUsageAccounting : IMemoryUsageAccounting
 {
-    private readonly ILocalCacheStats _stats;
+    private readonly ICacheStats _stats;
     private long _admissionRejections;
 
     /// <summary>Initializes a new instance of the <see cref="MemoryUsageAccounting" /> class.</summary>
     /// <param name="stats">The local cache whose stored entries and recorded bytes the accounting reports.</param>
-    internal MemoryUsageAccounting(ILocalCacheStats stats)
+    internal MemoryUsageAccounting(ICacheStats stats)
     {
         ArgumentNullException.ThrowIfNull(stats);
         _stats = stats;

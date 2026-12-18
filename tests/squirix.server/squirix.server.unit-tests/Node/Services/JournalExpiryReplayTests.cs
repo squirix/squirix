@@ -242,7 +242,7 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
             clock.Advance(PastTtl);
 
             _ = await Assert.That(session.Physical.ExpiredKeys.RemoveExpired()).IsEqualTo(1);
-            ILocalCacheStats stats = session.Physical;
+            ICacheStats stats = session.Physical;
             _ = await Assert.That(stats.EntryCount).IsEqualTo(0);
         }
 

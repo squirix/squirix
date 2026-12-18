@@ -5,7 +5,7 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>Observes physical entries, including expired entries, without mutating local state.</summary>
 /// <typeparam name="T">Stored value type.</typeparam>
-internal interface ILocalCacheRawReader<T>
+internal interface ICacheRawReader<T>
 {
     /// <summary>Reads an entry without applying lazy expiration.</summary>
     /// <param name="key">Physical cache key.</param>

@@ -31,7 +31,7 @@ internal sealed class RecoveryService<T> : INodeService
     private readonly INodeLifetime? _applicationLifetime;
     private readonly AsyncManualResetEvent _asyncManualResetEvent;
     private readonly CacheExpiryAuthority _expiry;
-    private readonly ILocalCacheRecovery<T> _localCache;
+    private readonly ICacheRecovery<T> _localCache;
     private readonly IServerLogger<RecoveryService<T>> _log;
     private readonly Ledger _manifestStore;
     private readonly PersistenceOptions _opt;
@@ -49,7 +49,7 @@ internal sealed class RecoveryService<T> : INodeService
         ArgumentNullException.ThrowIfNull(deps);
         _opt = deps.Persistence;
         _manifestStore = deps.Ledger;
-        _localCache = deps.LocalCache;
+        _localCache = deps.Cache;
         _asyncManualResetEvent = deps.AsyncManualResetEvent;
         _snapshotReader = deps.SnapshotReader;
         _timeProvider = deps.TimeProvider;

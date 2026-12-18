@@ -109,7 +109,7 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
             bytes += estimator.EstimateBytes(key, entry, false);
         }
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That(stats.EntryCount).IsEqualTo(live);
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(bytes);
     }
@@ -231,7 +231,7 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
             _ = await Assert.That(cache.GetValue(absent, cancellationToken).Found).IsFalse();
         }
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That(stats.EntryCount).IsEqualTo(count);
     }
 
@@ -287,7 +287,7 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
 
         await ThreadRace.RunAsync(bodies, RaceTimeout, cancellationToken);
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That(Volatile.Read(ref wrong)).IsEqualTo(0);
         _ = await Assert.That(stats.EntryCount).IsEqualTo(StableKeyCount + steps);
     }
@@ -337,7 +337,7 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
 
         await ThreadRace.RunAsync(bodies, RaceTimeout, cancellationToken);
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That(Volatile.Read(ref wrong)).IsEqualTo(0);
         _ = await Assert.That(stats.EntryCount).IsEqualTo(StableKeyCount + addedCount);
     }
@@ -602,7 +602,7 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
         };
         await ThreadRace.RunAsync(bodies, RaceTimeout, cancellationToken);
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var current = cache.GetEntry(SharedKey, cancellationToken);
         return current != null && string.Equals(current.Value, "fresh", StringComparison.Ordinal) && stats.EntryCount == 1 && stats.EstimatedBytes == freshBytes;
     }

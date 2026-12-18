@@ -11,18 +11,18 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>Captures typed entries from the owner cache for the snapshot writer.</summary>
 [Immutable]
-internal sealed class LocalCacheSnapshotCapture : ISnapshotEntryCapture
+internal sealed class CacheSnapshotCapture : ISnapshotEntryCapture
 {
     private readonly CacheExpiryAuthority _expiry;
-    private readonly ILocalCacheSnapshotReader<StoredValue> _reader;
+    private readonly ICacheSnapshotReader<StoredValue> _reader;
 
-    /// <summary>Initializes a new instance of the <see cref="LocalCacheSnapshotCapture" /> class.</summary>
+    /// <summary>Initializes a new instance of the <see cref="CacheSnapshotCapture" /> class.</summary>
     /// <param name="reader">The owner cache reader.</param>
     /// <param name="expiry">
     /// Who decides expiry. Under <see cref="CacheExpiryAuthority.CommittedRecords" /> an entry past its deadline is captured, since only a
     /// committed record removes it.
     /// </param>
-    internal LocalCacheSnapshotCapture(ILocalCacheSnapshotReader<StoredValue> reader, CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock)
+    internal CacheSnapshotCapture(ICacheSnapshotReader<StoredValue> reader, CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock)
     {
         ArgumentNullException.ThrowIfNull(reader);
         _reader = reader;
@@ -33,7 +33,7 @@ internal sealed class LocalCacheSnapshotCapture : ISnapshotEntryCapture
     {
         ArgumentNullException.ThrowIfNull(target);
 
-        var capacity = _reader is ILocalCacheStats stats ? stats.EntryCount : 0;
+        var capacity = _reader is ICacheStats stats ? stats.EntryCount : 0;
         if (target.Capacity < capacity)
             target.Capacity = capacity;
 

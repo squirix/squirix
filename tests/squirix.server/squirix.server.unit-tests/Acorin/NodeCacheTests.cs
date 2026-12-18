@@ -142,7 +142,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         await foreach (var pair in cache.EnumerateLiveAsync(cancellationToken))
             entries.Add(pair);
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That(entries).IsEmpty();
         _ = await Assert.That(stats.EntryCount).IsEqualTo(1);
     }

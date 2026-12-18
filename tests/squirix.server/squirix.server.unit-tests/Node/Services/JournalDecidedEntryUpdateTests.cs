@@ -42,7 +42,7 @@ public sealed class JournalDecidedEntryUpdateTests : IsolatedStorageTestBase
         var kit = new JournalReplayKit(Dir);
         var clock = JournalReplayKit.CreateWriteClock(PastStart);
         await using var session = await kit.OpenAsync(clock, cancellationToken);
-        ILocalCacheStats stats = session.Physical;
+        ICacheStats stats = session.Physical;
         session.Physical.Set(new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiresUtc: clock.GetUtcNow().UtcDateTime), cancellationToken);
         _ = await Assert.That(stats.EntryCount).IsEqualTo(1);
 

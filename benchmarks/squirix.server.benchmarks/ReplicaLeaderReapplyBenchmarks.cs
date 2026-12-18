@@ -127,7 +127,7 @@ public class ReplicaLeaderReapplyBenchmarks
 
     /// <summary>Memory side of the journaled cache: the decorator under measurement writes the journal frame, this stores the entry.</summary>
     [ThreadSafe]
-    private sealed class InMemoryCache : IRequestCache<StoredValue>, ILocalCacheRawReader<StoredValue>
+    private sealed class InMemoryCache : IRequestCache<StoredValue>, ICacheRawReader<StoredValue>
     {
         private readonly ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>> _store = new();
 

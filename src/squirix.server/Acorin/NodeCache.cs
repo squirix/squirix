@@ -10,7 +10,7 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>Owns the node-local cache and routes its operations to Acorin groups.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRawReader<T>, ILocalCacheExpiredKeys
+internal sealed partial class NodeCache<T> : ICacheOwner<T>, ICacheRawReader<T>, ICacheExpiredKeys
 {
     private readonly CacheGroup<T>[] _groups;
     private readonly Lock _deadlineListingLock = new();
@@ -60,31 +60,31 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
         payloads?.AttachKeyedIndex(new GroupIndexes(_groups));
     }
 
-    int ILocalCacheStats.EntryCount
+    int ICacheStats.EntryCount
     {
         get
         {
             var count = 0;
-            foreach (ILocalCacheStats group in _groups)
+            foreach (ICacheStats group in _groups)
                 count += group.EntryCount;
             return count;
         }
     }
 
-    long ILocalCacheStats.EstimatedBytes
+    long ICacheStats.EstimatedBytes
     {
         get
         {
             var bytes = 0L;
-            foreach (ILocalCacheStats group in _groups)
+            foreach (ICacheStats group in _groups)
                 bytes += group.EstimatedBytes;
             return bytes;
         }
     }
 
-    public ILocalCacheExpiredKeys ExpiredKeys => _groups.Length == 1 ? _groups[0].ExpiredKeys : this;
+    public ICacheExpiredKeys ExpiredKeys => _groups.Length == 1 ? _groups[0].ExpiredKeys : this;
 
-    public ILocalCacheRawReader<T> RawReader => this;
+    public ICacheRawReader<T> RawReader => this;
 
     public bool HasCapacity => _eviction.Capacity != null;
 
@@ -92,20 +92,20 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
         ? _groups[0].Snapshot.EnumerateLiveAsync(cancellationToken)
         : Snapshots.LiveEntriesAsync(_groups, cancellationToken);
 
-    IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken) => _groups.Length == 1
+    IAsyncEnumerable<CacheKey> ICacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken) => _groups.Length == 1
         ? _groups[0].Snapshot.EnumerateLiveKeysAsync(cancellationToken)
         : Snapshots.LiveKeysAsync(_groups, cancellationToken);
 
-    NodeCacheEntry<T>? ILocalCacheRawReader<T>.GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
+    NodeCacheEntry<T>? ICacheRawReader<T>.GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
         TryRead(key, false, cancellationToken, out var read) ? read.ToEntry() : null;
 
-    IReadOnlyList<CacheKey> ILocalCacheExpiredKeys.ListExpired(DateTime nowUtc, int max, Func<CacheKey, bool> include)
+    IReadOnlyList<CacheKey> ICacheExpiredKeys.ListExpired(DateTime nowUtc, int max, Func<CacheKey, bool> include)
     {
         lock (_deadlineListingLock)
             return CacheGroup<T>.DeadlineIndex.ListAcrossGroups(_groups, nowUtc, max, include);
     }
 
-    int ILocalCacheExpiredKeys.RemoveExpired()
+    int ICacheExpiredKeys.RemoveExpired()
     {
         var removed = 0;
         foreach (var group in _groups)
@@ -182,9 +182,9 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
         }
     }
 
-    bool ILocalCacheOwner<T>.CanReadWithoutRenewal(NodeCacheEntry<T> entry) => _groups[0].CanReadWithoutRenewal(entry);
+    bool ICacheOwner<T>.CanReadWithoutRenewal(NodeCacheEntry<T> entry) => _groups[0].CanReadWithoutRenewal(entry);
 
-    ReadOnlyMemory<byte>? ILocalCacheOwner<T>.AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken)
+    ReadOnlyMemory<byte>? ICacheOwner<T>.AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken)
     {
         using var encoded = PrepareMutation(key, stackalloc byte[256], out var group, out var prepared);
         return group.AccessDistributed(key, refresh, cancellationToken, in prepared);
@@ -192,7 +192,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
 
     public CacheKey? SelectCapacityVictim(CacheKey key) => HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key) ?? string.Empty).SelectCapacityVictim(key) : null;
 
-    CacheKey? ILocalCacheOwner<T>.SelectPressureVictim(string group)
+    CacheKey? ICacheOwner<T>.SelectPressureVictim(string group)
     {
         if (!_eviction.EvictOnMemoryPressure)
             return null;

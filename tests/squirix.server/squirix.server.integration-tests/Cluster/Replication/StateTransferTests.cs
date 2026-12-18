@@ -303,7 +303,7 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         var estimator = host.GetRequiredService<ICacheEntrySizeEstimator<StoredValue>>();
         long bytes = 0;
         long entries = 0;
-        await foreach (var (key, entry) in host.GetRequiredService<ILocalCacheSnapshotReader<StoredValue>>().EnumerateLiveAsync(cancellationToken))
+        await foreach (var (key, entry) in host.GetRequiredService<ICacheSnapshotReader<StoredValue>>().EnumerateLiveAsync(cancellationToken))
         {
             bytes += estimator.EstimateBytes(key, entry, false);
             entries++;

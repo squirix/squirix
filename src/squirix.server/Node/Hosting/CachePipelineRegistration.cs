@@ -28,7 +28,7 @@ internal static class CachePipelineRegistration
         _ = services.Own<IRequestCache<StoredValue>>(static sp => sp.Require<TracingCacheDecorator<StoredValue>>());
         _ = services.Own<IDistributedCacheAccess>(static sp => new NodeDistributedCacheAccess(
             ResolveLocalCache(sp),
-            sp.Require<ILocalCacheOwner<StoredValue>>(),
+            sp.Require<ICacheOwner<StoredValue>>(),
             sp.Find<JournalLoggingCacheDecorator<StoredValue>>(),
             sp.Require<IBackpressureGate>(),
             sp.Require<IBackpressureClientIdResolver>()));
@@ -84,7 +84,7 @@ internal static class CachePipelineRegistration
     /// <returns>The local cache pipeline.</returns>
     private static IRequestCache<StoredValue> ResolveLocalCache(IServiceProvider sp)
     {
-        var inner = sp.Require<OwnerLocalCache>().Value;
+        var inner = sp.Require<OwnerCache>().Value;
 
         // FeatureState is the single source of truth: only network-replication-activated hosts commit.
         // RF=1 and foundation-only hosts keep the direct single-copy path untouched.
@@ -167,22 +167,22 @@ internal static class CachePipelineRegistration
                 sp.Require<IJournalCoordinator>(),
                 sp.Require<DurableMutationExecutor>(),
                 sp.Require<TimeProvider>(),
-                sp.Require<ILocalCacheRawReader<StoredValue>>(),
+                sp.Require<ICacheRawReader<StoredValue>>(),
                 orderedReadCacheName,
-                UsesJournaledCapacity(sp) ? sp.Require<ILocalCacheOwner<StoredValue>>() : null)
+                UsesJournaledCapacity(sp) ? sp.Require<ICacheOwner<StoredValue>>() : null)
             {
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
             });
             _ = services.Own(static sp => new JournalPayloadPrepareCacheDecorator<StoredValue>(sp.Require<JournalLoggingCacheDecorator<StoredValue>>()));
-            _ = services.Own(static sp => new OwnerLocalCache(sp.Require<JournalPayloadPrepareCacheDecorator<StoredValue>>()));
+            _ = services.Own(static sp => new OwnerCache(sp.Require<JournalPayloadPrepareCacheDecorator<StoredValue>>()));
             return;
         }
 
-        _ = services.Own(static sp => new OwnerLocalCache(sp.Require<RequestCacheAdapter<StoredValue>>()));
+        _ = services.Own(static sp => new OwnerCache(sp.Require<RequestCacheAdapter<StoredValue>>()));
     }
 
     private static bool UsesJournaledCapacity(IServiceProvider services) =>
-        !services.Require<FeatureState>().NetworkReplicationEnabled && services.Require<ILocalCacheOwner<StoredValue>>().HasCapacity;
+        !services.Require<FeatureState>().NetworkReplicationEnabled && services.Require<ICacheOwner<StoredValue>>().HasCapacity;
 
     /// <summary>Returns how memory admission asks whether the replica group of a key recorded an operation's outcome; none on single-copy hosts.</summary>
     /// <param name="sp">The service provider.</param>

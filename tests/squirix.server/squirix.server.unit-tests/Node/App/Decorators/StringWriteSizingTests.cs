@@ -136,5 +136,5 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         _ => new string(['\ud800', 'x', '\udc00']),
     };
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 }

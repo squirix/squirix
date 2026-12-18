@@ -71,7 +71,7 @@ internal static class PersistenceServiceRegistration
             new RecoveryDependencies<StoredValue>(
                 sp.Require<PersistenceOptions>(),
                 sp.Require<Ledger>(),
-                sp.Require<ILocalCacheRecovery<StoredValue>>(),
+                sp.Require<ICacheRecovery<StoredValue>>(),
                 sp.Require<AsyncManualResetEvent>(),
                 sp.Require<ISnapshotReader>(),
                 ResolveClock(sp))

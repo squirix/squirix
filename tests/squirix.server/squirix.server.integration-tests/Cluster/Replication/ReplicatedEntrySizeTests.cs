@@ -64,7 +64,7 @@ public sealed class ReplicatedEntrySizeTests : NodeIntegrationTestBase
         var follower = cluster[Follower];
         await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, Owner, [(Follower, follower)], cancellationToken);
         await AwaitFollowerApplyAsync(follower, committed, cancellationToken);
-        var copy = await follower.GetRequiredService<OwnerLocalCache>().Value.GetEntryAsync(new CacheKey(CacheName, key), cancellationToken);
+        var copy = await follower.GetRequiredService<OwnerCache>().Value.GetEntryAsync(new CacheKey(CacheName, key), cancellationToken);
         var bytes = StoredValueProbe.Binary(copy?.Value);
         _ = await Assert.That(bytes.AsSpan().SequenceEqual(data)).IsTrue();
     }

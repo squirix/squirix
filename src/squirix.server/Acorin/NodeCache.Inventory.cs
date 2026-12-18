@@ -9,9 +9,9 @@ namespace Squirix.Server.Acorin;
 
 internal sealed partial class NodeCache<T>
 {
-    public ILocalCacheSlotInventory<T> Inventory { get; }
+    public ICacheSlotInventory<T> Inventory { get; }
 
-    private sealed class InventoryTraversal : ILocalCacheSlotInventory<T>
+    private sealed class InventoryTraversal : ICacheSlotInventory<T>
     {
         private const int ScanPageSize = 256;
         private readonly CacheGroup<T>[] _groups;

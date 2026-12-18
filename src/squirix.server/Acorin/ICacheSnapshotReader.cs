@@ -6,7 +6,7 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>Read-only enumeration of live local entries for snapshot and similar maintenance paths.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-internal interface ILocalCacheSnapshotReader<T>
+internal interface ICacheSnapshotReader<T>
 {
     /// <summary>Enumerates all live (non-expired) entries currently held in the cache.</summary>
     /// <param name="cancellationToken">A token to observe while enumerating.</param>

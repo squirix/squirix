@@ -39,10 +39,10 @@ internal static class RuntimeServiceRegistration
 
             if (metricsEnabled)
                 _ = services.AddMetricsHostedServices(memoryAccountingEnabled);
-            _ = services.Own<ILocalCacheRecovery<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheSnapshotReader<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ISnapshotEntryCapture>(static sp => new LocalCacheSnapshotCapture(
-                sp.Require<ILocalCacheSnapshotReader<StoredValue>>(),
+            _ = services.Own<ICacheRecovery<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheSnapshotReader<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ISnapshotEntryCapture>(static sp => new CacheSnapshotCapture(
+                sp.Require<ICacheSnapshotReader<StoredValue>>(),
                 sp.Require<CacheExpiryAuthority>()));
 
             _ = services.AddRequestRoutingServices();
@@ -75,7 +75,7 @@ internal static class RuntimeServiceRegistration
         private NodeServices AddMemoryAccountingServices()
         {
             _ = services.Own<IMemoryPressureStateEvaluator>(static sp => new StateEvaluator(sp.Require<PressureOptions>()));
-            _ = services.Own(static sp => new MemoryUsageAccounting(sp.Require<ILocalCacheStats>()));
+            _ = services.Own(static sp => new MemoryUsageAccounting(sp.Require<ICacheStats>()));
             _ = services.Own<IMemoryUsageAccounting>(static sp => sp.Require<MemoryUsageAccounting>());
             _ = services.Own(static sp => new PressureGate(
                 sp.Require<IMemoryPressureStateEvaluator>(),
@@ -93,7 +93,7 @@ internal static class RuntimeServiceRegistration
 
         private NodeServices AddMetricsHostedServices(bool memoryAccountingEnabled)
         {
-            _ = services.RunService(static sp => new ItemsGaugeReporterService(sp.Require<ILocalCacheStats>(), sp.Require<Meter>()));
+            _ = services.RunService(static sp => new ItemsGaugeReporterService(sp.Require<ICacheStats>(), sp.Require<Meter>()));
             if (!memoryAccountingEnabled)
                 return services;
 
@@ -131,13 +131,13 @@ internal static class RuntimeServiceRegistration
                 (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null,
                 localWriteLimit,
                 sp.Require<PayloadStore>()));
-            _ = services.Own<ILocalCacheOwner<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
-            _ = services.Own<ILocalCache<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheReadOperations<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheMutationOperations<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheStats>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheRawReader<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>().RawReader);
-            _ = services.Own<ILocalCacheExpiredKeys>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>().ExpiredKeys);
+            _ = services.Own<ICacheOwner<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
+            _ = services.Own<ICacheStore<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheReadOperations<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheMutationOperations<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheStats>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheRawReader<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>().RawReader);
+            _ = services.Own<ICacheExpiredKeys>(static sp => sp.Require<ICacheOwner<StoredValue>>().ExpiredKeys);
             return services;
         }
 

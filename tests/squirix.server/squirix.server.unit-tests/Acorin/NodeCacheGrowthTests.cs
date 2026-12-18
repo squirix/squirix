@@ -52,8 +52,8 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
         }
 
         _ = await Assert.That(restored.GetValue(keys[48], cancellationToken).Found).IsFalse();
-        ILocalCacheStats before = cache;
-        ILocalCacheStats after = restored;
+        ICacheStats before = cache;
+        ICacheStats after = restored;
         _ = await Assert.That(before.EstimatedBytes).IsEqualTo(after.EstimatedBytes);
     }
 
@@ -67,7 +67,7 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
         foreach (var key in keys)
             cache.Set(key, new NodeCacheEntry<string>(key.Key), cancellationToken);
 
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         _ = await Assert.That(stats.EntryCount).IsEqualTo(49);
         for (var i = 0; i < keys.Length; i++)
             _ = await Assert.That(cache.GetValue(keys[i], cancellationToken).Found).IsEqualTo(i >= keys.Length - 49);

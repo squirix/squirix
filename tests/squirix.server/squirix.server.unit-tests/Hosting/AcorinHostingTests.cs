@@ -31,8 +31,8 @@ public sealed class AcorinHostingTests
         await using var host = services.BuildNode();
         var cache = host.Services.GetRequiredService<IRequestCache<StoredValue>>();
         var nodeCache = host.Services.GetRequiredService<NodeCache<StoredValue>>();
-        var ownerCache = host.Services.GetRequiredService<ILocalCacheOwner<StoredValue>>();
-        var mutations = host.Services.GetRequiredService<ILocalCacheMutationOperations<StoredValue>>();
+        var ownerCache = host.Services.GetRequiredService<ICacheOwner<StoredValue>>();
+        var mutations = host.Services.GetRequiredService<ICacheMutationOperations<StoredValue>>();
         var engine = host.Services.GetRequiredService<PayloadStore>();
         _ = await Assert.That(ReferenceEquals(nodeCache, ownerCache)).IsTrue();
         _ = await Assert.That(ReferenceEquals(nodeCache, mutations)).IsTrue();

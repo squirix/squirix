@@ -128,7 +128,7 @@ public sealed class OwnedRecordTests
             TaskScheduler.Default);
         barrier.SignalAndWait(cancellationToken);
         var consistent = true;
-        ILocalCacheOwner<StoredValue> owner = cache;
+        ICacheOwner<StoredValue> owner = cache;
         var lookup = new Utf8CacheKey(Encoding.UTF8.GetBytes(key.Key), 0) { Destination = new ValueReadBuffer() };
         for (var i = 0; i < 1000; i++)
         {

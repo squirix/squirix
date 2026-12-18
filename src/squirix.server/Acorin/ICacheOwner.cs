@@ -6,15 +6,15 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>The owner-local store used by the server's request, recovery, and maintenance paths.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-internal interface ILocalCacheOwner<T> : ILocalCache<T>, ILocalCacheSnapshotReader<T>
+internal interface ICacheOwner<T> : ICacheStore<T>, ICacheSnapshotReader<T>
 {
-    ILocalCacheExpiredKeys ExpiredKeys { get; }
+    ICacheExpiredKeys ExpiredKeys { get; }
 
-    ILocalCacheRawReader<T> RawReader { get; }
+    ICacheRawReader<T> RawReader { get; }
 
     bool HasCapacity { get; }
 
-    ILocalCacheSlotInventory<T> Inventory { get; }
+    ICacheSlotInventory<T> Inventory { get; }
 
     NodeCacheValueResult<T> GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken);
 

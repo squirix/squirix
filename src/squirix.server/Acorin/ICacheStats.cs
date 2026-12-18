@@ -1,7 +1,7 @@
 namespace Squirix.Server.Acorin;
 
 /// <summary>O(1) observable statistics for the process-local physical cache store.</summary>
-internal interface ILocalCacheStats
+internal interface ICacheStats
 {
     /// <summary>Gets the number of entries currently held in the store.</summary>
     int EntryCount { get; }

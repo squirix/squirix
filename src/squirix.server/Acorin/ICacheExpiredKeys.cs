@@ -5,7 +5,7 @@ using Squirix.Server.Core;
 namespace Squirix.Server.Acorin;
 
 /// <summary>Finds the stored entries past their deadline: lists them when committed records decide expiry, removes them when the local clock does.</summary>
-internal interface ILocalCacheExpiredKeys
+internal interface ICacheExpiredKeys
 {
     /// <summary>Lists the keys whose deadline passed and that no committed record removed yet, earliest deadline first.</summary>
     /// <param name="nowUtc">The instant the deadlines are compared with.</param>

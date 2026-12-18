@@ -71,7 +71,7 @@ public sealed class StaticLeaderTailTests : NodeIntegrationTestBase
         host.GetRequiredService<ReplicaGroupRegistry>().TryGetLog(OwnerId, out var log) ? log : throw new InvalidOperationException($"The node does not serve group {OwnerId}.");
 
     private static IRequestCache<StoredValue> LocalChain(ITestNodeHost host) =>
-        host.Services.GetRequiredService<OwnerLocalCache>().Value;
+        host.Services.GetRequiredService<OwnerCache>().Value;
 
     private static string[] OwnedKeys(ITestNodeHost owner)
     {

@@ -30,7 +30,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         var clock = new FakeTimeProvider(Start);
         var expiry = committedExpiry ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
         var cache = new NodeCache<string>(clock, null, expiry: expiry);
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var key = new CacheKey("ns", "key");
         var ttl = TimeSpan.FromMinutes(2);
         var entry = new NodeCacheEntry<string>("first", 1, Start.UtcDateTime.AddMinutes(5), ttl);
@@ -75,7 +75,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         var estimator = new CacheEntrySizeEstimator<string>();
         var eviction = new EngineEvictionOptions { Capacity = capacity, Policy = EngineEvictionPolicy.Fifo };
         var cache = new NodeCache<string>(clock, enabled ? estimator : null, eviction);
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var keys = new CacheKey[48];
         for (var i = 0; i < keys.Length; i++)
             keys[i] = new CacheKey("ns", $"key-{i}");
@@ -120,7 +120,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         var entry = new NodeCacheEntry<string>("value");
         var entryBytes = estimator.EstimateBytes(new CacheKey("ns", "key-0"), entry, false);
         var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator, criticalMemoryThresholdBytes: entryBytes * 3);
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writes = new Task<bool>[8];
         for (var i = 0; i < writes.Length; i++)
@@ -146,7 +146,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         var initialBytes = estimator.EstimateBytes(key, initial, false);
         var threshold = initialBytes + CacheEntryDeadlineSize.IndexBytes;
         var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator, criticalMemoryThresholdBytes: threshold);
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         cache.Set(key, initial, cancellationToken);
 
         var touch = NodeExceptionAssert.For<EnginePressureException>().Throws(
@@ -189,7 +189,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         var old = new NodeCacheEntry<string>(new string('o', 128), 1, Start.UtcDateTime.AddMinutes(1));
         var residentBytes = estimator.EstimateBytes(key, old, false);
         var cache = new NodeCache<string>(clock, estimator, criticalMemoryThresholdBytes: residentBytes + 1);
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         cache.Set(key, old, cancellationToken);
         clock.Advance(TimeSpan.FromMinutes(2));
 

@@ -6,7 +6,7 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>Trusted replay entry points used during durable recovery.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-internal interface ILocalCacheRecovery<T>
+internal interface ICacheRecovery<T>
 {
     /// <summary>Replays an entry.</summary>
     /// <param name="key">The cache key.</param>

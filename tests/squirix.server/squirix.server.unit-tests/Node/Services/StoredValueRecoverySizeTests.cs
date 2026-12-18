@@ -29,7 +29,7 @@ public sealed class StoredValueRecoverySizeTests
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var cache = new NodeCache<StoredValue>(TimeProvider.System, estimator);
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "t1" }.ToFrozenDictionary();
         var deadline = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         StoredValue[] values =

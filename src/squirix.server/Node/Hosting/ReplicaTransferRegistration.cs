@@ -22,8 +22,8 @@ internal static class ReplicaTransferRegistration
         _ = services.Own<IReplicaStateSink>(static sp => new ReplicaStateSink(
             sp.Require<ReplicaGroupAppliers>(),
             sp.Require<ReplicaGroupCommitters>(),
-            sp.Require<OwnerLocalCache>().Value,
-            new ReplicaGroupEntries(sp.Require<ILocalCacheSnapshotReader<StoredValue>>(), sp.Require<INodeLocator>()),
+            sp.Require<OwnerCache>().Value,
+            new ReplicaGroupEntries(sp.Require<ICacheSnapshotReader<StoredValue>>(), sp.Require<INodeLocator>()),
             sp.Require<IJournalCoordinator>(),
             sp.Require<ISnapshotReadinessStatus>()));
         _ = services.Own(static sp => new ReplicaTransferReceiver(
@@ -36,7 +36,7 @@ internal static class ReplicaTransferRegistration
             sp.Require<TopologyOptions>().NodeId));
         _ = services.Own(static sp => new ReplicaStateTransfers(
             sp.Require<IReplicaTransferGateway>(),
-            new ReplicaGroupEntries(sp.Require<ILocalCacheSnapshotReader<StoredValue>>(), sp.Require<INodeLocator>()),
+            new ReplicaGroupEntries(sp.Require<ICacheSnapshotReader<StoredValue>>(), sp.Require<INodeLocator>()),
             sp.Require<IJournalCoordinator>(),
             sp.Find<ReplicaTransferOptions>() ?? new ReplicaTransferOptions(),
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaStateTransfers>(),

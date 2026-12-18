@@ -137,7 +137,7 @@ public class JournalDecidedEntryContentionBenchmarks
     }
 
     /// <summary>Cache stub that holds one 1 MiB entry with a deadline in the large cache and accepts every write.</summary>
-    private sealed class StubCache : IRequestCache<string>, ILocalCacheRawReader<string>
+    private sealed class StubCache : IRequestCache<string>, ICacheRawReader<string>
     {
         private readonly NodeCacheEntry<string> _large;
 

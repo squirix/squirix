@@ -302,9 +302,9 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
         _ = await Assert.That(BytesOf(cache)).IsEqualTo(14L);
     }
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
-    private static int CountOf(ILocalCacheStats stats) => stats.EntryCount;
+    private static int CountOf(ICacheStats stats) => stats.EntryCount;
 
     private static long Cost(CacheKey key, NodeCacheEntry<string> entry) => Estimator.EstimateBytes(key, entry, false);
 

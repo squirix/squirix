@@ -26,7 +26,7 @@ namespace Squirix.Server.Node.Services;
 internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
 {
     private readonly ReplicaGroupCommitters _committers;
-    private readonly ILocalCacheExpiredKeys _expiredKeys;
+    private readonly ICacheExpiredKeys _expiredKeys;
     private readonly INodeLocator _locator;
     private readonly IServerLogger<ReplicaExpirationSweepService> _log;
 
@@ -37,7 +37,7 @@ internal sealed class ReplicaExpirationSweepService : NodeWorkerBase
     /// <param name="log">Logger of the failed passes.</param>
     internal ReplicaExpirationSweepService(
         ReplicaGroupCommitters committers,
-        ILocalCacheExpiredKeys expiredKeys,
+        ICacheExpiredKeys expiredKeys,
         INodeLocator locator,
         IServerLogger<ReplicaExpirationSweepService> log)
     {
