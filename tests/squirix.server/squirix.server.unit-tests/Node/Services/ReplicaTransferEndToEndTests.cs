@@ -242,19 +242,19 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
         public Task<ReplicaTransferReply> AbortAsync(string nodeId, ReplicaRpcHeader header, string transferId, CancellationToken cancellationToken) =>
             _harness.Receiver.AbortAsync(SenderOf(in header, transferId), cancellationToken);
 
-        public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
+        public Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
         {
             var records = batch.Entries;
             var last = records.Count == 0 ? batch.PrevLogIndex : records[^1].LogIndex;
             if (!string.Equals(nodeId, "n1", StringComparison.Ordinal))
-                return new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last);
+                return Task.FromResult(new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, last));
 
             if (FollowerDown)
                 throw new IOException("follower n1 is down");
 
             _ = _harness.Registry.TryGetLog(GroupId, out var log);
             var request = new FollowerLogAppendRequest(batch.LeaderNodeId, batch.LeaderTerm, batch.PrevLogIndex, batch.PrevLogTerm, batch.LeaderCommitIndex, new ReadOnlyMemory<FollowerLogEntry>([.. records]));
-            return await log!.AppendAsync(request, cancellationToken).ConfigureAwait(false);
+            return log!.AppendAsync(request, cancellationToken);
         }
 
         public Task<ReplicaTransferReply> BeginAsync(string nodeId, ReplicaRpcHeader header, string transferId, ReplicaTransferBaseline baseline, CancellationToken cancellationToken) =>

@@ -82,10 +82,10 @@ public sealed class ReplicaTransferUnseededTests : ServerUnitTestBase
         _ = await Assert.That(harness.Sink.GetCalls().Count).IsEqualTo(0);
     }
 
-    private static async Task PlantUnseededAsync(TempDirectory dir, CancellationToken cancellationToken)
+    private static Task PlantUnseededAsync(TempDirectory dir, CancellationToken cancellationToken)
     {
         _ = Directory.CreateDirectory(GroupStoragePaths.GetGroupDirectory(dir, GroupId));
         var unseeded = new GroupLogMetadata(GroupId, ReadOnlyMemory<byte>.Empty, 0UL, 0UL, string.Empty, 0UL, 0UL, GroupMemberState.Unseeded, false);
-        await GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), in unseeded, cancellationToken);
+        return GroupMetadataFile.WriteAsync(GroupStoragePaths.GetMetadataPath(dir, GroupId), in unseeded, cancellationToken);
     }
 }

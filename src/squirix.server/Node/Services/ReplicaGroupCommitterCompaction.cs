@@ -57,14 +57,11 @@ internal static class ReplicaGroupCommitterCompaction
         /// index and release the applied payloads, so a crash never leaves the log claiming an apply the cache journal lost. Nothing is
         /// done while the durable applied index is already there.
         /// </remarks>
-        internal async Task FlushAppliedAsync(IJournalDurabilityCoordinator durability, CancellationToken cancellationToken)
+        internal Task FlushAppliedAsync(IJournalDurabilityCoordinator durability, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(durability);
             committer.ThrowIfDisposed();
-            if (!committer.Registry.TryGetLog(committer.GroupId, out var log))
-                return;
-
-            await committer.Applier.FlushAsync(log, durability, cancellationToken).ConfigureAwait(false);
+            return committer.Registry.TryGetLog(committer.GroupId, out var log) ? committer.Applier.FlushAsync(log, durability, cancellationToken) : Task.CompletedTask;
         }
 
         /// <summary>Captures the compaction boundary once the commit gate is held and nothing keeps the log.</summary>

@@ -70,21 +70,21 @@ public sealed class ProtocolModelEngineTests
     }
 
     [Test]
-    public async Task HigherTermReadReplyDeposesLeader()
+    public Task HigherTermReadReplyDeposesLeader()
     {
         var reply = MessagePayload.ReadResponse(SenderId, ReceiverId, HigherTerm, true, ReadIndexInRound);
         var delivered = DeliverSingleReply(NodeRole.Leader, ReadIndexInRound, in reply);
 
-        await AssertSteppedDownAsync(delivered);
+        return AssertSteppedDownAsync(delivered);
     }
 
     [Test]
-    public async Task HigherTermAppendReplyStepsDown()
+    public Task HigherTermAppendReplyStepsDown()
     {
         var reply = MessagePayload.AppendResponse(SenderId, ReceiverId, HigherTerm, 1, 1, false, 0);
         var delivered = DeliverSingleReply(NodeRole.Follower, 0, in reply);
 
-        await AssertSteppedDownAsync(delivered);
+        return AssertSteppedDownAsync(delivered);
     }
 
     [Test]

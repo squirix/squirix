@@ -11,14 +11,14 @@ namespace Squirix.Server;
 
 internal static class NodeConfiguration
 {
-    internal static async Task ConfigureNodeAsync(
+    internal static Task ConfigureNodeAsync(
         NodeServices services,
         SquirixServerOptions options,
         Action<CompositionArgs>? configureComposition,
         CancellationToken cancellationToken)
     {
         var persistenceOptions = ResolvePersistenceOptions(options);
-        await ServerHostingComposition.ConfigureBuilderAsync(
+        return ServerHostingComposition.ConfigureBuilderAsync(
             services,
             Configurator.ToClusterConfig(options),
             args =>
@@ -40,7 +40,7 @@ internal static class NodeConfiguration
                 };
                 configureComposition?.Invoke(args);
             },
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
     }
 
     private static PersistenceOptions? ResolvePersistenceOptions(SquirixServerOptions options)

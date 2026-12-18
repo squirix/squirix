@@ -220,16 +220,16 @@ internal sealed class AdmissionGate : IBackpressureGate, IDisposable
         }
     }
 
-    private async Task ApplySlowdownAsync(string transport, string operation, int inFlight, CancellationToken cancellationToken)
+    private Task ApplySlowdownAsync(string transport, string operation, int inFlight, CancellationToken cancellationToken)
     {
         var window = Math.Max(1d, _options.MaxInFlight - _options.SlowdownThreshold);
         var relative = Math.Clamp((inFlight - _options.SlowdownThreshold + 1d) / window, 0d, 1d);
         var delay = TimeSpan.FromMilliseconds(_options.MaxSlowdownDelay.TotalMilliseconds * relative);
         if (delay <= TimeSpan.Zero)
-            return;
+            return Task.CompletedTask;
 
         _metrics.AddSlowdown(transport, operation);
-        await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+        return Task.Delay(delay, _timeProvider, cancellationToken);
     }
 
     private (Decision Decision, Lease Lease)? RejectByRateLimitsIfLimited(string transport, string operation, ClientState client)

@@ -96,7 +96,7 @@ internal sealed class ReplicaTransferStream
     /// <param name="cancellationToken">Cancellation token of the pass; its cancellation ends the stream by throwing.</param>
     /// <returns>How the stream ended, and the refusal code of the follower when it refused.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
-    internal async Task<Result> RunAsync(GroupSnapshot snapshot, ReplicaGroupEntries walk, CancellationToken cancellationToken)
+    internal Task<Result> RunAsync(in GroupSnapshot snapshot, ReplicaGroupEntries walk, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(walk);
         int length;
@@ -106,10 +106,10 @@ internal sealed class ReplicaTransferStream
         }
         catch (GroupSnapshotTooLargeException)
         {
-            return new Result(ReplicaTransferOutcome.SnapshotTooLarge, string.Empty);
+            return Task.FromResult(new Result(ReplicaTransferOutcome.SnapshotTooLarge, string.Empty));
         }
 
-        return await RunGuardedAsync(snapshot, length, walk, cancellationToken).ConfigureAwait(false);
+        return RunGuardedAsync(snapshot, length, walk, cancellationToken);
     }
 
     private static bool IsTransportFault(Exception exception) => exception is ServerCallException or IOException or HttpRequestException or TimeoutException or InvalidOperationException;

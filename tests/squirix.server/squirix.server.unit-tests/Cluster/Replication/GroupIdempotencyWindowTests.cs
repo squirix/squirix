@@ -146,23 +146,23 @@ public sealed class GroupIdempotencyWindowTests
 
     /// <summary>A flow below the count limit of the store per window runs for many windows without a refusal or an eviction.</summary>
     [Test]
-    public async Task FlowBelowCountLimitIsNeverRefused()
+    public Task FlowBelowCountLimitIsNeverRefused()
     {
         var clock = new FakeTimeProvider(Epoch);
         var state = new GroupIdempotencyState(SmallCapacity, Window, clock, Window);
 
-        await AssertFlowNeverRefusedAsync(state, clock, 1);
+        return AssertFlowNeverRefusedAsync(state, clock, 1);
     }
 
     /// <summary>A flow below the byte limit of the store per window, with outcomes small enough that the bytes are what limits, runs for many windows without a refusal or an eviction.</summary>
     [Test]
-    public async Task FlowBelowByteLimitIsNeverRefused()
+    public Task FlowBelowByteLimitIsNeverRefused()
     {
         var charge = GroupIdempotencyState.ReservationCharge(GroupRecordKind.UserMutation, Scope, "op-0000000", 1, SmallOutcomeLength);
         var clock = new FakeTimeProvider(Epoch);
         var state = new GroupIdempotencyState(PolicyOptions.RfIdempotencyMaxInFlightRecords, Window, clock, Window, SmallCapacity * charge);
 
-        await AssertFlowNeverRefusedAsync(state, clock, SmallOutcomeLength);
+        return AssertFlowNeverRefusedAsync(state, clock, SmallOutcomeLength);
     }
 
     private static async Task AssertFlowNeverRefusedAsync(GroupIdempotencyState state, FakeTimeProvider clock, int outcomeLength)

@@ -149,7 +149,7 @@ internal sealed class ReplicaGroupApplier
     /// rebuilt, the outcome of each applied entry is recorded in its idempotency state, so a retry that reaches this node with the group
     /// finds it; before the rebuild nothing is recorded, as the rebuild restores the outcome of every committed entry from the log.
     /// </remarks>
-    internal async Task CatchUpAsync(IFollowerLog log, ulong durableAppliedIndex, ulong commitIndex, CancellationToken cancellationToken)
+    internal Task CatchUpAsync(IFollowerLog log, ulong durableAppliedIndex, ulong commitIndex, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(log);
         if (!_seeded)
@@ -165,7 +165,7 @@ internal sealed class ReplicaGroupApplier
         }
 
         if (AppliedIndex >= commitIndex)
-            return;
+            return Task.CompletedTask;
 
         // The flow suppression covers only the start, and must be undone on this thread before the apply is awaited.
         Task reapply;
@@ -179,7 +179,7 @@ internal sealed class ReplicaGroupApplier
                 reapply = StartReapplyAsync(log, commitIndex, cancellationToken);
         }
 
-        await reapply.ConfigureAwait(false);
+        return reapply;
     }
 
     /// <summary>Sets the applied index to the index a state transfer installed, in either direction, without logging a gap.</summary>

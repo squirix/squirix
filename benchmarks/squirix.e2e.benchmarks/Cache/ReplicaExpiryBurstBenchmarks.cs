@@ -57,7 +57,7 @@ public class ReplicaExpiryBurstBenchmarks : IAsyncDisposable
     /// <returns>A task that completes when the whole burst has been served.</returns>
     [Benchmark]
     [BenchmarkCategory("expiration", "read", "write")]
-    public async Task ClearExpiredBurstAsync()
+    public Task ClearExpiredBurstAsync()
     {
         var cache = _cache!;
         var keys = _keys;
@@ -69,7 +69,7 @@ public class ReplicaExpiryBurstBenchmarks : IAsyncDisposable
         for (var i = 0; i < ConcurrentWrites; i++)
             tasks[keys.Length + i] = TimedSetAsync(cache, string.Create(CultureInfo.InvariantCulture, $"burst-write-{writeBase + i}"), i);
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        return Task.WhenAll(tasks);
     }
 
     /// <summary>Seeds keys with one short time to live and waits until all of them are expired, outside the measured body.</summary>

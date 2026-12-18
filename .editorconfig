@@ -500,6 +500,8 @@ dotnet_diagnostic.ERP041.severity = warning # EventSource class should be sealed
 # ===========================================================================
 # Microsoft.VisualStudio.Threading (VSTHRD) — promote hidden rule to warning
 dotnet_diagnostic.VSTHRD111.severity = warning # use ConfigureAwait(bool) explicitly (production code only; tests excluded via [tests/**])
+dotnet_diagnostic.VSTHRD110.severity = warning # observe result of async calls
+dotnet_diagnostic.VSTHRD202.severity = warning # remove unnecessary async state machine
 
 # ===========================================================================
 # ZeroAlloc.Analyzers (ZA) — promote Info rules to warning (TreatWarningsAsErrors => error)

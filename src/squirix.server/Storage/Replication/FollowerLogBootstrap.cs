@@ -32,13 +32,12 @@ internal static class FollowerLogBootstrap
         return null;
     }
 
-    internal static async Task CompleteOwnerAsync(FollowerLogJournal journal, IFollowerLogContext owner, bool open, CancellationToken cancellationToken)
+    internal static Task CompleteOwnerAsync(FollowerLogJournal journal, IFollowerLogContext owner, bool open, CancellationToken cancellationToken)
     {
         var meta = owner.Meta;
-        if (!open || meta.MemberState != GroupMemberState.Unseeded)
-            throw new InvalidOperationException($"Replica group '{owner.GroupId}' copy is not an open unseeded copy, so it cannot be completed as the owner.");
-
-        await StoreAsync(journal, owner, meta with { MemberState = GroupMemberState.Complete }, cancellationToken).ConfigureAwait(false);
+        return open && meta.MemberState == GroupMemberState.Unseeded
+            ? StoreAsync(journal, owner, meta with { MemberState = GroupMemberState.Complete }, cancellationToken)
+            : throw new InvalidOperationException($"Replica group '{owner.GroupId}' copy is not an open unseeded copy, so it cannot be completed as the owner.");
     }
 
     internal static async Task<string?> CompleteIfOfferedAsync(

@@ -14,13 +14,12 @@ internal static class FollowerLogRecovery
     /// <param name="journal">The storage surface.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A task that completes once the superseded file is empty.</returns>
-    internal static async Task EmptySupersededLogAsync(FollowerLogJournal journal, CancellationToken cancellationToken)
+    internal static Task EmptySupersededLogAsync(FollowerLogJournal journal, CancellationToken cancellationToken)
     {
         var path = journal.Paths.GetLogSlotPath(1 - journal.LogSlot);
-        if (!File.Exists(path) || new FileInfo(path).Length == 0)
-            return;
-
-        await WorkPool.RunAsync(new RecoveryTruncateWork(path, 0), TaskCreationOptions.None, cancellationToken).ConfigureAwait(false);
+        return File.Exists(path) && new FileInfo(path).Length != 0
+            ? WorkPool.RunAsync(new RecoveryTruncateWork(path, 0), TaskCreationOptions.None, cancellationToken)
+            : Task.CompletedTask;
     }
 
     internal static async Task RecoverLogFileAsync(FollowerLogJournal journal, IFollowerLogContext owner, CancellationToken cancellationToken)

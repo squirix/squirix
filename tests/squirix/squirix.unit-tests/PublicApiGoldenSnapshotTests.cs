@@ -17,12 +17,12 @@ public sealed class PublicApiGoldenSnapshotTests
     /// <summary>Ensures the on-disk golden snapshot matches the assembly; fails on unexpected additions or removals.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task SnapshotMatchesMainAssemblyExportsAsync(CancellationToken cancellationToken)
+    public Task SnapshotMatchesMainAssemblyExportsAsync(CancellationToken cancellationToken)
     {
         // Compare the live exported-type identity set against the committed golden file.
         var assemblyPath = PathKit.Combine(AppContext.BaseDirectory, "Squirix.dll");
         var actual = ExportedApiMetadata.GetExportedApiIdentitySet(assemblyPath);
         var path = PathKit.Combine(AppContext.BaseDirectory, "ApiSnapshots", "SquirixPublicTypes.golden.txt");
-        await GoldenSnapshotAssert.MatchesAsync(actual, path, cancellationToken);
+        return GoldenSnapshotAssert.MatchesAsync(actual, path, cancellationToken);
     }
 }

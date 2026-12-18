@@ -39,13 +39,16 @@ internal static class SnapshotBoundaryWatermarks
     /// <param name="snapshotBase">The restored snapshot boundary, or zero when no snapshot is published.</param>
     /// <param name="cancellationToken">A token to observe while persisting metadata.</param>
     /// <returns>A task that completes when the state is reset.</returns>
-    internal static async Task ResetAndEnsureAsync(FollowerLogJournal journal, IFollowerLogContext owner, ulong snapshotBase, CancellationToken cancellationToken)
+    internal static Task ResetAndEnsureAsync(FollowerLogJournal journal, IFollowerLogContext owner, ulong snapshotBase, CancellationToken cancellationToken)
     {
         ResetLogState(owner, snapshotBase);
         EnsureCommittedPrefixCovered(owner, snapshotBase);
 
         // The log holds no frame, so nothing above the snapshot base is left to apply.
-        await RaiseAppliedToBoundaryAsync(journal, owner, snapshotBase, 0UL, cancellationToken).ConfigureAwait(false);
+        return
+
+        // The log holds no frame, so nothing above the snapshot base is left to apply.
+        RaiseAppliedToBoundaryAsync(journal, owner, snapshotBase, 0UL, cancellationToken);
     }
 
     private static void EnsureCommittedPrefixCovered(IFollowerLogContext owner, ulong snapshotBase)
