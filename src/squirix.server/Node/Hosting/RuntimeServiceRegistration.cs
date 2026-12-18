@@ -7,6 +7,7 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
+using Squirix.Server.Logging;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.MemoryPressure;
@@ -119,7 +120,9 @@ internal static class RuntimeServiceRegistration
             // source of truth: on network-replication-activated hosts only committed records remove an entry, so the leader decides expiry;
             // RF=1 and foundation-only hosts keep the local clock.
             _ = services.Own(static sp => sp.Require<FeatureState>().NetworkReplicationEnabled ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock);
-            _ = services.Own(_ => PayloadStore.Create(allowResidentFallback: committedApply));
+            _ = services.Own(sp => PayloadStore.Create(
+                sp.Require<IServerLoggerFactory>().CreateLogger<PayloadStore>(),
+                allowResidentFallback: committedApply));
             _ = services.Own(sp => new NodeCache<StoredValue>(
                 sp.Require<TimeProvider>(),
                 sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),

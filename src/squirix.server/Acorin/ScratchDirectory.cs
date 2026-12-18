@@ -1,7 +1,7 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using Microsoft.Win32.SafeHandles;
+using Squirix.Server.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
@@ -14,11 +14,13 @@ internal sealed class ScratchDirectory : IDisposable
     private const int MaxRootLinks = 40;
 
     private readonly SafeFileHandle _lease;
+    private readonly IServerLogger _logger;
 
-    private ScratchDirectory(string path, SafeFileHandle lease)
+    private ScratchDirectory(string path, SafeFileHandle lease, IServerLogger logger)
     {
         Path = path;
         _lease = lease;
+        _logger = logger;
     }
 
     internal string Path { get; }
@@ -29,16 +31,16 @@ internal sealed class ScratchDirectory : IDisposable
     public void Dispose()
     {
         if (!_lease.IsClosed)
-            Release(Path, _lease);
+            Release(_logger, Path, _lease);
     }
 
-    internal static ScratchDirectory Create(string root) => Create(root, OpenNewLease);
+    internal static ScratchDirectory Create(IServerLogger logger, string root) => Create(logger, root, OpenNewLease);
 
-    internal static ScratchDirectory Create(string root, Func<string, SafeFileHandle> createLease)
+    internal static ScratchDirectory Create(IServerLogger logger, string root, Func<string, SafeFileHandle> createLease)
     {
         root = ResolveRoot(System.IO.Path.GetFullPath(root), MaxRootLinks);
         DirectorySymlinkGuard.EnsureNoSymlinksInChain(root, null);
-        Reclaim(root);
+        Reclaim(logger, root);
 
         while (true)
         {
@@ -65,11 +67,11 @@ internal sealed class ScratchDirectory : IDisposable
             try
             {
                 _ = DirectoryEx.CreateDirectory(path);
-                return new ScratchDirectory(path, lease);
+                return new ScratchDirectory(path, lease, logger);
             }
             catch
             {
-                Release(path, lease);
+                Release(logger, path, lease);
                 throw;
             }
         }
@@ -122,7 +124,7 @@ internal sealed class ScratchDirectory : IDisposable
         return result == wouldBlock;
     }
 
-    private static void Reclaim(string root)
+    private static void Reclaim(IServerLogger logger, string root)
     {
         foreach (var marker in Directory.EnumerateFiles(root, Prefix + "*" + LeaseSuffix))
         {
@@ -143,7 +145,7 @@ internal sealed class ScratchDirectory : IDisposable
                 // Probe the existing file so cleanup can start even when no new entry fits on disk.
                 if (LockIsEnforced(marker) && File.Exists(marker) &&
                     !DirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
-                    DeleteScratch(directory);
+                    DeleteScratch(logger, directory);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
@@ -152,11 +154,11 @@ internal sealed class ScratchDirectory : IDisposable
         }
     }
 
-    private static void Release(string path, SafeFileHandle lease)
+    private static void Release(IServerLogger logger, string path, SafeFileHandle lease)
     {
         try
         {
-            DeleteScratch(path);
+            DeleteScratch(logger, path);
         }
         finally
         {
@@ -164,7 +166,7 @@ internal sealed class ScratchDirectory : IDisposable
         }
     }
 
-    private static void DeleteScratch(string path)
+    private static void DeleteScratch(IServerLogger logger, string path)
     {
         try
         {
@@ -180,7 +182,7 @@ internal sealed class ScratchDirectory : IDisposable
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Trace.TraceWarning($"Acorin deferred cleanup of scratch directory '{path}': {error.Message}");
+            EngineLog.ScratchDirectoryCleanupDeferred(logger, path, error);
             return;
         }
 
@@ -190,7 +192,7 @@ internal sealed class ScratchDirectory : IDisposable
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Trace.TraceWarning($"Acorin could not remove the scratch lease for '{path}': {error.Message}");
+            EngineLog.ScratchLeaseDeleteFailed(logger, path, error);
         }
     }
 

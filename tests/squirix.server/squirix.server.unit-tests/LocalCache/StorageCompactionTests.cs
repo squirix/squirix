@@ -9,6 +9,7 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -30,13 +31,13 @@ public sealed class StorageCompactionTests
             var sibling = primary + ".compact-0123456789abcdef0123456789abcdef";
             SaveValue(primary);
             SaveValue(sibling);
-            using (var recovered = MemoryStore.Reopen(primary, 64, 128L << 20, maxSets: 1))
+            using (var recovered = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, primary, 64, 128L << 20, 1))
             {
                 _ = recovered.Compact(0);
                 _ = recovered.CreateRecoveryPoint();
             }
 
-            using var other = MemoryStore.Reopen(sibling, 64, 128L << 20, maxSets: 1);
+            using var other = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, sibling, 64, 128L << 20, 1);
             var value = new byte["data"u8.Length];
             _ = await Assert.That(other.Get("key"u8, value, 0, out _)).IsEqualTo(value.Length);
             _ = await Assert.That(value.AsSpan().SequenceEqual("data"u8)).IsTrue();
@@ -55,7 +56,7 @@ public sealed class StorageCompactionTests
         var candidates = new List<SafeFileHandle>(1);
         try
         {
-            using var store = new DiskStore(Path.Join(directory.FullName, "cache"), new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
+            using var store = new DiskStore(NullLogger<DiskStore>.Instance, Path.Join(directory.FullName, "cache"), new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
             store.Set(7, "key"u8, "value"u8, 0);
             Exception? copyError = null;
             try
@@ -96,7 +97,7 @@ public sealed class StorageCompactionTests
         try
         {
             var path = Path.Join(directory.FullName, "cache");
-            using (var store = new DiskStore(path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null))
+            using (var store = new DiskStore(NullLogger<DiskStore>.Instance, path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null))
             {
                 store.Set(7, "external"u8, new byte[2048], 0);
                 store.Remove(7, "external"u8);
@@ -118,7 +119,7 @@ public sealed class StorageCompactionTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = new MemoryStore(Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
+            using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
             var size = store.BackingBytes;
             for (var i = 0; i < 128; i++)
             {
@@ -139,7 +140,7 @@ public sealed class StorageCompactionTests
     public async Task BudgetRejectsWriteWithoutDiskSpace()
     {
         const int budget = (128 << 20) + (128 << 10);
-        using var store = PayloadStore.Create(budget);
+        using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
         var original = store.Write(StoredValue.FromText("value"), default);
         _ = await Assert.That(original.IsAcorinReference).IsTrue();
 
@@ -155,7 +156,7 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task CommittedValueCanStayInRam()
     {
-        using var store = PayloadStore.Create(128L << 20, true);
+        using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, 128L << 20, true);
         var value = store.Write(StoredValue.FromText("committed"), default);
         _ = await Assert.That(value.IsAcorinReference).IsFalse();
         _ = await Assert.That(value.Memory.Span.SequenceEqual("committed"u8)).IsTrue();
@@ -169,7 +170,7 @@ public sealed class StorageCompactionTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = new MemoryStore(Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
+            using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
             store.Set("key"u8, "value"u8, 5);
             store.BeforeHeadPublication = static () => throw new IOException("Unexpected tombstone.");
             var bytes = store.BackingBytes;
@@ -191,7 +192,7 @@ public sealed class StorageCompactionTests
         var root = Directory.CreateTempSubdirectory();
         try
         {
-            using var active = ScratchDirectory.Create(root.FullName);
+            using var active = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, root.FullName);
             ScratchDirectoryTests.RequireExclusiveLease(active.Path + ".lease");
             var abandoned = Path.Join(root.FullName, "squirix-acorin-v2-" + Guid.NewGuid().ToString("N"));
             _ = Directory.CreateDirectory(abandoned);
@@ -199,7 +200,7 @@ public sealed class StorageCompactionTests
             await File.WriteAllBytesAsync(Path.Join(abandoned, "payloads"), [], CancellationToken.None);
             await File.WriteAllBytesAsync(Path.Join(active.Path, "payloads"), [], CancellationToken.None);
 
-            using var next = ScratchDirectory.Create(root.FullName);
+            using var next = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, root.FullName);
             _ = await Assert.That(Directory.Exists(abandoned)).IsFalse();
             _ = await Assert.That(File.Exists(abandoned + ".lease")).IsFalse();
             _ = await Assert.That(File.Exists(Path.Join(active.Path, "payloads"))).IsTrue();
@@ -215,7 +216,7 @@ public sealed class StorageCompactionTests
     public async Task LfuRefusalSkipsPayloadWrite()
     {
         const int budget = (128 << 20) + (128 << 10);
-        using var store = PayloadStore.Create(budget);
+        using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu }, payloads: store);
         var first = CacheKey.Default("first");
         var second = CacheKey.Default("second");
@@ -238,7 +239,7 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task ReplacementRetiresAcorinRecord()
     {
-        using var store = PayloadStore.Create((128L << 20) + (128 << 10), true);
+        using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, (128L << 20) + (128 << 10), true);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: store);
         var key = CacheKey.Default("key");
         var token = CancellationToken.None;
@@ -264,7 +265,7 @@ public sealed class StorageCompactionTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = new MemoryStore(Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
+            using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
             store.Set("key"u8, "backing"u8);
             store.Flush();
             _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws(store, static candidate => _ = candidate.Compact(0, static (_, _) =>
@@ -283,7 +284,7 @@ public sealed class StorageCompactionTests
     [Test]
     public async Task RecoveryCanRestoreBeyondQuota()
     {
-        using var store = PayloadStore.Create(128L << 20);
+        using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, 128L << 20);
         var physical = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: store);
         var key = CacheKey.Default("key");
         await physical.InsertRecoveryAsync(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("restored")), CancellationToken.None);
@@ -299,7 +300,7 @@ public sealed class StorageCompactionTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = new MemoryStore(Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
+            using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "cache"), 64, 128L << 20, maxSets: 1);
             store.Set("key"u8, "old"u8);
             store.Flush();
             store.Set("key"u8, "new"u8, 5);
@@ -333,18 +334,18 @@ public sealed class StorageCompactionTests
             var oldCheckpoint = path + ".commit";
             using (File.OpenHandle(oldCheckpoint, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                using (var store = MemoryStore.Reopen(path, 64, 128L << 20, maxSets: 1))
+                using (var store = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1))
                 {
                     _ = store.Compact(0);
                     _ = store.CreateRecoveryPoint();
                 }
 
                 _ = await Assert.That(File.Exists(oldCheckpoint)).IsTrue();
-                using var restored = MemoryStore.Reopen(path, 64, 128L << 20, maxSets: 1);
+                using var restored = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
                 _ = await Assert.That(restored.Get("key"u8, [], 0, out _)).IsEqualTo(4);
             }
 
-            using var reopened = MemoryStore.Reopen(path, 64, 128L << 20, maxSets: 1);
+            using var reopened = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
             _ = await Assert.That(File.Exists(oldCheckpoint)).IsFalse();
         }
         finally
@@ -374,7 +375,7 @@ public sealed class StorageCompactionTests
 
             _ = NodeExceptionAssert.For<IOException>().Throws(Path.Join(alias, "cache"), static path =>
             {
-                using var store = new MemoryStore(path, 64, 128L << 20, maxSets: 1);
+                using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 1);
             });
             _ = await Assert.That(File.Exists(Path.Join(real, "cache"))).IsFalse();
         }
@@ -398,7 +399,7 @@ public sealed class StorageCompactionTests
             var nested = Directory.CreateDirectory(Path.Join(directory.FullName, new string('a', 130), new string('b', 130)));
             var path = Path.Join(nested.FullName, "cache");
             SaveValue(path);
-            using var restored = MemoryStore.Reopen(path, 64, 128L << 20, maxSets: 1);
+            using var restored = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
             _ = await Assert.That(restored.Get("key"u8, [], 0, out _)).IsEqualTo(4);
         }
         finally
@@ -437,7 +438,7 @@ public sealed class StorageCompactionTests
 
     private static void SaveValue(string path)
     {
-        using var store = new MemoryStore(path, 64, 128L << 20, maxSets: 1);
+        using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 1);
         store.Set("key"u8, "data"u8);
         _ = store.CreateRecoveryPoint();
     }

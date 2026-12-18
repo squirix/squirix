@@ -10,6 +10,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json.Serialization;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
+using Squirix.Server.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
@@ -50,6 +51,8 @@ internal sealed class DiskStore : IDisposable
 
     private readonly LargeValueCache? _largeValueCache;
 
+    private readonly IServerLogger _logger;
+
     private readonly Lock[] _stripes = CreateStripes();
 
     private readonly WriteWindow _window;
@@ -64,8 +67,9 @@ internal sealed class DiskStore : IDisposable
 
     private Writeback _writeback;
 
-    internal DiskStore(string path, in Options options, LargeValueCache? largeValueCache, ScratchSpace? scratchSpace = null)
+    internal DiskStore(IServerLogger logger, string path, in Options options, LargeValueCache? largeValueCache, ScratchSpace? scratchSpace = null)
     {
+        _logger = logger;
         _generation.Stem = Path.GetFullPath(path);
         if (GenerationPublisher.IsReservedStem(_generation.Stem))
             throw new ArgumentException("Acorin backing names cannot use a reserved sidecar suffix.", nameof(path));
@@ -1083,7 +1087,7 @@ internal sealed class DiskStore : IDisposable
                 pending.Add(path);
             }
 
-            Trace.TraceWarning($"Acorin deferred deletion of retired backing file '{path}'.");
+            EngineLog.BackingFileDeletionDeferred(owner._logger, path);
         }
 
         private static bool TryDelete(string path)

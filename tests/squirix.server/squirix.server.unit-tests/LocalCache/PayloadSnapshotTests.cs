@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -17,7 +18,7 @@ public sealed class PayloadSnapshotTests
     [Test]
     public async Task ReusesSnapshotUntilReplacement()
     {
-        using var store = PayloadStore.Create();
+        using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var reference = store.Write(StoredValue.FromText("first"), default);
         var first = store.Read(reference);
         var reread = store.Read(reference);

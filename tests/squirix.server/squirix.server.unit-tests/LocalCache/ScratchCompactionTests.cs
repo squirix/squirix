@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -22,7 +23,7 @@ public sealed class ScratchCompactionTests
         try
         {
             var path = Path.Join(directory.FullName, "cache");
-            using var store = MemoryStore.CreateScratch(path, 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
             store.Set("key"u8, "backing"u8);
             const int offloadedLength = 64 << 20;
             store.Set("offloaded"u8, new byte[offloadedLength]);
@@ -52,7 +53,7 @@ public sealed class ScratchCompactionTests
         try
         {
             var path = Path.Join(directory.FullName, "cache");
-            using var store = MemoryStore.CreateScratch(path, 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
             store.Set("key"u8, "backing"u8);
             store.Set("removed"u8, "old"u8);
             store.Flush();
@@ -85,7 +86,7 @@ public sealed class ScratchCompactionTests
     [Test]
     public async Task CacheMutationInvalidatesScratchCopy()
     {
-        using var payloads = PayloadStore.Create();
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var store = payloads.BackingStore!;
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
         var key = CacheKey.Default("retired");
@@ -118,7 +119,7 @@ public sealed class ScratchCompactionTests
         try
         {
             var missing = Path.Join(directory.FullName, "missing");
-            using var store = PayloadStore.Create(allowResidentFallback: true, scratchRoot: missing);
+            using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, allowResidentFallback: true, scratchRoot: missing);
             var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: store);
             var key = CacheKey.Default("key");
             var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("journaled"));
@@ -128,7 +129,7 @@ public sealed class ScratchCompactionTests
             _ = await Assert.That(read.Value.Memory.Span.SequenceEqual("journaled"u8)).IsTrue();
             _ = NodeExceptionAssert.For<DirectoryNotFoundException>().Throws(missing, static path =>
             {
-                using var unavailable = PayloadStore.Create(scratchRoot: path);
+                using var unavailable = PayloadStore.Create(NullLogger<PayloadStore>.Instance, scratchRoot: path);
             });
         }
         finally
@@ -144,7 +145,7 @@ public sealed class ScratchCompactionTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(folder.FullName, "cache"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "cache"), 64, 128L << 20, 1);
             store.Set("key"u8, "backing"u8);
             store.Flush();
             using var release = new ManualResetEventSlim();
@@ -193,7 +194,7 @@ public sealed class ScratchCompactionTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(folder.FullName, "cache"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "cache"), 64, 128L << 20, 1);
             store.Set("key"u8, "backing"u8);
             store.Flush();
             var failure = NodeExceptionAssert.For<IOException>().Throws(store, static disk =>
@@ -216,7 +217,7 @@ public sealed class ScratchCompactionTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(folder.FullName, "cache"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "cache"), 64, 128L << 20, 1);
             var value = new byte[64 << 10];
             value[0] = 42;
             store.Set("changed"u8, "old"u8);

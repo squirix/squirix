@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -20,7 +21,7 @@ public sealed class DiskStorePublicationTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = new DiskStore(Path.Join(folder.FullName, "cache"), new DiskStore.Options(64, 0, false, true, 0, 0, 317), null);
+            using var store = new DiskStore(NullLogger<DiskStore>.Instance, Path.Join(folder.FullName, "cache"), new DiskStore.Options(64, 0, false, true, 0, 0, 317), null);
             const long previous = 1L << 32;
             DiskStore.HeadTable.PublishHead(store, 0, previous);
             _ = NodeExceptionAssert.For<IOException>().Throws(store, static disk =>
@@ -47,7 +48,7 @@ public sealed class DiskStorePublicationTests
             var path = Path.Join(folder.FullName, "cache" + suffix);
             _ = NodeExceptionAssert.For<ArgumentException>().Throws(path, static stem =>
             {
-                using var store = new DiskStore(stem, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
+                using var store = new DiskStore(NullLogger<DiskStore>.Instance, stem, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
             });
         }
         finally
@@ -65,7 +66,7 @@ public sealed class DiskStorePublicationTests
         {
             var location = Path.Join(folder.FullName, "cache");
             var options = new DiskStore.Options(64, 0, false, false, 0, 0, 317);
-            using (var first = new DiskStore(location, in options, null))
+            using (var first = new DiskStore(NullLogger<DiskStore>.Instance, location, in options, null))
             {
                 first.Set(7, "key"u8, "value"u8, 0);
                 first.CheckpointHeads();
@@ -74,7 +75,7 @@ public sealed class DiskStorePublicationTests
             var sibling = location + ".generation.pending";
             await File.WriteAllTextAsync(sibling, "other store", CancellationToken.None);
             await File.WriteAllTextAsync(sibling + ".lock", string.Empty, CancellationToken.None);
-            using var reopened = new DiskStore(location, options with { Reopen = true }, null);
+            using var reopened = new DiskStore(NullLogger<DiskStore>.Instance, location, options with { Reopen = true }, null);
             _ = await Assert.That(File.Exists(sibling)).IsTrue();
             _ = reopened.Compact(0);
             _ = NodeExceptionAssert.For<IOException>().Throws(reopened, static store => store.CheckpointHeads());
@@ -95,7 +96,7 @@ public sealed class DiskStorePublicationTests
         try
         {
             var path = Path.Join(folder.FullName, "cache");
-            using var store = new DiskStore(path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
+            using var store = new DiskStore(NullLogger<DiskStore>.Instance, path, new DiskStore.Options(64, 0, false, false, 0, 0, 317), null);
             store.Set(7, "key"u8, "value"u8, 0);
             store.CheckpointHeads();
             _ = store.Compact(0);

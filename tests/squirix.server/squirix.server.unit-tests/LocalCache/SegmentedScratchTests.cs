@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -21,7 +22,7 @@ public sealed class SegmentedScratchTests
     [Test]
     public async Task StalledSegmentDoesNotBlockAnotherSegment()
     {
-        using var payloads = PayloadStore.Create();
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var first = routes[0];
@@ -74,7 +75,7 @@ public sealed class SegmentedScratchTests
     public async Task ScratchQuotaIsSharedAcrossSegments()
     {
         const long budget = 128L << 20;
-        using var payloads = PayloadStore.Create(budget);
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var first = routes[0];
@@ -100,7 +101,7 @@ public sealed class SegmentedScratchTests
     [Test]
     public async Task CompactionPreservesSpilledValues()
     {
-        using var payloads = PayloadStore.Create();
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var payload = new byte[4096];
@@ -143,8 +144,8 @@ public sealed class SegmentedScratchTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var legacy = MemoryStore.CreateScratch(Path.Join(folder.FullName, "legacy"), 8192, 128L << 20, 1024);
-            using var payloads = PayloadStore.Create(scratchRoot: folder.FullName);
+            using var legacy = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "legacy"), 8192, 128L << 20, 1024);
+            using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, scratchRoot: folder.FullName);
             var segmented = payloads.BackingStore!.LayoutBudget;
             var original = legacy.LayoutBudget;
             _ = await Assert.That(original.ScratchMirrorBytes).IsEqualTo(0L);
@@ -170,8 +171,8 @@ public sealed class SegmentedScratchTests
     [Arguments(128, 8)]
     public async Task RoutesMatchResidentGroups(int maxSets, int expectedSegments)
     {
-        using var folder = ScratchDirectory.Create(Path.GetTempPath());
-        using var store = MemoryStore.CreateScratch(Path.Join(folder.Path, "routing"), 8192, 128L << 20, maxSets, 256L << 20);
+        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
+        using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.Path, "routing"), 8192, 128L << 20, maxSets, 256L << 20);
         var expected = new Dictionary<int, DiskStore>();
         var observed = new HashSet<DiskStore>();
         for (var value = 0; value < 1024; value++)
@@ -193,7 +194,7 @@ public sealed class SegmentedScratchTests
     public async Task FullVolumeFaultIsScopedToOneSegment()
     {
         const string failure = "Injected full volume during flush.";
-        using var payloads = PayloadStore.Create();
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var first = routes[0];

@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -16,7 +17,7 @@ public sealed class ReadCacheTests
     [Test]
     public async Task RepeatedReadKeepsDirtySlots()
     {
-        using var folder = ScratchDirectory.Create(Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
         using var store = CreateFullStore(folder);
         var before = store.BackingBytes;
         for (var i = 0; i < 3; i++)
@@ -41,7 +42,7 @@ public sealed class ReadCacheTests
     [Test]
     public async Task OwnedCopySurvivesReplacementAndRemoval()
     {
-        using var folder = ScratchDirectory.Create(Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
         using var store = CreateFullStore(folder);
         var reads = 0;
         store.ColdReadCompleted = () => reads++;
@@ -65,7 +66,7 @@ public sealed class ReadCacheTests
     [Test]
     public async Task ExpiringRecordRespectsDeadline()
     {
-        using var folder = ScratchDirectory.Create(Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
         using var store = CreateFullStore(folder, 12);
         for (var i = 0; i < 3; i++)
             _ = await Assert.That(ReadValue(store, 11, out _)).IsTrue();
@@ -76,7 +77,7 @@ public sealed class ReadCacheTests
     [Test]
     public async Task OverwriteWinsDuringAdmission()
     {
-        using var folder = ScratchDirectory.Create(Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
         using var store = CreateFullStore(folder);
         _ = ReadValue(store, 0, out _);
         using var release = new ManualResetEventSlim();
@@ -187,7 +188,7 @@ public sealed class ReadCacheTests
 
     private static MemoryStore CreateFullStore(ScratchDirectory folder, long expiry = 0)
     {
-        var store = MemoryStore.CreateScratch(Path.Join(folder.Path, "records"), 64, 128L << 20, 1);
+        var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.Path, "records"), 64, 128L << 20, 1);
         store.Set("cold"u8, "value"u8, expiry);
         Fill(store);
         return store;

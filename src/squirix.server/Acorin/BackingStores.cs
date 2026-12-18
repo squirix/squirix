@@ -1,9 +1,9 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
+using Squirix.Server.Logging;
 
 namespace Squirix.Server.Acorin;
 
@@ -27,13 +27,7 @@ internal sealed class BackingStores : IDisposable
     private readonly long _emptySegmentBytes;
     private long _maintenanceTurn = -1;
 
-    internal BackingStores(
-        string path,
-        in DiskStore.Options options,
-        LargeValueCache? values,
-        long? scratchBudget,
-        int residentSets,
-        int residentGroups)
+    internal BackingStores(string path, in DiskStore.Options options, LargeValueCache? values, long? scratchBudget, int residentSets, int residentGroups, IServerLogger logger)
     {
         _residentSets = residentSets;
         var segmentOptions = options;
@@ -63,7 +57,7 @@ internal sealed class BackingStores : IDisposable
             for (; opened < _stores.Length; opened++)
             {
                 var stem = Segmented ? SegmentStem(path, opened) : path;
-                var segment = new DiskStore(stem, in segmentOptions, values, _space);
+                var segment = new DiskStore(logger, stem, in segmentOptions, values, _space);
                 _stores[opened] = segment;
                 if (_lastCompactedBytes != null && _lastCompactedTurns != null)
                 {
@@ -82,7 +76,7 @@ internal sealed class BackingStores : IDisposable
                 }
                 catch (Exception error)
                 {
-                    Trace.TraceError($"Acorin could not close a scratch segment after a failed open: {error}");
+                    EngineLog.ScratchSegmentCloseFailed(logger, error);
                 }
             }
 
@@ -123,8 +117,7 @@ internal sealed class BackingStores : IDisposable
 
             for (var i = 0; i < _stores.Length; i++)
             {
-                if (!_stores[i].HasExtentFailure &&
-                    _stores[i].BackingBytes - Volatile.Read(ref _lastCompactedBytes[i]) >= MaintenanceGrowth)
+                if (!_stores[i].HasExtentFailure && _stores[i].BackingBytes - Volatile.Read(ref _lastCompactedBytes[i]) >= MaintenanceGrowth)
                     return true;
             }
 
@@ -238,8 +231,17 @@ internal sealed class BackingStores : IDisposable
         var skipped = 0;
         var segment = -1;
         var lastPublication = default(DiskStore.CompactionResult);
-        Func<bool> tryEnter = () => maintenance.TryEnter(segment);
-        Action exit = () => maintenance.Exit(segment);
+
+        bool TryEnter()
+        {
+            return maintenance.TryEnter(segment);
+        }
+
+        void Exit()
+        {
+            maintenance.Exit(segment);
+        }
+
         while (true)
         {
             segment = SelectMaintenanceSegment(turn, skipped);
@@ -247,7 +249,7 @@ internal sealed class BackingStores : IDisposable
                 return lastPublication.Published ? lastPublication with { BytesBefore = before, BytesAfter = BackingBytes } : SkipCompaction();
 
             _lastCompactedTurns![segment] = turn;
-            var result = CompactHealthyCandidate(_stores[segment], (NoMaintenance, exit), now, tryEnter);
+            var result = CompactHealthyCandidate(_stores[segment], (NoMaintenance, Exit), now, TryEnter);
             if (result.Published)
             {
                 Volatile.Write(ref _lastCompactedBytes![segment], result.BytesAfter);
@@ -307,11 +309,10 @@ internal sealed class BackingStores : IDisposable
     internal DiskStore.CompactionResult SkipCompaction()
     {
         var bytes = BackingBytes;
-        return new DiskStore.CompactionResult(bytes, bytes, 0, 0, default, default, false);
+        return new DiskStore.CompactionResult(bytes, bytes, 0, 0, TimeSpan.Zero, TimeSpan.Zero, false);
     }
 
-    private static DiskStore.CompactionResult CompactHealthyCandidate(
-        DiskStore store, (Action Enter, Action Exit) maintenance, long now, Func<bool> tryEnter)
+    private static DiskStore.CompactionResult CompactHealthyCandidate(DiskStore store, (Action Enter, Action Exit) maintenance, long now, Func<bool> tryEnter)
     {
         try
         {

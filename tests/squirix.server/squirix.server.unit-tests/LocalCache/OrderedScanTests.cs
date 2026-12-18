@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -23,7 +24,7 @@ public sealed class OrderedScanTests
     public async Task SeeksWithinNamespaceAcrossBatches(bool keyed, CancellationToken token)
     {
         const string cacheName = "scan";
-        using var payloads = keyed ? PayloadStore.Create() : null;
+        using var payloads = keyed ? PayloadStore.Create(NullLogger<PayloadStore>.Instance) : null;
         var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), (payloads, true));
         for (var number = 259; number >= 0; number--)
         {

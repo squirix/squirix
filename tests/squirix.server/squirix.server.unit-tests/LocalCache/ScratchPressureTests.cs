@@ -6,6 +6,7 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -23,7 +24,7 @@ public sealed class ScratchPressureTests
         try
         {
             const long budget = 48L << 20;
-            using var store = MemoryStore.CreateScratch(Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, budget);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, budget);
             var largeHash = MemoryStore.OwnedRecords.Hash(store, [0]);
             var large = MemoryStore.ScratchMaintenance.Segment(store, largeHash);
             var (smallKey, smallHash, small) = FindAnotherSegment(store, large);
@@ -53,8 +54,8 @@ public sealed class ScratchPressureTests
     [Test]
     public async Task PressureSearchesPastLiveSegment()
     {
-        using var root = ScratchDirectory.Create(Path.GetTempPath());
-        using var store = MemoryStore.CreateScratch(Path.Join(root.Path, "payloads"), 8192, 128L << 20, 128, 80L << 20);
+        using var root = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
+        using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(root.Path, "payloads"), 8192, 128L << 20, 128, 80L << 20);
         var largeHash = MemoryStore.OwnedRecords.Hash(store, [0]);
         var large = MemoryStore.ScratchMaintenance.Segment(store, largeHash);
         var (smallKey, smallHash, small) = FindAnotherSegment(store, large);
@@ -81,7 +82,7 @@ public sealed class ScratchPressureTests
     public async Task OverwriteWaitsForQuotaReclamation()
     {
         const long budget = 160L << 20;
-        using var payloads = PayloadStore.Create(budget);
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
         var store = payloads.BackingStore!;
         var key = CacheKey.Default("key");
@@ -128,7 +129,7 @@ public sealed class ScratchPressureTests
     [Test]
     public async Task OverwriteRetriesAfterQuotaRace()
     {
-        using var payloads = PayloadStore.Create(160L << 20);
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, 160L << 20);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
         var store = payloads.BackingStore!;
         var key = CacheKey.Default("key");
@@ -161,7 +162,7 @@ public sealed class ScratchPressureTests
     public async Task LiveBytesStillRejectOverQuotaOverwrite()
     {
         const long budget = 160L << 20;
-        using var payloads = PayloadStore.Create(budget);
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
         var store = payloads.BackingStore!;
         var key = CacheKey.Default("key");
@@ -188,7 +189,7 @@ public sealed class ScratchPressureTests
         var root = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
             var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
             var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
             var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
@@ -253,7 +254,7 @@ public sealed class ScratchPressureTests
         var root = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
             var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
             var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
             var (secondKey, secondHash, second) = FindAnotherSegment(store, first);

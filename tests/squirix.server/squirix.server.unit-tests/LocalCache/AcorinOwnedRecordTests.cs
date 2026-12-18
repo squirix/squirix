@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -22,7 +23,7 @@ public sealed class AcorinOwnedRecordTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
             store.Set("key"u8, "before"u8);
             var previous = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
             var reread = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
@@ -48,7 +49,7 @@ public sealed class AcorinOwnedRecordTests
     [Arguments(65536)]
     public async Task PrefixAllowsBufferReuse(int length)
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var engine = storage.BackingStore!;
 
         // Warm the complete prefix and overwrite cycle before counting managed allocations.
@@ -65,7 +66,7 @@ public sealed class AcorinOwnedRecordTests
     [Test]
     public async Task BufferedReadKeepsPrivateRecord()
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var engine = storage.BackingStore!;
         var buffer = new ValueReadBuffer();
         var value = new byte[4096];
@@ -102,7 +103,7 @@ public sealed class AcorinOwnedRecordTests
     [Arguments(true)]
     public async Task BinaryReadSurvivesConcurrentWrites(bool withTtl, CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
         var key = new CacheKey("versions", "concurrent");
         DateTime? deadline = withTtl ? DateTime.UtcNow.AddMinutes(5) : null;
@@ -154,7 +155,7 @@ public sealed class AcorinOwnedRecordTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
             store.Set("key"u8, []);
             var empty = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
             _ = await Assert.That(empty.Array).IsNotNull();
@@ -192,13 +193,13 @@ public sealed class AcorinOwnedRecordTests
             var path = Path.Join(folder.FullName, "records");
             var bytes = new byte[length];
             "record-header"u8.CopyTo(bytes);
-            using (var initial = new MemoryStore(path, 64, 128L << 20, maxSets: 1))
+            using (var initial = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 1))
             {
                 initial.Set("key"u8, bytes);
                 _ = initial.CreateRecoveryPoint();
             }
 
-            using var engine = MemoryStore.Reopen(path, 64, 128L << 20, maxSets: 1);
+            using var engine = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
             var prefix = new byte["record-header"u8.Length];
             _ = await Assert.That(MemoryStore.OwnedRecords.TryReadPrefix(engine, "key"u8, prefix)).IsTrue();
             var before = GC.GetAllocatedBytesForCurrentThread();
@@ -224,7 +225,7 @@ public sealed class AcorinOwnedRecordTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(folder.FullName, "records"), 64, 128L << 20, 2);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "records"), 64, 128L << 20, 2);
             var backingBefore = store.BackingBytes;
             var (count, found, matches) = ReadOverflowPrefix(store);
             _ = await Assert.That(count).IsEqualTo(33);
@@ -291,7 +292,7 @@ public sealed class AcorinOwnedRecordTests
             var payload = new byte[4096];
             payload.AsSpan().Fill(91);
             Span<byte> key = stackalloc byte[sizeof(int)];
-            using var store = MemoryStore.CreateScratch(Path.Join(folder.FullName, "records"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "records"), 64, 128L << 20, 1);
             var initialBytes = store.BackingBytes;
             for (var value = 0; value < count; value++)
             {
@@ -322,7 +323,7 @@ public sealed class AcorinOwnedRecordTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(folder.FullName, "records"), 64, 128L << 20, 16);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "records"), 64, 128L << 20, 16);
             Span<byte> prefix = stackalloc byte[3];
             store.Set("key"u8, "first"u8);
             var first = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, prefix) && prefix.SequenceEqual("fir"u8);
@@ -366,7 +367,7 @@ public sealed class AcorinOwnedRecordTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
             Span<byte> first = stackalloc byte[sizeof(int)];
             Span<byte> second = stackalloc byte[sizeof(int)];
             FindTagCollision(first, second);

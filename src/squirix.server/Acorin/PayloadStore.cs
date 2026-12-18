@@ -1,13 +1,13 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
+using Squirix.Server.Logging;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
@@ -27,6 +27,7 @@ internal sealed class PayloadStore : IDisposable
 
     private readonly ScratchDirectory? _scratch;
     private readonly long _backingWriteBudget;
+    private readonly IServerLogger _logger;
     private IDisposable? _keyedIndex;
     private Snapshot[]? _snapshots;
     private Queue<long>? _pendingRetirements;
@@ -34,15 +35,16 @@ internal sealed class PayloadStore : IDisposable
     private long _retryBackingAt;
     private long _nextRecord;
 
-    private PayloadStore(ScratchDirectory? scratch, long backingWriteBudget, bool allowResidentFallback)
+    private PayloadStore(ScratchDirectory? scratch, long backingWriteBudget, bool allowResidentFallback, IServerLogger logger)
     {
         _scratch = scratch;
         _backingWriteBudget = backingWriteBudget;
+        _logger = logger;
         AllowsResidentFallback = allowResidentFallback;
         if (scratch == null)
             return;
-        BackingStore = MemoryStore.CreateScratch(Path.Join(scratch.Path, "payloads"), 8192, ResidentBudget, 1024, backingWriteBudget);
-        Compaction = new BackingCompaction(BackingStore, backingWriteBudget);
+        BackingStore = MemoryStore.CreateScratch(logger, Path.Join(scratch.Path, "payloads"), 8192, ResidentBudget, 1024, backingWriteBudget);
+        Compaction = new BackingCompaction(BackingStore, backingWriteBudget, logger);
     }
 
     internal MemoryStore? BackingStore { get; }
@@ -77,16 +79,16 @@ internal sealed class PayloadStore : IDisposable
         }
     }
 
-    internal static PayloadStore Create(long backingWriteBudget = DefaultBackingWriteBudget, bool allowResidentFallback = false, string? scratchRoot = null)
+    internal static PayloadStore Create(IServerLogger logger, long backingWriteBudget = DefaultBackingWriteBudget, bool allowResidentFallback = false, string? scratchRoot = null)
     {
         try
         {
-            return CreateWithScratch(backingWriteBudget, allowResidentFallback, scratchRoot ?? Path.GetTempPath());
+            return CreateWithScratch(logger, backingWriteBudget, allowResidentFallback, scratchRoot ?? Path.GetTempPath());
         }
         catch (Exception error) when (allowResidentFallback && ScratchCapacityException.IsUnavailable(error))
         {
-            Trace.TraceWarning($"Acorin scratch unavailable at startup, using resident storage: {error.Message}");
-            return new PayloadStore(null, backingWriteBudget, true);
+            EngineLog.ScratchUnavailableAtStartup(logger, error);
+            return new PayloadStore(null, backingWriteBudget, true, logger);
         }
     }
 
@@ -212,19 +214,19 @@ internal sealed class PayloadStore : IDisposable
         }
         catch (IOException error)
         {
-            Trace.TraceWarning($"Acorin deferred retirement of a scratch record: {error.Message}");
+            EngineLog.ScratchRecordRetirementDeferred(_logger, error);
             if (error is ScratchCapacityException || ScratchCapacityException.IsSpaceExhausted(error))
                 Compaction?.RequestForRetirement();
             return false;
         }
     }
 
-    private static PayloadStore CreateWithScratch(long backingWriteBudget, bool allowResidentFallback, string root)
+    private static PayloadStore CreateWithScratch(IServerLogger logger, long backingWriteBudget, bool allowResidentFallback, string root)
     {
-        var scratch = ScratchDirectory.Create(root);
+        var scratch = ScratchDirectory.Create(logger, root);
         try
         {
-            return new PayloadStore(scratch, backingWriteBudget, allowResidentFallback);
+            return new PayloadStore(scratch, backingWriteBudget, allowResidentFallback, logger);
         }
         catch
         {
@@ -292,7 +294,7 @@ internal sealed class PayloadStore : IDisposable
         catch (IOException error)
         {
             if (_retryRetirementAt == 0)
-                Trace.TraceWarning($"Acorin deferred retirement of scratch records: {error.Message}");
+                EngineLog.ScratchRetirementsDeferred(_logger, error);
             _retryRetirementAt = Environment.TickCount64 + RetryDelayMilliseconds;
             return false;
         }
@@ -354,6 +356,7 @@ internal sealed class PayloadStore : IDisposable
 
         private readonly MemoryStore _store;
         private readonly long _budget;
+        private readonly IServerLogger _logger;
         private readonly Lock _gate = new();
         private Thread? _pending;
         private ExceptionDispatchInfo? _failure;
@@ -365,10 +368,11 @@ internal sealed class PayloadStore : IDisposable
         private long _watermark;
         private long _lastBytes = -1;
 
-        internal BackingCompaction(MemoryStore store, long budget)
+        internal BackingCompaction(MemoryStore store, long budget, IServerLogger logger)
         {
             _store = store;
             _budget = budget;
+            _logger = logger;
             _watermark = budget / 4;
         }
 
@@ -489,7 +493,7 @@ internal sealed class PayloadStore : IDisposable
             }
             catch (IOException error)
             {
-                Trace.TraceWarning($"Acorin deferred scratch compaction: {error.Message}");
+                EngineLog.ScratchCompactionDeferred(_logger, error);
                 lock (_gate)
                 {
                     if (error is ScratchCapacityException || ScratchCapacityException.IsSpaceExhausted(error))
@@ -499,7 +503,7 @@ internal sealed class PayloadStore : IDisposable
             }
             catch (Exception error)
             {
-                Trace.TraceError($"Acorin scratch compaction failed: {error.Message}");
+                EngineLog.ScratchCompactionFailed(_logger, error);
                 lock (_gate)
                     _failure = ExceptionDispatchInfo.Capture(error);
             }

@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -38,7 +39,7 @@ public sealed class AcorinKeyedCacheTests
     [Arguments(256)]
     public async Task MutationRetiresOnlyTheVictim(int length, CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, EvictionFor(WritePolicy.Capacity), payloads: storage);
         var key = new CacheKey("primary", new string('x', length));
         var other = new CacheKey("other", key.Key);
@@ -68,7 +69,7 @@ public sealed class AcorinKeyedCacheTests
     [Test]
     public async Task Utf8AndTextReachTheSameRecord(CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         ILocalCacheOwner<StoredValue> cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
         const string key = "café 🐿";
         var first = new CacheKey("first", key);
@@ -89,7 +90,7 @@ public sealed class AcorinKeyedCacheTests
     [Test]
     public async Task LongTextAndUtf8LookupsShareDeadline(CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var clock = new FakeTimeProvider();
         ILocalCacheOwner<StoredValue> cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
         var key = new CacheKey("lookup", new string('é', 256));
@@ -109,7 +110,7 @@ public sealed class AcorinKeyedCacheTests
     [Test]
     public async Task ReclamationKeepsNewerDeadline(CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var clock = new FakeTimeProvider();
         var cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
         var key = new CacheKey("versions", "large");
@@ -162,7 +163,7 @@ public sealed class AcorinKeyedCacheTests
     [Arguments(true, false, WritePolicy.Pressure)]
     public async Task IndependentSetsPublish(bool withTtl, bool overwrite, WritePolicy policy, CancellationToken cancellationToken)
     {
-        using var payloads = PayloadStore.Create();
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var store = payloads.BackingStore;
         _ = await Assert.That(store).IsNotNull();
         var evict = policy == WritePolicy.Capacity;
@@ -226,7 +227,7 @@ public sealed class AcorinKeyedCacheTests
     [Test]
     public async Task ListsDeadlinesAcrossGroups(CancellationToken cancellationToken)
     {
-        using var payloads = PayloadStore.Create();
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var store = payloads.BackingStore!;
         var clock = new FakeTimeProvider();
         var cache = new NodeCache<StoredValue>(clock, null, expiry: CacheExpiryAuthority.CommittedRecords, payloads: payloads);
@@ -252,7 +253,7 @@ public sealed class AcorinKeyedCacheTests
     [Test]
     public async Task ReadKeepsValueAndVersionTogether(CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
         var key = CacheKey.Default("key");
         cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(1)), cancellationToken);
@@ -271,7 +272,7 @@ public sealed class AcorinKeyedCacheTests
     [Arguments(131072)]
     public async Task ReadSharesPublishedBytes(int length, CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
         var key = CacheKey.Default("key");
         var original = new byte[length];
@@ -296,7 +297,7 @@ public sealed class AcorinKeyedCacheTests
     [Test]
     public async Task ResidentInsertPublishesCompletedSlot()
     {
-        using var storage = PayloadStore.Create(0, true);
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance, 0, true);
         var slots = new SlotDirectory<StoredValue>();
         using var index = new KeyedSlotIndex<StoredValue>(storage, slots, new Lock(), TimeProvider.System);
         var key = CacheKey.Default("resident");
@@ -320,7 +321,7 @@ public sealed class AcorinKeyedCacheTests
     public async Task DeferredDeletesRetryWithoutWrites()
     {
         var clock = new FakeTimeProvider();
-        using var storage = PayloadStore.Create();
+        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
         var first = CacheKey.Default("first");
         var engine = storage.BackingStore!;

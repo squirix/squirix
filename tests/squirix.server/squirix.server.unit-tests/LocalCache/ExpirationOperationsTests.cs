@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using Squirix.Testing;
@@ -48,7 +49,7 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     [Arguments(true)]
     public async Task SetAndExpiryMutationKeepOneRevision(bool persist, CancellationToken cancellationToken)
     {
-        using var payloads = PayloadStore.Create();
+        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var store = payloads.BackingStore!;
         var clock = new FakeTimeProvider();
         var now = clock.GetUtcNow().UtcDateTime;

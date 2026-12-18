@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Acorin;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -22,7 +23,7 @@ public sealed class ScratchGenerationTests
     [Test]
     public async Task ReaderAndFlushKeepOldGeneration()
     {
-        using var folder = ScratchDirectory.Create(Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -72,7 +73,7 @@ public sealed class ScratchGenerationTests
     [Test]
     public async Task FailedCandidateWriteReturnsQuota()
     {
-        using var folder = ScratchDirectory.Create(Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -99,7 +100,7 @@ public sealed class ScratchGenerationTests
     public async Task RetiredFlushFailureKeepsNewGeneration()
     {
         const string failure = "Injected retired extent flush failure.";
-        using var folder = ScratchDirectory.Create(Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -135,7 +136,7 @@ public sealed class ScratchGenerationTests
     }
 
     private static MemoryStore CreateStore(ScratchDirectory folder) =>
-        MemoryStore.CreateScratch(Path.Join(folder.Path, "engine"), 8192, 68L << 20, 1, 256L << 20);
+        MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.Path, "engine"), 8192, 68L << 20, 1, 256L << 20);
 
     private static Task<T> RunAsync<T>(Func<T> action) =>
         Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);

@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -22,7 +23,7 @@ public sealed class AcorinSlotInventoryTests
     [Arguments(true)]
     public async Task TracksInsertionEvictionAndRemoval(bool keyed, CancellationToken token)
     {
-        using var payloads = keyed ? PayloadStore.Create() : null;
+        using var payloads = keyed ? PayloadStore.Create(NullLogger<PayloadStore>.Instance) : null;
         var eviction = new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Fifo };
         var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), (payloads, true), eviction);
         var first = new CacheKey("cache", "{moving}first");
