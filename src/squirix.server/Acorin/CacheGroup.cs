@@ -219,7 +219,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     /// <returns>Whether the access can return without renewing an unexpired entry.</returns>
     internal bool CanReadWithoutRenewal(NodeCacheEntry<T> entry)
     {
-        var (_, renewTo, expired) = DistributedCacheAccess.Decide(entry, UtcNow);
+        var (_, renewTo, expired) = EngineDistributedAccess.Decide(entry, UtcNow);
         return !expired && renewTo == null;
     }
 
@@ -237,7 +237,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
             if (!TryGetLiveLocked(key, out var node, in prepared))
                 return null;
 
-            var (payload, renewTo, expired) = DistributedCacheAccess.Decide(
+            var (payload, renewTo, expired) = EngineDistributedAccess.Decide(
                 new NodeCacheEntry<T>(Reader.ReadValueLocked(in node, in prepared), expiresUtc: node.ExpiresUtc),
                 UtcNow);
             if (expired)

@@ -178,6 +178,10 @@ internal sealed class DomainErrorMappingCacheDecorator<T> : IRequestCache<T>
             _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
             throw;
         }
+        catch (EngineDataLossException ex)
+        {
+            throw new ServerCallException(FrameStatus.DataLoss, ex.Message);
+        }
         catch (ServerCallException ex)
         {
             DomainTransportErrorMapper.Map(ex, cancellationToken);
@@ -204,6 +208,10 @@ internal sealed class DomainErrorMappingCacheDecorator<T> : IRequestCache<T>
         {
             _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
             throw;
+        }
+        catch (EngineDataLossException ex)
+        {
+            throw new ServerCallException(FrameStatus.DataLoss, ex.Message);
         }
         catch (ServerCallException ex)
         {
