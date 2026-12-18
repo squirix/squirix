@@ -1,13 +1,11 @@
 using System;
 using System.Collections.Generic;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
 
 /// <summary>Maintains eviction order per namespace and owner under the Acorin group write lock.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-[Mutable]
 internal sealed class CacheEviction<T>
 {
     private readonly EvictionOptions _eviction;

@@ -1,12 +1,10 @@
 using System.Diagnostics;
 using System.Threading;
-using Squirix.Server.Attributes;
 
 namespace Squirix.Server.Acorin;
 
 /// <summary>Tracks one occupant in its eviction scope’s ordering.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-[ThreadSafe]
 internal sealed class EvictionNode<T>
 {
     private long _stamp;

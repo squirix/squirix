@@ -1,12 +1,10 @@
 using System;
 using System.Collections.Generic;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
 
 /// <summary>Tracks resident keys in cursor order under the cache writer lock.</summary>
-[Mutable]
 internal sealed class ScanKeyInventory
 {
     private readonly Dictionary<string, SortedSet<string>> _namespaces = new(0, StringComparer.Ordinal);

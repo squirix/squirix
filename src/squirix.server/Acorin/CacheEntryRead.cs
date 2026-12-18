@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Frozen;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
@@ -11,7 +10,6 @@ namespace Squirix.Server.Acorin;
 /// <param name="Version">The version.</param>
 /// <param name="ExpiresUtc">The deadline, or <see langword="null" /> for none.</param>
 /// <param name="Tags">The tags.</param>
-[Immutable]
 internal readonly record struct CacheEntryRead<T>(T? Value, long Version, DateTime? ExpiresUtc, FrozenDictionary<string, string>? Tags)
 {
     /// <summary>Builds the entry a read returns.</summary>

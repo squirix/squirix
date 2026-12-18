@@ -1,13 +1,11 @@
 using System.Collections.Frozen;
 using System.Text;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
 
 /// <summary>Bounded deterministic entry-size approximation for memory accounting (v0.7.x). Not an exact CLR heap measurement.</summary>
 /// <typeparam name="T">The cache value type.</typeparam>
-[Immutable]
 internal sealed class CacheEntrySizeEstimator<T> : ICacheEntrySizeEstimator<T>
 {
     /// <summary>The existing admission budget: a 104-byte store node, two eight-byte bucket slots, and 16 bytes of headroom on x64.</summary>
@@ -162,7 +160,6 @@ internal sealed class CacheEntrySizeEstimator<T> : ICacheEntrySizeEstimator<T>
     };
 
     /// <summary>The bounded node adds 40 bytes. Sampled LRU also reserves one to two eight-byte array slots per resident.</summary>
-    [Immutable]
     private sealed class BoundedEstimator : ICacheEntrySizeEstimator<T>
     {
         private readonly ICacheEntrySizeEstimator<T> _inner;

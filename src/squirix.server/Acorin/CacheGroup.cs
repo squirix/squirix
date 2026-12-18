@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Utils;
 
@@ -18,7 +17,6 @@ namespace Squirix.Server.Acorin;
 /// candidates under the scope's own gate. Raw reads and snapshot enumeration do not affect policy order.
 /// Each namespace and original owner has its own index. Committed-record caches only apply removals selected by the leader.
 /// </remarks>
-[ThreadSafe]
 internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnapshotReader<T>
 {
     private readonly DeadlineIndex _deadlines;
@@ -369,7 +367,6 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         _deadlines.CompactLocked();
     }
 
-    [Immutable]
     internal sealed class CacheReader
     {
         private readonly CacheGroup<T> _owner;
@@ -460,7 +457,6 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     /// the entry is due. An oversized heap is drained incrementally into a new heap on writes and removals. Both heaps remain ordered by their original priorities.
     /// Every member but <see cref="ListExpired" /> and <see cref="RemoveExpired" /> runs under the cache lock.
     /// </remarks>
-    [ThreadSafe]
     internal sealed class DeadlineIndex : ILocalCacheExpiredKeys
     {
         private const int RemoveBatchSize = 1024;
@@ -749,7 +745,6 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         /// <param name="Ticks">The deadline recorded, in UTC ticks; a later deadline on the entry moves the item.</param>
         /// <param name="Slot">Logical slot number. A stale deadline must not keep its former page alive.</param>
         /// <param name="Generation">The generation of the entry when the item was pushed; the item is stale unless it equals <see cref="CacheSlot{T}.IndexedGeneration" />.</param>
-        [Immutable]
         [StructLayout(LayoutKind.Auto)]
         private readonly record struct Deadline(long Identity, long Ticks, int Slot, int Generation);
     }
@@ -812,7 +807,6 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     /// <see cref="CacheSlot{T}.Bytes" /> over the stored entries; <see cref="Read" /> needs no lock. Update measures its value before the lock and
     /// combines the measurement with the entry metadata under it. Deadline changes reuse the stored estimate when only the deadline share changes.
     /// </remarks>
-    [ThreadSafe]
     private sealed class Footprint
     {
         private readonly MemoryBudget? _budget;

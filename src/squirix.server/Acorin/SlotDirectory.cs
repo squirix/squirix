@@ -1,7 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
@@ -148,7 +147,6 @@ internal sealed class SlotDirectory<T>
     /// <param name="Created">Number of offsets used at least once on this page.</param>
     /// <param name="Used">Number of current occupants.</param>
     /// <param name="Deadlines">Optional deferred deadlines, allocated in blocks.</param>
-    [Immutable]
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct PageSpace(int Next, int Free, int Created, int Used, long[]?[]? Deadlines)
     {

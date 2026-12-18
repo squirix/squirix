@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 
@@ -12,7 +11,6 @@ namespace Squirix.Server.Acorin;
 
 /// <summary>Owns the node-local cache and routes its operations to Acorin groups.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-[ThreadSafe]
 internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRawReader<T>, ILocalCacheExpiredKeys
 {
     private readonly CacheGroup<T>[] _groups;

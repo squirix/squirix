@@ -1,14 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
 
 /// <summary>Tracks entries of one namespace and original owner. Only LFU’s first access mutates its list from a reader.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-[ThreadSafe]
 internal sealed class EvictionScope<T>
 {
     private const int SampleSize = 16;

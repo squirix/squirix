@@ -4,7 +4,6 @@ using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
@@ -13,7 +12,6 @@ namespace Squirix.Server.Acorin;
 /// <typeparam name="T">The stored value type.</typeparam>
 /// <param name="Key">The key, or just its namespace for a packed record.</param>
 /// <param name="Value">The cached value or a reference to its packed record.</param>
-[Immutable]
 internal readonly record struct SlotPayload<T>(CacheKey Key, T? Value)
 {
     internal CacheKey FullKey => IsPacked ? Key with { Key = KeyText(Value) } : Key;

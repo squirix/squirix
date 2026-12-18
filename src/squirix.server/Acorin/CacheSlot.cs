@@ -1,14 +1,12 @@
 using System;
 using System.Collections.Frozen;
 using System.Threading;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
 
 /// <summary>Pairs a page position with its occupant’s identity so a recycled position invalidates the old handle.</summary>
 /// <typeparam name="T">The stored value type.</typeparam>
-[Immutable]
 internal readonly record struct CacheSlot<T>
 {
     private readonly SlotPage<T> _cells;

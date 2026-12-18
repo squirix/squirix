@@ -1,11 +1,9 @@
 using System.Threading;
-using Squirix.Server.Attributes;
 using Squirix.Server.Errors;
 
 namespace Squirix.Server.Acorin;
 
 /// <summary>Reserves growth against the node limit without serializing group writes.</summary>
-[ThreadSafe]
 internal sealed class MemoryBudget
 {
     private readonly long _threshold;

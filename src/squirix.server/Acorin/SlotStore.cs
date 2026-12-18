@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Threading;
-using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Transport.Wire;
 
@@ -18,7 +17,6 @@ namespace Squirix.Server.Acorin;
 /// <para>An insert-only write that replaces an entry past its deadline removes the old node and adds a new one in one lock hold, so a non-live
 /// read that found the removed node and missed the added one reports the key absent.</para>
 /// </remarks>
-[ThreadSafe]
 internal sealed class SlotStore<T>
 {
     private const int InitialBucketCount = 16;
