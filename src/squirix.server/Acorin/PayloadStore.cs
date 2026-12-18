@@ -6,7 +6,6 @@ using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Squirix.Server.Core;
-using Squirix.Server.Errors;
 
 namespace Squirix.Server.Acorin;
 
@@ -191,7 +190,7 @@ internal sealed class PayloadStore : IDisposable
         }
 
         return !(AllowsResidentFallback || recovering)
-            && EngineThrowHelper.Throw<bool>(new ResourceExhaustedException(BackingWriteRefused, quotaLimit));
+            && EngineThrowHelper.Throw<bool>(new EnginePressureException(BackingWriteRefused, quotaLimit));
     }
 
     internal bool TryRetireKeyed(ReadOnlySpan<byte> key, ReadOnlySpan<byte> expected = default, ulong? hash = null)
@@ -239,12 +238,12 @@ internal sealed class PayloadStore : IDisposable
     /// <param name="value">The value to keep resident.</param>
     /// <param name="recovering">Whether the value is being restored during recovery.</param>
     /// <returns>The resident value.</returns>
-    /// <exception cref="ResourceExhaustedException">Resident fallback is disabled and the write is outside recovery.</exception>
+    /// <exception cref="EnginePressureException">Resident fallback is disabled and the write is outside recovery.</exception>
     /// <remarks>The journal or quorum already owns committed writes.</remarks>
     private StoredValue RefuseBacking(StoredValue value, bool recovering) =>
         AllowsResidentFallback || recovering
             ? value
-            : EngineThrowHelper.Throw<StoredValue>(new ResourceExhaustedException(BackingWriteRefused));
+            : EngineThrowHelper.Throw<StoredValue>(new EnginePressureException(BackingWriteRefused));
 
     private StoredValue WriteRecord(StoredValue value, StoredValue previous)
     {

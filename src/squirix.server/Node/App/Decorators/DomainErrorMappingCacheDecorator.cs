@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -169,7 +170,12 @@ internal sealed class DomainErrorMappingCacheDecorator<T> : IRequestCache<T>
         }
         catch (ResourceExhaustedException rejection) when (rejection.WasCritical != null && _pressure != null)
         {
-            _pressure.ReportLocalRejection(rejection);
+            _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
+            throw;
+        }
+        catch (EnginePressureException rejection) when (rejection.WasCritical != null && _pressure != null)
+        {
+            _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
             throw;
         }
         catch (ServerCallException ex)
@@ -191,7 +197,12 @@ internal sealed class DomainErrorMappingCacheDecorator<T> : IRequestCache<T>
         }
         catch (ResourceExhaustedException rejection) when (rejection.WasCritical != null && _pressure != null)
         {
-            _pressure.ReportLocalRejection(rejection);
+            _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
+            throw;
+        }
+        catch (EnginePressureException rejection) when (rejection.WasCritical != null && _pressure != null)
+        {
+            _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
             throw;
         }
         catch (ServerCallException ex)

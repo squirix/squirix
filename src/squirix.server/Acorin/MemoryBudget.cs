@@ -1,5 +1,4 @@
 using System.Threading;
-using Squirix.Server.Errors;
 
 namespace Squirix.Server.Acorin;
 
@@ -27,7 +26,7 @@ internal sealed class MemoryBudget
         {
             var wasCritical = before >= _threshold;
             if (wasCritical || growth >= _threshold - before)
-                throw new ResourceExhaustedException(wasCritical, isTryAdd);
+                throw new EnginePressureException(wasCritical, isTryAdd);
 
             var observed = Interlocked.CompareExchange(ref _charged, before + growth, before);
             if (observed == before)

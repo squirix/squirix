@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.Errors;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
@@ -171,7 +170,7 @@ public sealed class ScratchPressureTests
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
         segment.Set(hash, [0], new byte[36 << 20], 0);
 
-        _ = NodeExceptionAssert.For<ResourceExhaustedException>().Throws((cache, key), static state =>
+        _ = NodeExceptionAssert.For<EnginePressureException>().Throws((cache, key), static state =>
             state.cache.Set(state.key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("replacement")), CancellationToken.None));
 
         _ = await Assert.That(cache.GetValue(key, CancellationToken.None).Value.Memory.Span.SequenceEqual("original"u8)).IsTrue();

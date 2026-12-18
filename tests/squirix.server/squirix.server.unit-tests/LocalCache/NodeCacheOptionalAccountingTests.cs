@@ -4,7 +4,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.Errors;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -150,14 +149,14 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         ILocalCacheStats stats = cache;
         cache.Set(key, initial, cancellationToken);
 
-        var touch = NodeExceptionAssert.For<ResourceExhaustedException>().Throws(
+        var touch = NodeExceptionAssert.For<EnginePressureException>().Throws(
             (Cache: cache, Key: key, Token: cancellationToken),
             static s => _ = s.Cache.Touch(s.Key, TimeSpan.FromMinutes(1), s.Token));
         _ = await Assert.That(touch.WasCritical).IsFalse();
         _ = await Assert.That(cache.GetEntry(key, cancellationToken)?.ExpiresUtc).IsNull();
 
         var longerValue = new string('v', int.CreateChecked(threshold));
-        var update = NodeExceptionAssert.For<ResourceExhaustedException>().Throws(
+        var update = NodeExceptionAssert.For<EnginePressureException>().Throws(
             (Cache: cache, Key: key, Token: cancellationToken, Value: longerValue),
             static s => _ = s.Cache.Update(s.Key, s.Value, s.Token));
         _ = await Assert.That(update.WasCritical).IsFalse();
@@ -168,7 +167,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         await cache.InsertRecoveryAsync(key, recovered, cancellationToken);
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(estimator.EstimateBytes(key, recovered, false));
 
-        var insert = NodeExceptionAssert.For<ResourceExhaustedException>().Throws(
+        var insert = NodeExceptionAssert.For<EnginePressureException>().Throws(
             (Cache: cache, Key: new CacheKey("ns", "other"), Entry: initial, Token: cancellationToken),
             static s => _ = s.Cache.TryAdd(s.Key, s.Entry, s.Token));
         _ = await Assert.That(insert.WasCritical).IsTrue();
@@ -195,7 +194,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         clock.Advance(TimeSpan.FromMinutes(2));
 
         var oversized = new NodeCacheEntry<string>(new string('v', 512));
-        _ = NodeExceptionAssert.For<ResourceExhaustedException>().Throws(
+        _ = NodeExceptionAssert.For<EnginePressureException>().Throws(
             (Cache: cache, Key: key, Entry: oversized, Token: cancellationToken),
             static s => _ = s.Cache.TryAdd(s.Key, s.Entry, s.Token));
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(residentBytes);
@@ -224,7 +223,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
             cache.Set(key, entry, cancellationToken);
             return true;
         }
-        catch (ResourceExhaustedException exception) when (exception.WasCritical == false && exception.IsTryAdd == tryAdd)
+        catch (EnginePressureException exception) when (exception.WasCritical == false && exception.IsTryAdd == tryAdd)
         {
             return false;
         }

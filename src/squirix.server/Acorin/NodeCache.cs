@@ -5,7 +5,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
-using Squirix.Server.Errors;
 
 namespace Squirix.Server.Acorin;
 
@@ -175,7 +174,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
             {
                 return group.Update(key, value, cancellationToken, in prepared);
             }
-            catch (ResourceExhaustedException error) when (error.BackingWriteLimit is { } limit)
+            catch (EnginePressureException error) when (error.BackingWriteLimit is { } limit)
             {
                 if (!_compaction!.WaitForSpace(limit, ref deadline, cancellationToken))
                     throw;
@@ -219,7 +218,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
             {
                 return group.Upsert(key, entry, encodedLength, (writeKind, victim), in prepared, cancellationToken, out retrySafe);
             }
-            catch (ResourceExhaustedException error) when (retrySafe && error.BackingWriteLimit is { } limit)
+            catch (EnginePressureException error) when (retrySafe && error.BackingWriteLimit is { } limit)
             {
                 if (!_compaction!.WaitForSpace(limit, ref deadline, cancellationToken))
                     throw;

@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.Errors;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
@@ -144,7 +143,7 @@ public sealed class StorageCompactionTests
         var original = store.Write(StoredValue.FromText("value"), default);
         _ = await Assert.That(original.IsReference).IsTrue();
 
-        _ = NodeExceptionAssert.For<ResourceExhaustedException>().Throws((store, original), static state =>
+        _ = NodeExceptionAssert.For<EnginePressureException>().Throws((store, original), static state =>
         {
             var oversized = StoredValue.FromBinary(GC.AllocateUninitializedArray<byte>(budget));
             _ = state.store.Write(oversized, state.original);
