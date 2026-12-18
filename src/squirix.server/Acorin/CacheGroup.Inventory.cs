@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Acorin;
 
@@ -73,7 +72,7 @@ internal sealed partial class CacheGroup<T>
         var selectedKeys = new List<CacheKey>();
         foreach (var key in keys)
         {
-            if (RedisHashSlot.GetSlot(key.Key) == slot)
+            if (SlotHash.GetSlot(key.Key) == slot)
                 selectedKeys.Add(key);
         }
 

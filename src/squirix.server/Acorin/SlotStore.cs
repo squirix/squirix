@@ -4,7 +4,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Threading;
 using Squirix.Server.Core;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Acorin;
 
@@ -399,13 +398,13 @@ internal sealed class SlotStore<T>
 
         internal void Add(CacheKey key)
         {
-            _slots.Add(RedisHashSlot.GetSlot(key.Key), key);
+            _slots.Add(SlotHash.GetSlot(key.Key), key);
             _scanKeys.Add(key);
         }
 
         internal void Remove(CacheKey key)
         {
-            _slots.Remove(RedisHashSlot.GetSlot(key.Key), key);
+            _slots.Remove(SlotHash.GetSlot(key.Key), key);
             _scanKeys.Remove(key);
         }
 
