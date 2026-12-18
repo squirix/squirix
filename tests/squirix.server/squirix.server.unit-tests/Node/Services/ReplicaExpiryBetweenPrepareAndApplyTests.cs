@@ -165,7 +165,7 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
         {
             _clock = clock;
             _physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-            Committer = CreateCommitter(registry, _gateway, new ClientCache<StoredValue>(_physical, _physical), clock);
+            Committer = CreateCommitter(registry, _gateway, new ClientCache<StoredValue>(_physical), clock);
         }
 
         internal ReplicaGroupCommitter Committer { get; }

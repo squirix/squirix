@@ -31,7 +31,7 @@ public class KeyValidationBenchmarks
         _asciiKey = Encoding.UTF8.GetBytes(_key);
         _multibyteKey = Encoding.UTF8.GetBytes(new string('中', KeyLength));
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        _operations = new InboundEndpointCacheOperations<StoredValue>(new ClientCache<StoredValue>(physical, physical));
+        _operations = new InboundEndpointCacheOperations<StoredValue>(new ClientCache<StoredValue>(physical));
         _ = _operations.ForCache(CacheName);
     }
 

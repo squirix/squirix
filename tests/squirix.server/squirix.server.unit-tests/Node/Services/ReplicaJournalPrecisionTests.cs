@@ -54,7 +54,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
         await ApplyThroughJournalAsync(persistence, clock, records, cancellationToken);
         var recovered = await RecoverAsync(persistence, clock, cancellationToken);
         var direct = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var directCache = new ClientCache<StoredValue>(direct, direct);
+        var directCache = new ClientCache<StoredValue>(direct);
         foreach (var record in records)
             await ReplicaCacheApplier.ApplyAsync(directCache, in record, cancellationToken);
 
@@ -89,7 +89,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
             out _);
         var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var cache = new JournalLoggingCacheDecorator<StoredValue>(
-            new ClientCache<StoredValue>(physical, physical),
+            new ClientCache<StoredValue>(physical),
             journal,
             new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
             clock,
@@ -108,7 +108,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
     private static async Task<List<ReplicaLogRecord>> PrepareRecordsAsync(FakeTimeProvider clock, CancellationToken cancellationToken)
     {
         var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var cache = new ClientCache<StoredValue>(physical, physical);
+        var cache = new ClientCache<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["t"] = "1" }.ToFrozenDictionary(StringComparer.Ordinal);
         var records = new List<ReplicaLogRecord>();

@@ -25,7 +25,7 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     {
         var timeProvider = new FakeTimeProvider();
         var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
-        var clientCache = new ClientCache<string>(physical, physical);
+        var clientCache = new ClientCache<string>(physical);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "a" }.ToFrozenDictionary(StringComparer.Ordinal);
         var expiring = new NodeCacheEntry<string>("old", expiration: TimeSpan.FromMinutes(10), tags: tags);
         await clientCache.SetEntryAsync(UnitMutationOpIds.Default, "orders", "k", expiring, cancellationToken);
@@ -47,7 +47,7 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     {
         var timeProvider = new FakeTimeProvider();
         var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
-        var clientCache = new ClientCache<string>(physical, physical);
+        var clientCache = new ClientCache<string>(physical);
         var expires = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(10);
         await clientCache.SetEntryAsync(UnitMutationOpIds.Default, "orders", "k", new NodeCacheEntry<string> { Value = "old", ExpiresUtc = expires }, cancellationToken);
 

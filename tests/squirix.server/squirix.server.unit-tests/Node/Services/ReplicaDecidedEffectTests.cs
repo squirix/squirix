@@ -346,7 +346,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         {
             Clock = clock;
             _physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: expiry);
-            Cache = new ClientCache<StoredValue>(_physical, _physical);
+            Cache = new ClientCache<StoredValue>(_physical);
             Factory = new ReplicaMutationFactory(Cache, "g1", 1UL, clock, NullLogger.Instance);
         }
 

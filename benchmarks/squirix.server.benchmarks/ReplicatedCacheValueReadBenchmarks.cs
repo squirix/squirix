@@ -99,7 +99,7 @@ public class ReplicatedCacheValueReadBenchmarks
         await _registry.OpenAsync(CancellationToken.None).ConfigureAwait(false);
 
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        _local = new ClientCache<StoredValue>(physical, physical);
+        _local = new ClientCache<StoredValue>(physical);
         var led = new ReplicaGroupCommitter[1];
         led[0] = CreateCommitter(_registry, _local);
         _committers = new ReplicaGroupCommitters(led, "n1", new NoOwners(), TimeProvider.System);

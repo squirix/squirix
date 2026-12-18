@@ -42,7 +42,7 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
             CriticalPressureThresholdPercent = 95,
         };
         var gate = new PressureGate(new StateEvaluator(options), accounting, Self, _testMeter);
-        var inner = new ClientCache<StoredValue>(physical, physical);
+        var inner = new ClientCache<StoredValue>(physical);
         var cache = new MemoryAdmissionCacheDecorator<StoredValue>(inner, gate, estimator);
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromJson(Encoding.UTF8.GetBytes($$"""{"Data":"{{new string('y', 250_000)}}"}""")), Version = 1 };
 
@@ -58,7 +58,7 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
-        var inner = new ClientCache<StoredValue>(physical, physical);
+        var inner = new ClientCache<StoredValue>(physical);
         await inner.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "a", new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"), 1, DateTime.UtcNow.AddHours(1)), cancellationToken);
         var options = new PressureOptions { MaxEstimatedCacheBytes = 1, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), Self, _testMeter);

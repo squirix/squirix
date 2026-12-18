@@ -769,7 +769,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     {
         var repaired = await cluster.RestartWipedNodeAsync("node-c", cancellationToken);
         _ = await WipedCluster.AwaitRepairedCopyAsync(repaired, "node-a", "node-a", cancellationToken);
-        ILocalCacheReadOperations<StoredValue> local = repaired.GetRequiredService<NodeCache<StoredValue>>();
+        var local = repaired.GetRequiredService<NodeCache<StoredValue>>();
         var record = local.GetValueWithDeadline(key, cancellationToken);
         _ = await Assert.That(record.ExpiresUtc).IsEqualTo(DateTimeOffset.FromUnixTimeMilliseconds(cap).UtcDateTime);
         var envelope = StoredValueProbe.Binary(record.Value);

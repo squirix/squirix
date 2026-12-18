@@ -52,7 +52,7 @@ public sealed class AcorinKeyedCacheTests
         _ = await Assert.That(HasBackingRecord(storage, victim)).IsFalse();
         _ = await Assert.That(HasBackingRecord(storage, key)).IsTrue();
         _ = await Assert.That(cache.TryAdd(key, second, cancellationToken)).IsFalse();
-        ILocalCacheMutationOperations<StoredValue> mutations = cache;
+        var mutations = cache;
         _ = await Assert.That(mutations.TryReplace(key, second, cancellationToken)).IsTrue();
         _ = await Assert.That(cache.Touch(key, TimeSpan.FromMinutes(1), cancellationToken)).IsTrue();
         _ = await Assert.That(cache.RemoveExpiration(key, cancellationToken)).IsTrue();

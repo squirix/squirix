@@ -191,7 +191,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         var gateway = new ReplicaCommitterDoubles.ParkingGateway { HeldNode = "n2" };
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var committer = CreateCommitter(registry, gateway, new ClientCache<StoredValue>(physical, physical), clock, log, (shutdownClock, budget));
+        var committer = CreateCommitter(registry, gateway, new ClientCache<StoredValue>(physical), clock, log, (shutdownClock, budget));
         try
         {
             await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -243,7 +243,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         _ = await leader.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken);
         var records = await RecordsAsync(leader.Registry, cancellationToken);
         var followerPhysical = new NodeCache<StoredValue>(new FakeTimeProvider(Start + (Ttl * 10)), new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var follower = new ClientCache<StoredValue>(followerPhysical, followerPhysical);
+        var follower = new ClientCache<StoredValue>(followerPhysical);
 
         await ReplicaCacheApplier.ApplyAsync(follower, records[0], cancellationToken);
         var beforeTombstone = await follower.GetEntryAsync(CacheName, Key, cancellationToken);
@@ -497,7 +497,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         {
             Registry = registry;
             Physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-            var local = new ClientCache<StoredValue>(Physical, Physical);
+            var local = new ClientCache<StoredValue>(Physical);
             Committer = CreateCommitter(registry, Gateway, local, clock);
             Cache = new ReplicatedCache(local, LeadOwn(Committer));
         }

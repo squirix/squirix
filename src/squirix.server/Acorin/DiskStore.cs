@@ -8,7 +8,6 @@ using System.Numerics;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using System.Text.Json.Serialization;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Logging;
@@ -540,19 +539,6 @@ internal sealed class DiskStore : IDisposable
 
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct Options(int Buckets, int HistorySlots, bool Reopen, bool RamHeads, int RecordCacheBytes, long FileCacheReserve, long HashSeed);
-
-    [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct WritebackStatistics(
-        [property: JsonPropertyName("limit")]
-        int Limit,
-        [property: JsonPropertyName("small")]
-        long SmallObservations,
-        [property: JsonPropertyName("large")]
-        long LargeObservations,
-        [property: JsonPropertyName("up")]
-        long Expansions,
-        [property: JsonPropertyName("down")]
-        long Contractions);
 
     internal static class HeadTable
     {

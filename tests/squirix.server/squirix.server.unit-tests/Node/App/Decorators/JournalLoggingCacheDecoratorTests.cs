@@ -272,7 +272,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     /// <returns>The inner cache.</returns>
     private static ILogicalNamespacedCache<string> CreateInner(NodeCache<string> physical, InnerCalls calls)
     {
-        var client = new ClientCache<string>(physical, physical);
+        var client = new ClientCache<string>(physical);
         var inner = TestDoubles.CreateCacheWithEntryWriteOverloads<string>();
         _ = inner.GetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ReturnsAsync((cacheName, key, cancellationToken) =>
         {

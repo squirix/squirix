@@ -105,6 +105,6 @@ public sealed class AdmissionDeadlineAgreementTests : DisposableServerUnitTestBa
         var physical = new NodeCache<T>(TimeProvider.System, estimator);
         var options = new PressureOptions { MaxEstimatedCacheBytes = maxEstimatedCacheBytes, HighPressureThresholdPercent = 99, CriticalPressureThresholdPercent = 100 };
         var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), "node-a", _testMeter);
-        return (new MemoryAdmissionCacheDecorator<T>(new ClientCache<T>(physical, physical), gate, estimator), physical);
+        return (new MemoryAdmissionCacheDecorator<T>(new ClientCache<T>(physical), gate, estimator), physical);
     }
 }

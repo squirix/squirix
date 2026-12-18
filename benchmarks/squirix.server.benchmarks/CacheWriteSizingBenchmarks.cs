@@ -36,7 +36,7 @@ public class CacheWriteSizingBenchmarks
         _value = StoredValue.FromText(new string(Unicode ? '\u754c' : 'x', Length));
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
-        var client = new ClientCache<StoredValue>(physical, physical);
+        var client = new ClientCache<StoredValue>(physical);
         var gate = new PressureGate(
             new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1_000_000_000 }),
             new MemoryUsageAccounting(physical),

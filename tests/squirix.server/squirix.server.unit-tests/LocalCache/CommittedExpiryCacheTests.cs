@@ -58,7 +58,7 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
 
         var entry = cache.GetEntry(Key, cancellationToken);
         var value = cache.GetValue(Key, cancellationToken);
-        ILocalCacheReadOperations<string> reads = cache;
+        var reads = cache;
         var withDeadline = reads.GetValueWithDeadline(Key, cancellationToken);
 
         _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(deadline);

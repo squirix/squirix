@@ -817,6 +817,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     {
         private readonly MemoryBudget? _budget;
         private readonly ICacheEntrySizeEstimator<T> _estimator;
+        private readonly CacheEntrySizeEstimator<T>? _builtInEstimator;
         private bool _tracking;
         private long _total;
         private long _reserved;
@@ -824,12 +825,27 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         internal Footprint(ICacheEntrySizeEstimator<T> estimator, MemoryBudget? budget)
         {
             _estimator = estimator;
+            _builtInEstimator = estimator as CacheEntrySizeEstimator<T>;
             _budget = budget;
         }
 
-        internal long Estimate(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) => _estimator.EstimateBytesForMeasuredValue(key, entry, measuredValue);
+        internal static long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength, CacheEntrySizeEstimator<T> estimator) =>
+            knownEncodedLength is { } length && entry.Expiration == null
+                ? estimator.EstimateBytesForEncodedLength(key, entry, length)
+                : estimator.EstimateBytes(key, entry, false);
 
-        internal long MeasureValue(T? value) => _estimator.MeasureValue(value);
+        internal static long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength, ICacheEntrySizeEstimator<T> estimator) =>
+            knownEncodedLength is { } length && entry.Expiration == null
+                ? estimator.EstimateBytesForEncodedLength(key, entry, length)
+                : estimator.EstimateBytes(key, entry, false);
+
+        internal long Estimate(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) =>
+            _builtInEstimator is { } builtIn
+                ? builtIn.EstimateBytesForMeasuredValue(key, entry, measuredValue)
+                : _estimator.EstimateBytesForMeasuredValue(key, entry, measuredValue);
+
+        internal long MeasureValue(T? value) =>
+            _builtInEstimator is { } builtIn ? builtIn.MeasureValue(value) : _estimator.MeasureValue(value);
 
         /// <summary>Estimates an entry before the cache lock is taken.</summary>
         /// <param name="key">The key the entry is stored under.</param>
@@ -839,9 +855,10 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         /// expiration: resolving a relative expiration adds a deadline the length may not cover, so that entry is measured.
         /// </param>
         /// <returns>The estimated bytes.</returns>
-        internal long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength) => knownEncodedLength is { } length && entry.Expiration == null
-            ? _estimator.EstimateBytesForEncodedLength(key, entry, length)
-            : _estimator.EstimateBytes(key, entry, false);
+        internal long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength) =>
+            _builtInEstimator is { } builtIn
+                ? EstimateInsert(key, entry, knownEncodedLength, builtIn)
+                : EstimateInsert(key, entry, knownEncodedLength, _estimator);
 
         internal long Read() => Volatile.Read(ref _total);
 
@@ -879,7 +896,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         internal void ResizeForDeadline(CacheGroup<T> owner, CacheKey key, in CacheSlot<T> node, DateTime? expiresUtc)
         {
             long bytes;
-            if (_estimator is CacheEntrySizeEstimator<T>)
+            if (_builtInEstimator != null)
             {
                 var deadlineGrowth = expiresUtc != null ? CacheEntryDeadlineSize.IndexBytes : -CacheEntryDeadlineSize.IndexBytes;
                 bytes = node.Bytes + deadlineGrowth;

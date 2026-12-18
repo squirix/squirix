@@ -33,7 +33,7 @@ public class CacheMetricsListenerBenchmarks
     {
         _meter = new Meter("Squirix.Benchmarks.CacheMetrics");
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var local = new ClientCache<StoredValue>(physical);
         await local.SetEntryAsync("setup", "cache", "key", _entry, CancellationToken.None).ConfigureAwait(false);
         _cache = new MetricsCacheDecorator<StoredValue>(local, new CacheMetrics(_meter));
         if (Instruments == 0)

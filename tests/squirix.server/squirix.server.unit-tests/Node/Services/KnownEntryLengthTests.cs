@@ -61,7 +61,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var expectations = ICacheEntrySizeEstimator<StoredValue>.Mock(MockBehavior.Strict);
         _ = expectations.EstimateBytesForEncodedLength(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int>()).Returns(static (_, _, length) => length);
         var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var leaderCache = new ClientCache<StoredValue>(leader, leader);
+        var leaderCache = new ClientCache<StoredValue>(leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var records = new List<ReplicaLogRecord>();
         var deadline = clock.GetUtcNow().UtcDateTime.AddHours(1);
@@ -135,7 +135,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         var duplicated = JsonElement.Parse("""{"a":1,"b":"some text","a":2}""");
         var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var leaderCache = new ClientCache<StoredValue>(leader, leader);
+        var leaderCache = new ClientCache<StoredValue>(leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var records = new List<ReplicaLogRecord>();
         await LeaderAppliesAsync(
@@ -280,7 +280,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var leaderCache = new ClientCache<StoredValue>(leader, leader);
+        var leaderCache = new ClientCache<StoredValue>(leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var deadline = clock.GetUtcNow().UtcDateTime.AddHours(1);
         var records = new List<ReplicaLogRecord>();
@@ -472,7 +472,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
                 out _);
             var physical = new NodeCache<StoredValue>(clock, estimator);
             var logging = new JournalLoggingCacheDecorator<StoredValue>(
-                new ClientCache<StoredValue>(physical, physical),
+                new ClientCache<StoredValue>(physical),
                 journal,
                 new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
                 clock,

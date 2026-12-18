@@ -286,7 +286,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
             Journal = journal;
             _clock = clock;
             Physical = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
-            Real = new ClientCache<string>(Physical, Physical);
+            Real = new ClientCache<string>(Physical);
         }
 
         internal NodeCache<string> Physical { get; }

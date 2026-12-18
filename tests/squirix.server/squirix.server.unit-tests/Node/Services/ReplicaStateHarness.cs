@@ -132,7 +132,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         await registry.OpenAsync(cancellationToken);
         var physical = new NodeCache<StoredValue>(clock, estimator ?? new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var meter = new Meter("state-harness");
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var local = new ClientCache<StoredValue>(physical);
         var events = new EventRecordingLogger();
         var appliers = new ReplicaGroupAppliers(registry, local, "n1", events, new ReplicationMetrics(meter));
         var committers = new ReplicaGroupCommitters([], "n9", Locator(), clock);

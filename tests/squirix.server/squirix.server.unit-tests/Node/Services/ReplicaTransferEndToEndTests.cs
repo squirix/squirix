@@ -181,7 +181,7 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
             var options = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
             _registry = new ReplicaGroupRegistry(leaderDir, [GroupId], 3, TransferFixtures.Fingerprint, 1UL, NullLoggerFactory.Instance, options) { ElectionClock = TimeProvider.System };
             await _registry.OpenAsync(cancellationToken);
-            var local = new ClientCache<StoredValue>(Cache, Cache);
+            var local = new ClientCache<StoredValue>(Cache);
             _committer = new ReplicaGroupCommitter(_registry, new Members(), Gateway, local, (GroupId, "n2"), new ReplicaTopologyStamp(TransferFixtures.Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
             {
                 Clock = TimeProvider.System,

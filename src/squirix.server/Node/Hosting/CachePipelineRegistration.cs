@@ -21,9 +21,7 @@ internal static class CachePipelineRegistration
 {
     internal static NodeServices AddSquirixCachePipeline(this NodeServices services, bool persistenceEnabled = false, bool metricsEnabled = false, bool admitBeforeCommit = false, string? orderedReadCacheName = null)
     {
-        _ = services.Own(static sp => new ClientCache<StoredValue>(
-            sp.Require<ILocalCacheReadOperations<StoredValue>>(),
-            sp.Require<ILocalCacheMutationOperations<StoredValue>>()));
+        _ = services.Own(static sp => new ClientCache<StoredValue>(sp.Require<NodeCache<StoredValue>>()));
 
         AddOwnershipGuardLayer(services, persistenceEnabled, orderedReadCacheName);
         AddCacheDecoratorChain(services, metricsEnabled, admitBeforeCommit);

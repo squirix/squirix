@@ -270,7 +270,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     private static (MemoryAdmissionCacheDecorator<string> Cache, ClientCache<string> Inner, MemoryUsageAccounting Accounting, CacheEntrySizeEstimator<string> Estimator)
         CreateLocalOwnerCache(string self, NodeCache<string> physical, Meter meter)
     {
-        var inner = new ClientCache<string>(physical, physical);
+        var inner = new ClientCache<string>(physical);
         var accounting = new MemoryUsageAccounting(physical);
         var estimator = new CacheEntrySizeEstimator<string>();
         var gate = CreatePermissiveGate(accounting, self, meter);

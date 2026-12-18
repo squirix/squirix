@@ -71,7 +71,7 @@ public class ReplicaMemberPressureBenchmarks
         await _registry.OpenAsync(CancellationToken.None).ConfigureAwait(false);
 
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var local = new ClientCache<StoredValue>(physical);
         var led = new ReplicaGroupCommitter[1];
         led[0] = new ReplicaGroupCommitter(
             _registry,

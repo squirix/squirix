@@ -58,7 +58,7 @@ internal sealed class FusedWriteHarness
         Clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero);
         Physical = new NodeCache<StoredValue>(Clock, new CacheEntrySizeEstimator<StoredValue>());
         Executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
-        Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new ClientCache<StoredValue>(Physical, Physical), journal.Journal, Executor, Clock, Physical.RawReader)
+        Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new ClientCache<StoredValue>(Physical), journal.Journal, Executor, Clock, Physical.RawReader)
         {
             ReplacementAdmission = replacementAdmission?.Invoke(Physical),
         };

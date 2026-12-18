@@ -65,7 +65,7 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
         var storedBytes = estimator.EstimateBytes(new CacheKey(CacheName, "a"), new NodeCacheEntry<object?>("v", 1, Start.UtcDateTime + Ttl), false);
         var options = new PressureOptions { MaxEstimatedCacheBytes = 4 * storedBytes };
         var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), "n1", meter);
-        var admission = new MemoryAdmissionCacheDecorator<object?>(new ClientCache<object?>(physical, physical), gate, estimator);
+        var admission = new MemoryAdmissionCacheDecorator<object?>(new ClientCache<object?>(physical), gate, estimator);
         foreach (var key in new[] { "a", "b", "c" })
             await admission.SetEntryAsync(UnitMutationOpIds.Default, CacheName, key, new NodeCacheEntry<object?>("v", 1, null, Ttl), null, cancellationToken);
 

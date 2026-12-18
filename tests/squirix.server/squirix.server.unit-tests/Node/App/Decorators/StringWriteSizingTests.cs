@@ -123,7 +123,7 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
             "node",
             meter);
         return new MemoryAdmissionCacheDecorator<StoredValue>(
-            new ClientCache<StoredValue>(physical, physical),
+            new ClientCache<StoredValue>(physical),
             gate,
             CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), options ?? new EvictionOptions()));
     }

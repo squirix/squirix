@@ -102,7 +102,7 @@ internal sealed class JournalReplayKit
             out _);
         var physical = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var cache = new JournalLoggingCacheDecorator<string>(
-            new ClientCache<string>(physical, physical),
+            new ClientCache<string>(physical),
             journal,
             new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
             clock,

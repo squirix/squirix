@@ -24,7 +24,7 @@ public sealed class ClientCacheTests : ServerUnitTestBase
     public async Task ValueHitReturnsStoredValue(CancellationToken cancellationToken)
     {
         var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var cache = new ClientCache<string>(physical, physical);
+        var cache = new ClientCache<string>(physical);
         await cache.SetEntryAsync("op", CacheName, Key, new NodeCacheEntry<string>("v"), cancellationToken);
 
         _ = await Assert.That(await cache.GetValueAsync(CacheName, Key, cancellationToken)).IsEqualTo(new NodeCacheValueResult<string>(true, "v"));

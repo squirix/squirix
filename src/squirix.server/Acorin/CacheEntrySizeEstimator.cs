@@ -19,17 +19,26 @@ internal sealed class CacheEntrySizeEstimator<T> : ICacheEntrySizeEstimator<T>
     /// <summary>Conservative fallback when no cheap payload size is derived for typed values.</summary>
     private const int UnknownTypedPayloadFallbackBytes = 128;
 
+    private readonly int _overhead;
+
+    internal CacheEntrySizeEstimator()
+    {
+    }
+
+    private CacheEntrySizeEstimator(int overhead)
+    {
+        _overhead = overhead;
+    }
+
     /// <inheritdoc />
-    public long EstimateBytes(CacheKey key, NodeCacheEntry<T> entry, bool payloadIsCounter) => EstimateWithPayload(
-        key,
-        entry,
-        payloadIsCounter ? sizeof(long) : EstimateTypedPayloadBytes(entry.Value));
+    public long EstimateBytes(CacheKey key, NodeCacheEntry<T> entry, bool payloadIsCounter) =>
+        _overhead + EstimateWithPayload(key, entry, payloadIsCounter ? sizeof(long) : EstimateTypedPayloadBytes(entry.Value));
 
     /// <inheritdoc />
     public long MeasureValue(T? value) => EstimateTypedPayloadBytes(value);
 
     /// <inheritdoc />
-    public long EstimateBytesForMeasuredValue(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) => EstimateWithPayload(key, entry, measuredValue);
+    public long EstimateBytesForMeasuredValue(CacheKey key, NodeCacheEntry<T> entry, long measuredValue) => _overhead + EstimateWithPayload(key, entry, measuredValue);
 
     /// <inheritdoc />
     /// <remarks>Typed estimates derive from the value, so the known length is not used.</remarks>
@@ -47,7 +56,11 @@ internal sealed class CacheEntrySizeEstimator<T> : ICacheEntrySizeEstimator<T>
         if (!options.Enabled || estimator is BoundedEstimator)
             return estimator;
 
-        return new BoundedEstimator(estimator, options.Policy == EvictionPolicyType.Lru ? 52 : 40);
+        var overhead = options.Policy == EvictionPolicyType.Lru ? 52 : 40;
+        if (estimator is CacheEntrySizeEstimator<T> builtIn)
+            return builtIn._overhead == 0 ? new CacheEntrySizeEstimator<T>(overhead) : estimator;
+
+        return new BoundedEstimator(estimator, overhead);
     }
 
     /// <summary>Gets the additional index bytes when an entry gains an absolute deadline.</summary>

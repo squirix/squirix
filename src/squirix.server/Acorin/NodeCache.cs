@@ -121,10 +121,10 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
     public NodeCacheValueResult<T> GetValue(CacheKey key, CancellationToken cancellationToken) =>
         TryRead(key, true, cancellationToken, out var read) ? new NodeCacheValueResult<T>(true, read.Value) : default;
 
-    NodeCacheValueRead<T> ILocalCacheReadOperations<T>.GetValueWithDeadline(CacheKey key, CancellationToken cancellationToken) =>
+    public NodeCacheValueRead<T> GetValueWithDeadline(CacheKey key, CancellationToken cancellationToken) =>
         TryRead(key, true, cancellationToken, out var read) ? new NodeCacheValueRead<T>(true, read.Value, read.ExpiresUtc) : default;
 
-    NodeCacheValueResult<T> ILocalCacheOwner<T>.GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken)
+    public NodeCacheValueResult<T> GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var lookup = new CacheLookupKey(cacheName, default, key.Bytes.Span);
@@ -164,7 +164,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
     public bool TryAdd(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
         Upsert(key, entry, encodedLength, WriteKind.TryAdd, cancellationToken);
 
-    bool ILocalCacheMutationOperations<T>.TryReplace(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken) =>
+    public bool TryReplace(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken) =>
         Upsert(key, entry, null, WriteKind.TryReplace, cancellationToken);
 
     public bool Update(CacheKey key, T? value, CancellationToken cancellationToken)
@@ -185,9 +185,9 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
         }
     }
 
-    public bool CanReadWithoutRenewal(NodeCacheEntry<T> entry) => _groups[0].CanReadWithoutRenewal(entry);
+    bool ILocalCacheOwner<T>.CanReadWithoutRenewal(NodeCacheEntry<T> entry) => _groups[0].CanReadWithoutRenewal(entry);
 
-    public ReadOnlyMemory<byte>? AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken)
+    ReadOnlyMemory<byte>? ILocalCacheOwner<T>.AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken)
     {
         using var encoded = PrepareMutation(key, stackalloc byte[256], out var group, out var prepared);
         return group.AccessDistributed(key, refresh, cancellationToken, in prepared);
@@ -195,7 +195,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
 
     public CacheKey? SelectCapacityVictim(CacheKey key) => HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key) ?? string.Empty).SelectCapacityVictim(key) : null;
 
-    public CacheKey? SelectPressureVictim(string group)
+    CacheKey? ILocalCacheOwner<T>.SelectPressureVictim(string group)
     {
         if (!_eviction.EvictOnMemoryPressure)
             return null;
@@ -232,7 +232,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
     private KeyedSlotIndex<T>.EncodedKey PrepareMutation(CacheKey key, Span<byte> scratch, out CacheGroup<T> group, out PreparedAcorinKey prepared)
     {
         var policyGroup = HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key) ?? string.Empty) : null;
-        if (_backing is null)
+        if (_backing == null)
         {
             group = policyGroup ?? _groups[key.GetHashCode() & (_groups.Length - 1)];
             prepared = default;
@@ -257,7 +257,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
 
     private bool TryRead(in CacheLookupKey lookup, int textHash, CacheGroup<T>? policyGroup, bool live, out CacheEntryRead<T> read, ValueReadBuffer? destination = null)
     {
-        if (_backing is null)
+        if (_backing == null)
             return (policyGroup ?? _groups[textHash & (_groups.Length - 1)]).Reader.TryRead(in lookup, textHash, live, out read);
 
         using var encoded = new KeyedSlotIndex<T>.EncodedKey(in lookup, stackalloc byte[256]);

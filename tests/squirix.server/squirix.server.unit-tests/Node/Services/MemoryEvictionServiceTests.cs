@@ -25,7 +25,7 @@ public sealed class MemoryEvictionServiceTests : ServerUnitTestBase
     {
         var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), new EvictionOptions { EvictOnMemoryPressure = true });
         ILocalCacheStats stats = cache;
-        var local = new ClientCache<StoredValue>(cache, cache);
+        var local = new ClientCache<StoredValue>(cache);
         cache.Set(CacheKey.Default("a"), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('a', 512)) }, cancellationToken);
         var one = stats.EstimatedBytes;
         using var sweep = new MemoryEvictionService(cache, new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 2 * one }), local, null, TimeProvider.System, NullLogger<MemoryEvictionService>.Instance);

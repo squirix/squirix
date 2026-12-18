@@ -165,7 +165,7 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var failure = new InvalidOperationException("The read of the key failed.");
-        await using var committer = CreateCommitter(registry, new ScriptedGateway(), new FaultingReadCache(new ClientCache<StoredValue>(physical, physical), "bad", failure), clock);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway(), new FaultingReadCache(new ClientCache<StoredValue>(physical), "bad", failure), clock);
         foreach (var key in new[] { "a", "b" })
             await committer.CommitSetAsync(NewOperationId(), CacheName, key, new NodeCacheEntry<StoredValue>(StoredValue.FromText(key), 1, null, Ttl), cancellationToken);
 

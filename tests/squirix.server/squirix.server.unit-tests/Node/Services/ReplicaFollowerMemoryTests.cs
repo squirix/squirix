@@ -163,7 +163,7 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
         internal FollowerCopy(string node, CacheEntrySizeEstimator<StoredValue> estimator)
         {
             Cache = new NodeCache<StoredValue>(TimeProvider.System, estimator);
-            Local = new ClientCache<StoredValue>(Cache, Cache);
+            Local = new ClientCache<StoredValue>(Cache);
             Applier = new ReplicaGroupApplier(Local, NullLogger.Instance, GroupId, node);
         }
 
