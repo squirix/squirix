@@ -47,6 +47,14 @@ public sealed class ResourceExhaustedException : Exception
         IsTryAdd = isTryAdd;
     }
 
+    internal ResourceExhaustedException(string message, Exception innerException, long? backingWriteLimit, bool? wasCritical, bool isTryAdd)
+        : this(message, innerException)
+    {
+        BackingWriteLimit = backingWriteLimit;
+        WasCritical = wasCritical;
+        IsTryAdd = isTryAdd;
+    }
+
     internal long? BackingWriteLimit { get; }
 
     /// <summary>Gets the critical state observed by RAM-only admission, when the refusal still needs to be recorded.</summary>
