@@ -28,7 +28,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 {
     private readonly TimeProvider _clock;
     private readonly string _groupId;
-    private readonly ILogicalNamespacedCache<StoredValue> _local;
+    private readonly IRequestCache<StoredValue> _local;
     private readonly IServerLogger _log;
     private readonly ulong _term;
 
@@ -40,7 +40,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <param name="log">Logger of the records found inconsistent at prepare.</param>
     /// <param name="selectCapacityVictim">Selects a resident in the original owner's scope, when bounded.</param>
     internal ReplicaMutationFactory(
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         string groupId,
         ulong term,
         TimeProvider clock,
@@ -96,7 +96,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         ulong index,
         CancellationToken cancellationToken)
     {
-        var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
         var decision = ReplicaMutationDecisions.DecideDistributedAccess(current, now, out var payload);
         var record = new ReplicaLogRecord(
@@ -135,7 +135,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         ulong index,
         CancellationToken cancellationToken)
     {
-        var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
         if (current == null || ReplicaMutationDecisions.DecideExpire(current, now) is not var (_, outcome, deadlineTicks))
             return (null, current);
@@ -193,7 +193,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <remarks>The record deletes the key whatever the leader observed: a key the leader found absent or expired may still be held by a replica.</remarks>
     internal async ValueTask<PreparedReplicaMutation> PrepareRemoveAsync(string operationId, string cacheName, string key, ulong index, CancellationToken cancellationToken)
     {
-        var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
         var decision = ReplicaMutationDecisions.DecideRemove(current, now);
         var record = new ReplicaLogRecord(
@@ -228,7 +228,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         ulong index,
         CancellationToken cancellationToken)
     {
-        var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
         var decision = ReplicaMutationDecisions.DecideRemoveExpiration(current, now);
         var record = new ReplicaLogRecord(
@@ -309,7 +309,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         ulong index,
         CancellationToken cancellationToken)
     {
-        var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
         var decision = ReplicaMutationDecisions.DecideTouch(current, now, expiration);
         var record = new ReplicaLogRecord(
@@ -347,7 +347,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
         var decision = ReplicaMutationDecisions.DecideTryAdd(current, entry, now);
         var record = new ReplicaLogRecord(
@@ -384,7 +384,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         ulong index,
         CancellationToken cancellationToken)
     {
-        var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
         var decision = ReplicaMutationDecisions.DecideUpdate(current, in value, now);
         return BuildUpdate(operationId, cacheName, key, index, now, ReplicaOperationFingerprints.Update(operationId, cacheName, key, in value), in decision);
@@ -398,7 +398,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         ulong index,
         CancellationToken cancellationToken)
     {
-        var current = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var current = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         var now = _clock.GetUtcNow().UtcDateTime;
         var decision = ReplicaMutationDecisions.DecideReplaceEntry(current, entry, now);
         if (decision.Entry != null)

@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -80,7 +81,7 @@ internal sealed class CacheRequestDispatcher
             call.ReportUnknownMutationOutcome = context.ReportUnknownMutationOutcome;
             response = await AdmitWithDeadlineAsync(operationName, request, method, context).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is ResourceExhaustedException or JournalCapacityExceededException or ServerOpIdMismatchException or SquirixException)
+        catch (Exception error) when (error is ResourceExhaustedException or EnginePressureException or JournalCapacityExceededException or ServerOpIdMismatchException or SquirixException)
         {
             response = MapDispatchError(error);
         }
@@ -91,7 +92,7 @@ internal sealed class CacheRequestDispatcher
 
     private static BinaryResponse MapDispatchError(Exception error) => error switch
     {
-        ResourceExhaustedException => BinaryResponse.FromError(ServerOpContract.MemoryPressure()),
+        ResourceExhaustedException or EnginePressureException => BinaryResponse.FromError(ServerOpContract.MemoryPressure()),
         JournalCapacityExceededException => BinaryResponse.FromError(ServerOpContract.JournalDiskQuota()),
         ServerOpIdMismatchException => BinaryResponse.FromError(ServerOpContract.OperationIdReuseMismatch()),
         SquirixException failure => BinaryResponse.FromError(failure),

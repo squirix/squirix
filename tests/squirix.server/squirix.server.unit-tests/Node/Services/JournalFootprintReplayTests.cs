@@ -2,9 +2,9 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
@@ -77,12 +77,12 @@ public sealed class JournalFootprintReplayTests : IsolatedStorageTestBase
         int entriesBefore;
         await using (var session = await Kit.OpenAsync(clock, cancellationToken))
         {
-            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "a", new NodeCacheEntry<string>("first", expiration: TimeSpan.FromHours(1)), null, cancellationToken);
-            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "b", new NodeCacheEntry<string>("second"), null, cancellationToken);
-            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "c", new NodeCacheEntry<string>("third"), null, cancellationToken);
-            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "a", new NodeCacheEntry<string>("a much longer replacement", expiration: TimeSpan.FromHours(1)), null, cancellationToken);
-            _ = await session.Cache.TouchAsync(UnitMutationOpIds.Default, CacheName, "b", TimeSpan.FromHours(1), null, cancellationToken);
-            _ = await session.Cache.RemoveAsync(UnitMutationOpIds.Default, CacheName, "c", null, cancellationToken);
+            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "a"), new NodeCacheEntry<string>("first", expiration: TimeSpan.FromHours(1)), cancellationToken);
+            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "b"), new NodeCacheEntry<string>("second"), cancellationToken);
+            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "c"), new NodeCacheEntry<string>("third"), cancellationToken);
+            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "a"), new NodeCacheEntry<string>("a much longer replacement", expiration: TimeSpan.FromHours(1)), cancellationToken);
+            _ = await session.Cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "b"), TimeSpan.FromHours(1), cancellationToken);
+            _ = await session.Cache.RemoveAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "c"), cancellationToken);
             before = BytesOf(session.Physical);
             entriesBefore = CountOf(session.Physical);
         }
@@ -102,7 +102,7 @@ public sealed class JournalFootprintReplayTests : IsolatedStorageTestBase
         base.DisposeManaged();
     }
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
-    private static int CountOf(ILocalCacheStats stats) => stats.EntryCount;
+    private static int CountOf(ICacheStats stats) => stats.EntryCount;
 }

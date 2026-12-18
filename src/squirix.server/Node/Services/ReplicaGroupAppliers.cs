@@ -33,7 +33,7 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="owners">Validates ownership of evicted keys on every apply.</param>
     internal ReplicaGroupAppliers(
         ReplicaGroupRegistry registry,
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         string nodeId,
         IServerLogger<ReplicaGroupAppliers> log,
         ReplicationMetrics metrics,

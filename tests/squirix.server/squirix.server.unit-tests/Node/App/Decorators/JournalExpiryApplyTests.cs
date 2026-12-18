@@ -3,9 +3,9 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Runtime.Contracts;
@@ -55,7 +55,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         await using (var harness = await Harness.CreateAsync(Dir, clock, cancellationToken))
         {
             var cache = harness.CreateDecorator(CreateDelayingInner(harness.Real, clock));
-            _ = await Assert.That(await cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, Key, CreateRelativeEntry(), null, cancellationToken)).IsTrue();
+            _ = await Assert.That(await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), CreateRelativeEntry(), cancellationToken)).IsTrue();
             await AssertMemoryDeadlineAsync(harness.Physical, cancellationToken);
         }
 
@@ -73,7 +73,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
             var cache = harness.CreateDecorator(CreateDelayingInner(harness.Real, clock));
             var entry = new NodeCacheEntry<string>("v", expiration: ApplyDelay / 2);
 
-            await cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, entry, null, cancellationToken);
+            await cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), entry, cancellationToken);
 
             _ = await Assert.That(harness.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken)).IsNull();
         }
@@ -92,7 +92,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         {
             await SeedTaggedEntryAsync(harness, cancellationToken);
             var cache = harness.CreateDecorator(CreateDelayingInner(harness.Real, clock));
-            _ = await Assert.That(await cache.RemoveExpirationAsync(UnitMutationOpIds.Default, CacheName, Key, null, cancellationToken)).IsTrue();
+            _ = await Assert.That(await cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), cancellationToken)).IsTrue();
             await AssertMemoryTaggedAsync(harness.Physical, cancellationToken);
         }
 
@@ -112,7 +112,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         await using (var harness = await Harness.CreateAsync(Dir, clock, cancellationToken))
         {
             var prepare = new JournalPayloadPrepareCacheDecorator<string>(harness.CreateDecorator(CreateDelayingInner(harness.Real, clock)));
-            _ = await Assert.That(await prepare.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, Key, CreateRelativeEntry(), null, cancellationToken)).IsTrue();
+            _ = await Assert.That(await prepare.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), CreateRelativeEntry(), cancellationToken)).IsTrue();
             await AssertMemoryDeadlineAsync(harness.Physical, cancellationToken);
         }
 
@@ -128,7 +128,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         await using (var harness = await Harness.CreateAsync(Dir, clock, cancellationToken))
         {
             var prepare = new JournalPayloadPrepareCacheDecorator<string>(harness.CreateDecorator(CreateDelayingInner(harness.Real, clock)));
-            await prepare.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, CreateRelativeEntry(), null, cancellationToken);
+            await prepare.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), CreateRelativeEntry(), null, cancellationToken);
             await AssertMemoryDeadlineAsync(harness.Physical, cancellationToken);
         }
 
@@ -144,7 +144,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         await using (var harness = await Harness.CreateAsync(Dir, clock, cancellationToken))
         {
             var cache = harness.CreateDecorator(CreateDelayingInner(harness.Real, clock));
-            await cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, CreateRelativeEntry(), null, cancellationToken);
+            await cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), CreateRelativeEntry(), cancellationToken);
             await AssertMemoryDeadlineAsync(harness.Physical, cancellationToken);
         }
 
@@ -160,9 +160,9 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         await using (var harness = await Harness.CreateAsync(Dir, clock, cancellationToken))
         {
             var seeding = harness.CreateDecorator(harness.Real);
-            _ = await Assert.That(await seeding.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v"), null, cancellationToken)).IsTrue();
+            _ = await Assert.That(await seeding.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), cancellationToken)).IsTrue();
             var cache = harness.CreateDecorator(CreateDelayingInner(harness.Real, clock));
-            _ = await Assert.That(await cache.TouchAsync(UnitMutationOpIds.Default, CacheName, Key, Ttl, null, cancellationToken)).IsTrue();
+            _ = await Assert.That(await cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), Ttl, cancellationToken)).IsTrue();
             await AssertMemoryDeadlineAsync(harness.Physical, cancellationToken);
         }
 
@@ -178,8 +178,8 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         await using (var harness = await Harness.CreateAsync(Dir, clock, cancellationToken))
         {
             var cache = harness.CreateDecorator(harness.Real);
-            _ = await Assert.That(await cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v"), null, cancellationToken)).IsTrue();
-            _ = await Assert.That(await cache.TouchAsync(UnitMutationOpIds.Default, CacheName, Key, Ttl, null, cancellationToken)).IsTrue();
+            _ = await Assert.That(await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), cancellationToken)).IsTrue();
+            _ = await Assert.That(await cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), Ttl, cancellationToken)).IsTrue();
             await AssertMemoryDeadlineAsync(harness.Physical, cancellationToken);
         }
 
@@ -196,7 +196,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         {
             await SeedTaggedEntryAsync(harness, cancellationToken);
             var cache = harness.CreateDecorator(CreateDelayingInner(harness.Real, clock));
-            _ = await Assert.That(await cache.UpdateAsync(UnitMutationOpIds.Default, CacheName, Key, "v2", null, cancellationToken)).IsTrue();
+            _ = await Assert.That(await cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), "v2", cancellationToken)).IsTrue();
             await AssertMemoryTaggedAsync(harness.Physical, cancellationToken);
         }
 
@@ -224,18 +224,18 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         _ = await Assert.That(memory.Tags!["team"]).IsEqualTo("a");
     }
 
-    private static ILogicalNamespacedCache<string> CreateDelayingInner(ClientCache<string> real, FakeTimeProvider clock)
+    private static IRequestCache<string> CreateDelayingInner(RequestCacheAdapter<string> real, FakeTimeProvider clock)
     {
         var inner = TestDoubles.CreateCacheWithEntryWriteOverloads<string>();
-        _ = inner.GetValueAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ReturnsAsync(real.GetValueAsync);
-        _ = inner.GetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ReturnsAsync(real.GetEntryAsync);
-        _ = inner.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = inner.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(real.GetValueAsync);
+        _ = inner.GetEntryAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(real.GetEntryAsync);
+        _ = inner.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync((operationId, cacheName, key, entry, token) =>
                   {
                       clock.Advance(ApplyDelay);
                       return real.SetEntryAsync(operationId, cacheName, key, entry, token);
                   });
-        _ = inner.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = inner.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync((operationId, cacheName, key, entry, token) =>
                   {
                       clock.Advance(ApplyDelay);
@@ -251,7 +251,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["team"] = "a" }.ToFrozenDictionary(StringComparer.Ordinal);
         var seeded = new NodeCacheEntry<string>("v1", 3, Start.UtcDateTime.Add(Ttl), tags: tags);
         var seeding = harness.CreateDecorator(harness.Real);
-        _ = await Assert.That(await seeding.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, Key, seeded, null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await seeding.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), seeded, cancellationToken)).IsTrue();
     }
 
     private async Task AssertJournaledPutDeadlineAsync(CancellationToken cancellationToken)
@@ -286,12 +286,12 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
             Journal = journal;
             _clock = clock;
             Physical = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
-            Real = new ClientCache<string>(Physical, Physical);
+            Real = new RequestCacheAdapter<string>(Physical);
         }
 
         internal NodeCache<string> Physical { get; }
 
-        internal ClientCache<string> Real { get; }
+        internal RequestCacheAdapter<string> Real { get; }
 
         private IJournalCoordinator Journal { get; }
 
@@ -314,7 +314,7 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
             return new Harness(manifestStore, journal, clock);
         }
 
-        internal JournalLoggingCacheDecorator<string> CreateDecorator(ILogicalNamespacedCache<string> inner) => new(
+        internal JournalLoggingCacheDecorator<string> CreateDecorator(IRequestCache<string> inner) => new(
             inner,
             Journal,
             new DurableMutationExecutor(Journal, NullLogger<DurableMutationExecutor>.Instance),

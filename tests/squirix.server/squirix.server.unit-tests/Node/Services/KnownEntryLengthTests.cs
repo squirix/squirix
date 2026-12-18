@@ -3,13 +3,14 @@ using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics.Metrics;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Services;
@@ -60,7 +61,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var expectations = ICacheEntrySizeEstimator<StoredValue>.Mock(MockBehavior.Strict);
         _ = expectations.EstimateBytesForEncodedLength(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int>()).Returns(static (_, _, length) => length);
         var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var leaderCache = new ClientCache<StoredValue>(leader, leader);
+        var leaderCache = new RequestCacheAdapter<StoredValue>(leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var records = new List<ReplicaLogRecord>();
         var deadline = clock.GetUtcNow().UtcDateTime.AddHours(1);
@@ -71,8 +72,8 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
             cancellationToken);
 
         await using var chain = await Chain.OpenAsync(persistence, clock, expectations.Object, cancellationToken);
-        await chain.Cache.SetEntryAsync(string.Empty, CacheName, "written", new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), 1, deadline, null, Tags()), null, cancellationToken);
-        _ = await chain.Cache.TryAddEntryAsync(string.Empty, CacheName, "added", new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Replacement).Bytes)), null, cancellationToken);
+        await chain.Cache.SetEntryAsync(string.Empty, new CacheKey(CacheName, "written"), new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), 1, deadline, null, Tags()), null, cancellationToken);
+        _ = await chain.Cache.TryAddEntryAsync(string.Empty, new CacheKey(CacheName, "added"), new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Replacement).Bytes)), cancellationToken);
         foreach (var record in records)
             await ReplicaCacheApplier.ApplyAsync(chain.Cache, in record, cancellationToken);
 
@@ -134,7 +135,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         var duplicated = JsonElement.Parse("""{"a":1,"b":"some text","a":2}""");
         var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var leaderCache = new ClientCache<StoredValue>(leader, leader);
+        var leaderCache = new RequestCacheAdapter<StoredValue>(leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var records = new List<ReplicaLogRecord>();
         await LeaderAppliesAsync(
@@ -152,7 +153,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
 
             var stored = chain.Physical.GetEntry(new CacheKey(CacheName, "dup"), cancellationToken);
             _ = await Assert.That(stored!.Value.Kind).IsEqualTo(StoredValueKind.Json);
-            _ = await Assert.That(System.Text.Encoding.UTF8.GetString(stored.Value.Bytes)).IsEqualTo("""{"a":1,"b":"some text","a":2}""");
+            _ = await Assert.That(Encoding.UTF8.GetString(stored.Value.Bytes)).IsEqualTo("""{"a":1,"b":"some text","a":2}""");
             accounted = BytesOf(chain.Physical);
             walked = await WalkedBytesAsync(chain.Physical, estimator, cancellationToken);
         }
@@ -178,15 +179,15 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         {
             var cache = chain.Cache;
             var deadline = clock.GetUtcNow().UtcDateTime.AddHours(1);
-            await cache.SetEntryAsync(string.Empty, CacheName, "plain", new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes)), null, cancellationToken);
-            await cache.SetEntryAsync(string.Empty, CacheName, "tagged", new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), 3, deadline, null, Tags()), null, cancellationToken);
-            await cache.SetEntryAsync(string.Empty, CacheName, "relative", new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), expiration: TimeSpan.FromMinutes(5)), null, cancellationToken);
-            _ = await cache.TryAddEntryAsync(string.Empty, CacheName, "added", new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), 1, deadline, null, Tags()), null, cancellationToken);
-            _ = await cache.TryAddEntryAsync(string.Empty, CacheName, "added-relative", new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), expiration: TimeSpan.FromMinutes(5)), null, cancellationToken);
-            _ = await cache.TryAddEntryAsync(string.Empty, CacheName, "added", new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Replacement).Bytes)), null, cancellationToken);
-            _ = await cache.UpdateAsync(string.Empty, CacheName, "tagged", StoredValue.FromJson(JsonUtf8Value.FromElement(Replacement).Bytes), null, cancellationToken);
-            _ = await cache.TouchAsync(string.Empty, CacheName, "plain", TimeSpan.FromHours(2), null, cancellationToken);
-            _ = await cache.RemoveExpirationAsync(string.Empty, CacheName, "added", null, cancellationToken);
+            await cache.SetEntryAsync(string.Empty, new CacheKey(CacheName, "plain"), new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes)), null, cancellationToken);
+            await cache.SetEntryAsync(string.Empty, new CacheKey(CacheName, "tagged"), new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), 3, deadline, null, Tags()), null, cancellationToken);
+            await cache.SetEntryAsync(string.Empty, new CacheKey(CacheName, "relative"), new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), expiration: TimeSpan.FromMinutes(5)), null, cancellationToken);
+            _ = await cache.TryAddEntryAsync(string.Empty, new CacheKey(CacheName, "added"), new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), 1, deadline, null, Tags()), cancellationToken);
+            _ = await cache.TryAddEntryAsync(string.Empty, new CacheKey(CacheName, "added-relative"), new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Tree).Bytes), expiration: TimeSpan.FromMinutes(5)), cancellationToken);
+            _ = await cache.TryAddEntryAsync(string.Empty, new CacheKey(CacheName, "added"), new NodeCacheEntry<StoredValue>(StoredValue.FromJson(JsonUtf8Value.FromElement(Replacement).Bytes)), cancellationToken);
+            _ = await cache.UpdateAsync(string.Empty, new CacheKey(CacheName, "tagged"), StoredValue.FromJson(JsonUtf8Value.FromElement(Replacement).Bytes), cancellationToken);
+            _ = await cache.TouchAsync(string.Empty, new CacheKey(CacheName, "plain"), TimeSpan.FromHours(2), cancellationToken);
+            _ = await cache.RemoveExpirationAsync(string.Empty, new CacheKey(CacheName, "added"), cancellationToken);
             accounted = BytesOf(chain.Physical);
             walked = await WalkedBytesAsync(chain.Physical, estimator, cancellationToken);
             count = CountOf(chain.Physical);
@@ -279,7 +280,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         var leader = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var leaderCache = new ClientCache<StoredValue>(leader, leader);
+        var leaderCache = new RequestCacheAdapter<StoredValue>(leader);
         var factory = new ReplicaMutationFactory(leaderCache, "g1", 1UL, clock, NullLogger.Instance);
         var deadline = clock.GetUtcNow().UtcDateTime.AddHours(1);
         var records = new List<ReplicaLogRecord>();
@@ -384,9 +385,9 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         base.DisposeManaged();
     }
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
-    private static int CountOf(ILocalCacheStats stats) => stats.EntryCount;
+    private static int CountOf(ICacheStats stats) => stats.EntryCount;
 
     private static ICacheEntrySizeEstimator<string> CreateLengthEstimator()
     {
@@ -396,7 +397,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
         return estimator.Object;
     }
 
-    private static async Task LeaderAppliesAsync(ClientCache<StoredValue> cache, List<ReplicaLogRecord> records, PreparedReplicaMutation prepared, CancellationToken cancellationToken)
+    private static async Task LeaderAppliesAsync(RequestCacheAdapter<StoredValue> cache, List<ReplicaLogRecord> records, PreparedReplicaMutation prepared, CancellationToken cancellationToken)
     {
         var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
         await ReplicaCacheApplier.ApplyAsync(cache, in record, cancellationToken);
@@ -471,7 +472,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
                 out _);
             var physical = new NodeCache<StoredValue>(clock, estimator);
             var logging = new JournalLoggingCacheDecorator<StoredValue>(
-                new ClientCache<StoredValue>(physical, physical),
+                new RequestCacheAdapter<StoredValue>(physical),
                 journal,
                 new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
                 clock,

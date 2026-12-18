@@ -330,8 +330,8 @@ public sealed class LeaderOverlapRecoveryTests : NodeIntegrationTestBase
         var returned = await cluster.StartNodeAsync(former, Options(false, null), token);
         await AwaitCommittedAsync(ledger, returned, index, operation, token);
         _ = await Assert.That(returned.GetRequiredService<IGroupLeaderTable>().HasLocalAuthority(Group, out _)).IsFalse();
-        var local = returned.Services.GetRequiredService<OwnerLocalCache>().Value;
-        _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync(Cache, key, token))?.Value)).IsEqualTo("unflushed");
+        var local = returned.Services.GetRequiredService<OwnerCache>().Value;
+        _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync(new CacheKey(Cache, key), token))?.Value)).IsEqualTo("unflushed");
     }
 
     private static async Task StopPeriodicCompactionAsync(ITestNodeHost node, CancellationToken token)

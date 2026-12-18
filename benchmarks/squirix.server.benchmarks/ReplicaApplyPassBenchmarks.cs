@@ -3,11 +3,12 @@ using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
@@ -92,9 +93,9 @@ public class ReplicaApplyPassBenchmarks
 
         _host = await JournalBenchmarkHost.CreateAsync("replica-apply-pass-journal", new PersistenceOptions { JournalMaxSegmentMb = 64 }, CancellationToken.None)
             .ConfigureAwait(false);
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         _meter = new Meter("replica-apply-pass-bench");
-        var appliers = new ReplicaGroupAppliers(_registry, new ClientCache<StoredValue>(physical, physical), GroupId, NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(_meter));
+        var appliers = new ReplicaGroupAppliers(_registry, new RequestCacheAdapter<StoredValue>(physical), GroupId, NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(_meter));
         _committers = new ReplicaGroupCommitters([], "n9", new SingleGroupLocator(), TimeProvider.System);
         _clock = new CountingClock();
         _service = new ReplicaApplyService(_registry, appliers, _committers, _host.Coordinator, NullLogger<ReplicaApplyService>.Instance, _clock);

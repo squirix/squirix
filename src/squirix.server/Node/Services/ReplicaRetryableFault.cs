@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using Squirix.Server.Acorin;
 using Squirix.Server.Errors;
 
 namespace Squirix.Server.Node.Services;
@@ -11,5 +12,5 @@ internal static class ReplicaRetryableFault
     /// <param name="exception">The fault.</param>
     /// <returns><see langword="true" /> for storage and journal faults, and for a full journal or memory that refused the write.</returns>
     internal static bool Is(Exception exception) =>
-        exception is IOException or InvalidOperationException or JournalCapacityExceededException or ResourceExhaustedException;
+        exception is IOException or InvalidOperationException or JournalCapacityExceededException or ResourceExhaustedException or EnginePressureException;
 }

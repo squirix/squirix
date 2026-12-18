@@ -15,7 +15,7 @@ internal readonly record struct StoredValue
 
     /// <summary>Identifies an inline integer whose full 64 bits are available for data.</summary>
     private static readonly byte[] IntegerMarker = new byte[1];
-    private static readonly byte[] AcorinMarker = new byte[1];
+    private static readonly byte[] ReferenceMarker = new byte[1];
     private static readonly byte[] DoubleMarker = new byte[1];
 
     private readonly byte[]? _payload;
@@ -26,18 +26,18 @@ internal readonly record struct StoredValue
         Integer = bitsOrKind;
     }
 
-    internal bool IsAcorinReference => ReferenceEquals(_payload, AcorinMarker);
+    internal bool IsReference => ReferenceEquals(_payload, ReferenceMarker);
 
-    internal long AcorinRecord => Integer >>> 3;
+    internal long ReferenceValue => Integer >>> 3;
 
-    internal StoredValueKind AcorinKind => Unsafe.BitCast<long, StoredValueKind>(Integer & 7);
+    internal StoredValueKind ReferenceKind => Unsafe.BitCast<long, StoredValueKind>(Integer & 7);
 
     internal bool IsPageRecord => IsSlice && (Integer & (1L << 24)) != 0;
 
     internal StoredValueKind Kind => _payload switch
     {
         null => Integer == 0 ? StoredValueKind.Null : StoredValueKind.Boolean,
-        var marker when ReferenceEquals(marker, AcorinMarker) => AcorinKind,
+        var marker when ReferenceEquals(marker, ReferenceMarker) => ReferenceKind,
         var marker when ReferenceEquals(marker, IntegerMarker) => StoredValueKind.Integer,
         var marker when ReferenceEquals(marker, DoubleMarker) => StoredValueKind.Double,
         _ => Unsafe.BitCast<long, StoredValueKind>(IsSlice ? Integer & 7 : Integer),
@@ -64,7 +64,7 @@ internal readonly record struct StoredValue
         _ => Memory.Length,
     };
 
-    internal bool IsSlice => Integer < 0 && _payload != null && !ReferenceEquals(_payload, IntegerMarker) && !ReferenceEquals(_payload, DoubleMarker) && !IsAcorinReference;
+    internal bool IsSlice => Integer < 0 && _payload != null && !ReferenceEquals(_payload, IntegerMarker) && !ReferenceEquals(_payload, DoubleMarker) && !IsReference;
 
     private int SliceOffset => int.CreateTruncating(Integer >> 32) & int.MaxValue;
 
@@ -78,8 +78,8 @@ internal readonly record struct StoredValue
     internal static StoredValue FromPayloadSuffix(StoredValueKind kind, byte[] payload, int offset) =>
         new(payload, long.MinValue | PayloadSuffix | (long.CreateChecked(offset) << 32) | Unsafe.BitCast<StoredValueKind, long>(kind));
 
-    internal static StoredValue FromAcorin(long record, StoredValueKind kind) =>
-        new(AcorinMarker, (record << 3) | Unsafe.BitCast<StoredValueKind, long>(kind));
+    internal static StoredValue FromReference(long value, StoredValueKind kind) =>
+        new(ReferenceMarker, (value << 3) | Unsafe.BitCast<StoredValueKind, long>(kind));
 
     internal static StoredValue FromBoolean(bool value) => new(null, value ? 2 : 1);
 

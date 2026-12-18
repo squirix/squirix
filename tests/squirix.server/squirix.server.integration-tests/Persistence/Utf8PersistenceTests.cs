@@ -1,12 +1,13 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Storage.Snapshot.Binary;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
@@ -93,6 +94,6 @@ public sealed class Utf8PersistenceTests : NodeIntegrationTestBase
         _ = await Assert.That(response.Updated).IsTrue();
         var hit = node.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey(cacheName, key), cancellationToken);
         _ = await Assert.That(hit.Value.Memory.Span.SequenceEqual(bytes)).IsTrue();
-        _ = await Assert.That(System.Text.Encoding.UTF8.GetString(hit.Value.Bytes)).IsEqualTo(replacement);
+        _ = await Assert.That(Encoding.UTF8.GetString(hit.Value.Bytes)).IsEqualTo(replacement);
     }
 }

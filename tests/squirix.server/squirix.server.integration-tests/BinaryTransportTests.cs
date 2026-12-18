@@ -3,9 +3,9 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -335,7 +335,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         }
 
         _ = await client.SetDistributedAsync(request, cancellationToken: cancellationToken);
-        await AssertDistributedEntryAsync(cluster[NodeId].GetRequiredService<ILocalCacheReadOperations<StoredValue>>(), key, expectedPolicy, initial, cancellationToken);
+        await AssertDistributedEntryAsync(cluster[NodeId].GetRequiredService<ICacheReadOperations<StoredValue>>(), key, expectedPolicy, initial, cancellationToken);
 
         clock.Advance(TimeSpan.FromSeconds(2));
         if (persistent)
@@ -352,9 +352,9 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         if (relative)
             expectedPolicy.ExpiresAtUnixMs = new DateTimeOffset(nextDeadline).ToUnixTimeMilliseconds();
 
-        await AssertDistributedEntryAsync(cluster[NodeId].GetRequiredService<ILocalCacheReadOperations<StoredValue>>(), key, expectedPolicy, nextDeadline, cancellationToken);
+        await AssertDistributedEntryAsync(cluster[NodeId].GetRequiredService<ICacheReadOperations<StoredValue>>(), key, expectedPolicy, nextDeadline, cancellationToken);
         await AssertInvalidPolicyRejectedAsync(replay, request, cancellationToken);
-        await AssertDistributedEntryAsync(cluster[NodeId].GetRequiredService<ILocalCacheReadOperations<StoredValue>>(), key, expectedPolicy, nextDeadline, cancellationToken);
+        await AssertDistributedEntryAsync(cluster[NodeId].GetRequiredService<ICacheReadOperations<StoredValue>>(), key, expectedPolicy, nextDeadline, cancellationToken);
         await AssertPolicyReplacementAsync(replay, request, clock, cancellationToken);
     }
 
@@ -379,12 +379,12 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         };
         _ = await client.SetDistributedAsync(request, cancellationToken: cancellationToken);
         var cacheKey = new CacheKey(CacheName, key);
-        var leader = cluster["node-a"].GetRequiredService<ILocalCacheReadOperations<StoredValue>>();
+        var leader = cluster["node-a"].GetRequiredService<ICacheReadOperations<StoredValue>>();
         var deadline = leader.GetValueWithDeadline(cacheKey, cancellationToken).ExpiresUtc;
         _ = await Assert.That(deadline).IsNotNull();
         foreach (var id in WipedCluster.Nodes)
         {
-            var local = cluster[id].GetRequiredService<ILocalCacheReadOperations<StoredValue>>();
+            var local = cluster[id].GetRequiredService<ICacheReadOperations<StoredValue>>();
             await (Cache: local, Key: cacheKey).WaitUntilValueAsync(
                 static (state, token) => ValueTask.FromResult(state.Cache.GetValueWithDeadline(state.Key, token).Found),
                 WipedCluster.Bound,
@@ -440,7 +440,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await Assert.That(lost.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(loss.OwnerExecutions(key)).IsEqualTo(1);
 
-        var stored = owner.GetRequiredService<ILocalCacheReadOperations<StoredValue>>();
+        var stored = owner.GetRequiredService<ICacheReadOperations<StoredValue>>();
         var cacheKey = new CacheKey(CacheName, key);
         _ = await Assert.That(stored.GetValueWithDeadline(cacheKey, cancellationToken).ExpiresUtc).IsEqualTo(DateTimeOffset.FromUnixTimeMilliseconds(cap).UtcDateTime);
         await AssertRepairedRenewalAsync(cluster, cacheKey, operationId, refresh, payload, cap, cancellationToken);
@@ -575,7 +575,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             OperationId = Guid.NewGuid().ToString("N"),
         };
         _ = await client.SetDistributedAsync(set, cancellationToken: cancellationToken);
-        var cache = node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>();
+        var cache = node.GetRequiredService<ICacheReadOperations<StoredValue>>();
         var key = new CacheKey(CacheName, set.Key);
         var original = clock.GetUtcNow().AddSeconds(10).UtcDateTime;
         _ = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), set.Key, true, cancellationToken);
@@ -620,7 +620,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), set.Key, false, cancellationToken);
         _ = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), set.Key, true, cancellationToken);
         await AssertDistributedEntryAsync(
-            node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(),
+            node.GetRequiredService<ICacheReadOperations<StoredValue>>(),
             new CacheKey(CacheName, set.Key),
             set,
             deadline.AddMilliseconds(1),
@@ -691,7 +691,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await Assert.That(first.Value.Span.SequenceEqual(request.Value.Span)).IsTrue();
         var renewedDeadline = clock.GetUtcNow().AddSeconds(10).UtcDateTime;
         await AssertDistributedEntryAsync(
-            node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(),
+            node.GetRequiredService<ICacheReadOperations<StoredValue>>(),
             new CacheKey(CacheName, request.Key),
             request,
             renewedDeadline,
@@ -706,7 +706,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             await JournalSegmentLeaseWait.WaitForReleasedAsync(node.DataDir, cancellationToken);
             node = await cluster.RestartNodeAsync(NodeId, null, cancellationToken);
             await AssertDistributedEntryAsync(
-                node.GetRequiredService<ILocalCacheReadOperations<StoredValue>>(),
+                node.GetRequiredService<ICacheReadOperations<StoredValue>>(),
                 new CacheKey(CacheName, request.Key),
                 request,
                 renewedDeadline,
@@ -769,7 +769,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     {
         var repaired = await cluster.RestartWipedNodeAsync("node-c", cancellationToken);
         _ = await WipedCluster.AwaitRepairedCopyAsync(repaired, "node-a", "node-a", cancellationToken);
-        ILocalCacheReadOperations<StoredValue> local = repaired.GetRequiredService<NodeCache<StoredValue>>();
+        var local = repaired.GetRequiredService<NodeCache<StoredValue>>();
         var record = local.GetValueWithDeadline(key, cancellationToken);
         _ = await Assert.That(record.ExpiresUtc).IsEqualTo(DateTimeOffset.FromUnixTimeMilliseconds(cap).UtcDateTime);
         var envelope = StoredValueProbe.Binary(record.Value);
@@ -840,7 +840,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     }
 
     private static async Task AssertDistributedEntryAsync(
-        ILocalCacheReadOperations<StoredValue> cache,
+        ICacheReadOperations<StoredValue> cache,
         CacheKey key,
         SetDistributedAsyncRequest request,
         DateTime expectedDeadline,

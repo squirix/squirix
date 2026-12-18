@@ -2,10 +2,11 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -163,9 +164,9 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-batch-expiry-faulting");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         var failure = new InvalidOperationException("The read of the key failed.");
-        await using var committer = CreateCommitter(registry, new ScriptedGateway(), new FaultingReadCache(new ClientCache<StoredValue>(physical, physical), "bad", failure), clock);
+        await using var committer = CreateCommitter(registry, new ScriptedGateway(), new FaultingReadCache(new RequestCacheAdapter<StoredValue>(physical), "bad", failure), clock);
         foreach (var key in new[] { "a", "b" })
             await committer.CommitSetAsync(NewOperationId(), CacheName, key, new NodeCacheEntry<StoredValue>(StoredValue.FromText(key), 1, null, Ttl), cancellationToken);
 
@@ -209,41 +210,73 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
     }
 
     /// <summary>Local cache that delegates to another and throws a fixed failure when one key is read.</summary>
-    private sealed class FaultingReadCache : ILogicalNamespacedCache<StoredValue>
+    private sealed class FaultingReadCache : IRequestCache<StoredValue>
     {
         private readonly Exception _failure;
-        private readonly ILogicalNamespacedCache<StoredValue> _inner;
+        private readonly IRequestCache<StoredValue> _inner;
         private readonly string _key;
 
-        internal FaultingReadCache(ILogicalNamespacedCache<StoredValue> inner, string key, Exception failure)
+        internal FaultingReadCache(IRequestCache<StoredValue> inner, string key, Exception failure)
         {
             _inner = inner;
             _key = key;
             _failure = failure;
         }
 
-        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            string.Equals(key, _key, StringComparison.Ordinal) ? throw _failure : _inner.GetEntryAsync(cacheName, key, cancellationToken);
+        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return string.Equals(key, _key, StringComparison.Ordinal) ? throw _failure : _inner.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken);
+        }
 
-        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            _inner.GetValueAsync(cacheName, key, cancellationToken);
+        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return _inner.GetValueAsync(new CacheKey(cacheName, key), cancellationToken);
+        }
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
-            _inner.RemoveAsync(operationId, cacheName, key, cancellationToken);
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return _inner.RemoveAsync(operationId, new CacheKey(cacheName, key), cancellationToken);
+        }
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
-            _inner.RemoveExpirationAsync(operationId, cacheName, key, cancellationToken);
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return _inner.RemoveExpirationAsync(operationId, new CacheKey(cacheName, key), cancellationToken);
+        }
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) =>
-            _inner.SetEntryAsync(operationId, cacheName, key, entry, cancellationToken);
+        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return _inner.SetEntryAsync(operationId, new CacheKey(cacheName, key), entry, cancellationToken);
+        }
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) =>
-            _inner.TouchAsync(operationId, cacheName, key, expiration, cancellationToken);
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return _inner.TouchAsync(operationId, new CacheKey(cacheName, key), expiration, cancellationToken);
+        }
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) =>
-            _inner.TryAddEntryAsync(operationId, cacheName, key, entry, cancellationToken);
+        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return _inner.TryAddEntryAsync(operationId, new CacheKey(cacheName, key), entry, cancellationToken);
+        }
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, StoredValue value, CancellationToken cancellationToken) =>
-            _inner.UpdateAsync(operationId, cacheName, key, value, cancellationToken);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return _inner.UpdateAsync(operationId, new CacheKey(cacheName, key), value, cancellationToken);
+        }
     }
 }

@@ -2,8 +2,8 @@ using System;
 using System.Globalization;
 using System.Threading;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -39,7 +39,7 @@ public class ExpiredKeyListingBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        _cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         for (var i = 0; i < Stored; i++)
         {
             var ttl = i < Due ? TimeSpan.FromMinutes(1) : TimeSpan.FromDays(1);

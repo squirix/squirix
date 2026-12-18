@@ -2,10 +2,11 @@ using System;
 using System.Buffers.Binary;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
@@ -27,11 +28,11 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
     {
         const ushort standardVersion = 8;
         const ushort evictionVersion = 9;
-        var options = new EvictionOptions { Capacity = 2 };
+        var options = new EngineEvictionOptions { Capacity = 2 };
         var leader = Create(options);
         var follower = Create(options);
-        var local = new ClientCache<StoredValue>(leader, leader);
-        var remote = new ClientCache<StoredValue>(follower, follower);
+        var local = new RequestCacheAdapter<StoredValue>(leader);
+        var remote = new RequestCacheAdapter<StoredValue>(follower);
         var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, leader.SelectCapacityVictim);
         const string scope = "orders";
         var a = new CacheKey(scope, "a");
@@ -76,8 +77,8 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
     public async Task LfuCanDiscardIncomingReplicatedKey(CancellationToken cancellationToken)
     {
         const string scope = "users";
-        var physical = Create(new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Lfu });
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var physical = Create(new EngineEvictionOptions { Capacity = 1, Policy = EngineEvictionPolicy.Lfu });
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, physical.SelectCapacityVictim);
         var first = new CacheKey(scope, "first");
         var second = new CacheKey(scope, "second");
@@ -100,6 +101,6 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
         _ = await Assert.That(StoredValueProbe.Text(physical.GetValue(first, cancellationToken).Value)).IsEqualTo("replacement");
     }
 
-    private static NodeCache<StoredValue> Create(EvictionOptions options) =>
-        new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), options, CacheExpiryAuthority.CommittedRecords);
+    private static NodeCache<StoredValue> Create(EngineEvictionOptions options) =>
+        new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), options, EngineExpiryAuthority.CommittedRecords);
 }

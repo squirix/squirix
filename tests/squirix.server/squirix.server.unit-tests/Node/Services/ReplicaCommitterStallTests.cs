@@ -89,15 +89,15 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
         var request = ICacheRequestContext.Mock(MockBehavior.Strict);
         _ = request.LogScope.Returns(scope);
 
-        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(cache.SetEntryAsync(NewOperationId(), "cache", "k1", Entry(), request.Object, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var error = await NodeAsyncAssert.ThrowsAsync<SquirixException>(cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken, request.Object), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
         var transport = error.ToServerCallException();
 
         // The remote owner reports the stable commit-unknown contract over gRPC.
-        var remoteOwner = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = remoteOwner.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>())
+        var remoteOwner = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+        _ = remoteOwner.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                        .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(ServerOpContract.CommitOutcomeUnknown().ToServerCallException()));
         var forwarded = new DomainErrorMappingCacheDecorator<StoredValue>(remoteOwner.Object);
-        var remote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarded.SetEntryAsync(NewOperationId(), "cache", "k1", Entry(), null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var remote = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(forwarded.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k1"), Entry(), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(error.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
         _ = await Assert.That(transport.StatusCode).IsEqualTo(FrameStatus.Unavailable);
@@ -456,7 +456,7 @@ public sealed class ReplicaCommitterStallTests : IsolatedStorageTestBase
 
     private static ReplicaGroupCommitter CreateCommitter(
         ReplicaGroupRegistry registry,
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         (IServerLogger<ReplicaGroupCommitter> Committer, IServerLogger<ReplicaGroupCommitter> Applier) logs,
         IReplicaRpcGateway? gateway = null,
         ReplicationMetrics? metrics = null) =>

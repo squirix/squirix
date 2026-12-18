@@ -1,9 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 
@@ -24,12 +24,12 @@ internal static class RecoveryReplayTestRegistration
     /// <summary>Delays durable recovery replay until a test signal is released.</summary>
     /// <typeparam name="T">The stored value type.</typeparam>
     [Immutable]
-    private sealed class DelayedLocalCacheRecoveryDecorator<T> : ILocalCacheRecovery<T>
+    private sealed class DelayedLocalCacheRecoveryDecorator<T> : ICacheRecovery<T>
     {
-        private readonly ILocalCacheRecovery<T> _inner;
+        private readonly ICacheRecovery<T> _inner;
         private readonly RecoveryReplayDelaySignal _signal;
 
-        internal DelayedLocalCacheRecoveryDecorator(ILocalCacheRecovery<T> inner, RecoveryReplayDelaySignal signal)
+        internal DelayedLocalCacheRecoveryDecorator(ICacheRecovery<T> inner, RecoveryReplayDelaySignal signal)
         {
             ArgumentNullException.ThrowIfNull(inner);
             ArgumentNullException.ThrowIfNull(signal);
@@ -67,7 +67,7 @@ internal static class RecoveryReplayTestRegistration
             // Delayed replay must never block host StartAsync; otherwise the test cannot Release().
             ReplaceSingleton(services, new RecoveryOptions { BlockOnStart = false });
             _ = services.AddSingleton(_signal);
-            ReplaceSingleton<ILocalCacheRecovery<StoredValue>>(
+            ReplaceSingleton<ICacheRecovery<StoredValue>>(
                 services,
                 static sp => new DelayedLocalCacheRecoveryDecorator<StoredValue>(sp.GetRequiredService<NodeCache<StoredValue>>(), sp.GetRequiredService<RecoveryReplayDelaySignal>()));
         }

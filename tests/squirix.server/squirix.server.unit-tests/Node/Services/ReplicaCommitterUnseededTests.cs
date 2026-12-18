@@ -103,17 +103,17 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-unseeded-read");
         var cache = new StubCache();
-        await cache.SetEntryAsync(NewOperationId(), CacheName, "k1", Entry("k1"), cancellationToken);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "k1"), Entry("k1"), cancellationToken);
         await using var registry = await OpenUnseededAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);
         await using var committers = LedGroupsTestKit.LeadOwn(committer);
         var replicated = new ReplicatedCache(cache, committers);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(replicated.GetEntryAsync(CacheName, "k1", null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        var valueRefused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheValueResult<StoredValue>>(replicated.GetValueAsync(CacheName, "k1", null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(replicated.GetEntryAsync(new CacheKey(CacheName, "k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var valueRefused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheValueResult<StoredValue>>(replicated.GetValueAsync(new CacheKey(CacheName, "k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
         _ = registry.TryGetLog("n1", out var log);
         await log!.CompleteBootstrapAsync(cancellationToken);
-        var served = await replicated.GetEntryAsync(CacheName, "k1", null, cancellationToken);
+        var served = await replicated.GetEntryAsync(new CacheKey(CacheName, "k1"), cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
         _ = await Assert.That(valueRefused.Message).IsEqualTo(ServerOpContract.NoLeaderAuthorityDetail);
@@ -167,14 +167,14 @@ public sealed class ReplicaCommitterUnseededTests : ServerUnitTestBase
     {
         using var dir = new TempDirectory("squirix-unseeded-admission");
         var cache = new StubCache();
-        await cache.SetEntryAsync(NewOperationId(), CacheName, "k1", Entry("k1"), cancellationToken);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "k1"), Entry("k1"), cancellationToken);
         await using var registry = await OpenUnseededAsync(dir, cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), cache, NullLogger<ReplicaGroupCommitter>.Instance);
         await using var committers = LedGroupsTestKit.LeadOwn(committer);
         using var meter = new Meter("test");
         var admission = QuorumReadTestKit.CreateAdmission(new ReplicatedCache(cache, committers), meter);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(admission.TryAddEntryAsync(NewOperationId(), CacheName, "k1", Entry("k2"), null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(admission.TryAddEntryAsync(NewOperationId(), new CacheKey(CacheName, "k1"), Entry("k2"), cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
     }

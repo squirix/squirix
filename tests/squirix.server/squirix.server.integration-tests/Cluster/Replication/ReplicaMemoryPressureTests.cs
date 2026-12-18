@@ -68,12 +68,12 @@ public sealed class ReplicaMemoryPressureTests : NodeIntegrationTestBase
 
         // A static leader sends the commit index of an entry with the next append only, so the pressured node applies the large entry, and
         // becomes critical, once a second write reaches it.
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, keys[0], new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('x', LargeValueChars)), Version = 1 }, cancellationToken);
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, keys[1], new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("carry"), Version = 1 }, cancellationToken);
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[0]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('x', LargeValueChars)), Version = 1 }, cancellationToken);
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[1]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("carry"), Version = 1 }, cancellationToken);
         await reader.WaitUntilAsync(static r => r.IsCritical(), cancellationToken);
         var refusedKey = await GrowUntilRefusedAsync(cache, committer, keys, cancellationToken);
-        var stored = refusedKey == null ? default : await cache.GetValueAsync(CacheName, refusedKey, cancellationToken);
-        var removed = await cache.RemoveAsync(Guid.NewGuid().ToString("N"), CacheName, keys[0], cancellationToken);
+        var stored = refusedKey == null ? default : await cache.GetValueAsync(new CacheKey(CacheName, refusedKey), cancellationToken);
+        var removed = await cache.RemoveAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[0]), cancellationToken);
         var resumed = await GrowUntilAcceptedAsync(cache, committer, keys, cancellationToken);
         await reader.WaitUntilAsync(static r => !r.IsCritical(), cancellationToken);
 
@@ -104,13 +104,13 @@ public sealed class ReplicaMemoryPressureTests : NodeIntegrationTestBase
     /// <param name="keys">The keys to write, the first two of which are skipped.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The refused key, or <see langword="null" /> when every write was accepted.</returns>
-    private static async Task<string?> GrowUntilRefusedAsync(ILogicalNamespacedCache<StoredValue> cache, ReplicaGroupCommitter committer, string[] keys, CancellationToken cancellationToken)
+    private static async Task<string?> GrowUntilRefusedAsync(IRequestCache<StoredValue> cache, ReplicaGroupCommitter committer, string[] keys, CancellationToken cancellationToken)
     {
         for (var i = 2; i < keys.Length; i++)
         {
             try
             {
-                await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, keys[i], new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("grow"), Version = 1 }, cancellationToken);
+                await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[i]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("grow"), Version = 1 }, cancellationToken);
             }
             catch (ResourceExhaustedException)
             {
@@ -130,13 +130,13 @@ public sealed class ReplicaMemoryPressureTests : NodeIntegrationTestBase
     /// <param name="keys">The keys to write.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns><see langword="true" /> when a growing write was accepted.</returns>
-    private static async Task<bool> GrowUntilAcceptedAsync(ILogicalNamespacedCache<StoredValue> cache, ReplicaGroupCommitter committer, string[] keys, CancellationToken cancellationToken)
+    private static async Task<bool> GrowUntilAcceptedAsync(IRequestCache<StoredValue> cache, ReplicaGroupCommitter committer, string[] keys, CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < MaxGrowingAttempts; attempt++)
         {
             try
             {
-                await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, keys[^1], new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("resumed"), Version = 1 }, cancellationToken);
+                await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[^1]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("resumed"), Version = 1 }, cancellationToken);
                 return true;
             }
             catch (ResourceExhaustedException)

@@ -66,10 +66,10 @@ public sealed class ReplicaTransferStorageTests : ServerUnitTestBase
 
         internal void Release() => _ = _release.TrySetResult();
 
-        internal ILogicalNamespacedCache<StoredValue> Wrap(ILogicalNamespacedCache<StoredValue> inner)
+        internal IRequestCache<StoredValue> Wrap(IRequestCache<StoredValue> inner)
         {
-            var rock = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
-            _ = rock.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
+            var rock = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+            _ = rock.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                 .ReturnsAsync(async (operation, cache, key, entry, length, token) =>
                 {
                     _ = _reached.TrySetResult();

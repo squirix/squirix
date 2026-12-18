@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
@@ -52,16 +52,16 @@ public sealed class ItemsGaugeReporterServiceTests
         await faulting.StopAsync(CancellationToken.None);
     }
 
-    private static ILocalCacheStats CreateFaultingStats()
+    private static ICacheStats CreateFaultingStats()
     {
-        var expectations = ILocalCacheStats.Mock(MockBehavior.Strict);
+        var expectations = ICacheStats.Mock(MockBehavior.Strict);
         _ = expectations.EntryCount.Throws(new InvalidOperationException("stats-down"));
         return expectations.Object;
     }
 
-    private static ILocalCacheStats CreateFixedStats(int entryCount)
+    private static ICacheStats CreateFixedStats(int entryCount)
     {
-        var expectations = ILocalCacheStats.Mock(MockBehavior.Strict);
+        var expectations = ICacheStats.Mock(MockBehavior.Strict);
         _ = expectations.EntryCount.Returns(entryCount);
         return expectations.Object;
     }

@@ -1,7 +1,7 @@
 using System;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.Storage.Snapshot;
@@ -15,20 +15,20 @@ internal sealed class RecoveryDependencies<T>
     internal RecoveryDependencies(
         PersistenceOptions persistence,
         Ledger manifestStore,
-        ILocalCacheRecovery<T> localCache,
+        ICacheRecovery<T> cache,
         AsyncManualResetEvent asyncManualResetEvent,
         ISnapshotReader snapshotReader,
         TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(persistence);
         ArgumentNullException.ThrowIfNull(manifestStore);
-        ArgumentNullException.ThrowIfNull(localCache);
+        ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(asyncManualResetEvent);
         ArgumentNullException.ThrowIfNull(snapshotReader);
         ArgumentNullException.ThrowIfNull(timeProvider);
         Persistence = persistence;
         Ledger = manifestStore;
-        LocalCache = localCache;
+        Cache = cache;
         AsyncManualResetEvent = asyncManualResetEvent;
         SnapshotReader = snapshotReader;
         TimeProvider = timeProvider;
@@ -41,7 +41,7 @@ internal sealed class RecoveryDependencies<T>
 
     internal Ledger Ledger { get; }
 
-    internal ILocalCacheRecovery<T> LocalCache { get; }
+    internal ICacheRecovery<T> Cache { get; }
 
     internal PersistenceOptions Persistence { get; }
 

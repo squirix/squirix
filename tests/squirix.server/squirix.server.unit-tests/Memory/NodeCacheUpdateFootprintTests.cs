@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -43,7 +44,7 @@ public sealed class NodeCacheUpdateFootprintTests : ServerUnitTestBase
         var tags = withTags ? new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "blue", ["tier"] = "gold" }.ToFrozenDictionary(StringComparer.Ordinal) : null;
         cache.Set(Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("initial"), 1, expiresUtc, tags: tags), cancellationToken);
 
-        var updated = jsonValue ? StoredValue.FromJson(System.Text.Encoding.UTF8.GetBytes("""{"name":"value","items":[1,2,3],"nested":{"flag":true}}""")) : StoredValue.FromText("a different value");
+        var updated = jsonValue ? StoredValue.FromJson(Encoding.UTF8.GetBytes("""{"name":"value","items":[1,2,3],"nested":{"flag":true}}""")) : StoredValue.FromText("a different value");
         var updatedHere = cache.Update(Key, updated, cancellationToken);
 
         var stored = cache.RawReader.GetEntryRaw(Key, cancellationToken);
@@ -52,5 +53,5 @@ public sealed class NodeCacheUpdateFootprintTests : ServerUnitTestBase
         _ = await Assert.That(BytesOf(cache)).IsEqualTo(Estimator.EstimateBytes(Key, new NodeCacheEntry<StoredValue>(updated, stored!.Version, expiresUtc, tags: tags), false));
     }
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 }

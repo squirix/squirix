@@ -3,10 +3,12 @@ using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -33,8 +35,8 @@ public class CacheMetricsListenerBenchmarks
     {
         _meter = new Meter("Squirix.Benchmarks.CacheMetrics");
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
-        var local = new ClientCache<StoredValue>(physical, physical);
-        await local.SetEntryAsync("setup", "cache", "key", _entry, CancellationToken.None).ConfigureAwait(false);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
+        await local.SetEntryAsync("setup", new CacheKey("cache", "key"), _entry, CancellationToken.None).ConfigureAwait(false);
         _cache = new MetricsCacheDecorator<StoredValue>(local, new CacheMetrics(_meter));
         if (Instruments == 0)
             return;
@@ -57,13 +59,13 @@ public class CacheMetricsListenerBenchmarks
     /// <returns>Whether the read found the seeded value.</returns>
     /// <exception cref="InvalidOperationException">The benchmark has not been initialized.</exception>
     [Benchmark]
-    public async ValueTask<bool> GetAsync() => (await ThrowHelper.Required(_cache, "Benchmark was not initialized.").GetValueAsync("cache", "key", null, CancellationToken.None).ConfigureAwait(false)).Found;
+    public async ValueTask<bool> GetAsync() => (await ThrowHelper.Required(_cache, "Benchmark was not initialized.").GetValueAsync(new CacheKey("cache", "key"), CancellationToken.None).ConfigureAwait(false)).Found;
 
     /// <summary>Overwrites a cached value through the metrics decorator.</summary>
     /// <returns>The completion of the write.</returns>
     /// <exception cref="InvalidOperationException">The benchmark has not been initialized.</exception>
     [Benchmark]
-    public ValueTask SetAsync() => ThrowHelper.Required(_cache, "Benchmark was not initialized.").SetEntryAsync("op", "cache", "key", _entry, null, CancellationToken.None);
+    public ValueTask SetAsync() => ThrowHelper.Required(_cache, "Benchmark was not initialized.").SetEntryAsync("op", new CacheKey("cache", "key"), _entry, CancellationToken.None);
 
     /// <summary>Releases the listener and instruments.</summary>
     [GlobalCleanup]

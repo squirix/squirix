@@ -1,10 +1,11 @@
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -60,7 +61,7 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
         var cache = owner.GetCache<StoredValue>(CacheName);
         var large = new string('x', 64 * 1024);
         for (var i = 1; i <= Writes; i++)
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"{i}:{large}"), Version = i }, cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"{i}:{large}"), Version = i }, cancellationToken);
 
         // A commit returns once node-b acknowledges, while the send to the stopped node-c may still be in flight; until it fails, node-c
         // still counts as ready, and the owner keeps the log for it. Compacting before then would be refused as a follower behind.
@@ -129,7 +130,7 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
         var cache = owner.GetCache<StoredValue>(CacheName);
         var large = new string('x', 64 * 1024);
         for (var i = 1; i <= Writes; i++)
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"{i}:{large}"), Version = i }, cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"{i}:{large}"), Version = i }, cancellationToken);
 
         var eligibility = owner.GetRequiredService<ReplicaGroupRegistry>().EligibilityFor(OwnerId);
         var slot = SlotOf(owner, "node-c");
@@ -149,7 +150,7 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
         var follower = cluster["node-c"].GetRequiredService<NodeCache<StoredValue>>();
         var expected = $"{Writes}:{large}";
         await (Cache: follower, Key: new CacheKey(CacheName, key), Expected: expected).WaitUntilValueAsync(
-            static (state, token) => ValueTask.FromResult(state.Cache.GetValue(state.Key, token).Value is { Kind: StoredValueKind.Text } text && string.Equals(System.Text.Encoding.UTF8.GetString(text.Bytes), state.Expected, StringComparison.Ordinal)),
+            static (state, token) => ValueTask.FromResult(state.Cache.GetValue(state.Key, token).Value is { Kind: StoredValueKind.Text } text && string.Equals(Encoding.UTF8.GetString(text.Bytes), state.Expected, StringComparison.Ordinal)),
             Bound,
             cancellationToken);
         var held = follower.GetValue(new CacheKey(CacheName, key), cancellationToken);

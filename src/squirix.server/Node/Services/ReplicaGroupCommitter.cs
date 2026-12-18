@@ -65,7 +65,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
         ReplicaGroupRegistry registry,
         IReplicaGroupLocator locator,
         IReplicaRpcGateway gateway,
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         (string GroupId, string SelfId) identity,
         in ReplicaTopologyStamp topology,
         IServerLogger<ReplicaGroupCommitter> log)
@@ -194,7 +194,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     internal bool IsStarted { get; private set; }
 
     /// <summary>Gets the local cache pipeline used for prepare reads and memory applies.</summary>
-    internal ILogicalNamespacedCache<StoredValue> Local { get; }
+    internal IRequestCache<StoredValue> Local { get; }
 
     internal Func<CacheKey, CacheKey?>? SelectCapacityVictim { get; init; }
 

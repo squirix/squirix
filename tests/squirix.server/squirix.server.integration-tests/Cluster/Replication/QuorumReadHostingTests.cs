@@ -48,7 +48,7 @@ public sealed class QuorumReadHostingTests : NodeIntegrationTestBase
         {
             try
             {
-                await cache.SetEntryAsync(seedOperationId, "quorum-read", key, seedEntry, seedLinked.Token);
+                await cache.SetEntryAsync(seedOperationId, new CacheKey("quorum-read", key), seedEntry, seedLinked.Token);
                 break;
             }
             catch (SquirixException error) when ((error.Code == SquirixErrorCode.CommitOutcomeUnknown || error.Code == SquirixErrorCode.TooManyRequests) &&
@@ -63,12 +63,12 @@ public sealed class QuorumReadHostingTests : NodeIntegrationTestBase
         }
 
         await cluster.StopNodeAsync("nodeC");
-        var majorityRead = await cache.GetValueAsync("quorum-read", key, cancellationToken);
+        var majorityRead = await cache.GetValueAsync(new CacheKey("quorum-read", key), cancellationToken);
         _ = await Assert.That(majorityRead.Found).IsTrue();
 
         // No majority remains, yet the read is still served locally: no quorum gate is consulted.
         await cluster.StopNodeAsync("nodeB");
-        var loneRead = await cache.GetValueAsync("quorum-read", key, cancellationToken);
+        var loneRead = await cache.GetValueAsync(new CacheKey("quorum-read", key), cancellationToken);
         _ = await Assert.That(loneRead.Found).IsTrue();
         var loneValue = StoredValueProbe.Text(loneRead.Value);
         _ = await Assert.That(loneValue).IsEqualTo("v");

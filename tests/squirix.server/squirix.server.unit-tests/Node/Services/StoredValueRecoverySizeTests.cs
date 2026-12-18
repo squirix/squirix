@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
@@ -28,7 +29,7 @@ public sealed class StoredValueRecoverySizeTests
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var cache = new NodeCache<StoredValue>(TimeProvider.System, estimator);
-        ILocalCacheStats stats = cache;
+        ICacheStats stats = cache;
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "t1" }.ToFrozenDictionary();
         var deadline = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         StoredValue[] values =
@@ -39,7 +40,7 @@ public sealed class StoredValueRecoverySizeTests
             StoredValue.FromBinary([1, 2, 3]),
             StoredValue.FromInteger(42),
             StoredValue.FromDouble(1.5d),
-            StoredValue.FromJson(System.Text.Encoding.UTF8.GetBytes("""{"a":[1,"x",true,false,null,{"b":2.5}]}""")),
+            StoredValue.FromJson(Encoding.UTF8.GetBytes("""{"a":[1,"x",true,false,null,{"b":2.5}]}""")),
         ];
         long expected = 0;
 

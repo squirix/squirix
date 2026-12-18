@@ -2,11 +2,11 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -106,7 +106,7 @@ public sealed class DistributedRenewalQuorumTests : NodeIntegrationTestBase
 
         // Move past the stored millisecond so the next sliding read must renew.
         clock.Advance(TimeSpan.FromSeconds(1));
-        ILocalCacheReadOperations<StoredValue> local = owner.GetRequiredService<NodeCache<StoredValue>>();
+        var local = owner.GetRequiredService<NodeCache<StoredValue>>();
         var cacheKey = new CacheKey(CacheName, key);
         var original = local.GetValueWithDeadline(cacheKey, cancellationToken);
         _ = await Assert.That(original.Found).IsTrue();

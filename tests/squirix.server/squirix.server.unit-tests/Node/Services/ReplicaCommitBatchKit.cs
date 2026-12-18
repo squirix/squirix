@@ -34,7 +34,7 @@ internal static class ReplicaCommitBatchKit
 
     internal static ReplicaGroupCommitter CreateCommitter(
         ReplicaGroupRegistry registry,
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         IReplicaRpcGateway gateway,
         (TimeProvider BudgetTime, ReplicationMetrics? Metrics) options,
         ReplacementAdmission<StoredValue>? replacementAdmission = null) =>

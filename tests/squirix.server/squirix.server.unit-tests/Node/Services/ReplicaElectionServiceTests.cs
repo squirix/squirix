@@ -9,6 +9,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
@@ -226,7 +227,7 @@ public sealed class ReplicaElectionServiceTests : ServerUnitTestBase
         _ = registry.TryGetLog("n2", out var group);
         var before = await group!.GetStatusAsync(cancellationToken);
         var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>())
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(new JournalCapacityExceededException()));
         using var meter = new Meter("test");
         var appliers = ReplicaApplyServiceTests.CreateAppliers(registry, cache.Object, meter);

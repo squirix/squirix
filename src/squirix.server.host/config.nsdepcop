@@ -31,7 +31,7 @@
   <Disallowed From="Squirix.Server.Host.*" To="Squirix.Server.Adapters.*" />
 
   <!-- CLI must not touch in-memory cache implementation. -->
-  <Disallowed From="Squirix.Server.Host.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.Host.*" To="Squirix.Server.Acorin.*" />
 
   <!-- CLI must not register node services/decorators directly (only via AddSquirixServerAsync). -->
   <Disallowed From="Squirix.Server.Host.*" To="Squirix.Server.Node.*" />

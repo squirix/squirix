@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -236,7 +237,7 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
         foreach (var (key, value) in expected)
         {
             var read = local.GetValue(new CacheKey(WipedCluster.CacheName, key), cancellationToken);
-            if (!read.Found || !string.Equals(System.Text.Encoding.UTF8.GetString(read.Value.Bytes), value, StringComparison.Ordinal))
+            if (!read.Found || !string.Equals(Encoding.UTF8.GetString(read.Value.Bytes), value, StringComparison.Ordinal))
                 mismatches.Add(key);
         }
 
@@ -269,7 +270,7 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
     private static ValueTask WriteAsync(ITestNodeHost owner, string key, string value, long version, CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(value), Version = version };
-        return owner.GetCache<StoredValue>(WipedCluster.CacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), WipedCluster.CacheName, key, entry, cancellationToken);
+        return owner.GetCache<StoredValue>(WipedCluster.CacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(WipedCluster.CacheName, key), entry, cancellationToken);
     }
 
     /// <summary>Starts the three-node cluster with automatic failover and waits for every owner to lead its group.</summary>

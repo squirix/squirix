@@ -89,8 +89,8 @@ public sealed class OwnedLogCompactionTests : ServerUnitTestBase
     [Test]
     public async Task PendingApplyKeepsLog(CancellationToken cancellationToken)
     {
-        var cache = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>())
+        var cache = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync(static (_, _, _, _, _) => ValueTask.FromException(new IOException("memory apply failed")));
         using var dir = new TempDirectory("squirix-owned-compaction-pending");
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);

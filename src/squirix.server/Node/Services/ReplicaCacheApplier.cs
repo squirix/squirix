@@ -31,7 +31,7 @@ internal static class ReplicaCacheApplier
     /// The absolute deadline pinned in <see cref="ReplicaLogRecord.ExpiresUtcTicks" /> is authoritative for an upserted entry, so
     /// applying the same record again, at any time, writes the same deadline.
     /// </remarks>
-    internal static Task ApplyAsync(ILogicalNamespacedCache<StoredValue> cache, in ReplicaLogRecord record, CancellationToken cancellationToken)
+    internal static Task ApplyAsync(IRequestCache<StoredValue> cache, in ReplicaLogRecord record, CancellationToken cancellationToken)
     {
         var effect = Resolve(in record, out var entry, out var encodedLength);
         return ExecuteAsync(cache, record, effect, entry, encodedLength, false, cancellationToken);
@@ -47,15 +47,15 @@ internal static class ReplicaCacheApplier
         return JournalEntryPayload.EncodeOwned(in prepared);
     }
 
-    internal static ValueTask SetReplicaEntryAsync(ILogicalNamespacedCache<StoredValue> cache, string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, int? encodedLength, CancellationToken cancellationToken) =>
+    internal static ValueTask SetReplicaEntryAsync(IRequestCache<StoredValue> cache, string operationId, CacheKey key, NodeCacheEntry<StoredValue> entry, int? encodedLength, CancellationToken cancellationToken) =>
         cache is IReplicaCacheMutations<StoredValue> replica
-            ? replica.SetEntryAsync(operationId, cacheName, key, entry, encodedLength, (true, null), cancellationToken)
-            : cache.SetEntryAsync(operationId, cacheName, key, entry, encodedLength, cancellationToken);
+            ? replica.SetEntryAsync(operationId, key, entry, encodedLength, (true, null), cancellationToken)
+            : cache.SetEntryAsync(operationId, key, entry, encodedLength, cancellationToken);
 
-    internal static ValueTask<bool> RemoveReplicaAsync(ILogicalNamespacedCache<StoredValue> cache, string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
+    internal static ValueTask<bool> RemoveReplicaAsync(IRequestCache<StoredValue> cache, string operationId, CacheKey key, CancellationToken cancellationToken) =>
         cache is IReplicaCacheMutations<StoredValue> replica
-            ? replica.RemoveAsync(operationId, cacheName, key, true, cancellationToken)
-            : cache.RemoveAsync(operationId, cacheName, key, cancellationToken);
+            ? replica.RemoveAsync(operationId, key, true, cancellationToken)
+            : cache.RemoveAsync(operationId, key, cancellationToken);
 
     /// <summary>Executes the effect of a record that <see cref="Resolve" /> accepted.</summary>
     /// <param name="cache">Local cache pipeline.</param>
@@ -69,7 +69,7 @@ internal static class ReplicaCacheApplier
     /// <exception cref="ArgumentOutOfRangeException">The effect is not supported.</exception>
     /// <exception cref="ArgumentNullException">An upsert has no entry.</exception>
     internal static async Task ExecuteAsync(
-        ILogicalNamespacedCache<StoredValue> cache,
+        IRequestCache<StoredValue> cache,
         ReplicaLogRecord record,
         ReplicaEffectKind effect,
         NodeCacheEntry<StoredValue>? entry,
@@ -83,21 +83,22 @@ internal static class ReplicaCacheApplier
             case ReplicaEffectKind.Upsert:
                 ArgumentNullException.ThrowIfNull(entry);
                 var key = Encoding.UTF8.GetString(record.KeyPayload.Span);
+                var cacheKey = new CacheKey(record.CacheName, key);
                 if (record.EvictedKey is { } victim)
                 {
-                    _ = await RemoveAsync(victim).ConfigureAwait(false);
+                    _ = await RemoveAsync(new CacheKey(record.CacheName, victim)).ConfigureAwait(false);
                     if (string.Equals(key, victim, StringComparison.Ordinal))
                         break;
                 }
 
                 if (replicaApply)
-                    await SetReplicaEntryAsync(cache, record.OperationId, record.CacheName, key, entry, encodedLength, cancellationToken).ConfigureAwait(false);
+                    await SetReplicaEntryAsync(cache, record.OperationId, cacheKey, entry, encodedLength, cancellationToken).ConfigureAwait(false);
                 else
-                    await cache.SetEntryAsync(record.OperationId, record.CacheName, key, entry, encodedLength, cancellationToken).ConfigureAwait(false);
+                    await cache.SetEntryAsync(record.OperationId, cacheKey, entry, encodedLength, cancellationToken).ConfigureAwait(false);
                 break;
             case ReplicaEffectKind.Delete:
                 // The result reflects the local liveness of the key, not the committed outcome.
-                _ = await RemoveAsync(Encoding.UTF8.GetString(record.KeyPayload.Span)).ConfigureAwait(false);
+                _ = await RemoveAsync(new CacheKey(record.CacheName, Encoding.UTF8.GetString(record.KeyPayload.Span))).ConfigureAwait(false);
                 break;
             case ReplicaEffectKind.Unchanged or ReplicaEffectKind.NoCacheEffect:
                 break;
@@ -107,11 +108,11 @@ internal static class ReplicaCacheApplier
 
         return;
 
-        ValueTask<bool> RemoveAsync(string key)
+        ValueTask<bool> RemoveAsync(CacheKey key)
         {
             return replicaApply
-                ? RemoveReplicaAsync(cache, record.OperationId, record.CacheName, key, cancellationToken)
-                : cache.RemoveAsync(record.OperationId, record.CacheName, key, cancellationToken);
+                ? RemoveReplicaAsync(cache, record.OperationId, key, cancellationToken)
+                : cache.RemoveAsync(record.OperationId, key, cancellationToken);
         }
     }
 

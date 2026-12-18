@@ -2,11 +2,11 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
@@ -71,7 +71,7 @@ internal static class PersistenceServiceRegistration
             new RecoveryDependencies<StoredValue>(
                 sp.Require<PersistenceOptions>(),
                 sp.Require<Ledger>(),
-                sp.Require<ILocalCacheRecovery<StoredValue>>(),
+                sp.Require<ICacheRecovery<StoredValue>>(),
                 sp.Require<AsyncManualResetEvent>(),
                 sp.Require<ISnapshotReader>(),
                 ResolveClock(sp))

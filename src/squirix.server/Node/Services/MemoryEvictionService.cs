@@ -1,9 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Runtime.Contracts;
@@ -13,18 +13,18 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Frees cache entries while the estimated resident size exceeds the node's high threshold.</summary>
 internal sealed class MemoryEvictionService : NodeWorkerBase
 {
-    private readonly ILocalCacheOwner<StoredValue> _cache;
+    private readonly ICacheOwner<StoredValue> _cache;
     private readonly IMemoryPressureStateEvaluator _evaluator;
-    private readonly ILogicalNamespacedCache<StoredValue> _local;
+    private readonly IRequestCache<StoredValue> _local;
     private readonly ReplicaGroupCommitters? _groups;
     private readonly TimeProvider _clock;
     private readonly IServerLogger<MemoryEvictionService> _logger;
     private int _nextGroup;
 
     internal MemoryEvictionService(
-        ILocalCacheOwner<StoredValue> cache,
+        ICacheOwner<StoredValue> cache,
         IMemoryPressureStateEvaluator evaluator,
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         ReplicaGroupCommitters? groups,
         TimeProvider clock,
         IServerLogger<MemoryEvictionService> logger)
@@ -39,7 +39,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
 
     internal async Task SweepAsync(CancellationToken token)
     {
-        ILocalCacheStats stats = _cache;
+        ICacheStats stats = _cache;
         for (var i = 0; i < 256 && _evaluator.Evaluate(stats.EstimatedBytes) != PressureLevel.Normal; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -69,7 +69,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
         if (_groups == null)
         {
             return _cache.SelectPressureVictim(string.Empty) is { } key &&
-                await _local.RemoveAsync(Guid.NewGuid().ToString("N"), key.Namespace, key.Key, token).ConfigureAwait(false);
+                await _local.RemoveAsync(Guid.NewGuid().ToString("N"), key, token).ConfigureAwait(false);
         }
 
         var leaders = _groups.LedCommitters;

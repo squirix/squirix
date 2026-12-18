@@ -168,7 +168,7 @@ public sealed class ReplicaEffectResolutionTests : ServerUnitTestBase
     [Arguments(ReplicaMutationKinds.RemoveExpiration)]
     public async Task UnchangedNeverCallsCache(string kind, CancellationToken cancellationToken)
     {
-        var cache = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
+        var cache = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
         var record = Record(kind, false, false, 0, false);
 
         await ReplicaCacheApplier.ApplyAsync(cache.Object, in record, cancellationToken);

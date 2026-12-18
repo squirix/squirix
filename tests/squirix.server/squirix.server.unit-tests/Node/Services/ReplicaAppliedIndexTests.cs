@@ -9,6 +9,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -47,7 +48,7 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
 
         await applier.ApplyAsync(1UL, payload, cancellationToken);
         Array.Clear(payload);
-        var entry = await cache.GetEntryAsync("cache", "k1", cancellationToken);
+        var entry = await cache.GetEntryAsync(new CacheKey("cache", "k1"), cancellationToken);
 
         _ = await Assert.That(entry).IsNotNull();
         var stored = entry!.Value;
@@ -86,8 +87,8 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>())
-                 .ReturnsAsync(async (_, _, _, _, token) =>
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync(async (_, _, _, token, _) =>
                  {
                      _ = entered.TrySetResult();
                      await release.Task.WaitAsync(Bound, TimeProvider.System, token).ConfigureAwait(false);
@@ -121,13 +122,13 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
         var applied = new ConcurrentQueue<string>();
         var failing = 1;
         var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>())
-                 .ReturnsAsync((_, _, key, _, _) =>
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync((_, cacheKey, _, _, _) =>
                  {
                      if (Volatile.Read(ref failing) != 0)
                          return ValueTask.FromException(new IOException("memory apply failed"));
 
-                     applied.Enqueue(key);
+                     applied.Enqueue(cacheKey.Key);
                      return ValueTask.CompletedTask;
                  });
         using var dir = new TempDirectory("squirix-owner-applied-pending");
@@ -209,7 +210,7 @@ public sealed class ReplicaAppliedIndexTests : ServerUnitTestBase
         // The uncommitted tail adds k3 again, decided while the leader held k3: it carries the outcome false and changes nothing,
         // however memory looks when it is applied.
         var leaderMemory = new StubCache();
-        await leaderMemory.SetEntryAsync(NewOperationId(), "cache", "k3", Entry("k3"), cancellationToken);
+        await leaderMemory.SetEntryAsync(NewOperationId(), new CacheKey("cache", "k3"), Entry("k3"), cancellationToken);
         await SeedTailAsync(dir, 1, leaderMemory, cancellationToken, "k3");
         var cache = new StubCache();
         await using var restarted = await OpenRegistryAsync(dir, cancellationToken);

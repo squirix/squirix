@@ -47,6 +47,7 @@ dotnet_diagnostic.CA1510.severity = warning # throw helpers instead of multi-lin
 dotnet_diagnostic.CA1511.severity = warning # use ArgumentException throw helper
 dotnet_diagnostic.CA1512.severity = warning # use InvalidOperationException throw helper
 dotnet_diagnostic.CA1513.severity = warning # use ObjectDisposedException throw helper
+dotnet_diagnostic.SYSLIB1054.severity = warning # use LibraryImport instead of DllImport
 dotnet_diagnostic.IDE0003.severity = warning # suppresses redundant this. qualification
 dotnet_diagnostic.IDE0005.severity = error # remove unused using directives (fails build via EnforceCodeStyleInBuild)
 dotnet_diagnostic.IDE0007.severity = warning # use implicit type (var) where applicable

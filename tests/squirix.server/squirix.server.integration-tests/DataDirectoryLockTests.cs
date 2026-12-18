@@ -39,7 +39,7 @@ public sealed class DataDirectoryLockTests : NodeIntegrationTestBase
 
         var cache = first["node-a"].GetCache<StoredValue>(CacheName);
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("value-1"), Version = 1 };
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, "held-dir-key", entry, cancellationToken);
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, "held-dir-key"), entry, cancellationToken);
 
         await first.StopNodeAsync("node-a");
         await JournalSegmentLeaseWait.WaitForReleasedAsync(dataDir, cancellationToken);

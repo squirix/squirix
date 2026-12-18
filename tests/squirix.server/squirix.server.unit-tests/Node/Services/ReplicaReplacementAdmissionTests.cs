@@ -1,9 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Node.Services;
@@ -34,7 +34,7 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
         const string cacheName = "resp";
         const string key = "k";
         var cache = new NodeCache<StoredValue>(TimeProvider.System, null);
-        var local = new ClientCache<StoredValue>(cache, cache);
+        var local = new RequestCacheAdapter<StoredValue>(cache);
         var accounting = IMemoryUsageAccounting.Mock(MockBehavior.Strict);
         _ = accounting.ReadEstimatedBytes().Returns(memberPressure ? 0 : 9600);
         _ = accounting.RecordAdmissionRejection();
@@ -48,10 +48,10 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
         var large = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('a', 1024)) };
         var small = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("small") };
         var medium = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('b', 512)) };
-        await local.SetEntryAsync(string.Empty, cacheName, key, large, cancellationToken);
+        await local.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), large, cancellationToken);
         var shrink = await factory.PrepareReplaceEntryAsync("shrink", cacheName, key, small, 1UL, cancellationToken);
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(shrink.OutcomePayload)).IsTrue();
-        await local.SetEntryAsync(string.Empty, cacheName, key, small, cancellationToken);
+        await local.SetEntryAsync(string.Empty, new CacheKey(cacheName, key), small, cancellationToken);
 
         _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(
             factory.PrepareReplaceEntryAsync("growth", cacheName, key, medium, 2UL, cancellationToken).AsTask(),
@@ -71,12 +71,12 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         var original = Entry();
         var replacement = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('b', 512)), Version = 1 };
-        await local.SetEntryAsync(string.Empty, Cache, "alpha", original, cancellationToken);
-        await local.SetEntryAsync(string.Empty, Cache, "beta", original, cancellationToken);
-        await local.SetEntryAsync(string.Empty, Cache, "gate", original, cancellationToken);
+        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "alpha"), original, cancellationToken);
+        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "beta"), original, cancellationToken);
+        await local.SetEntryAsync(string.Empty, new CacheKey(Cache, "gate"), original, cancellationToken);
 
         var usage = new MemoryUsageAccounting(physical);
         var delta = estimator.EstimateBytes(new CacheKey(Cache, "alpha"), replacement, false) - estimator.EstimateBytes(new CacheKey(Cache, "alpha"), original, false);
@@ -108,8 +108,8 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
             await blocked;
         }
 
-        var updated = await local.GetEntryAsync(Cache, "alpha", cancellationToken);
-        var unchanged = await local.GetEntryAsync(Cache, "beta", cancellationToken);
+        var updated = await local.GetEntryAsync(new CacheKey(Cache, "alpha"), cancellationToken);
+        var unchanged = await local.GetEntryAsync(new CacheKey(Cache, "beta"), cancellationToken);
         _ = await Assert.That(updated!.Value.Memory.Span.SequenceEqual(replacement.Value.Memory.Span)).IsTrue();
         _ = await Assert.That(unchanged!.Value.Memory.Span.SequenceEqual(original.Value.Memory.Span)).IsTrue();
         _ = await Assert.That(usage.ReadEstimatedBytes()).IsLessThan(limit);
@@ -121,7 +121,7 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
 
     private static async Task AssertReplayUnderPressureAsync(
         ReplicaGroupCommitter committer,
-        ClientCache<StoredValue> local,
+        RequestCacheAdapter<StoredValue> local,
         string operationId,
         NodeCacheEntry<StoredValue> replacement,
         CancellationToken cancellationToken)
@@ -133,7 +133,7 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
         var replayed = await committer.CommitReplaceEntryAsync(operationId, Cache, "alpha", replacement, cancellationToken);
 
         _ = await Assert.That(replayed).IsTrue();
-        var current = await local.GetEntryAsync(Cache, "alpha", cancellationToken);
+        var current = await local.GetEntryAsync(new CacheKey(Cache, "alpha"), cancellationToken);
         _ = await Assert.That(current!.Value.Memory.Span.SequenceEqual(original.Value.Memory.Span)).IsTrue();
     }
 }

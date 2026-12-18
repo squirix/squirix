@@ -1,10 +1,10 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Services;
@@ -16,15 +16,15 @@ namespace Squirix.Server.Node.Endpoint;
 [Immutable]
 internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
 {
-    private readonly ILogicalNamespacedCache<StoredValue> _local;
-    private readonly ILocalCacheOwner<StoredValue> _physical;
+    private readonly IRequestCache<StoredValue> _local;
+    private readonly ICacheOwner<StoredValue> _physical;
     private readonly JournalLoggingCacheDecorator<StoredValue>? _durable;
     private readonly IBackpressureGate _gate;
     private readonly IBackpressureClientIdResolver _clients;
 
     internal NodeDistributedCacheAccess(
-        ILogicalNamespacedCache<StoredValue> local,
-        ILocalCacheOwner<StoredValue> physical,
+        IRequestCache<StoredValue> local,
+        ICacheOwner<StoredValue> physical,
         JournalLoggingCacheDecorator<StoredValue>? durable,
         IBackpressureGate gate,
         IBackpressureClientIdResolver clients)
@@ -46,18 +46,19 @@ internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
 
         using (lease)
         {
+            var cacheKey = new CacheKey(cacheName, key);
             if (_local is not ReplicatedCache replicated)
-                return await AccessSingleAsync(cacheName, key, refresh, request?.LogScope, cancellationToken).ConfigureAwait(false);
+                return await AccessSingleAsync(cacheKey, refresh, request?.LogScope, cancellationToken).ConfigureAwait(false);
 
             if (refresh)
                 operationId = RpcMutationContracts.RequireOperationId(operationId);
-            return await replicated.AccessDistributedAsync(operationId, cacheName, key, refresh, cancellationToken, request).ConfigureAwait(false);
+            return await replicated.AccessDistributedAsync(operationId, cacheKey, refresh, cancellationToken, request).ConfigureAwait(false);
         }
     }
 
-    private async ValueTask<ReadOnlyMemory<byte>?> AccessSingleAsync(string cacheName, string key, bool refresh, object? scope, CancellationToken cancellationToken)
+    private async ValueTask<ReadOnlyMemory<byte>?> AccessSingleAsync(CacheKey cacheKey, bool refresh, object? scope, CancellationToken cancellationToken)
     {
-        var entry = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var entry = await _local.GetEntryAsync(cacheKey, cancellationToken).ConfigureAwait(false);
         if (entry == null)
             return null;
 
@@ -66,8 +67,8 @@ internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
         if (policy.SlidingTicks != null && !_physical.CanReadWithoutRenewal(entry))
         {
             result = _durable is { } durable
-                ? await durable.DistributedAccess.AccessDistributedAsync(string.Empty, cacheName, key, refresh, cancellationToken, scope).ConfigureAwait(false)
-                : _physical.AccessDistributed(new CacheKey(cacheName, key), refresh, cancellationToken);
+                ? await durable.DistributedAccess.AccessDistributedAsync(string.Empty, cacheKey, refresh, cancellationToken, scope).ConfigureAwait(false)
+                : _physical.AccessDistributed(cacheKey, refresh, cancellationToken);
         }
 
         return result;

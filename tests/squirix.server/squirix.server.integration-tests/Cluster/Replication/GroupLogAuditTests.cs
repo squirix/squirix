@@ -3,11 +3,11 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Snapshot;
@@ -124,13 +124,13 @@ public sealed class GroupLogAuditTests : NodeIntegrationTestBase
         var key = host.FindKeyOwnedBy(Scope, Group);
         var operation = Guid.NewGuid().ToString("N");
         await CommitAsync(probe, host, key, operation, cancellationToken, new string('x', budget));
-        var stats = host.GetRequiredService<ILocalCacheStats>();
+        var stats = host.GetRequiredService<ICacheStats>();
         await probe.Ledger(Group).UntilValueAsync(stats, static (s, _) => ValueTask.FromResult(s.EntryCount == 0), "leader evicts under pressure", cancellationToken);
         var index = host.GetRequiredService<ReplicaGroupAppliers>().For(Group).AppliedIndex;
         foreach (var id in Three)
         {
             await cluster[id].GetRequiredService<ReplicaGroupAppliers>().For(Group).WaitAppliedAsync(index, cancellationToken).WaitAsync(Bound, TimeProvider.System, cancellationToken);
-            _ = await Assert.That(cluster[id].GetRequiredService<ILocalCacheStats>().EntryCount).IsEqualTo(0);
+            _ = await Assert.That(cluster[id].GetRequiredService<ICacheStats>().EntryCount).IsEqualTo(0);
         }
 
         var audit = await GroupLogAudit.RunAsync(cluster, Group, Three, Bound, cancellationToken);
@@ -163,7 +163,7 @@ public sealed class GroupLogAuditTests : NodeIntegrationTestBase
             var host = cluster[id];
             await host.GetRequiredService<ReplicaGroupAppliers>().For(Group).WaitAppliedAsync(index, token).WaitAsync(Bound, TimeProvider.System, token);
             var physical = host.GetRequiredService<NodeCache<StoredValue>>();
-            _ = await Assert.That(host.GetRequiredService<ILocalCacheStats>().EntryCount).IsEqualTo(2);
+            _ = await Assert.That(host.GetRequiredService<ICacheStats>().EntryCount).IsEqualTo(2);
             _ = await Assert.That(physical.RawReader.GetEntryRaw(new CacheKey(Scope, newest), token)).IsNotNull();
             foreach (var key in keys)
             {

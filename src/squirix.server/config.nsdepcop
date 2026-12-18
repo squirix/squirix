@@ -8,7 +8,7 @@
       → Node.Hosting (DI composition, native listeners, options)
         → Node.Services / Node.App / Node.Bootstrap / Node.Context (runtime orchestration & decorators)
           → Cluster (routing, membership, internode transport)
-          → LocalCache (in-memory owner cache)
+          → Acorin (in-memory owner cache)
           → Node.Backpressure / Node.MemoryPressure / Node.Observability / Serialization
             → Storage (journal, snapshot, manifest)
               → Kernel: Errors, Utils, Core, Contracts, Runtime.Contracts
@@ -65,7 +65,7 @@
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Node.MemoryPressure.*" />
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Node.Observability.*" />
   <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Node.Endpoint.*" />
-  <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.Errors.*" To="Squirix.Server.Acorin.*" />
   <Disallowed
       From="/^Squirix\.Server\.Errors(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
@@ -82,7 +82,7 @@
   <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Node.MemoryPressure.*" />
   <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Node.Observability.*" />
   <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Node.Endpoint.*" />
-  <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.Utils.*" To="Squirix.Server.Acorin.*" />
   <Disallowed
       From="/^Squirix\.Server\.Utils(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
@@ -109,7 +109,7 @@
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Storage.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Cluster.*" />
-  <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Acorin.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Node.Services.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Node.App.*" />
   <Disallowed From="Squirix.Server.Runtime.Contracts.*" To="Squirix.Server.Node.Backpressure.*" />
@@ -141,7 +141,7 @@
   <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Node.MemoryPressure.*" />
   <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Node.Observability.*" />
   <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Node.Endpoint.*" />
-  <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.Core.*" To="Squirix.Server.Acorin.*" />
 
   <!-- Kernel must not reach the runtime implementation layer (serialization port lives in Core.Serialization, not Runtime). -->
   <Disallowed
@@ -160,8 +160,8 @@
   <!-- Snapshot/journal code must not depend on cluster topology types (today: SnapshotCoordinator → Cluster.Membership). -->
   <Disallowed From="Squirix.Server.Storage.*" To="Squirix.Server.Cluster.*" />
 
-  <!-- Durability path must not read in-memory owner cache shapes (today: SnapshotCoordinator → LocalCache). -->
-  <Disallowed From="Squirix.Server.Storage.*" To="Squirix.Server.LocalCache.*" />
+  <!-- Durability path must not read in-memory owner cache shapes (today: SnapshotCoordinator → Acorin). -->
+  <Disallowed From="Squirix.Server.Storage.*" To="Squirix.Server.Acorin.*" />
 
   <!-- Storage must not call node orchestration (today: snapshot codecs → Node.Services idempotency DTOs). -->
   <Disallowed From="Squirix.Server.Storage.*" To="Squirix.Server.Node.Services.*" />
@@ -187,29 +187,29 @@
   <!-- ═══ Local in-memory cache ═══ -->
 
   <!-- Owner cache must not depend on transport adapters. -->
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Adapters.*" />
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Networking.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Networking.*" />
 
   <!-- Owner cache must not depend on cluster routing/client pool. -->
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Cluster.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Cluster.*" />
 
   <!-- Owner cache must not depend on persistence implementation (only abstractions belong above). -->
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Storage.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Storage.*" />
 
   <!-- Owner cache must not depend on DI/host composition. -->
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Node.Hosting.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Node.Hosting.*" />
 
   <!-- Entry sizing must not depend on memory-pressure gate types (today: estimators → Node.MemoryPressure). -->
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Node.MemoryPressure.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Node.MemoryPressure.*" />
 
   <!-- Owner cache must not depend on node orchestration, gates, observability, endpoint routing, or runtime. -->
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Node.Services.*" />
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Node.App.*" />
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Node.Backpressure.*" />
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Node.Observability.*" />
-  <Disallowed From="Squirix.Server.LocalCache.*" To="Squirix.Server.Node.Endpoint.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Node.Services.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Node.App.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Node.Backpressure.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Node.Observability.*" />
+  <Disallowed From="Squirix.Server.Acorin.*" To="Squirix.Server.Node.Endpoint.*" />
   <Disallowed
-      From="/^Squirix\.Server\.LocalCache(?:\.|$)/"
+      From="/^Squirix\.Server\.Acorin(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
 
   <!-- ═══ Cluster (distributed routing & internode transport) ═══ -->
@@ -275,7 +275,7 @@
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Node.App.*" />
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Cluster.Transport.*" />
-  <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Acorin.*" />
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Errors.*" />
   <Disallowed From="Squirix.Server.Cluster.Replication.*" To="Squirix.Server.Utils.*" />
   <Disallowed

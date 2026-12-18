@@ -42,7 +42,7 @@ public sealed class ReplicationDependencyArchitectureTests : ServerUnitTestBase
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Node.Hosting", true);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Node.App", true);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Cluster.Transport", true);
-        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.LocalCache", true);
+        await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Cluster.Replication", "Squirix.Server.Acorin", true);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.Storage.Replication", true);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App", "Squirix.Server.Cluster.Replication", true);
         await NamespacePolicy.AssertEdgeAsync(policy, "Squirix.Server.Node.App.Helpers", "Squirix.Server.Cluster.Replication.Child", true);

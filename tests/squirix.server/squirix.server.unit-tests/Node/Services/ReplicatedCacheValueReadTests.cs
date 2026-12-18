@@ -2,11 +2,12 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
@@ -45,14 +46,14 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-value-read-deadline");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
-        ILogicalNamespacedCache<StoredValue> cache = new ReplicatedCache(local, LeadOwn(committer));
+        IRequestCache<StoredValue> cache = new ReplicatedCache(local, LeadOwn(committer));
 
-        var read = await cache.GetValueWithDeadlineAsync(CacheName, Key, cancellationToken);
-        var miss = await cache.GetValueWithDeadlineAsync(CacheName, "absent", cancellationToken);
+        var read = await cache.GetValueWithDeadlineAsync(new CacheKey(CacheName, Key), cancellationToken);
+        var miss = await cache.GetValueWithDeadlineAsync(new CacheKey(CacheName, "absent"), cancellationToken);
 
         _ = await Assert.That(read.Found).IsTrue();
 
@@ -70,15 +71,15 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-value-read-expired");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         var cache = new ReplicatedCache(local, LeadOwn(committer));
-        _ = await cache.GetValueAsync(CacheName, Key, null, cancellationToken);
+        _ = await cache.GetValueAsync(new CacheKey(CacheName, Key), cancellationToken);
         clock.Advance(Ttl);
 
-        var read = await cache.GetValueAsync(CacheName, Key, null, cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey(CacheName, Key), cancellationToken);
 
         _ = await Assert.That(read.Found).IsFalse();
         _ = await Assert.That(await LastKindAsync(registry, cancellationToken)).IsEqualTo(ReplicaMutationKinds.Expire);
@@ -96,26 +97,26 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-value-read-revived");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         clock.Advance(Ttl);
 
         // The read sees the expired entry, then a write of a new live value commits before the read asks the leader to expire it.
-        var inner = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = inner.GetValueWithDeadlineAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(
-            Bind.To<(ClientCache<StoredValue> Local, ReplicaGroupCommitter Committer), Func<string, string, CancellationToken, ValueTask<NodeCacheValueRead<StoredValue>>>>(
+        var inner = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+        _ = inner.GetValueWithDeadlineAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(
+            Bind.To<(RequestCacheAdapter<StoredValue> Local, ReplicaGroupCommitter Committer), Func<CacheKey, CancellationToken, ICacheRequestContext?, ValueTask<NodeCacheValueRead<StoredValue>>>>(
                 (local, committer),
-                static s => async (cacheName, key, token) =>
+                static s => async (cacheKey, token, request) =>
                 {
-                    var stale = await s.Local.GetValueWithDeadlineAsync(cacheName, key, token);
-                    await s.Committer.CommitSetAsync(NewOperationId(), cacheName, key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("w"), 1, null, Ttl), token);
+                    var stale = await s.Local.GetValueWithDeadlineAsync(cacheKey, token, request);
+                    await s.Committer.CommitSetAsync(NewOperationId(), cacheKey.Namespace, cacheKey.Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("w"), 1, null, Ttl), token);
                     return stale;
                 }));
         var cache = new ReplicatedCache(inner.Object, LeadOwn(committer));
 
-        var read = await cache.GetValueAsync(CacheName, Key, null, cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey(CacheName, Key), cancellationToken);
 
         _ = await Assert.That(read.Found).IsTrue();
 
@@ -131,15 +132,15 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-value-read-live");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         var cache = new ReplicatedCache(local, LeadOwn(committer));
 
         // The first read checks the seeding of the copy.
-        _ = await cache.GetValueAsync(CacheName, Key, null, cancellationToken);
-        var read = cache.GetValueAsync(CacheName, Key, null, cancellationToken);
+        _ = await cache.GetValueAsync(new CacheKey(CacheName, Key), cancellationToken);
+        var read = cache.GetValueAsync(new CacheKey(CacheName, Key), cancellationToken);
 
         _ = await Assert.That(read.IsCompletedSuccessfully).IsTrue();
         var result = await read;
@@ -159,14 +160,14 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         var decisionClock = new FakeTimeProvider(Start);
         var readerClock = new FakeTimeProvider(Start + Ttl);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(decisionClock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var physical = new NodeCache<StoredValue>(decisionClock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, decisionClock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         await using var readers = new ReplicaGroupCommitters([committer], committer.GroupId, INodeLocator.Mock(MockBehavior.Strict).Object, readerClock);
         var cache = new ReplicatedCache(local, readers);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(cache.GetEntryAsync(CacheName, Key, null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ExpirationPendingDetail));
         _ = await Assert.That(StoredValueProbe.Text(physical.RawReader.GetEntryRaw(new CacheKey(CacheName, Key), cancellationToken)?.Value)).IsEqualTo("v");
@@ -182,8 +183,8 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         var clock = new FakeTimeProvider(Start);
         var gateway = new ScriptedGateway();
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, gateway, local, clock);
         foreach (var key in keys)
             await committer.CommitSetAsync(NewOperationId(), CacheName, key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -195,7 +196,7 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
 
         var reads = new Task<NodeCacheEntry<StoredValue>?>[keys.Length];
         for (var i = 0; i < keys.Length; i++)
-            reads[i] = cache.GetEntryAsync(CacheName, keys[i], null, cancellationToken).AsTask();
+            reads[i] = cache.GetEntryAsync(new CacheKey(CacheName, keys[i]), cancellationToken).AsTask();
 
         foreach (var read in reads)
         {

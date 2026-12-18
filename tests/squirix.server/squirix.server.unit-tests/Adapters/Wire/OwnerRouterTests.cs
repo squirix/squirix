@@ -211,8 +211,8 @@ public sealed class OwnerRouterTests
         var view = new StrongBox<GroupLeaderView>(new GroupLeaderView(true, true, false, 1, 1, new LeaderRoute(Self, 1)));
         var leaders = IGroupLeaderTable.Mock(MockBehavior.Strict);
         _ = leaders.Read(Self).Returns(_ => view.Value);
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetValueAsync("c", "k", cancellationToken)
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetValueAsync(new CacheKey("c", "k"), cancellationToken, Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync(ValueTask.FromResult(new NodeCacheValueResult<string>(false, null)));
         var guard = new OwnershipGuardCacheDecorator<string>(
             Self,
@@ -227,7 +227,7 @@ public sealed class OwnerRouterTests
             "k",
             guard,
             static (_, _, _, _) => throw new InvalidOperationException("The request must stay local."),
-            static (cache, token) => cache.GetValueAsync("c", "k", null, token),
+            static (cache, token) => cache.GetValueAsync(new CacheKey("c", "k"), token),
             cancellationToken);
 
         view.Value = new GroupLeaderView(true, false, false, 2, 2, new LeaderRoute(Remote, 2));
@@ -238,7 +238,7 @@ public sealed class OwnerRouterTests
             cancellationToken);
         _ = await Assert.That(failure.FindTrailer("squirix-leader-node-id")).IsEqualTo(Remote);
         _ = await Assert.That(failure.FindTrailer("squirix-leader-term")).IsEqualTo("2");
-        inner.GetValueAsync("c", "k", cancellationToken).WasCalled(Times.Once);
+        inner.GetValueAsync(new CacheKey("c", "k"), cancellationToken, Arg.Any<ICacheRequestContext?>()).WasCalled(Times.Once);
         leaders.Read(Self).WasCalled(Times.Exactly(2));
         ownership.SelfNodeId.WasCalled(Times.Once);
         ownership.GetOwner("c", "k").WasCalled(Times.Once);
@@ -246,7 +246,7 @@ public sealed class OwnerRouterTests
 
         static async Task ReadAsync(OwnershipGuardCacheDecorator<string> cache, CancellationToken token)
         {
-            _ = await cache.GetValueAsync("c", "k", null, token);
+            _ = await cache.GetValueAsync(new CacheKey("c", "k"), token);
         }
     }
 

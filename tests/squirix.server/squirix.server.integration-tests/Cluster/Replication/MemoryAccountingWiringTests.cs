@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.Hosting;
@@ -40,7 +40,7 @@ public sealed class MemoryAccountingWiringTests : NodeIntegrationTestBase
         var before = accounting.ReadEstimatedBytes();
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("wired"), Version = 1 };
 
-        await host.GetRequiredService<ILogicalNamespacedCache<StoredValue>>().SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, "k", entry, cancellationToken);
+        await host.GetRequiredService<IRequestCache<StoredValue>>().SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, "k"), entry, cancellationToken);
 
         var expected = host.GetRequiredService<ICacheEntrySizeEstimator<StoredValue>>().EstimateBytes(new CacheKey(CacheName, "k"), entry, false);
         _ = await Assert.That(before).IsEqualTo(0L);

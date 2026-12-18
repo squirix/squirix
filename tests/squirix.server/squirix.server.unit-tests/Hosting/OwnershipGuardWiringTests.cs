@@ -66,17 +66,17 @@ public sealed class OwnershipGuardWiringTests : ServerUnitTestBase
         var clients = IBackpressureClientIdResolver.Mock(MockBehavior.Strict);
         _ = clients.Resolve().Returns("client");
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") };
-        var store = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = store.SetEntryAsync("op", "c", "k", entry, cancellationToken).ReturnsAsync(ValueTask.CompletedTask);
+        var store = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+        _ = store.SetEntryAsync("op", new CacheKey("c", "k"), entry, cancellationToken, Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.CompletedTask);
         var admission = new BackpressureCacheDecorator<StoredValue>(store.Object, gate.Object, clients.Object);
         var services = new NodeServices().AddSquirixClusterLocator(cluster).AddSquirixCachePipeline()
                                          .Use(FeatureState.Disabled)
                                          .Use(admission);
         await using var provider = new NodeProvider(services);
 
-        await provider.Require<ValidationCacheDecorator<StoredValue>>().SetEntryAsync("op", "c", "k", entry, null, cancellationToken);
+        await provider.Require<ValidationCacheDecorator<StoredValue>>().SetEntryAsync("op", new CacheKey("c", "k"), entry, cancellationToken);
 
-        store.SetEntryAsync("op", "c", "k", entry, cancellationToken).WasCalled(Times.Once);
+        store.SetEntryAsync("op", new CacheKey("c", "k"), entry, cancellationToken, Arg.Any<ICacheRequestContext?>()).WasCalled(Times.Once);
         gate.AcquireAsync(Arg.Any<string>(), Arg.Any<string>(), "client", cancellationToken).WasCalled(Times.Once);
     }
 
@@ -85,7 +85,7 @@ public sealed class OwnershipGuardWiringTests : ServerUnitTestBase
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(Remote);
         var below = new BackpressureCacheDecorator<StoredValue>(
-            ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict).Object,
+            IRequestCache<StoredValue>.Mock(MockBehavior.Strict).Object,
             IBackpressureGate.Mock(MockBehavior.Strict).Object,
             IBackpressureClientIdResolver.Mock(MockBehavior.Strict).Object);
         var services = new NodeServices().AddSquirixCachePipeline()
@@ -100,7 +100,7 @@ public sealed class OwnershipGuardWiringTests : ServerUnitTestBase
 
         static async Task SetAsync(OwnershipGuardCacheDecorator<StoredValue> guard, CancellationToken cancellationToken)
         {
-            await guard.SetEntryAsync("op", "c", "k", new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") }, null, cancellationToken);
+            await guard.SetEntryAsync("op", new CacheKey("c", "k"), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") }, cancellationToken);
         }
     }
 }

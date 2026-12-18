@@ -1,9 +1,10 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.TestKit;
@@ -165,7 +166,7 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
         {
             _clock = clock;
             _physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-            Committer = CreateCommitter(registry, _gateway, new ClientCache<StoredValue>(_physical, _physical), clock);
+            Committer = CreateCommitter(registry, _gateway, new RequestCacheAdapter<StoredValue>(_physical), clock);
         }
 
         internal ReplicaGroupCommitter Committer { get; }

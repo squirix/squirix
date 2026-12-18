@@ -4,9 +4,9 @@ using System.Diagnostics.Metrics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Node.Services;
@@ -168,7 +168,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
         var cache = existingCache ?? new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var deps = new CoordinatorDependencies(
-            new LocalCacheSnapshotCapture(cache),
+            new CacheSnapshotCapture(cache),
             StoreFactory.CreateWriter(persistence),
             journal.Ledger,
             "n",

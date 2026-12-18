@@ -81,8 +81,8 @@ internal sealed class PressureGate
         throw new ResourceExhaustedException();
     }
 
-    internal void ReportLocalRejection(ResourceExhaustedException rejection) =>
-        RecordRejection(rejection.IsTryAdd ? AdmissionOperations.TryAdd : AdmissionOperations.Set, rejection.WasCritical == true ? CriticalPressureReason : EstimatedLimitReason);
+    internal void ReportLocalRejection(bool? wasCritical, bool isTryAdd) =>
+        RecordRejection(isTryAdd ? AdmissionOperations.TryAdd : AdmissionOperations.Set, wasCritical == true ? CriticalPressureReason : EstimatedLimitReason);
 
     private static string ReasonOf(AdmissionRejection reason) => reason switch
     {

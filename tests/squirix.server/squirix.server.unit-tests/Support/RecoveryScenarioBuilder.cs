@@ -1,6 +1,6 @@
 using System;
 using System.Threading;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Acorin;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;

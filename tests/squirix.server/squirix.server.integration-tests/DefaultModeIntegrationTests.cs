@@ -30,8 +30,8 @@ public sealed class DefaultModeIntegrationTests : NodeIntegrationTestBase
     {
         var cache = GetCache(Node);
 
-        await cache.SetEntryAsync(IntegrationMutationOpIds.Default, ServerCacheNames.DefaultNamespace, "ephemeral:key", BuildEntry("value"), cancellationToken);
-        var value = await cache.GetValueAsync(ServerCacheNames.DefaultNamespace, "ephemeral:key", cancellationToken);
+        await cache.SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, "ephemeral:key"), BuildEntry("value"), cancellationToken);
+        var value = await cache.GetValueAsync(new CacheKey(ServerCacheNames.DefaultNamespace, "ephemeral:key"), cancellationToken);
         _ = await Assert.That(value.Found).IsTrue();
         _ = await Assert.That(StoredValueProbe.Text(value.Value)).IsEqualTo("value");
     }

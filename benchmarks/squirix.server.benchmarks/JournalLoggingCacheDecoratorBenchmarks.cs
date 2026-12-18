@@ -4,8 +4,8 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Runtime.Contracts;
@@ -55,7 +55,7 @@ public class JournalLoggingCacheDecoratorBenchmarks
         var decorator = ThrowHelper.Required(_decorator, "Benchmark decorator was not initialized.");
         var entry = ThrowHelper.Required(_entry, "Benchmark entry was not initialized.");
         for (var i = 0; i < OperationsPerInvoke; i++)
-            _ = await decorator.TryAddEntryAsync("op", "bench", "key", entry, null, CancellationToken.None).ConfigureAwait(false);
+            _ = await decorator.TryAddEntryAsync("op", new CacheKey("bench", "key"), entry, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Runs conditional update mutations, whose precondition reads the cache before the journal append.</summary>
@@ -66,7 +66,7 @@ public class JournalLoggingCacheDecoratorBenchmarks
     {
         var decorator = ThrowHelper.Required(_decorator, "Benchmark decorator was not initialized.");
         for (var i = 0; i < OperationsPerInvoke; i++)
-            _ = await decorator.UpdateAsync("op", ExistingCache, "key", "w", null, CancellationToken.None).ConfigureAwait(false);
+            _ = await decorator.UpdateAsync("op", new CacheKey(ExistingCache, "key"), "w", CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Runs expiration removals of a 128 B entry, each journaling a put of the whole persisted entry.</summary>
@@ -123,18 +123,18 @@ public class JournalLoggingCacheDecoratorBenchmarks
     {
         var decorator = ThrowHelper.Required(_decorator, "Benchmark decorator was not initialized.");
         for (var i = 0; i < operations; i++)
-            _ = await decorator.RemoveExpirationAsync("op", cacheName, "key", null, CancellationToken.None).ConfigureAwait(false);
+            _ = await decorator.RemoveExpirationAsync("op", new CacheKey(cacheName, "key"), CancellationToken.None).ConfigureAwait(false);
     }
 
     private async Task TouchAsync(string cacheName, int operations)
     {
         var decorator = ThrowHelper.Required(_decorator, "Benchmark decorator was not initialized.");
         for (var i = 0; i < operations; i++)
-            _ = await decorator.TouchAsync("op", cacheName, "key", TouchTtl, null, CancellationToken.None).ConfigureAwait(false);
+            _ = await decorator.TouchAsync("op", new CacheKey(cacheName, "key"), TouchTtl, CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Cache stub: keys are absent except in the existing cache, which makes update preconditions pass; the sized caches hold entries with a deadline.</summary>
-    private sealed class FakeCache : ILogicalNamespacedCache<string>, ILocalCacheRawReader<string>
+    private sealed class FakeCache : IRequestCache<string>, ICacheRawReader<string>
     {
         private static readonly NodeCacheEntry<string> Existing = new() { Value = "v" };
 
@@ -145,28 +145,34 @@ public class JournalLoggingCacheDecoratorBenchmarks
             [LargeValueCache] = CreateSized(1024 * 1024),
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
-        public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            new(Sized.GetValueOrDefault(cacheName, Existing));
+        public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            return new(Sized.GetValueOrDefault(cacheName, Existing));
+        }
 
         public NodeCacheEntry<string> GetEntryRaw(CacheKey key, CancellationToken cancellationToken) => Sized.GetValueOrDefault(key.Namespace, Existing);
 
-        public ValueTask<NodeCacheValueResult<string>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            new(new NodeCacheValueResult<string>(string.Equals(cacheName, ExistingCache, StringComparison.Ordinal), null));
+        public ValueTask<NodeCacheValueResult<string>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            return new(new NodeCacheValueResult<string>(string.Equals(cacheName, ExistingCache, StringComparison.Ordinal), null));
+        }
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             throw new NotSupportedException();
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<string> entry, CancellationToken cancellationToken) =>
+        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<string> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.CompletedTask;
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) =>
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             throw new NotSupportedException();
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<string> entry, CancellationToken cancellationToken) => new(true);
+        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<string> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) => new(true);
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, string? value, CancellationToken cancellationToken) => new(true);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, string? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => new(true);
 
         private static NodeCacheEntry<string> CreateSized(int valueBytes) => new() { Value = new string('x', valueBytes), ExpiresUtc = DateTime.UtcNow.AddDays(1) };
     }

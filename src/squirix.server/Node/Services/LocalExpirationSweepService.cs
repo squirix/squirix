@@ -1,8 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Composition;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
@@ -18,7 +18,7 @@ namespace Squirix.Server.Node.Services;
 /// </remarks>
 internal sealed class LocalExpirationSweepService : NodeWorkerBase
 {
-    private readonly ILocalCacheExpiredKeys _cache;
+    private readonly ICacheExpiredKeys _cache;
     private readonly TimeProvider _clock;
     private readonly IServerLogger<LocalExpirationSweepService> _log;
 
@@ -26,7 +26,7 @@ internal sealed class LocalExpirationSweepService : NodeWorkerBase
     /// <param name="cache">The deadline index of the cache to sweep.</param>
     /// <param name="clock">The host clock that times the passes.</param>
     /// <param name="log">Logger of the stop line.</param>
-    internal LocalExpirationSweepService(ILocalCacheExpiredKeys cache, TimeProvider clock, IServerLogger<LocalExpirationSweepService> log)
+    internal LocalExpirationSweepService(ICacheExpiredKeys cache, TimeProvider clock, IServerLogger<LocalExpirationSweepService> log)
     {
         ArgumentNullException.ThrowIfNull(cache);
         ArgumentNullException.ThrowIfNull(clock);

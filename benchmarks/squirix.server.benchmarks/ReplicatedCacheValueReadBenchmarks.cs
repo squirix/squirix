@@ -2,12 +2,14 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.IO;
@@ -33,7 +35,7 @@ public class ReplicatedCacheValueReadBenchmarks
     private static readonly byte[] Fingerprint = [9, 8, 7];
     private ReplicaGroupCommitters? _committers;
     private TempDirectory? _dir;
-    private ClientCache<StoredValue>? _local;
+    private RequestCacheAdapter<StoredValue>? _local;
     private ReplicatedCache? _replicated;
     private ReplicaGroupRegistry? _registry;
 
@@ -62,7 +64,7 @@ public class ReplicatedCacheValueReadBenchmarks
     {
         var local = ThrowHelper.Required(_local, "Benchmark cache was not initialized.");
         for (var i = 0; i < OperationsPerInvoke; i++)
-            _ = await local.GetEntryAsync(CacheName, Key, CancellationToken.None).ConfigureAwait(false);
+            _ = await local.GetEntryAsync(new CacheKey(CacheName, Key), CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Reads the value from the local cache, the value read under the replicated one.</summary>
@@ -73,7 +75,7 @@ public class ReplicatedCacheValueReadBenchmarks
     {
         var local = ThrowHelper.Required(_local, "Benchmark cache was not initialized.");
         for (var i = 0; i < OperationsPerInvoke; i++)
-            _ = await local.GetValueAsync(CacheName, Key, CancellationToken.None).ConfigureAwait(false);
+            _ = await local.GetValueAsync(new CacheKey(CacheName, Key), CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Reads the value through the replicated cache, as the leader of the group.</summary>
@@ -84,7 +86,7 @@ public class ReplicatedCacheValueReadBenchmarks
     {
         var replicated = ThrowHelper.Required(_replicated, "Benchmark cache was not initialized.");
         for (var i = 0; i < OperationsPerInvoke; i++)
-            _ = await replicated.GetValueAsync(CacheName, Key, null, CancellationToken.None).ConfigureAwait(false);
+            _ = await replicated.GetValueAsync(new CacheKey(CacheName, Key), CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Opens the seeded group, commits the entry the reads hit, and seeds the copy with a first read.</summary>
@@ -98,22 +100,22 @@ public class ReplicatedCacheValueReadBenchmarks
         _registry = new ReplicaGroupRegistry(_dir, ["n1"], 3, Fingerprint, 1, NullLoggerFactory.Instance, logOptions) { ElectionClock = TimeProvider.System };
         await _registry.OpenAsync(CancellationToken.None).ConfigureAwait(false);
 
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        _local = new ClientCache<StoredValue>(physical, physical);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        _local = new RequestCacheAdapter<StoredValue>(physical);
         var led = new ReplicaGroupCommitter[1];
         led[0] = CreateCommitter(_registry, _local);
         _committers = new ReplicaGroupCommitters(led, "n1", new NoOwners(), TimeProvider.System);
         await _committers.For("n1").CommitSetAsync("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1)), CancellationToken.None)
             .ConfigureAwait(false);
         _replicated = new ReplicatedCache(_local, _committers);
-        _ = await _replicated.GetValueAsync(CacheName, Key, null, CancellationToken.None).ConfigureAwait(false);
+        _ = await _replicated.GetValueAsync(new CacheKey(CacheName, Key), CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Creates the committer of group n1, which node n1 owns; the committers dispose it.</summary>
     /// <param name="registry">The registry of node n1.</param>
     /// <param name="local">The local cache the group applies to.</param>
     /// <returns>The committer.</returns>
-    private static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, ClientCache<StoredValue> local) =>
+    private static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, RequestCacheAdapter<StoredValue> local) =>
         new(registry, new ThreeNodeLocator(), new AcceptingGateway(), local, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
         {
             ShutdownTimeProvider = TimeProvider.System,

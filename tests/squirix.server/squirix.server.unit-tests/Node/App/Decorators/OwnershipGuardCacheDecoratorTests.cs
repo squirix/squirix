@@ -32,15 +32,15 @@ public sealed class OwnershipGuardCacheDecoratorTests
 
     private static readonly Func<OwnershipGuardCacheDecorator<string>, Task>[] Operations =
     [
-        static async g => _ = await g.GetEntryAsync("c", "k", null, CancellationToken.None),
-        static async g => _ = await g.GetValueAsync("c", "k", null, CancellationToken.None),
-        static async g => _ = await g.RemoveAsync("op", "c", "k", null, CancellationToken.None),
-        static async g => _ = await g.RemoveExpirationAsync("op", "c", "k", null, CancellationToken.None),
-        static async g => await g.SetEntryAsync("op", "c", "k", new NodeCacheEntry<string> { Value = "v" }, null, CancellationToken.None),
-        static async g => _ = await g.TouchAsync("op", "c", "k", TimeSpan.FromMinutes(1), null, CancellationToken.None),
-        static async g => _ = await g.TryAddEntryAsync("op", "c", "k", new NodeCacheEntry<string> { Value = "v" }, null, CancellationToken.None),
-        static async g => _ = await g.AddOrGetAsync("op", "c", "k", new NodeCacheEntry<string> { Value = "v" }, null, CancellationToken.None),
-        static async g => _ = await g.UpdateAsync("op", "c", "k", "w", null, CancellationToken.None),
+        static async g => _ = await g.GetEntryAsync(new CacheKey("c", "k"), CancellationToken.None),
+        static async g => _ = await g.GetValueAsync(new CacheKey("c", "k"), CancellationToken.None),
+        static async g => _ = await g.RemoveAsync("op", new CacheKey("c", "k"), CancellationToken.None),
+        static async g => _ = await g.RemoveExpirationAsync("op", new CacheKey("c", "k"), CancellationToken.None),
+        static async g => await g.SetEntryAsync("op", new CacheKey("c", "k"), new NodeCacheEntry<string> { Value = "v" }, CancellationToken.None),
+        static async g => _ = await g.TouchAsync("op", new CacheKey("c", "k"), TimeSpan.FromMinutes(1), CancellationToken.None),
+        static async g => _ = await g.TryAddEntryAsync("op", new CacheKey("c", "k"), new NodeCacheEntry<string> { Value = "v" }, CancellationToken.None),
+        static async g => _ = await g.AddOrGetAsync("op", new CacheKey("c", "k"), new NodeCacheEntry<string> { Value = "v" }, CancellationToken.None),
+        static async g => _ = await g.UpdateAsync("op", new CacheKey("c", "k"), "w", CancellationToken.None),
     ];
 
     /// <summary>A key owned by another node is refused with the stale-owner failure and never reaches the inner cache.</summary>
@@ -48,7 +48,7 @@ public sealed class OwnershipGuardCacheDecoratorTests
     [Test]
     public async Task RemoteKeyIsRefusedBeforeTheInnerCache(CancellationToken cancellationToken)
     {
-        var guard = CreateGuard(Remote, ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict).Object);
+        var guard = CreateGuard(Remote, IRequestCache<string>.Mock(MockBehavior.Strict).Object);
 
         for (var operation = 0; operation < OperationCount; operation++)
         {
@@ -65,7 +65,7 @@ public sealed class OwnershipGuardCacheDecoratorTests
     [Test]
     public async Task StaticTableAddsNoLeaderHint(CancellationToken cancellationToken)
     {
-        var guard = CreateGuard(Remote, ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict).Object);
+        var guard = CreateGuard(Remote, IRequestCache<string>.Mock(MockBehavior.Strict).Object);
 
         var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(StartAsync(guard, 4), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
@@ -77,7 +77,7 @@ public sealed class OwnershipGuardCacheDecoratorTests
     [Test]
     public async Task DeposedLeaderRefusesStaleTerm(CancellationToken cancellationToken)
     {
-        var guard = CreateElectedGuard(new GroupLeaderView(true, false, true, 2, 3, default), ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict).Object);
+        var guard = CreateElectedGuard(new GroupLeaderView(true, false, true, 2, 3, default), IRequestCache<string>.Mock(MockBehavior.Strict).Object);
 
         for (var operation = 0; operation < OperationCount; operation++)
         {
@@ -94,7 +94,7 @@ public sealed class OwnershipGuardCacheDecoratorTests
     [Test]
     public async Task FollowerRefusesWithLeaderHint(CancellationToken cancellationToken)
     {
-        var guard = CreateElectedGuard(new GroupLeaderView(true, false, false, 4, 4, new LeaderRoute(Remote, 4)), ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict).Object);
+        var guard = CreateElectedGuard(new GroupLeaderView(true, false, false, 4, 4, new LeaderRoute(Remote, 4)), IRequestCache<string>.Mock(MockBehavior.Strict).Object);
 
         var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(StartAsync(guard, 0), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
@@ -109,7 +109,7 @@ public sealed class OwnershipGuardCacheDecoratorTests
     [Test]
     public async Task PromotionPendingIsUnavailable(CancellationToken cancellationToken)
     {
-        var guard = CreateElectedGuard(new GroupLeaderView(true, false, true, 2, 2, default), ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict).Object);
+        var guard = CreateElectedGuard(new GroupLeaderView(true, false, true, 2, 2, default), IRequestCache<string>.Mock(MockBehavior.Strict).Object);
 
         var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(StartAsync(guard, 2), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
@@ -121,7 +121,7 @@ public sealed class OwnershipGuardCacheDecoratorTests
     [Test]
     public async Task UnservedGroupNamesRingOwner(CancellationToken cancellationToken)
     {
-        var guard = CreateElectedGuard(default, ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict).Object);
+        var guard = CreateElectedGuard(default, IRequestCache<string>.Mock(MockBehavior.Strict).Object);
 
         var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(StartAsync(guard, 0), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
@@ -155,58 +155,58 @@ public sealed class OwnershipGuardCacheDecoratorTests
         _ = await Assert.That(calls.Value).IsEqualTo(OperationCount);
     }
 
-    private static ILogicalNamespacedCache<string> CreateCountingInner(StrongBox<int> calls)
+    private static IRequestCache<string> CreateCountingInner(StrongBox<int> calls)
     {
-        var expectations = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = expectations.GetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        var expectations = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = expectations.GetEntryAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _) =>
                          {
                              calls.Value++;
                              return ValueTask.FromResult<NodeCacheEntry<string>?>(null);
                          });
-        _ = expectations.GetValueAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _ = expectations.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _) =>
                          {
                              calls.Value++;
                              return ValueTask.FromResult(new NodeCacheValueResult<string>(false, null));
                          });
-        _ = expectations.RemoveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _ = expectations.RemoveAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _, _) =>
                          {
                              calls.Value++;
                              return ValueTask.FromResult(false);
                          });
-        _ = expectations.RemoveExpirationAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _ = expectations.RemoveExpirationAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _, _) =>
                          {
                              calls.Value++;
                              return ValueTask.FromResult(false);
                          });
-        _ = expectations.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = expectations.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _, _, _) =>
                          {
                              calls.Value++;
                              return ValueTask.CompletedTask;
                          });
-        _ = expectations.TouchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+        _ = expectations.TouchAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _, _, _) =>
                          {
                              calls.Value++;
                              return ValueTask.FromResult(false);
                          });
-        _ = expectations.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = expectations.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _, _, _) =>
                          {
                              calls.Value++;
                              return ValueTask.FromResult(false);
                          });
-        _ = expectations.AddOrGetAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = expectations.AddOrGetAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _, _, _) =>
                          {
                              calls.Value++;
                              return ValueTask.FromResult(default(NodeCacheAddOrGetResult<string>));
                          });
-        _ = expectations.UpdateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        _ = expectations.UpdateAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                         .ReturnsAsync((_, _, _, _, _) =>
                          {
                              calls.Value++;
@@ -215,14 +215,14 @@ public sealed class OwnershipGuardCacheDecoratorTests
         return expectations.Object;
     }
 
-    private static OwnershipGuardCacheDecorator<string> CreateGuard(string owner, ILogicalNamespacedCache<string> inner)
+    private static OwnershipGuardCacheDecorator<string> CreateGuard(string owner, IRequestCache<string> inner)
     {
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(owner);
         return new OwnershipGuardCacheDecorator<string>(Self, locator.Object, new StaticLeaderTable(Self), false, inner);
     }
 
-    private static OwnershipGuardCacheDecorator<string> CreateElectedGuard(in GroupLeaderView view, ILogicalNamespacedCache<string> inner)
+    private static OwnershipGuardCacheDecorator<string> CreateElectedGuard(in GroupLeaderView view, IRequestCache<string> inner)
     {
         var locator = INodeLocator.Mock(MockBehavior.Strict);
         _ = locator.GetOwner(Arg.Any<string>(), Arg.Any<string>()).Returns(Remote);

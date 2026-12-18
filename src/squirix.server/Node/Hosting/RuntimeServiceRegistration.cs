@@ -1,13 +1,13 @@
 using System;
 using System.Diagnostics.Metrics;
+using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
-using Squirix.Server.LocalCache.Acorin;
+using Squirix.Server.Logging;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.MemoryPressure;
@@ -39,10 +39,10 @@ internal static class RuntimeServiceRegistration
 
             if (metricsEnabled)
                 _ = services.AddMetricsHostedServices(memoryAccountingEnabled);
-            _ = services.Own<ILocalCacheRecovery<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheSnapshotReader<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ISnapshotEntryCapture>(static sp => new LocalCacheSnapshotCapture(
-                sp.Require<ILocalCacheSnapshotReader<StoredValue>>(),
+            _ = services.Own<ICacheRecovery<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheSnapshotReader<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ISnapshotEntryCapture>(static sp => new CacheSnapshotCapture(
+                sp.Require<ICacheSnapshotReader<StoredValue>>(),
                 sp.Require<CacheExpiryAuthority>()));
 
             _ = services.AddRequestRoutingServices();
@@ -75,7 +75,7 @@ internal static class RuntimeServiceRegistration
         private NodeServices AddMemoryAccountingServices()
         {
             _ = services.Own<IMemoryPressureStateEvaluator>(static sp => new StateEvaluator(sp.Require<PressureOptions>()));
-            _ = services.Own(static sp => new MemoryUsageAccounting(sp.Require<ILocalCacheStats>()));
+            _ = services.Own(static sp => new MemoryUsageAccounting(sp.Require<ICacheStats>()));
             _ = services.Own<IMemoryUsageAccounting>(static sp => sp.Require<MemoryUsageAccounting>());
             _ = services.Own(static sp => new PressureGate(
                 sp.Require<IMemoryPressureStateEvaluator>(),
@@ -93,7 +93,7 @@ internal static class RuntimeServiceRegistration
 
         private NodeServices AddMetricsHostedServices(bool memoryAccountingEnabled)
         {
-            _ = services.RunService(static sp => new ItemsGaugeReporterService(sp.Require<ILocalCacheStats>(), sp.Require<Meter>()));
+            _ = services.RunService(static sp => new ItemsGaugeReporterService(sp.Require<ICacheStats>(), sp.Require<Meter>()));
             if (!memoryAccountingEnabled)
                 return services;
 
@@ -110,7 +110,7 @@ internal static class RuntimeServiceRegistration
         {
             services.UseDefault(new EvictionOptions());
             if (memoryAccountingEnabled)
-                _ = services.Own<ICacheEntrySizeEstimator<StoredValue>>(static sp => CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), sp.Require<EvictionOptions>()));
+                _ = services.Own<ICacheEntrySizeEstimator<StoredValue>>(static sp => CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), ToEngineOptions(sp.Require<EvictionOptions>())));
 
             // Default server clock. Tests may register a fake TimeProvider that overrides this, so cache
             // expiration can be advanced deterministically instead of relying on real-time delays.
@@ -120,22 +120,24 @@ internal static class RuntimeServiceRegistration
             // source of truth: on network-replication-activated hosts only committed records remove an entry, so the leader decides expiry;
             // RF=1 and foundation-only hosts keep the local clock.
             _ = services.Own(static sp => sp.Require<FeatureState>().NetworkReplicationEnabled ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock);
-            _ = services.Own(_ => PayloadStore.Create(allowResidentFallback: committedApply));
+            _ = services.Own(sp => PayloadStore.Create(
+                sp.Require<IServerLoggerFactory>().CreateLogger<PayloadStore>(),
+                allowResidentFallback: committedApply));
             _ = services.Own(sp => new NodeCache<StoredValue>(
                 sp.Require<TimeProvider>(),
                 sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),
-                sp.Require<EvictionOptions>(),
-                sp.Require<CacheExpiryAuthority>(),
-                (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null,
+                ToEngineOptions(sp.Require<EvictionOptions>()),
+                ToEngineAuthority(sp.Require<CacheExpiryAuthority>()),
+                sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled) ? GroupForKey(sp.Require<INodeLocator>()) : null,
                 localWriteLimit,
                 sp.Require<PayloadStore>()));
-            _ = services.Own<ILocalCacheOwner<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
-            _ = services.Own<ILocalCache<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheReadOperations<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheMutationOperations<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheStats>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>());
-            _ = services.Own<ILocalCacheRawReader<StoredValue>>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>().RawReader);
-            _ = services.Own<ILocalCacheExpiredKeys>(static sp => sp.Require<ILocalCacheOwner<StoredValue>>().ExpiredKeys);
+            _ = services.Own<ICacheOwner<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
+            _ = services.Own<ICacheStore<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheReadOperations<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheMutationOperations<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheStats>(static sp => sp.Require<ICacheOwner<StoredValue>>());
+            _ = services.Own<ICacheRawReader<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>().RawReader);
+            _ = services.Own<ICacheExpiredKeys>(static sp => sp.Require<ICacheOwner<StoredValue>>().ExpiredKeys);
             return services;
         }
 
@@ -157,7 +159,27 @@ internal static class RuntimeServiceRegistration
         }
     }
 
-    private static Func<CacheKey, string> GroupForKey(INodeLocator owners) => key => owners.GetOwner(key.Namespace, key.Key);
+    private static Func<string, string, string> GroupForKey(INodeLocator owners) => owners.GetOwner;
+
+    private static EngineEvictionOptions ToEngineOptions(EvictionOptions options) => new()
+    {
+        Capacity = options.Capacity,
+        EvictOnMemoryPressure = options.EvictOnMemoryPressure,
+        Policy = options.Policy switch
+        {
+            EvictionPolicyType.Lru => EngineEvictionPolicy.Lru,
+            EvictionPolicyType.Fifo => EngineEvictionPolicy.Fifo,
+            EvictionPolicyType.Lfu => EngineEvictionPolicy.Lfu,
+            _ => throw new ArgumentOutOfRangeException(nameof(options)),
+        },
+    };
+
+    private static EngineExpiryAuthority ToEngineAuthority(CacheExpiryAuthority authority) => authority switch
+    {
+        CacheExpiryAuthority.LocalClock => EngineExpiryAuthority.LocalClock,
+        CacheExpiryAuthority.CommittedRecords => EngineExpiryAuthority.CommittedRecords,
+        _ => throw new ArgumentOutOfRangeException(nameof(authority)),
+    };
 
     /// <summary>Creates the router of single-key RPCs over the leader table of the node.</summary>
     /// <param name="sp">The service provider.</param>

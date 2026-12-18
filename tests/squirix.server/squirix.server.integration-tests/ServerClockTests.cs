@@ -111,7 +111,7 @@ public sealed class ServerClockTests : NodeIntegrationTestBase
         var snapshot = node.GetRequiredService<Coordinator>();
         var ledger = node.GetRequiredService<Ledger>();
         var previousIndex = (await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).LastSnapshot?.Index ?? 0;
-        await GetCache(node).SetEntryAsync(IntegrationMutationOpIds.Default, ServerCacheNames.DefaultNamespace, "clock:k1", BuildEntry("v"), cancellationToken);
+        await GetCache(node).SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, "clock:k1"), BuildEntry("v"), cancellationToken);
 
         // The trigger service may subscribe to journal appends only after this write and then ticks on the unmoving test clock, so
         // request the first snapshot directly; if the service already runs one, this call returns and that snapshot is awaited.

@@ -1,16 +1,16 @@
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Composition;
-using Squirix.Server.LocalCache;
 
 namespace Squirix.Server.Node.Services;
 
 internal sealed class ItemsGaugeReporterService : NodeWorkerBase
 {
-    private readonly ILocalCacheStats _stats;
+    private readonly ICacheStats _stats;
 
-    internal ItemsGaugeReporterService(ILocalCacheStats stats, Meter meter)
+    internal ItemsGaugeReporterService(ICacheStats stats, Meter meter)
     {
         _stats = stats;
         _ = meter.CreateObservableGauge("squirix_items_total", ObserveCount, description: "Number of items in local cache");

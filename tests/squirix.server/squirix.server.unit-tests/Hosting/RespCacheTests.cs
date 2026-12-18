@@ -1,13 +1,14 @@
 using System;
+using System.Globalization;
 using System.Net.Security;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
@@ -248,7 +249,7 @@ public sealed class RespCacheTests
         var fill = Encoding.UTF8.GetBytes("ok");
         for (var i = 0; i < SlotPageBase.Capacity; i++)
         {
-            var key = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var key = i.ToString(CultureInfo.InvariantCulture);
             _ = await WriteNativeAsync(cache, key, new CacheValue { BinaryValue = fill }, cancellationToken);
         }
     }

@@ -7,10 +7,11 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -211,8 +212,8 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-state-apply-equal");
         await using var harness = await OpenAsync(dir, cancellationToken);
         var now = harness.Clock.GetUtcNow().UtcDateTime;
-        var physical = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var follower = new ClientCache<StoredValue>(physical, physical);
+        var physical = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var follower = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(follower, "g1", 1UL, harness.Clock, NullLogger.Instance);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "red", ["size"] = "m" }.ToFrozenDictionary(StringComparer.Ordinal);
         var writes = new (string Key, NodeCacheEntry<StoredValue> Entry)[]
@@ -253,13 +254,13 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         _ = await Assert.That(physical.GetEntry(new CacheKey(CacheName, "k-sliding"), cancellationToken)?.ExpiresUtc).IsEqualTo(now.AddMinutes(10));
     }
 
-    private static Task ApplyAsync(ILogicalNamespacedCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
+    private static Task ApplyAsync(IRequestCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
         ReplicaCacheApplier.ApplyAsync(
             cache,
             ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload).GetValueOrDefault(),
             cancellationToken);
 
-    private static long BytesOf(ILocalCacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
 
     private static string Describe(NodeCacheEntry<StoredValue>? entry)
     {
@@ -283,7 +284,7 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
 
     private static long ReferenceBytes(ReplicaStateHarness harness, DateTime now, CancellationToken cancellationToken)
     {
-        var reference = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var reference = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         reference.Set(new CacheKey(CacheName, "other-1"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("old")), cancellationToken);
         reference.Set(new CacheKey(CacheName, "g-new-1"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1")), cancellationToken);
         reference.Set(new CacheKey(CacheName, "g-new-2"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v2"), 1, now.AddHours(1)), cancellationToken);

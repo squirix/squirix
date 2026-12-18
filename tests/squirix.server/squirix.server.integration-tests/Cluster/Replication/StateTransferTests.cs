@@ -3,12 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.MemoryPressure;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
@@ -303,7 +303,7 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
         var estimator = host.GetRequiredService<ICacheEntrySizeEstimator<StoredValue>>();
         long bytes = 0;
         long entries = 0;
-        await foreach (var (key, entry) in host.GetRequiredService<ILocalCacheSnapshotReader<StoredValue>>().EnumerateLiveAsync(cancellationToken))
+        await foreach (var (key, entry) in host.GetRequiredService<ICacheSnapshotReader<StoredValue>>().EnumerateLiveAsync(cancellationToken))
         {
             bytes += estimator.EstimateBytes(key, entry, false);
             entries++;

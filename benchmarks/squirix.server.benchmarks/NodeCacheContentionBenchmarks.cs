@@ -6,15 +6,15 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
 
 /// <summary>
 /// Scaling of <see cref="NodeCache{T}" /> reads and writes with concurrent workers over keys that already exist. The same worker harness
-/// over a <see cref="ConcurrentDictionary{TKey, TValue}" /> shows the ceiling without the cache, so the cost of its single gate can be told
+/// over a <see cref="ConcurrentDictionary{TKey,TValue}" /> shows the ceiling without the cache, so the cost of its single gate can be told
 /// from the cost of the harness. Each invocation runs the operations of every worker, so the mean per operation is the wall time of one
 /// worker operation: flat across worker counts means perfect scaling. The product cache is unbounded; one bounded LRU case shows the cost
 /// of the eviction order bookkeeping on reads.
@@ -90,10 +90,10 @@ public class NodeCacheContentionBenchmarks
         for (var i = 0; i < _keys.Length; i++)
             _keys[i] = CacheKey.Default(string.Create(CultureInfo.InvariantCulture, $"k{i}"));
 
-        var expiry = CommittedRecords ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock;
+        var expiry = CommittedRecords ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var cache = new NodeCache<StoredValue>(TimeProvider.System, estimator, expiry: expiry);
-        var bounded = new NodeCache<StoredValue>(TimeProvider.System, estimator, new EvictionOptions { Capacity = KeyCount * 2, Policy = EvictionPolicyType.Lru }, expiry);
+        var bounded = new NodeCache<StoredValue>(TimeProvider.System, estimator, new EngineEvictionOptions { Capacity = KeyCount * 2, Policy = EngineEvictionPolicy.Lru }, expiry);
         _cache = cache;
         _bounded = bounded;
         _baseline = new ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>>();

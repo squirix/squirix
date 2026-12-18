@@ -42,7 +42,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     private readonly ReplicaGroupCommitters _committers;
     private readonly ReplicaGroupEntries _entries;
     private readonly IJournalCoordinator _journal;
-    private readonly ILogicalNamespacedCache<StoredValue> _local;
+    private readonly IRequestCache<StoredValue> _local;
     private readonly ISnapshotReadinessStatus _snapshots;
     private readonly FrozenDictionary<string, GroupWork> _work;
 
@@ -59,7 +59,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     internal ReplicaStateSink(
         ReplicaGroupAppliers appliers,
         ReplicaGroupCommitters committers,
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         ReplicaGroupEntries entries,
         IJournalCoordinator journal,
         ISnapshotReadinessStatus snapshots)
@@ -177,7 +177,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
                 var entry = Decode(in item, out var encodedLength);
                 try
                 {
-                    await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, item.CacheName, keys[i], entry, encodedLength, CancellationToken.None).ConfigureAwait(false);
+                    await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, new CacheKey(item.CacheName, keys[i]), entry, encodedLength, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (JournalCapacityExceededException)
                 {
@@ -237,7 +237,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     {
         try
         {
-            _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, string.Empty, current.Namespace, current.Key, CancellationToken.None).ConfigureAwait(false);
+            _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, string.Empty, current, CancellationToken.None).ConfigureAwait(false);
             return true;
         }
         catch (JournalCapacityExceededException)

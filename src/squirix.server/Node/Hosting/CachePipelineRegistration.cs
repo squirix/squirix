@@ -1,10 +1,10 @@
 using System;
 using System.Diagnostics.Metrics;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
@@ -21,16 +21,14 @@ internal static class CachePipelineRegistration
 {
     internal static NodeServices AddSquirixCachePipeline(this NodeServices services, bool persistenceEnabled = false, bool metricsEnabled = false, bool admitBeforeCommit = false, string? orderedReadCacheName = null)
     {
-        _ = services.Own(static sp => new ClientCache<StoredValue>(
-            sp.Require<ILocalCacheReadOperations<StoredValue>>(),
-            sp.Require<ILocalCacheMutationOperations<StoredValue>>()));
+        _ = services.Own(static sp => new RequestCacheAdapter<StoredValue>(sp.Require<NodeCache<StoredValue>>()));
 
         AddOwnershipGuardLayer(services, persistenceEnabled, orderedReadCacheName);
         AddCacheDecoratorChain(services, metricsEnabled, admitBeforeCommit);
-        _ = services.Own<ILogicalNamespacedCache<StoredValue>>(static sp => sp.Require<TracingCacheDecorator<StoredValue>>());
+        _ = services.Own<IRequestCache<StoredValue>>(static sp => sp.Require<TracingCacheDecorator<StoredValue>>());
         _ = services.Own<IDistributedCacheAccess>(static sp => new NodeDistributedCacheAccess(
             ResolveLocalCache(sp),
-            sp.Require<ILocalCacheOwner<StoredValue>>(),
+            sp.Require<ICacheOwner<StoredValue>>(),
             sp.Find<JournalLoggingCacheDecorator<StoredValue>>(),
             sp.Require<IBackpressureGate>(),
             sp.Require<IBackpressureClientIdResolver>()));
@@ -65,7 +63,7 @@ internal static class CachePipelineRegistration
     /// committed tombstone yet.
     /// </remarks>
     internal static MemoryAdmissionCacheDecorator<StoredValue> CreateAdmissionDecorator(
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         PressureGate gate,
         ICacheEntrySizeEstimator<StoredValue> estimator,
         Func<string, string, string, bool>? hasRecordedOutcome)
@@ -84,9 +82,9 @@ internal static class CachePipelineRegistration
     /// <summary>Resolves the owner-local cache: replicated commits on activated hosts, direct pipeline otherwise.</summary>
     /// <param name="sp">Service provider.</param>
     /// <returns>The local cache pipeline.</returns>
-    private static ILogicalNamespacedCache<StoredValue> ResolveLocalCache(IServiceProvider sp)
+    private static IRequestCache<StoredValue> ResolveLocalCache(IServiceProvider sp)
     {
-        var inner = sp.Require<OwnerLocalCache>().Value;
+        var inner = sp.Require<OwnerCache>().Value;
 
         // FeatureState is the single source of truth: only network-replication-activated hosts commit.
         // RF=1 and foundation-only hosts keep the direct single-copy path untouched.
@@ -153,7 +151,7 @@ internal static class CachePipelineRegistration
             sp.Require<TopologyOptions>().NodeId));
     }
 
-    private static ILogicalNamespacedCache<StoredValue> AfterMemoryAdmission(IServiceProvider services) =>
+    private static IRequestCache<StoredValue> AfterMemoryAdmission(IServiceProvider services) =>
         services.Find<MemoryAdmissionCacheDecorator<StoredValue>>() ?? ResolveLocalCache(services);
 
     private static void AddOwnershipGuardLayer(NodeServices services, bool persistenceEnabled, string? orderedReadCacheName)
@@ -165,26 +163,26 @@ internal static class CachePipelineRegistration
                 sp.Require<IServerLoggerFactory>().CreateLogger<DurableMutationExecutor>(),
                 UsesJournaledCapacity(sp)));
             _ = services.Own(sp => new JournalLoggingCacheDecorator<StoredValue>(
-                sp.Require<ClientCache<StoredValue>>(),
+                sp.Require<RequestCacheAdapter<StoredValue>>(),
                 sp.Require<IJournalCoordinator>(),
                 sp.Require<DurableMutationExecutor>(),
                 sp.Require<TimeProvider>(),
-                sp.Require<ILocalCacheRawReader<StoredValue>>(),
+                sp.Require<ICacheRawReader<StoredValue>>(),
                 orderedReadCacheName,
-                UsesJournaledCapacity(sp) ? sp.Require<ILocalCacheOwner<StoredValue>>() : null)
+                UsesJournaledCapacity(sp) ? sp.Require<ICacheOwner<StoredValue>>() : null)
             {
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
             });
             _ = services.Own(static sp => new JournalPayloadPrepareCacheDecorator<StoredValue>(sp.Require<JournalLoggingCacheDecorator<StoredValue>>()));
-            _ = services.Own(static sp => new OwnerLocalCache(sp.Require<JournalPayloadPrepareCacheDecorator<StoredValue>>()));
+            _ = services.Own(static sp => new OwnerCache(sp.Require<JournalPayloadPrepareCacheDecorator<StoredValue>>()));
             return;
         }
 
-        _ = services.Own(static sp => new OwnerLocalCache(sp.Require<ClientCache<StoredValue>>()));
+        _ = services.Own(static sp => new OwnerCache(sp.Require<RequestCacheAdapter<StoredValue>>()));
     }
 
     private static bool UsesJournaledCapacity(IServiceProvider services) =>
-        !services.Require<FeatureState>().NetworkReplicationEnabled && services.Require<ILocalCacheOwner<StoredValue>>().HasCapacity;
+        !services.Require<FeatureState>().NetworkReplicationEnabled && services.Require<ICacheOwner<StoredValue>>().HasCapacity;
 
     /// <summary>Returns how memory admission asks whether the replica group of a key recorded an operation's outcome; none on single-copy hosts.</summary>
     /// <param name="sp">The service provider.</param>

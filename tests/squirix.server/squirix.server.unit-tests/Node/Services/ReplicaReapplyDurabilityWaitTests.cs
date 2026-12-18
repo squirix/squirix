@@ -8,6 +8,7 @@ using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
@@ -83,10 +84,10 @@ public sealed class ReplicaReapplyDurabilityWaitTests : IsolatedStorageTestBase
         var journaled = CreateJournaledCache(journal, memory);
         var failing = 1;
         var flaky = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
-        _ = flaky.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>())
-                 .ReturnsAsync((operationId, cacheName, key, entry, token) => Interlocked.Exchange(ref failing, 0) == 1
+        _ = flaky.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync((operationId, cacheKey, entry, token, _) => Interlocked.Exchange(ref failing, 0) == 1
                       ? ValueTask.FromException(new IOException("Injected memory apply failure after the majority."))
-                      : journaled.SetEntryAsync(operationId, cacheName, key, entry, null, (true, null), token));
+                      : journaled.SetEntryAsync(operationId, cacheKey, entry, null, (true, null), token));
         await using var registry = await OpenRegistryAsync(GroupDir(), cancellationToken);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), flaky.Object, NullLogger<ReplicaGroupCommitter>.Instance);
         var first = await NodeAsyncAssert.ThrowsAsync<SquirixException>(committer.CommitSetAsync(NewOperationId(), "cache", "k1", Entry("k1"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);

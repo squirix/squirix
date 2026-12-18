@@ -1,9 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Services;
@@ -102,7 +102,7 @@ internal sealed class JournalReplayKit
             out _);
         var physical = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var cache = new JournalLoggingCacheDecorator<string>(
-            new ClientCache<string>(physical, physical),
+            new RequestCacheAdapter<string>(physical),
             journal,
             new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
             clock,
@@ -142,7 +142,8 @@ internal sealed class JournalReplayKit
     internal async Task<NodeCache<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: expiry);
+        var engineExpiry = expiry == CacheExpiryAuthority.CommittedRecords ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: engineExpiry);
         var dependencies = new RecoveryDependencies<string>(
             Persistence,
             manifestStore,
@@ -230,7 +231,7 @@ internal sealed class JournalReplayKit
         await using var session = await OpenAsync(clock, cancellationToken);
         var coordinator = (await Assert.That(session.Journal).IsTypeOf<JournalCoordinator>())!;
         var writeStart = clock.GetUtcNow().UtcDateTime;
-        await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v", expiration: ttl), null, cancellationToken);
+        await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: ttl), cancellationToken);
         var snapshotted = session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
         _ = await Assert.That(snapshotted).IsNotNull();
 

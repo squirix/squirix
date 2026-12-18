@@ -220,9 +220,9 @@ let mutableFieldsUsed = m.FieldsUsed.Where(f =>
       !f.IsLiteral)
 where mutableFieldsUsed.Any()
 select new { m, mutableFieldsUsed, Debt = 10.ToMinutes().ToDebt(), Severity = Severity.Medium }]]></Query>
-      <Query Active="True" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False" RuleToken="ND1910" Group="Immutability"><![CDATA[// <Name>Immutable types should be tagged with [Immutable]</Name>
+      <Query Active="False" DisplayList="True" DisplayStat="False" DisplaySelectionView="False" IsCriticalRule="False" RuleToken="ND1910" Group="Immutability"><![CDATA[// <Name>Immutable types should be tagged with [Immutable]</Name>
 // <Id>ND1910:ImmutableTypesShouldBeTaggedWithImmutable</Id>
-// ND1910 squirix override: report immutable types unless they are explicitly marked mutable.
+// ND1910 squirix override (disabled): immutability attributes are optional; do not require their presence.
 warnif count > 0
 from t in JustMyCode.Types
 where t.IsImmutable &&

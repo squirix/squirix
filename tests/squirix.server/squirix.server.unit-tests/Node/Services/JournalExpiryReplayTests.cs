@@ -2,9 +2,9 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Manifest;
@@ -47,7 +47,7 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     public async Task AddReplaysWriteTimeDeadline(CancellationToken cancellationToken)
     {
         var written = await WriteAsync(
-            static async (cache, ct) => _ = await cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v", expiration: Ttl), null, ct),
+            static async (cache, ct) => _ = await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: Ttl), ct),
             TimeSpan.Zero,
             cancellationToken);
 
@@ -160,7 +160,7 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     public async Task ReplayJudgesExpiryOnServerClock(CancellationToken cancellationToken)
     {
         var written = await WriteAsync(
-            static (cache, ct) => cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v", expiration: Ttl), null, ct),
+            static (cache, ct) => cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: Ttl), ct),
             TimeSpan.Zero,
             cancellationToken);
 
@@ -178,7 +178,7 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
     public async Task SetReplaysWriteTimeDeadline(CancellationToken cancellationToken)
     {
         var written = await WriteAsync(
-            static (cache, ct) => cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v", expiration: Ttl), null, ct),
+            static (cache, ct) => cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: Ttl), ct),
             TimeSpan.Zero,
             cancellationToken);
 
@@ -193,8 +193,8 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         var written = await WriteAsync(
             static async (cache, ct) =>
             {
-                await cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v1", expiration: Ttl), null, ct);
-                await cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v2"), null, ct);
+                await cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v1", expiration: Ttl), ct);
+                await cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v2"), ct);
             },
             PastTtl,
             cancellationToken);
@@ -238,11 +238,11 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         var writeStart = clock.GetUtcNow().UtcDateTime;
         await using (var session = await Kit.OpenAsync(clock, cancellationToken))
         {
-            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v", expiration: Ttl), null, cancellationToken);
+            await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: Ttl), cancellationToken);
             clock.Advance(PastTtl);
 
             _ = await Assert.That(session.Physical.ExpiredKeys.RemoveExpired()).IsEqualTo(1);
-            ILocalCacheStats stats = session.Physical;
+            ICacheStats stats = session.Physical;
             _ = await Assert.That(stats.EntryCount).IsEqualTo(0);
         }
 
@@ -259,8 +259,8 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         var written = await WriteAsync(
             static async (cache, ct) =>
             {
-                _ = await cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v"), null, ct);
-                _ = await cache.TouchAsync(UnitMutationOpIds.Default, CacheName, Key, Ttl, null, ct);
+                _ = await cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), ct);
+                _ = await cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), Ttl, ct);
             },
             TimeSpan.Zero,
             cancellationToken);
@@ -276,8 +276,8 @@ public sealed class JournalExpiryReplayTests : IsolatedStorageTestBase
         var written = await WriteAsync(
             static async (cache, ct) =>
             {
-                await cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v1", expiration: Ttl), null, ct);
-                _ = await cache.UpdateAsync(UnitMutationOpIds.Default, CacheName, Key, "v2", null, ct);
+                await cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v1", expiration: Ttl), ct);
+                _ = await cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), "v2", ct);
             },
             TimeSpan.Zero,
             cancellationToken);

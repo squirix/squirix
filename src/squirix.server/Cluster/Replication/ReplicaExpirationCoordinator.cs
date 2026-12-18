@@ -120,8 +120,7 @@ internal sealed class ReplicaExpirationCoordinator<TEntry> : IAsyncDisposable
     /// <returns><see langword="null" /> once the tombstone is committed or the key is absent; the live entry when the key is not expired.</returns>
     /// <exception cref="ObjectDisposedException">The coordinator is disposing or disposed.</exception>
     /// <remarks>A full queue fails the returned task with <see cref="InvalidOperationException" /> instead of waiting.</remarks>
-    internal Task<TEntry?> ExpireAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-        ExpireMany([(cacheName, key)], cancellationToken)[0];
+    internal Task<TEntry?> ExpireAsync(string cacheName, string key, CancellationToken cancellationToken) => ExpireMany([(cacheName, key)], cancellationToken)[0];
 
     /// <summary>Expires several keys, queuing all of them before the runner takes any, so they go out in as few batches as the limits allow.</summary>
     /// <param name="keys">Target caches and keys; a key already queued or in flight is joined.</param>

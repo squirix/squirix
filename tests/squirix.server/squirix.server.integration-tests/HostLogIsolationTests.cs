@@ -114,7 +114,7 @@ public sealed class HostLogIsolationTests : NodeIntegrationTestBase
         for (var i = 1; i <= 2; i++)
         {
             var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{i}"), Version = i };
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, $"isolation-key-{i}", entry, cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, $"isolation-key-{i}"), entry, cancellationToken);
         }
 
         await cluster.StopNodeAsync(nodeId);

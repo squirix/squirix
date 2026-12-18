@@ -46,12 +46,16 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     public async Task FailedPreparePropagatesFault(CancellationToken cancellationToken)
     {
         var fault = new InvalidOperationException("local read failed");
-        var faulting = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = faulting.GetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        var faulting = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+        _ = faulting.GetEntryAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                     .ReturnsAsync(ValueTask.FromException<NodeCacheEntry<StoredValue>?>(fault));
         var factory = new ReplicaMutationFactory(faulting.Object, "g1", 1UL, TimeProvider.System, NullLogger.Instance);
 
-        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(factory.PrepareRemoveAsync("op-1", "cache", "k", 42UL, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            factory.PrepareRemoveAsync("op-1", "cache", "k", 42UL, cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(thrown).IsSameReferenceAs(fault);
     }
@@ -80,7 +84,12 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
         await ReplicaCacheApplier.ApplyAsync(cache, await DecodeRecordAsync(absent), cancellationToken);
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(absent.OutcomePayload)).IsFalse();
 
-        var timed = factory.PrepareSet("op-3", "cache", "timed", new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), ExpiresUtc = DateTime.UtcNow.AddHours(1) }, 3UL);
+        var timed = factory.PrepareSet(
+            "op-3",
+            "cache",
+            "timed",
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), ExpiresUtc = DateTime.UtcNow.AddHours(1) },
+            3UL);
         await ReplicaCacheApplier.ApplyAsync(cache, await DecodeRecordAsync(timed), cancellationToken);
 
         var present = await factory.PrepareRemoveExpirationAsync("op-4", "cache", "timed", 4UL, cancellationToken);
@@ -139,7 +148,7 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
         var record = await DecodeRecordAsync(mutation);
 
         await ReplicaCacheApplier.ApplyAsync(cache, in record, cancellationToken);
-        var read = await cache.GetValueAsync("cache", "k", cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey("cache", "k"), cancellationToken);
         _ = await Assert.That(read.Found).IsTrue();
         var firstValue = StoredValueProbe.Text(read.Value);
         _ = await Assert.That(firstValue).IsEqualTo("v1");
@@ -183,7 +192,7 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
         var update = await factory.PrepareUpdateAsync("op-3", "cache", "k", StoredValue.FromText("v2"), 3UL, cancellationToken);
         await ReplicaCacheApplier.ApplyAsync(cache, await DecodeRecordAsync(update), cancellationToken);
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(update.OutcomePayload)).IsTrue();
-        var read = await cache.GetValueAsync("cache", "k", cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey("cache", "k"), cancellationToken);
         _ = await Assert.That(read.Found).IsTrue();
         var secondValue = StoredValueProbe.Text(read.Value);
         _ = await Assert.That(secondValue).IsEqualTo("v2");
@@ -197,42 +206,60 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
     }
 
     /// <summary>In-memory logical cache for prepare/apply round-trips.</summary>
-    private sealed class MemoryCache : ILogicalNamespacedCache<StoredValue>
+    private sealed class MemoryCache : IRequestCache<StoredValue>
     {
         private readonly Dictionary<string, NodeCacheEntry<StoredValue>> _entries = [with(StringComparer.Ordinal)];
 
-        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(_entries.TryGetValue(Key(cacheName, key), out var entry) ? entry : null);
-
-        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken)
+        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return ValueTask.FromResult(_entries.TryGetValue(Key(cacheName, key), out var entry) ? entry : null);
+        }
+
+        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+
             return _entries.TryGetValue(Key(cacheName, key), out var entry)
                 ? ValueTask.FromResult(new NodeCacheValueResult<StoredValue>(true, entry.Value))
                 : ValueTask.FromResult(new NodeCacheValueResult<StoredValue>(false, default));
         }
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken)
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
-            return _entries.Remove(Key(cacheName, key), out _)
-                ? ValueTask.FromResult(true)
-                : ValueTask.FromResult(false);
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return _entries.Remove(Key(cacheName, key), out _) ? ValueTask.FromResult(true) : ValueTask.FromResult(false);
         }
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken)
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
             return !_entries.TryGetValue(Key(cacheName, key), out var entry) || entry.ExpiresUtc == null
                 ? ValueTask.FromResult(false)
                 : ValueTask.FromResult(RemoveExpirationEntry(cacheName, key, entry));
         }
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken)
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
             _entries[Key(cacheName, key)] = entry;
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken)
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
             if (!_entries.TryGetValue(Key(cacheName, key), out var entry))
                 return ValueTask.FromResult(false);
 
@@ -240,19 +267,28 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
             return ValueTask.FromResult(true);
         }
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken)
+        public ValueTask<bool> TryAddEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
-            var cacheKey = Key(cacheName, key);
-            return _entries.TryAdd(cacheKey, entry) ? ValueTask.FromResult(true) : ValueTask.FromResult(false);
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            var keyValue = Key(cacheName, key);
+            return _entries.TryAdd(keyValue, entry) ? ValueTask.FromResult(true) : ValueTask.FromResult(false);
         }
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, StoredValue value, CancellationToken cancellationToken)
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
-            var cacheKey = Key(cacheName, key);
-            if (!_entries.TryGetValue(cacheKey, out var entry))
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            var keyValue = Key(cacheName, key);
+            if (!_entries.TryGetValue(keyValue, out var entry))
                 return ValueTask.FromResult(false);
 
-            _entries[cacheKey] = new NodeCacheEntry<StoredValue> { Value = value, ExpiresUtc = entry.ExpiresUtc };
+            _entries[keyValue] = new NodeCacheEntry<StoredValue> { Value = value, ExpiresUtc = entry.ExpiresUtc };
             return ValueTask.FromResult(true);
         }
 

@@ -3,9 +3,9 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
@@ -72,7 +72,7 @@ internal static class ReplicaOwnerTestKit
     internal static async Task AppendTailAsync(
         ReplicaGroupRegistry registry,
         ulong currentTerm,
-        ILogicalNamespacedCache<StoredValue> decisionCache,
+        IRequestCache<StoredValue> decisionCache,
         CancellationToken cancellationToken,
         params string[] keys)
     {
@@ -99,7 +99,7 @@ internal static class ReplicaOwnerTestKit
 
     internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway) => CreateCommitter(registry, gateway, new StubCache(), NullLogger<ReplicaGroupCommitter>.Instance);
 
-    internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, ILogicalNamespacedCache<StoredValue> cache, IServerLogger<ReplicaGroupCommitter> log) =>
+    internal static ReplicaGroupCommitter CreateCommitter(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, IRequestCache<StoredValue> cache, IServerLogger<ReplicaGroupCommitter> log) =>
         new(registry, new ThreeNodeLocator(), gateway, cache, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), log)
         {
             Clock = TimeProvider.System,
@@ -126,7 +126,7 @@ internal static class ReplicaOwnerTestKit
     internal static ReplicaGroupCommitter CreateCommitter(
         ReplicaGroupRegistry registry,
         IReplicaRpcGateway gateway,
-        ILogicalNamespacedCache<StoredValue> cache,
+        IRequestCache<StoredValue> cache,
         TimeProvider clock,
         ReplicationMetrics? metrics = null) =>
         new(registry, new ThreeNodeLocator(), gateway, cache, ("n1", "n1"), new ReplicaTopologyStamp(Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
@@ -149,7 +149,7 @@ internal static class ReplicaOwnerTestKit
     internal static ReplicaGroupCommitter CreateCommitter(
         ReplicaGroupRegistry registry,
         IReplicaRpcGateway gateway,
-        ILogicalNamespacedCache<StoredValue> cache,
+        IRequestCache<StoredValue> cache,
         TimeProvider clock,
         IServerLogger<ReplicaGroupCommitter> log,
         (TimeProvider Clock, TimeSpan Budget) shutdown) =>
@@ -331,7 +331,7 @@ internal static class ReplicaOwnerTestKit
     /// <param name="keys">Keys of the uncommitted conditional adds, in log order.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The owned group log is not open or refused the tail.</exception>
-    internal static async Task SeedTailAsync(string dir, ulong currentTerm, ILogicalNamespacedCache<StoredValue> decisionCache, CancellationToken cancellationToken, params string[] keys)
+    internal static async Task SeedTailAsync(string dir, ulong currentTerm, IRequestCache<StoredValue> decisionCache, CancellationToken cancellationToken, params string[] keys)
     {
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await AppendTailAsync(registry, currentTerm, decisionCache, cancellationToken, keys);
@@ -451,7 +451,7 @@ internal static class ReplicaOwnerTestKit
 
     /// <summary>In-memory local cache double that records the key of every applied write, in order.</summary>
     /// <remarks>A stateful fake: the leader reads a key back before deciding a conditional add, so the double has to hold what it wrote, which a stateless mock cannot model.</remarks>
-    internal sealed class StubCache : ILogicalNamespacedCache<StoredValue>, ILocalCacheRawReader<StoredValue>
+    internal sealed class StubCache : IRequestCache<StoredValue>, ICacheRawReader<StoredValue>
     {
         private readonly ConcurrentDictionary<string, NodeCacheEntry<StoredValue>> _entries = new(StringComparer.Ordinal);
 
@@ -463,36 +463,41 @@ internal static class ReplicaOwnerTestKit
         public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
             _entries.TryGetValue(key.Key, out var entry) ? entry : null;
 
-        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(_entries.TryGetValue(key, out var entry) ? entry : null);
+        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var key = cacheKey.Key;
+            return ValueTask.FromResult(_entries.TryGetValue(key, out var entry) ? entry : null);
+        }
 
-        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(new NodeCacheValueResult<StoredValue>(false, default));
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken)
+        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
+            var key = cacheKey.Key;
             _entries[key] = entry;
             Applied.Enqueue(key);
             OnApplied?.Invoke();
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken)
+        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
+            var key = cacheKey.Key;
             Applied.Enqueue(key);
             var added = _entries.TryAdd(key, entry);
             OnApplied?.Invoke();
             return ValueTask.FromResult(added);
         }
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, StoredValue value, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
     }
 
     private sealed class ThreeNodeLocator : IReplicaGroupLocator

@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 
 namespace Squirix.Server.Node.Services;
 
@@ -19,12 +19,12 @@ namespace Squirix.Server.Node.Services;
 internal sealed class ReplicaGroupEntries
 {
     private readonly INodeLocator _locator;
-    private readonly ILocalCacheSnapshotReader<StoredValue> _reader;
+    private readonly ICacheSnapshotReader<StoredValue> _reader;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupEntries" /> class.</summary>
     /// <param name="reader">The stored entries.</param>
     /// <param name="locator">The key owner lookup, which names the group of a key.</param>
-    internal ReplicaGroupEntries(ILocalCacheSnapshotReader<StoredValue> reader, INodeLocator locator)
+    internal ReplicaGroupEntries(ICacheSnapshotReader<StoredValue> reader, INodeLocator locator)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(locator);

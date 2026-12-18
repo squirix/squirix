@@ -2,10 +2,10 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.MemoryPressure;
@@ -39,7 +39,7 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
         var clock = new FakeTimeProvider(Start);
         var estimator = new CacheEntrySizeEstimator<object?>();
         var physical = new NodeCache<object?>(clock, estimator);
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
         physical.Set(new CacheKey(CacheName, "a"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
         physical.Set(new CacheKey(CacheName, "b"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
         physical.Set(new CacheKey(CacheName, "live"), new NodeCacheEntry<object?>("v"), cancellationToken);
@@ -65,17 +65,17 @@ public sealed class LocalExpirationSweepTests : ServerUnitTestBase
         var storedBytes = estimator.EstimateBytes(new CacheKey(CacheName, "a"), new NodeCacheEntry<object?>("v", 1, Start.UtcDateTime + Ttl), false);
         var options = new PressureOptions { MaxEstimatedCacheBytes = 4 * storedBytes };
         var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(physical), "n1", meter);
-        var admission = new MemoryAdmissionCacheDecorator<object?>(new ClientCache<object?>(physical, physical), gate, estimator);
+        var admission = new MemoryAdmissionCacheDecorator<object?>(new RequestCacheAdapter<object?>(physical), gate, estimator);
         foreach (var key in new[] { "a", "b", "c" })
-            await admission.SetEntryAsync(UnitMutationOpIds.Default, CacheName, key, new NodeCacheEntry<object?>("v", 1, null, Ttl), null, cancellationToken);
+            await admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, key), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(admission.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "d", new NodeCacheEntry<object?>("v", 1, null, Ttl), null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "d"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
         clock.Advance(Ttl);
         using var sweep = new LocalExpirationSweepService(physical.ExpiredKeys, clock, new EventRecordingLogger());
         _ = sweep.SweepOnce();
-        await admission.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "d", new NodeCacheEntry<object?>("v", 1, null, Ttl), null, cancellationToken);
+        await admission.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "d"), new NodeCacheEntry<object?>("v", 1, null, Ttl), cancellationToken);
 
-        ILocalCacheStats stats = physical;
+        ICacheStats stats = physical;
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(storedBytes);
     }
 

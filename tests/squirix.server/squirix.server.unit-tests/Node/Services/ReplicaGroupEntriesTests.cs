@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
@@ -72,7 +72,7 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     public async Task PastDeadlineEntryKeptWithCommittedExpiry(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         Seed(physical, cancellationToken);
         clock.Advance(Ttl + Ttl);
 

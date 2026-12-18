@@ -67,7 +67,7 @@
   <Disallowed From="Squirix.Server.TestKit.Mtls.*" To="Squirix.Server.Storage.*" />
   <Disallowed From="Squirix.Server.TestKit.Mtls.*" To="Squirix.Server.Adapters.*" />
   <Disallowed From="Squirix.Server.TestKit.Mtls.*" To="Squirix.Server.Node.*" />
-  <Disallowed From="Squirix.Server.TestKit.Mtls.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.TestKit.Mtls.*" To="Squirix.Server.Acorin.*" />
 
   <!-- mTLS material is consumed by hosting composition, never the other way around. -->
   <Disallowed From="Squirix.Server.TestKit.Mtls.*" To="Squirix.Server.TestKit.Hosting.*" />
@@ -78,7 +78,7 @@
   <Disallowed From="Squirix.Server.TestKit.Replication.*" To="Squirix.Server.Adapters.*" />
   <Disallowed From="Squirix.Server.TestKit.Replication.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.TestKit.Replication.*" To="Squirix.Server.Node.App.*" />
-  <Disallowed From="Squirix.Server.TestKit.Replication.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.TestKit.Replication.*" To="Squirix.Server.Acorin.*" />
 
   <!-- Replication is a sibling of Mtls, below hosting composition and benchmark harnesses. -->
   <Disallowed From="Squirix.Server.TestKit.Replication.*" To="Squirix.Server.TestKit.Hosting.*" />

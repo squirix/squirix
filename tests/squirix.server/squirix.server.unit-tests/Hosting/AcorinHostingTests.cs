@@ -2,9 +2,8 @@ using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
-using Squirix.Server.LocalCache.Acorin;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
@@ -30,10 +29,10 @@ public sealed class AcorinHostingTests
             loadDiscoveredSettings: false,
             cancellationToken: cancellationToken);
         await using var host = services.BuildNode();
-        var cache = host.Services.GetRequiredService<ILogicalNamespacedCache<StoredValue>>();
+        var cache = host.Services.GetRequiredService<IRequestCache<StoredValue>>();
         var nodeCache = host.Services.GetRequiredService<NodeCache<StoredValue>>();
-        var ownerCache = host.Services.GetRequiredService<ILocalCacheOwner<StoredValue>>();
-        var mutations = host.Services.GetRequiredService<ILocalCacheMutationOperations<StoredValue>>();
+        var ownerCache = host.Services.GetRequiredService<ICacheOwner<StoredValue>>();
+        var mutations = host.Services.GetRequiredService<ICacheMutationOperations<StoredValue>>();
         var engine = host.Services.GetRequiredService<PayloadStore>();
         _ = await Assert.That(ReferenceEquals(nodeCache, ownerCache)).IsTrue();
         _ = await Assert.That(ReferenceEquals(nodeCache, mutations)).IsTrue();
@@ -43,20 +42,20 @@ public sealed class AcorinHostingTests
         payload.AsSpan().Fill(42);
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(payload));
         for (var i = 0; i < 40; i++)
-            await cache.SetEntryAsync("set", "default", i.ToString(CultureInfo.InvariantCulture), entry, cancellationToken);
+            await cache.SetEntryAsync("set", new CacheKey("default", i.ToString(CultureInfo.InvariantCulture)), entry, cancellationToken);
 
         for (var i = 0; i < 40; i++)
         {
-            var offloaded = await cache.GetValueAsync("default", i.ToString(CultureInfo.InvariantCulture), cancellationToken);
+            var offloaded = await cache.GetValueAsync(new CacheKey("default", i.ToString(CultureInfo.InvariantCulture)), cancellationToken);
             _ = await Assert.That(offloaded.Found).IsTrue();
             _ = await Assert.That(offloaded.Value.Memory.Span.SequenceEqual(payload)).IsTrue();
         }
 
-        await cache.SetEntryAsync("replace", "default", "0", new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(42)), cancellationToken);
-        var replacement = await cache.GetValueAsync("default", "0", cancellationToken);
+        await cache.SetEntryAsync("replace", new CacheKey("default", "0"), new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(42)), cancellationToken);
+        var replacement = await cache.GetValueAsync(new CacheKey("default", "0"), cancellationToken);
         _ = await Assert.That(replacement.Value.Integer).IsEqualTo(42L);
-        _ = await cache.RemoveAsync("remove", "default", "0", cancellationToken);
-        var removed = await cache.GetValueAsync("default", "0", cancellationToken);
+        _ = await cache.RemoveAsync("remove", new CacheKey("default", "0"), cancellationToken);
+        var removed = await cache.GetValueAsync(new CacheKey("default", "0"), cancellationToken);
         _ = await Assert.That(removed.Found).IsFalse();
     }
 }

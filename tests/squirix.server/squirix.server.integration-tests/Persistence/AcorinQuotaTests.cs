@@ -1,11 +1,12 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache.Acorin;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -25,14 +26,14 @@ public sealed class AcorinQuotaTests : NodeIntegrationTestBase
         {
             UsePersistence = true,
             ServicesConfigure = static services => services.RemoveAll<PayloadStore>()
-                .AddSingleton(static _ => PayloadStore.Create(128L << 20, true)),
+                .AddSingleton(static _ => PayloadStore.Create(NullLogger<PayloadStore>.Instance, 128L << 20, true)),
         };
 
         await using var cluster = await StartClusterAsync(nodeId, options, cancellationToken);
-        var cache = cluster[nodeId].GetRequiredService<ILogicalNamespacedCache<StoredValue>>();
-        await cache.SetEntryAsync("first", "default", "key", Entry("first"), cancellationToken);
-        await cache.SetEntryAsync("second", "default", "key", Entry("second"), cancellationToken);
-        var result = await cache.GetValueAsync("default", "key", cancellationToken);
+        var cache = cluster[nodeId].GetRequiredService<IRequestCache<StoredValue>>();
+        await cache.SetEntryAsync("first", new CacheKey("default", "key"), Entry("first"), cancellationToken);
+        await cache.SetEntryAsync("second", new CacheKey("default", "key"), Entry("second"), cancellationToken);
+        var result = await cache.GetValueAsync(new CacheKey("default", "key"), cancellationToken);
         _ = await Assert.That(result.Found).IsTrue();
         _ = await Assert.That(result.Value.Memory.Span.SequenceEqual("second"u8)).IsTrue();
     }

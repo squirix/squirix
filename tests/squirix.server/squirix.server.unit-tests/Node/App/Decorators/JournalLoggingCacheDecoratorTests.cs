@@ -1,9 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Runtime.Contracts;
@@ -37,10 +37,10 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     public async Task AddSkipsJournalWhenKeyExists(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v1"), null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v1"), cancellationToken)).IsTrue();
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v2"), null, cancellationToken)).IsFalse();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v2"), cancellationToken)).IsFalse();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
     }
 
@@ -50,11 +50,11 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     public async Task PayloadPrepareUpdateDelegatesToJournal(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v1"), null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v1"), cancellationToken)).IsTrue();
         var prepare = new JournalPayloadPrepareCacheDecorator<string>(harness.Cache);
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await prepare.UpdateAsync(UnitMutationOpIds.Default, CacheName, "k", "v2", null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await prepare.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "v2", cancellationToken)).IsTrue();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
     }
 
@@ -64,10 +64,10 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     public async Task LocalOwnerRemoveAppendsJournal(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v"), null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v"), cancellationToken)).IsTrue();
         var before = harness.Journal.AppendedOps;
 
-        var removed = await harness.Cache.RemoveAsync(UnitMutationOpIds.Default, CacheName, "k", null, cancellationToken);
+        var removed = await harness.Cache.RemoveAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken);
 
         _ = await Assert.That(removed).IsTrue();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
@@ -81,7 +81,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
         await using var harness = await CreateHarnessAsync(cancellationToken);
         var before = harness.Journal.AppendedOps;
 
-        await harness.Cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v"), null, cancellationToken);
+        await harness.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v"), cancellationToken);
 
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
         _ = await Assert.That(harness.Calls.Set).IsEqualTo(1);
@@ -93,10 +93,10 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     public async Task LocalOwnerTouchAppendsJournal(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v"), null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v"), cancellationToken)).IsTrue();
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, CacheName, "k", TimeSpan.FromMinutes(1), null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), TimeSpan.FromMinutes(1), cancellationToken)).IsTrue();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
 
         var (operation, journaled) = ReadLastRecord(harness.Dir, cancellationToken);
@@ -114,14 +114,14 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
         var withDeadline = new NodeCacheEntry<string>("v", expiresUtc: DateTime.UtcNow.AddHours(1));
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", withDeadline, null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), withDeadline, cancellationToken)).IsTrue();
 
-        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, CacheName, "k", TimeSpan.FromHours(2), null, cancellationToken)).IsTrue();
-        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, CacheName, "k", "w", null, cancellationToken)).IsTrue();
-        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, CacheName, "k", null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), TimeSpan.FromHours(2), cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "w", cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsTrue();
 
         var callsBeforeRead = harness.Calls.GetEntry;
-        var entry = await harness.Inner.GetEntryAsync(CacheName, "k", cancellationToken);
+        var entry = await harness.Inner.GetEntryAsync(new CacheKey(CacheName, "k"), cancellationToken);
         _ = await Assert.That(callsBeforeRead).IsEqualTo(0);
         _ = await Assert.That(entry!.Value).IsEqualTo("w");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
@@ -135,7 +135,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
         await using var harness = await CreateHarnessAsync(cancellationToken);
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, CacheName, "missing", TimeSpan.FromMinutes(1), null, cancellationToken)).IsFalse();
+        _ = await Assert.That(await harness.Cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "missing"), TimeSpan.FromMinutes(1), cancellationToken)).IsFalse();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
     }
 
@@ -145,10 +145,10 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     public async Task PersistWithoutDeadlineAppendsNoJournal(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v"), null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v"), cancellationToken)).IsTrue();
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, CacheName, "k", null, cancellationToken)).IsFalse();
+        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsFalse();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
     }
 
@@ -160,7 +160,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
         await using var harness = await CreateHarnessAsync(cancellationToken);
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, CacheName, "missing", null, cancellationToken)).IsFalse();
+        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "missing"), cancellationToken)).IsFalse();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
     }
 
@@ -171,12 +171,12 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
         var entry = new NodeCacheEntry<string>("v", expiresUtc: DateTime.UtcNow.AddHours(1));
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", entry, null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), entry, cancellationToken)).IsTrue();
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, CacheName, "k", null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.RemoveExpirationAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsTrue();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
-        _ = await Assert.That((await harness.Inner.GetEntryAsync(CacheName, "k", cancellationToken))!.ExpiresUtc).IsNull();
+        _ = await Assert.That((await harness.Inner.GetEntryAsync(new CacheKey(CacheName, "k"), cancellationToken))!.ExpiresUtc).IsNull();
     }
 
     /// <summary>Update on an existing local-owner key appends a put journal record and applies the memory update.</summary>
@@ -185,13 +185,13 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     public async Task UpdateExistingKeyAppendsAndApplies(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v1"), null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v1"), cancellationToken)).IsTrue();
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, CacheName, "k", "v2", null, cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "v2", cancellationToken)).IsTrue();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before + 1);
 
-        var updated = await harness.Inner.GetValueAsync(CacheName, "k", cancellationToken);
+        var updated = await harness.Inner.GetValueAsync(new CacheKey(CacheName, "k"), cancellationToken);
         _ = await Assert.That(updated.Found).IsTrue();
         _ = await Assert.That(updated.Value).IsEqualTo("v2");
     }
@@ -204,7 +204,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
         await using var harness = await CreateHarnessAsync(cancellationToken);
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, CacheName, "missing", "v", null, cancellationToken)).IsFalse();
+        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "missing"), "v", cancellationToken)).IsFalse();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
     }
 
@@ -214,11 +214,11 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     public async Task UpdateSkipsJournalWhenKeyVanishes(CancellationToken cancellationToken)
     {
         await using var harness = await CreateHarnessAsync(cancellationToken);
-        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "k", CreateEntry("v1"), null, cancellationToken)).IsTrue();
-        _ = await Assert.That(await harness.Inner.RemoveAsync(UnitMutationOpIds.Default, CacheName, "k", cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Cache.TryAddEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), CreateEntry("v1"), cancellationToken)).IsTrue();
+        _ = await Assert.That(await harness.Inner.RemoveAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), cancellationToken)).IsTrue();
         var before = harness.Journal.AppendedOps;
 
-        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, CacheName, "k", "v2", null, cancellationToken)).IsFalse();
+        _ = await Assert.That(await harness.Cache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "k"), "v2", cancellationToken)).IsFalse();
         _ = await Assert.That(harness.Journal.AppendedOps).IsEqualTo(before);
     }
 
@@ -270,28 +270,28 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     /// <param name="physical">The physical cache the inner client cache reads and writes.</param>
     /// <param name="calls">Receives the counted calls.</param>
     /// <returns>The inner cache.</returns>
-    private static ILogicalNamespacedCache<string> CreateInner(NodeCache<string> physical, InnerCalls calls)
+    private static IRequestCache<string> CreateInner(NodeCache<string> physical, InnerCalls calls)
     {
-        var client = new ClientCache<string>(physical, physical);
+        var client = new RequestCacheAdapter<string>(physical);
         var inner = TestDoubles.CreateCacheWithEntryWriteOverloads<string>();
-        _ = inner.GetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ReturnsAsync((cacheName, key, cancellationToken) =>
+        _ = inner.GetEntryAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync((cacheName, key, cancellationToken) =>
         {
             calls.CountGetEntry();
             return client.GetEntryAsync(cacheName, key, cancellationToken);
         });
-        _ = inner.GetValueAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ReturnsAsync(client.GetValueAsync);
-        _ = inner.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = inner.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.GetValueAsync);
+        _ = inner.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync((operationId, cacheName, key, entry, cancellationToken) =>
                   {
                       calls.CountSet();
                       return client.SetEntryAsync(operationId, cacheName, key, entry, cancellationToken);
                   });
-        _ = inner.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = inner.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync(client.TryAddEntryAsync);
-        _ = inner.RemoveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ReturnsAsync(client.RemoveAsync);
-        _ = inner.RemoveExpirationAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ReturnsAsync(client.RemoveExpirationAsync);
-        _ = inner.TouchAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>()).ReturnsAsync(client.TouchAsync);
-        _ = inner.UpdateAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>()).ReturnsAsync(client.UpdateAsync);
+        _ = inner.RemoveAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.RemoveAsync);
+        _ = inner.RemoveExpirationAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.RemoveExpirationAsync);
+        _ = inner.TouchAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.TouchAsync);
+        _ = inner.UpdateAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<string?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(client.UpdateAsync);
         return inner.Object;
     }
 
@@ -305,7 +305,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
             TempDirectory dir,
             Ledger manifestStore,
             IJournalCoordinator journal,
-            ILogicalNamespacedCache<string> inner,
+            IRequestCache<string> inner,
             InnerCalls calls,
             JournalLoggingCacheDecorator<string> cache)
         {
@@ -323,7 +323,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
 
         internal string Dir => _dir;
 
-        internal ILogicalNamespacedCache<string> Inner { get; }
+        internal IRequestCache<string> Inner { get; }
 
         internal IJournalCoordinator Journal { get; }
 

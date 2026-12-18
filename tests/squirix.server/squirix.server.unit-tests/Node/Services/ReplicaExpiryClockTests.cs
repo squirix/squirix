@@ -5,10 +5,10 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Hosting;
@@ -57,15 +57,15 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var leader = new Leader(registry, clock);
         var admission = CreateAdmission(leader, meter);
-        await admission.SetEntryAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), null, cancellationToken);
+        await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         clock.Advance(Ttl);
         var before = (await StatusAsync(registry, cancellationToken)).LastLogIndex;
 
         var applied = kind switch
         {
             ReplicaMutationKinds.Set => await SetAsync(admission, cancellationToken),
-            ReplicaMutationKinds.TryAdd => await admission.TryAddEntryAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("w")), null, cancellationToken),
-            _ => await admission.TouchAsync(NewOperationId(), CacheName, Key, Ttl, null, cancellationToken),
+            ReplicaMutationKinds.TryAdd => await admission.TryAddEntryAsync(NewOperationId(), new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("w")), cancellationToken),
+            _ => await admission.TouchAsync(NewOperationId(), new CacheKey(CacheName, Key), Ttl, cancellationToken),
         };
 
         _ = await Assert.That((await StatusAsync(registry, cancellationToken)).LastLogIndex).IsEqualTo(before + 1);
@@ -86,7 +86,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
             await b.Committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
             behind.Advance(Ttl - Skew);
 
-            _ = await Assert.That(StoredValueProbe.Text((await b.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken))?.Value)).IsEqualTo("v");
+            _ = await Assert.That(StoredValueProbe.Text((await b.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v");
         }
 
         var ahead = new FakeTimeProvider(Start + Ttl);
@@ -96,7 +96,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
             _ = await a.Committer.VerifyReplicasAsync(cancellationToken);
             _ = await Assert.That(StoredValueProbe.Text(a.Raw(cancellationToken)?.Value)).IsEqualTo("v");
 
-            _ = await Assert.That(await a.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken)).IsNull();
+            _ = await Assert.That(await a.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken)).IsNull();
             _ = await Assert.That(await LastKindAsync(a.Registry, cancellationToken)).IsEqualTo(ReplicaMutationKinds.Expire);
         }
 
@@ -106,7 +106,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         _ = await again.Committer.VerifyReplicasAsync(cancellationToken);
 
         _ = await Assert.That(again.Raw(cancellationToken)).IsNull();
-        _ = await Assert.That(await again.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken)).IsNull();
+        _ = await Assert.That(await again.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken)).IsNull();
     }
 
     /// <summary>A leader whose clock is behind reads a key the earlier leader expired as absent: the tombstone, not its clock, decides.</summary>
@@ -122,7 +122,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
             await a.Committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
             ahead.Advance(Ttl);
 
-            _ = await Assert.That(await a.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken)).IsNull();
+            _ = await Assert.That(await a.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken)).IsNull();
             _ = await Assert.That(await LastKindAsync(a.Registry, cancellationToken)).IsEqualTo(ReplicaMutationKinds.Expire);
         }
 
@@ -133,7 +133,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         _ = await b.Committer.VerifyReplicasAsync(cancellationToken);
 
         _ = await Assert.That(b.Raw(cancellationToken)).IsNull();
-        _ = await Assert.That(await b.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken)).IsNull();
+        _ = await Assert.That(await b.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken)).IsNull();
     }
 
     /// <summary>The snapshot capture of the leader drops a key only once its tombstone is applied; an expired key without one is captured.</summary>
@@ -148,10 +148,10 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         await leader.Committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         await leader.Committer.CommitSetAsync(NewOperationId(), CacheName, "other", new NodeCacheEntry<StoredValue>(StoredValue.FromText("w"), 1, null, Ttl), cancellationToken);
         clock.Advance(Ttl);
-        _ = await leader.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken);
+        _ = await leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken);
 
         var captured = new List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>();
-        await new LocalCacheSnapshotCapture(leader.Physical, CacheExpiryAuthority.CommittedRecords).CaptureEntriesAsync(captured, clock.GetUtcNow().UtcDateTime, cancellationToken);
+        await new CacheSnapshotCapture(leader.Physical, CacheExpiryAuthority.CommittedRecords).CaptureEntriesAsync(captured, clock.GetUtcNow().UtcDateTime, cancellationToken);
 
         var (capturedKey, _) = await Assert.That(captured).HasSingleItem();
         _ = await Assert.That(capturedKey.Key).IsEqualTo("other");
@@ -170,7 +170,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         clock.Advance(Ttl);
 
         var touch = leader.Committer.CommitTouchAsync(NewOperationId(), CacheName, Key, Ttl, cancellationToken);
-        var read = leader.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken).AsTask();
+        var read = leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken).AsTask();
         await Task.WhenAll(touch, read);
 
         _ = await Assert.That(await touch).IsFalse();
@@ -190,8 +190,8 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         var log = new EventRecordingLogger();
         var gateway = new ReplicaCommitterDoubles.ParkingGateway { HeldNode = "n2" };
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var committer = CreateCommitter(registry, gateway, new ClientCache<StoredValue>(physical, physical), clock, log, (shutdownClock, budget));
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var committer = CreateCommitter(registry, gateway, new RequestCacheAdapter<StoredValue>(physical), clock, log, (shutdownClock, budget));
         try
         {
             await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -240,18 +240,18 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         await using var leader = new Leader(leaderRegistry, clock);
         await leader.Committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         clock.Advance(Ttl);
-        _ = await leader.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken);
+        _ = await leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken);
         var records = await RecordsAsync(leader.Registry, cancellationToken);
-        var followerPhysical = new NodeCache<StoredValue>(new FakeTimeProvider(Start + (Ttl * 10)), new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var follower = new ClientCache<StoredValue>(followerPhysical, followerPhysical);
+        var followerPhysical = new NodeCache<StoredValue>(new FakeTimeProvider(Start + (Ttl * 10)), new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var follower = new RequestCacheAdapter<StoredValue>(followerPhysical);
 
         await ReplicaCacheApplier.ApplyAsync(follower, records[0], cancellationToken);
-        var beforeTombstone = await follower.GetEntryAsync(CacheName, Key, cancellationToken);
+        var beforeTombstone = await follower.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken);
         await ReplicaCacheApplier.ApplyAsync(follower, records[1], cancellationToken);
 
         _ = await Assert.That(records.Count).IsEqualTo(2);
         _ = await Assert.That(StoredValueProbe.Text(beforeTombstone?.Value)).IsEqualTo("v");
-        _ = await Assert.That(await follower.GetEntryAsync(CacheName, Key, cancellationToken)).IsNull();
+        _ = await Assert.That(await follower.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken)).IsNull();
     }
 
     /// <summary>An expired read whose tombstone cannot reach a majority is refused retryably, and the entry stays in memory.</summary>
@@ -268,7 +268,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         leader.Gateway.Set("n3", FollowerMode.Down);
         clock.Advance(Ttl);
 
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(leader.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.Unavailable);
         _ = await Assert.That(refused.Message).IsEqualTo(ServerOpContract.ExpirationPendingDetail);
@@ -287,12 +287,12 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var leader = new Leader(registry, clock);
         var admission = CreateAdmission(leader, meter);
-        await admission.SetEntryAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), null, cancellationToken);
+        await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         leader.Gateway.Set("n2", FollowerMode.Down);
         leader.Gateway.Set("n3", FollowerMode.Down);
         clock.Advance(Ttl);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException, bool>(admission.UpdateAsync(NewOperationId(), CacheName, Key, StoredValue.FromText("w"), null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<SquirixException, bool>(admission.UpdateAsync(NewOperationId(), new CacheKey(CacheName, Key), StoredValue.FromText("w"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(StoredValueProbe.Text(leader.Raw(cancellationToken)?.Value)).IsEqualTo("v");
     }
@@ -309,7 +309,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         {
             await leader.Committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
             clock.Advance(Ttl);
-            _ = await Assert.That(await leader.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken)).IsNull();
+            _ = await Assert.That(await leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken)).IsNull();
         }
 
         await using var restartedRegistry = await OpenRegistryAsync(dir, cancellationToken);
@@ -374,7 +374,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         clock.Advance(Skew);
 
         _ = await Assert.That(touched).IsTrue();
-        _ = await Assert.That(StoredValueProbe.Text((await leader.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken))?.Value)).IsEqualTo("v");
+        _ = await Assert.That(StoredValueProbe.Text((await leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v");
     }
 
     /// <summary>
@@ -394,14 +394,14 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         await using (var leader = new Leader(registry, clock))
         {
             var admission = CreateAdmission(leader, meter);
-            await admission.SetEntryAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), null, cancellationToken);
+            await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
             clock.Advance(Ttl);
             var before = (await StatusAsync(registry, cancellationToken)).LastLogIndex;
 
-            var updated = await admission.UpdateAsync(operationId, CacheName, Key, StoredValue.FromText("w"), null, cancellationToken);
+            var updated = await admission.UpdateAsync(operationId, new CacheKey(CacheName, Key), StoredValue.FromText("w"), cancellationToken);
             var records = await RecordsAsync(registry, cancellationToken);
             var written = (await StatusAsync(registry, cancellationToken)).LastLogIndex;
-            var retried = await admission.UpdateAsync(operationId, CacheName, Key, StoredValue.FromText("w"), null, cancellationToken);
+            var retried = await admission.UpdateAsync(operationId, new CacheKey(CacheName, Key), StoredValue.FromText("w"), cancellationToken);
 
             _ = await Assert.That(updated).IsFalse();
             _ = await Assert.That(written).IsEqualTo(before + 1);
@@ -418,7 +418,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         _ = await behind.Committer.VerifyReplicasAsync(cancellationToken);
 
         _ = await Assert.That(behind.Raw(cancellationToken)).IsNull();
-        _ = await Assert.That(await behind.Cache.GetEntryAsync(CacheName, Key, null, cancellationToken)).IsNull();
+        _ = await Assert.That(await behind.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken)).IsNull();
     }
 
     /// <summary>An update through memory admission of an absent key answers false without a record; one of a live key commits the new value.</summary>
@@ -433,14 +433,14 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
         await using var leader = new Leader(registry, clock);
         var admission = CreateAdmission(leader, meter);
-        await admission.SetEntryAsync(NewOperationId(), CacheName, "other", new NodeCacheEntry<StoredValue>(StoredValue.FromText("x")), null, cancellationToken);
+        await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "other"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("x")), cancellationToken);
         var beforeAbsent = (await StatusAsync(registry, cancellationToken)).LastLogIndex;
 
-        var absent = await admission.UpdateAsync(NewOperationId(), CacheName, Key, StoredValue.FromText("w"), null, cancellationToken);
+        var absent = await admission.UpdateAsync(NewOperationId(), new CacheKey(CacheName, Key), StoredValue.FromText("w"), cancellationToken);
         var afterAbsent = (await StatusAsync(registry, cancellationToken)).LastLogIndex;
-        await admission.SetEntryAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), null, cancellationToken);
+        await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
         clock.Advance(Ttl - Skew);
-        var live = await admission.UpdateAsync(NewOperationId(), CacheName, Key, StoredValue.FromText("w"), null, cancellationToken);
+        var live = await admission.UpdateAsync(NewOperationId(), new CacheKey(CacheName, Key), StoredValue.FromText("w"), cancellationToken);
 
         _ = await Assert.That(absent).IsFalse();
         _ = await Assert.That(afterAbsent).IsEqualTo(beforeAbsent);
@@ -486,7 +486,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
 
     private static async Task<bool> SetAsync(MemoryAdmissionCacheDecorator<StoredValue> admission, CancellationToken cancellationToken)
     {
-        await admission.SetEntryAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("w")), null, cancellationToken);
+        await admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("w")), cancellationToken);
         return true;
     }
 
@@ -496,8 +496,8 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         internal Leader(ReplicaGroupRegistry registry, FakeTimeProvider clock)
         {
             Registry = registry;
-            Physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-            var local = new ClientCache<StoredValue>(Physical, Physical);
+            Physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+            var local = new RequestCacheAdapter<StoredValue>(Physical);
             Committer = CreateCommitter(registry, Gateway, local, clock);
             Cache = new ReplicatedCache(local, LeadOwn(Committer));
         }
