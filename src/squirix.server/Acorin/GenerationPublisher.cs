@@ -27,9 +27,11 @@ internal static class GenerationPublisher
     internal static void Replace(string pending, string active)
     {
         const int replaceExisting = 1;
-        var renamed = OperatingSystem.IsWindows()
-            ? MoveFileEx(WindowsPath(pending), WindowsPath(active), replaceExisting)
-            : Rename(Encoding.UTF8.GetBytes(pending + '\0'), Encoding.UTF8.GetBytes(active + '\0')) == 0;
+        bool renamed;
+        if (OperatingSystem.IsWindows())
+            renamed = NativeMethods.MoveFileEx(WindowsPath(pending), WindowsPath(active), replaceExisting);
+        else
+            renamed = NativeMethods.Rename(Encoding.UTF8.GetBytes(pending + '\0'), Encoding.UTF8.GetBytes(active + '\0')) == 0;
         if (!renamed)
             throw new IOException($"Cannot replace '{active}', OS error {Marshal.GetLastPInvokeError()}.");
     }
@@ -48,13 +50,4 @@ internal static class GenerationPublisher
             _ => extended + full,
         };
     }
-
-    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool MoveFileEx(string pending, string active, int flags);
-
-    [DllImport("libc", EntryPoint = "rename", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    private static extern int Rename(byte[] pending, byte[] active);
 }

@@ -2,7 +2,6 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Utils;
@@ -72,10 +71,6 @@ internal static class IndexCheckpoint
         GenerationPublisher.Replace(temp, name);
     }
 
-    [DllImport("libc", EntryPoint = "posix_fadvise")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    private static extern int Advise(SafeFileHandle fd, long offset, long length, int advice);
-
     private static SafeFileHandle OpenRecoveryPoint(string stem)
     {
         var path = stem + ".commit";
@@ -99,9 +94,9 @@ internal static class IndexCheckpoint
             try
             {
                 // Write and wait for this bounded range. The final durable fsync still covers the whole file.
-                if (SyncRange(output, completed, length, 7) != 0)
+                if (NativeMethods.SyncFileRange(output, completed, length, 7) != 0)
                     RandomAccess.FlushToDisk(output);
-                _ = Advise(output, completed, length, 4);
+                _ = NativeMethods.PosixFadvise(output, completed, length, 4);
             }
             catch (EntryPointNotFoundException)
             {
@@ -127,10 +122,6 @@ internal static class IndexCheckpoint
             pos += got;
         }
     }
-
-    [DllImport("libc", EntryPoint = "sync_file_range", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    private static extern int SyncRange(SafeFileHandle fd, long offset, long length, uint flags);
 
     private static void TransferDirectory(SafeFileHandle input, SafeFileHandle output, long directoryBytes, IncrementalHash? checksum, bool restore)
     {

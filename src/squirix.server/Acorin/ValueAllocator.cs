@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Threading;
 using Squirix.Server.Utils;
 
@@ -547,14 +548,15 @@ internal sealed class ValueAllocator
 
         private ulong _occupied;
 
+        [UnsupportedOSPlatform("windows")]
         internal Extent(bool huge)
             : base(0, true)
         {
-            var address = Mmap(0, Bytes, 3, 0x22, -1, 0);
+            var address = NativeMethods.Mmap(0, Bytes, 3, 0x22, -1, 0);
             if (address == -1)
                 throw new IOException("Extent mapping failed");
             SetHandle(address);
-            _ = Madvise(address, Bytes, huge ? 14 : 15);
+            _ = NativeMethods.Madvise(address, Bytes, huge ? 14 : 15);
         }
 
         public override bool IsInvalid => handle == 0;
@@ -573,6 +575,7 @@ internal sealed class ValueAllocator
             }
         }
 
+        [UnsupportedOSPlatform("windows")]
         internal void Return(nint address)
         {
             lock (_gate)
@@ -587,26 +590,15 @@ internal sealed class ValueAllocator
                     nint mask = Environment.SystemPageSize - 1;
                     nint lo = (address + mask) & ~mask, hi = (address + MediumBlockBytes) & ~mask;
                     if (hi > lo)
-                        _ = Madvise(lo, nuint.CreateTruncating(hi - lo), 4);
+                        _ = NativeMethods.Madvise(lo, nuint.CreateTruncating(hi - lo), 4);
                 }
 
                 DangerousRelease();
             }
         }
 
-        protected override bool ReleaseHandle() => Munmap(handle, Bytes) == 0;
-
-        [DllImport("libc", EntryPoint = "madvise")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        private static extern int Madvise(nint address, nuint length, int advice);
-
-        [DllImport("libc", EntryPoint = "mmap")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        private static extern nint Mmap(nint address, nuint length, int protection, int flags, int fd, nint offset);
-
-        [DllImport("libc", EntryPoint = "munmap")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        private static extern int Munmap(nint address, nuint length);
+        [UnsupportedOSPlatform("windows")]
+        protected override bool ReleaseHandle() => NativeMethods.Munmap(handle, Bytes) == 0;
     }
 
     internal sealed class PairPool
@@ -680,6 +672,7 @@ internal sealed class ValueAllocator
             }
         }
 
+        [UnsupportedOSPlatform("windows")]
         private static bool AdviseSlab(byte[] buffer, int advice)
         {
             // Slab.Buffer belongs to the pinned object heap for its entire lifetime.
@@ -687,14 +680,10 @@ internal sealed class ValueAllocator
             nint pageMask = Environment.SystemPageSize - 1;
             var low = (address + pageMask) & ~pageMask;
             var high = (address + SlabBytes) & ~pageMask;
-            var applied = high > low && Madvise(low, nuint.CreateTruncating(high - low), advice) == 0;
+            var applied = high > low && NativeMethods.Madvise(low, nuint.CreateTruncating(high - low), advice) == 0;
             GC.KeepAlive(buffer);
             return applied;
         }
-
-        [DllImport("libc", EntryPoint = "madvise", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        private static extern int Madvise(nint address, nuint count, int advice);
 
         private Slab? AcquireSlab()
         {
@@ -742,6 +731,7 @@ internal sealed class ValueAllocator
 
         internal bool Huge { get; }
 
+        [UnsupportedOSPlatform("windows")]
         internal (Extent Owner, nint Address) Rent()
         {
             lock (_gate)
@@ -955,10 +945,10 @@ internal sealed class ValueAllocator
 
         protected override bool ReleaseHandle()
         {
-            if (_extent == null)
-                NativeMemory.Free(handle.ToPointer());
+            if (_extent is { } extent && OperatingSystem.IsLinux())
+                extent.Return(handle);
             else
-                _extent.Return(handle);
+                NativeMemory.Free(handle.ToPointer());
             GC.RemoveMemoryPressure(MediumBlockBytes);
             return true;
         }

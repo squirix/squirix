@@ -7,6 +7,7 @@ using System.IO;
 using System.Numerics;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text.Json.Serialization;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -751,7 +752,7 @@ internal sealed class DiskStore : IDisposable
             int result;
             try
             {
-                result = SyncRange(owner.Handle, 0, Volatile.Read(ref owner._generation.Tail), 2);
+                result = NativeMethods.SyncFileRange(owner.Handle, 0, Volatile.Read(ref owner._generation.Tail), 2);
             }
             catch (EntryPointNotFoundException)
             {
@@ -773,8 +774,8 @@ internal sealed class DiskStore : IDisposable
                 return;
             try
             {
-                var data = SyncRange(owner._generation.Values, mark - ChunkBytes, ChunkBytes, 2);
-                var metadata = SyncRange(owner.Handle, 0, Math.Max(1, Volatile.Read(ref owner._generation.Tail)), 2);
+                var data = NativeMethods.SyncFileRange(owner._generation.Values, mark - ChunkBytes, ChunkBytes, 2);
+                var metadata = NativeMethods.SyncFileRange(owner.Handle, 0, Math.Max(1, Volatile.Read(ref owner._generation.Tail)), 2);
                 _ = Interlocked.Increment(ref owner._writeback.Hints);
                 if (data == 0 && metadata == 0)
                     return;
@@ -798,19 +799,16 @@ internal sealed class DiskStore : IDisposable
             owner._window.Resize(owner._tuner.Limit);
         }
 
+        [SupportedOSPlatform("linux")]
         internal static void WriteRange(SafeFileHandle handle, long start, long length, uint flags)
         {
-            if (SyncRange(handle, start, length, flags) == 0)
+            if (NativeMethods.SyncFileRange(handle, start, length, flags) == 0)
                 return;
             var error = Marshal.GetLastPInvokeError();
             if (error is 22 or 38 or 95)
                 throw new PlatformNotSupportedException("Range writeback unavailable");
             throw new IOException($"Window writeback failed with errno {error}", error);
         }
-
-        [DllImport("libc", EntryPoint = "sync_file_range", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        private static extern int SyncRange(SafeFileHandle file, long offset, long count, uint flags);
     }
 
     private static class GenerationFiles
@@ -1996,7 +1994,7 @@ internal sealed class DiskStore : IDisposable
             _dirtyBytes += bytes;
             if (_dirtyBytes < _source._window.Limit / 2)
                 return;
-            if (_useRangeWriteback)
+            if (_useRangeWriteback && OperatingSystem.IsLinux())
             {
                 try
                 {

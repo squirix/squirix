@@ -113,9 +113,9 @@ internal sealed class RecordCache : IDisposable
         if (count == ImageSize)
             return CopyRecord(stored, offset, output);
         Span<byte> image = stackalloc byte[ImageSize];
-        if (_useLz4)
+        if (_useLz4 && OperatingSystem.IsLinux())
         {
-            if (Lz4.Decompress(in MemoryMarshal.GetReference(stored), ref MemoryMarshal.GetReference(image), count, ImageSize) != ImageSize)
+            if (NativeMethods.Lz4Decompress(in MemoryMarshal.GetReference(stored), ref MemoryMarshal.GetReference(image), count, ImageSize) != ImageSize)
                 throw new InvalidDataException("Damaged immutable cache image");
         }
         else if (!BrotliDecoder.TryDecompress(stored[..count], image, out var decoded) || decoded != ImageSize)
@@ -181,8 +181,8 @@ internal sealed class RecordCache : IDisposable
     {
         int count;
         var image = slot.Image;
-        if (_useLz4)
-            count = Lz4.Compress(in MemoryMarshal.GetArrayDataReference(image), ref MemoryMarshal.GetArrayDataReference(_scratch), ImageSize, _scratch.Length);
+        if (_useLz4 && OperatingSystem.IsLinux())
+            count = NativeMethods.Lz4Compress(in MemoryMarshal.GetArrayDataReference(image), ref MemoryMarshal.GetArrayDataReference(_scratch), ImageSize, _scratch.Length);
         else if (!BrotliEncoder.TryCompress(image, _scratch, out count, 0, 12))
             count = 0;
         ReadOnlySpan<byte> bytes;
@@ -245,21 +245,11 @@ internal sealed class RecordCache : IDisposable
 
     private static class Lz4
     {
-        private const string Library = "liblz4.so.1";
-
         internal static bool Available { get; } = Probe();
-
-        [DllImport(Library, EntryPoint = "LZ4_compress_default")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        internal static extern int Compress(in byte src, ref byte dst, int length, int capacity);
-
-        [DllImport(Library, EntryPoint = "LZ4_decompress_safe")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-        internal static extern int Decompress(in byte src, ref byte dst, int length, int capacity);
 
         private static bool Probe()
         {
-            if (!NativeLibrary.TryLoad(Library, typeof(RecordCache).Assembly, DllImportSearchPath.SafeDirectories, out var library))
+            if (!NativeLibrary.TryLoad(NativeMethods.Lz4LibraryName, typeof(RecordCache).Assembly, DllImportSearchPath.SafeDirectories, out var library))
                 return false;
 
             try

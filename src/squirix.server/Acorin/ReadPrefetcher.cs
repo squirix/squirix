@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 using System.Numerics;
-using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
@@ -54,7 +54,7 @@ internal sealed class ReadPrefetcher
                 return;
             try
             {
-                Populate(file, region * RegionBytes);
+                PopulateIfLinux(file, region * RegionBytes);
             }
             catch (IOException)
             {
@@ -71,24 +71,19 @@ internal sealed class ReadPrefetcher
 
     internal void Reset() => Array.Clear(_history);
 
-    [DllImport("libc", EntryPoint = "madvise")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    private static extern int Advise(nint start, nuint length, int advice);
+    private void PopulateIfLinux(SafeFileHandle file, long start)
+    {
+        if (OperatingSystem.IsLinux())
+            Populate(file, start);
+    }
 
-    [DllImport("libc", EntryPoint = "mmap64")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    private static extern nint Map(nint at, nuint length, int protection, int flags, SafeFileHandle fd, long offset);
-
-    [DllImport("libc", EntryPoint = "munmap")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
-    private static extern int Unmap(nint start, nuint length);
-
+    [SupportedOSPlatform("linux")]
     private void Populate(SafeFileHandle file, long start)
     {
         var count = Math.Min(RegionBytes, RandomAccess.GetLength(file) - start);
         if (count <= 0)
             return;
-        var mapping = Map(0, nuint.CreateTruncating(count), 1, 1, file, start);
+        var mapping = NativeMethods.Mmap64(0, nuint.CreateTruncating(count), 1, 1, file, start);
         if (mapping == -1)
         {
             _ = Interlocked.Increment(ref _errors);
@@ -97,11 +92,11 @@ internal sealed class ReadPrefetcher
 
         try
         {
-            _ = Advise(mapping, nuint.CreateTruncating(count), 22) == 0 ? Interlocked.Increment(ref _populated) : Interlocked.Increment(ref _errors);
+            _ = NativeMethods.Madvise(mapping, nuint.CreateTruncating(count), 22) == 0 ? Interlocked.Increment(ref _populated) : Interlocked.Increment(ref _errors);
         }
         finally
         {
-            if (Unmap(mapping, nuint.CreateTruncating(count)) != 0)
+            if (NativeMethods.Munmap(mapping, nuint.CreateTruncating(count)) != 0)
                 _ = Interlocked.Increment(ref _errors);
         }
     }
