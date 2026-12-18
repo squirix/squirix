@@ -41,6 +41,8 @@ internal sealed partial class NodeCache<T> : ICacheOwner<T>, ICacheRawReader<T>,
         long? criticalMemoryThresholdBytes = null)
     {
         var payloads = storage.Payloads;
+        if (payloads != null && typeof(T) != typeof(StoredValue))
+            throw new NotSupportedException("A payload-backed Acorin cache supports only StoredValue values.");
         _compaction = payloads?.Compaction;
         _backing = payloads?.BackingStore;
         _eviction = eviction ?? new EngineEvictionOptions();
