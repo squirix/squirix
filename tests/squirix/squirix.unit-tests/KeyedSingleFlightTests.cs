@@ -139,6 +139,58 @@ public sealed class KeyedSingleFlightTests
         }
     }
 
+    /// <summary>Ensures a late caller observes a synchronous send failure through its returned task.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task LateCallerGetsFaultedTaskOnSendThrow(CancellationToken cancellationToken)
+    {
+        var flights = new KeyedSingleFlight<int, int>();
+        var state = new SingleFlightTestState();
+        var first = flights.RunAsync(
+            "k",
+            state,
+            static (testState, _) =>
+            {
+                testState.IncrementExecutions();
+                return Task.FromResult(5);
+            },
+            static async (testState, produced, ct) =>
+            {
+                _ = testState.IncrementSends();
+                _ = testState.SendStarted.TrySetResult();
+                await testState.Gate.Task.WaitAsync(ct);
+                return produced;
+            },
+            cancellationToken);
+        await state.SendStarted.Task.WaitAsync(cancellationToken);
+
+        Task<int> late;
+        try
+        {
+            late = flights.RunAsync(
+                "k",
+                state,
+                static (_, _) => Task.FromResult(0),
+                static (_, _, _) => throw new InvalidOperationException("sync send failure"),
+                cancellationToken);
+        }
+        finally
+        {
+            state.Gate.SetResult();
+        }
+
+        var error = await AsyncAssert.ThrowsAsync<InvalidOperationException, int>(
+            new ValueTask<int>(late),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
+
+        _ = await Assert.That(error.Message).IsEqualTo("sync send failure");
+        _ = await Assert.That(await first.WaitAsync(cancellationToken)).IsEqualTo(5);
+        _ = await Assert.That(state.Executions).IsEqualTo(1);
+        _ = await Assert.That(state.Sends).IsEqualTo(1);
+    }
+
     /// <summary>Ensures a caller that arrives after the last caller left a producing flight starts a new flight instead of joining the canceled one.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
