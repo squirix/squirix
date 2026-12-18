@@ -172,7 +172,7 @@ public sealed class EvictionTests : ServerUnitTestBase
     public async Task CapacityIsLocalToCacheAndOwner(CancellationToken cancellationToken)
     {
         var options = new EngineEvictionOptions { Capacity = 1 };
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), options, groupForKey: static key => key.Key[..1]);
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), options, groupForKey: static (_, key) => key[..1]);
         var one = new CacheKey("one", "a1");
         var otherOwner = new CacheKey("one", "b1");
         var otherCache = new CacheKey("two", "a1");

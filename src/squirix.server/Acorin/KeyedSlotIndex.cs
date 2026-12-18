@@ -23,7 +23,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
     private readonly SlotDirectory<T> _slots;
     private readonly Lock _writeLock;
     private readonly TimeProvider _timeProvider;
-    private ConcurrentDictionary<CacheKey, CacheSlot<T>>? _resident;
+    private ConcurrentDictionary<(string CacheName, string Key), CacheSlot<T>>? _resident;
     private Queue<Retirement>? _retirements;
     private long _nextRevision;
     private long _placementVersion;
@@ -183,11 +183,11 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
         var resident = _resident;
         if (resident == null)
         {
-            resident = new ConcurrentDictionary<CacheKey, CacheSlot<T>>();
+            resident = new ConcurrentDictionary<(string CacheName, string Key), CacheSlot<T>>();
             Volatile.Write(ref _resident, resident);
         }
 
-        resident[key] = node;
+        resident[(key.Namespace, key.Key)] = node;
         if (retiredRevision == 0)
             return;
 
@@ -212,13 +212,13 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
     {
         node = default;
         var resident = Volatile.Read(ref _resident);
-        return resident != null && resident.TryGetValue(new CacheKey(key.CacheName, key.Utf8.IsEmpty ? new string(key.Chars) : Encoding.UTF8.GetString(key.Utf8)), out node);
+        return resident != null && resident.TryGetValue((key.CacheName, key.Utf8.IsEmpty ? new string(key.Chars) : Encoding.UTF8.GetString(key.Utf8)), out node);
     }
 
     private void RemoveResident(CacheKey key)
     {
         var resident = _resident;
-        if (resident?.TryRemove(key, out _) == true && resident.IsEmpty)
+        if (resident?.TryRemove((key.Namespace, key.Key), out _) == true && resident.IsEmpty)
             Volatile.Write(ref _resident, null);
     }
 

@@ -51,7 +51,11 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
                     .ReturnsAsync(ValueTask.FromException<NodeCacheEntry<StoredValue>?>(fault));
         var factory = new ReplicaMutationFactory(faulting.Object, "g1", 1UL, TimeProvider.System, NullLogger.Instance);
 
-        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(factory.PrepareRemoveAsync("op-1", "cache", "k", 42UL, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(
+            factory.PrepareRemoveAsync("op-1", "cache", "k", 42UL, cancellationToken).AsTask(),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         _ = await Assert.That(thrown).IsSameReferenceAs(fault);
     }
@@ -80,7 +84,12 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
         await ReplicaCacheApplier.ApplyAsync(cache, await DecodeRecordAsync(absent), cancellationToken);
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(absent.OutcomePayload)).IsFalse();
 
-        var timed = factory.PrepareSet("op-3", "cache", "timed", new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), ExpiresUtc = DateTime.UtcNow.AddHours(1) }, 3UL);
+        var timed = factory.PrepareSet(
+            "op-3",
+            "cache",
+            "timed",
+            new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v1"), ExpiresUtc = DateTime.UtcNow.AddHours(1) },
+            3UL);
         await ReplicaCacheApplier.ApplyAsync(cache, await DecodeRecordAsync(timed), cancellationToken);
 
         var present = await factory.PrepareRemoveExpirationAsync("op-4", "cache", "timed", 4UL, cancellationToken);
@@ -222,9 +231,7 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
         {
             var cacheName = cacheKey.Namespace;
             var key = cacheKey.Key;
-            return _entries.Remove(Key(cacheName, key), out _)
-                ? ValueTask.FromResult(true)
-                : ValueTask.FromResult(false);
+            return _entries.Remove(Key(cacheName, key), out _) ? ValueTask.FromResult(true) : ValueTask.FromResult(false);
         }
 
         public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
@@ -236,7 +243,12 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
                 : ValueTask.FromResult(RemoveExpirationEntry(cacheName, key, entry));
         }
 
-        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
             var cacheName = cacheKey.Namespace;
             var key = cacheKey.Key;
@@ -255,7 +267,12 @@ public sealed class ReplicaMutationTests : ServerUnitTestBase
             return ValueTask.FromResult(true);
         }
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        public ValueTask<bool> TryAddEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<StoredValue> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null)
         {
             var cacheName = cacheKey.Namespace;
             var key = cacheKey.Key;

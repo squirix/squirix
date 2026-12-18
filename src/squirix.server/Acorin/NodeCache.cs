@@ -17,14 +17,14 @@ internal sealed partial class NodeCache<T> : ICacheOwner<T>, ICacheRawReader<T>,
     private readonly MemoryStore? _backing;
     private readonly PayloadStore.BackingCompaction? _compaction;
     private readonly EngineEvictionOptions _eviction;
-    private readonly Func<CacheKey, string>? _ownerForKey;
+    private readonly Func<string, string, string>? _ownerForKey;
 
     internal NodeCache(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
         EngineEvictionOptions? eviction = null,
         EngineExpiryAuthority expiry = EngineExpiryAuthority.LocalClock,
-        Func<CacheKey, string>? groupForKey = null,
+        Func<string, string, string>? groupForKey = null,
         long? criticalMemoryThresholdBytes = null,
         PayloadStore? payloads = null)
         : this(timeProvider, estimator, (payloads, false), eviction, expiry, groupForKey, criticalMemoryThresholdBytes)
@@ -37,7 +37,7 @@ internal sealed partial class NodeCache<T> : ICacheOwner<T>, ICacheRawReader<T>,
         (PayloadStore? Payloads, bool IndexRedisSlots) storage,
         EngineEvictionOptions? eviction = null,
         EngineExpiryAuthority expiry = EngineExpiryAuthority.LocalClock,
-        Func<CacheKey, string>? groupForKey = null,
+        Func<string, string, string>? groupForKey = null,
         long? criticalMemoryThresholdBytes = null)
     {
         var payloads = storage.Payloads;
@@ -127,7 +127,7 @@ internal sealed partial class NodeCache<T> : ICacheOwner<T>, ICacheRawReader<T>,
     {
         cancellationToken.ThrowIfCancellationRequested();
         var lookup = new CacheLookupKey(cacheName, default, key.Bytes.Span);
-        var policyGroup = HasCapacity ? PolicyGroup(cacheName, _ownerForKey?.Invoke(new CacheKey(cacheName, Encoding.UTF8.GetString(key.Bytes.Span))) ?? string.Empty) : null;
+        var policyGroup = HasCapacity ? PolicyGroup(cacheName, _ownerForKey?.Invoke(cacheName, Encoding.UTF8.GetString(key.Bytes.Span)) ?? string.Empty) : null;
         return TryRead(in lookup, key.Hash, policyGroup, true, out var read, key.Destination) ? new NodeCacheValueResult<T>(true, read.Value) : default;
     }
 
@@ -192,7 +192,7 @@ internal sealed partial class NodeCache<T> : ICacheOwner<T>, ICacheRawReader<T>,
         return group.AccessDistributed(key, refresh, cancellationToken, in prepared);
     }
 
-    public CacheKey? SelectCapacityVictim(CacheKey key) => HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key) ?? string.Empty).SelectCapacityVictim(key) : null;
+    public CacheKey? SelectCapacityVictim(CacheKey key) => HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty).SelectCapacityVictim(key) : null;
 
     CacheKey? ICacheOwner<T>.SelectPressureVictim(string group)
     {
@@ -230,7 +230,7 @@ internal sealed partial class NodeCache<T> : ICacheOwner<T>, ICacheRawReader<T>,
 
     private KeyedSlotIndex<T>.EncodedKey PrepareMutation(CacheKey key, Span<byte> scratch, out CacheGroup<T> group, out PreparedAcorinKey prepared)
     {
-        var policyGroup = HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key) ?? string.Empty) : null;
+        var policyGroup = HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty) : null;
         if (_backing == null)
         {
             group = policyGroup ?? _groups[key.GetHashCode() & (_groups.Length - 1)];
@@ -251,7 +251,7 @@ internal sealed partial class NodeCache<T> : ICacheOwner<T>, ICacheRawReader<T>,
         cancellationToken.ThrowIfCancellationRequested();
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         var hash = _backing == null ? key.GetHashCode() : 0;
-        return TryRead(in lookup, hash, HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key) ?? string.Empty) : null, live, out read);
+        return TryRead(in lookup, hash, HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty) : null, live, out read);
     }
 
     private bool TryRead(in CacheLookupKey lookup, int textHash, CacheGroup<T>? policyGroup, bool live, out CacheEntryRead<T> read, ValueReadBuffer? destination = null)

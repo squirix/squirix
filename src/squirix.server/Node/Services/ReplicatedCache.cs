@@ -54,7 +54,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var key = cacheKey.Key;
 
         await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var entry = await _inner.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
+        var entry = await _inner.GetEntryAsync(cacheKey, cancellationToken).ConfigureAwait(false);
         return IsExpired(entry?.ExpiresUtc) ? await ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false) : entry;
     }
 
@@ -71,7 +71,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var key = cacheKey.Key;
 
         await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var read = await _inner.GetValueWithDeadlineAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
+        var read = await _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken).ConfigureAwait(false);
         if (!IsExpired(read.ExpiresUtc))
             return new NodeCacheValueResult<StoredValue>(read.Found, read.Value);
 
@@ -90,7 +90,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var key = cacheKey.Key;
 
         await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var read = await _inner.GetValueWithDeadlineAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
+        var read = await _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken).ConfigureAwait(false);
         if (!IsExpired(read.ExpiresUtc))
             return read;
 

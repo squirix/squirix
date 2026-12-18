@@ -12,9 +12,9 @@ namespace Squirix.Server.Acorin;
 /// <typeparam name="T">The stored value type.</typeparam>
 /// <param name="Key">The key, or just its namespace for a packed record.</param>
 /// <param name="Value">The cached value or a reference to its packed record.</param>
-internal readonly record struct SlotPayload<T>(CacheKey Key, T? Value)
+internal readonly record struct SlotPayload<T>(SlotKey Key, T? Value)
 {
-    internal CacheKey FullKey => IsPacked ? Key with { Key = KeyText(Value) } : Key;
+    internal SlotKey FullKey => IsPacked ? Key with { Key = KeyText(Value) } : Key;
 
     private bool IsPacked => typeof(T) == typeof(StoredValue) && AsStored(Value).IsPageRecord;
 

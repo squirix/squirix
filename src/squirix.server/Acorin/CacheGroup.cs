@@ -42,7 +42,7 @@ internal sealed partial class CacheGroup<T> : ICacheStats, ICacheSnapshotReader<
         ICacheEntrySizeEstimator<T>? estimator,
         EngineEvictionOptions eviction,
         EngineExpiryAuthority expiry,
-        Func<CacheKey, string>? groupForKey,
+        Func<string, string, string>? groupForKey,
         (MemoryBudget? Budget, Lock? Gate) synchronization,
         (PayloadStore? Payloads, bool IndexRedisSlots) storage)
     {

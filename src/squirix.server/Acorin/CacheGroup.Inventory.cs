@@ -55,6 +55,14 @@ internal sealed partial class CacheGroup<T>
             return _store.TryGetLocked(key, out var node) && (includeExpired || !IsExpired(node.ExpiresUtc));
     }
 
+    internal bool IsIndexedKey(string cacheName, string key, bool includeExpired)
+    {
+        var lookup = new CacheLookupKey(cacheName, key);
+        var hash = CacheKey.LookupHash(cacheName, key);
+        lock (_lock)
+            return _store.TryGetLocked(in lookup, hash, out var node) && (includeExpired || !IsExpired(node.ExpiresUtc));
+    }
+
     private CacheKey[] CopyInventory(int? slot)
     {
         CacheKey[] keys;

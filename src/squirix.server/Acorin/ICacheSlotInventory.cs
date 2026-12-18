@@ -10,5 +10,5 @@ internal interface ICacheSlotInventory<T>
 {
     IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, CancellationToken cancellationToken);
 
-    IAsyncEnumerable<CacheKey> EnumerateScanKeysAsync(string cacheName, string afterKey, CancellationToken cancellationToken);
+    IAsyncEnumerable<string> EnumerateScanKeysAsync(string cacheName, string afterKey, CancellationToken cancellationToken);
 }

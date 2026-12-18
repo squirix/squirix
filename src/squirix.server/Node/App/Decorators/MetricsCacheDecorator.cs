@@ -29,12 +29,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.GetEntry,
-        static (inner, args, context, ct) => inner.GetEntryAsync(new CacheKey(args.CacheName, args.Key), ct, context),
-        new ReadKeyArgs(cacheName, key),
+        static (inner, args, context, ct) => inner.GetEntryAsync(args, ct, context),
+        cacheKey,
         CacheOperationClassifier.ClassifyNullableReferenceResult,
         request,
         cancellationToken);
@@ -43,12 +42,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.GetEntry,
-        static (inner, args, context, ct) => inner.GetValueWithDeadlineAsync(new CacheKey(args.CacheName, args.Key), ct, context),
-        new ReadKeyArgs(cacheName, key),
+        static (inner, args, context, ct) => inner.GetValueWithDeadlineAsync(args, ct, context),
+        cacheKey,
         static result => result.Found ? CacheOperationResults.Ok : CacheOperationResults.NotFound,
         request,
         cancellationToken);
@@ -57,12 +55,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.Get,
-        static (inner, args, context, ct) => inner.GetValueAsync(new CacheKey(args.CacheName, args.Key), ct, context),
-        new ReadKeyArgs(cacheName, key),
+        static (inner, args, context, ct) => inner.GetValueAsync(args, ct, context),
+        cacheKey,
         CacheOperationClassifier.ClassifyCacheValueResult,
         request,
         cancellationToken);
@@ -80,12 +77,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.Remove,
-        static (inner, args, context, ct) => inner.RemoveAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), ct, context),
-        new MutationKeyArgs(operationId, cacheName, key),
+        static (inner, args, context, ct) => inner.RemoveAsync(args.OperationId, args.Key, ct, context),
+        new MutationKeyArgs(operationId, cacheKey),
         CacheOperationClassifier.ClassifyFoundBool,
         request,
         cancellationToken);
@@ -94,12 +90,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.RemoveExpiration,
-        static (inner, args, context, ct) => inner.RemoveExpirationAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), ct, context),
-        new MutationKeyArgs(operationId, cacheName, key),
+        static (inner, args, context, ct) => inner.RemoveExpirationAsync(args.OperationId, args.Key, ct, context),
+        new MutationKeyArgs(operationId, cacheKey),
         CacheOperationClassifier.ClassifyFoundBool,
         request,
         cancellationToken);
@@ -108,12 +103,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.Set,
-        static (inner, args, context, ct) => inner.SetEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
-        new SetEntryArgs<T>(operationId, cacheName, key, entry),
+        static (inner, args, context, ct) => inner.SetEntryAsync(args.OperationId, args.Key, args.Entry, ct, context),
+        new SetEntryArgs<T>(operationId, cacheKey, entry),
         request,
         cancellationToken);
     }
@@ -121,12 +115,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.Touch,
-        static (inner, args, context, ct) => inner.TouchAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Expiration, ct, context),
-        new TouchArgs(operationId, cacheName, key, expiration),
+        static (inner, args, context, ct) => inner.TouchAsync(args.OperationId, args.Key, args.Expiration, ct, context),
+        new TouchArgs(operationId, cacheKey, expiration),
         CacheOperationClassifier.ClassifyFoundBool,
         request,
         cancellationToken);
@@ -135,12 +128,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.TryAdd,
-        static (inner, args, context, ct) => inner.TryAddEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
-        new SetEntryArgs<T>(operationId, cacheName, key, entry),
+        static (inner, args, context, ct) => inner.TryAddEntryAsync(args.OperationId, args.Key, args.Entry, ct, context),
+        new SetEntryArgs<T>(operationId, cacheKey, entry),
         CacheOperationClassifier.ClassifyFoundBool,
         request,
         cancellationToken);
@@ -149,12 +141,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.Update,
-        static (inner, args, context, ct) => inner.TryReplaceEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
-        new SetEntryArgs<T>(operationId, cacheName, key, entry),
+        static (inner, args, context, ct) => inner.TryReplaceEntryAsync(args.OperationId, args.Key, args.Entry, ct, context),
+        new SetEntryArgs<T>(operationId, cacheKey, entry),
         CacheOperationClassifier.ClassifyFoundBool,
         request,
         cancellationToken);
@@ -163,12 +154,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
             cacheName,
             CacheOperationNames.GetOrAdd,
-            static (inner, args, context, ct) => inner.AddOrGetAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
-            new SetEntryArgs<T>(operationId, cacheName, key, entry),
+            static (inner, args, context, ct) => inner.AddOrGetAsync(args.OperationId, args.Key, args.Entry, ct, context),
+            new SetEntryArgs<T>(operationId, cacheKey, entry),
             CacheOperationClassifier.ClassifyAddOrGetResult,
             request,
             cancellationToken);
@@ -177,12 +167,11 @@ internal sealed class MetricsCacheDecorator<T> : IRequestCache<T>
     public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
         var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return ObserveAsync(
         cacheName,
         CacheOperationNames.Update,
-        static (inner, args, context, ct) => inner.UpdateAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Value, ct, context),
-        new UpdateArgs<T>(operationId, cacheName, key, value),
+        static (inner, args, context, ct) => inner.UpdateAsync(args.OperationId, args.Key, args.Value, ct, context),
+        new UpdateArgs<T>(operationId, cacheKey, value),
         CacheOperationClassifier.ClassifyFoundBool,
         request,
         cancellationToken);

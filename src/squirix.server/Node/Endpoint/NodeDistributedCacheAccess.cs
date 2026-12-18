@@ -46,18 +46,19 @@ internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
 
         using (lease)
         {
+            var cacheKey = new CacheKey(cacheName, key);
             if (_local is not ReplicatedCache replicated)
-                return await AccessSingleAsync(cacheName, key, refresh, request?.LogScope, cancellationToken).ConfigureAwait(false);
+                return await AccessSingleAsync(cacheKey, refresh, request?.LogScope, cancellationToken).ConfigureAwait(false);
 
             if (refresh)
                 operationId = RpcMutationContracts.RequireOperationId(operationId);
-            return await replicated.AccessDistributedAsync(operationId, new CacheKey(cacheName, key), refresh, cancellationToken, request).ConfigureAwait(false);
+            return await replicated.AccessDistributedAsync(operationId, cacheKey, refresh, cancellationToken, request).ConfigureAwait(false);
         }
     }
 
-    private async ValueTask<ReadOnlyMemory<byte>?> AccessSingleAsync(string cacheName, string key, bool refresh, object? scope, CancellationToken cancellationToken)
+    private async ValueTask<ReadOnlyMemory<byte>?> AccessSingleAsync(CacheKey cacheKey, bool refresh, object? scope, CancellationToken cancellationToken)
     {
-        var entry = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
+        var entry = await _local.GetEntryAsync(cacheKey, cancellationToken).ConfigureAwait(false);
         if (entry == null)
             return null;
 
@@ -66,8 +67,8 @@ internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
         if (policy.SlidingTicks != null && !_physical.CanReadWithoutRenewal(entry))
         {
             result = _durable is { } durable
-                ? await durable.DistributedAccess.AccessDistributedAsync(string.Empty, new CacheKey(cacheName, key), refresh, cancellationToken, scope).ConfigureAwait(false)
-                : _physical.AccessDistributed(new CacheKey(cacheName, key), refresh, cancellationToken);
+                ? await durable.DistributedAccess.AccessDistributedAsync(string.Empty, cacheKey, refresh, cancellationToken, scope).ConfigureAwait(false)
+                : _physical.AccessDistributed(cacheKey, refresh, cancellationToken);
         }
 
         return result;

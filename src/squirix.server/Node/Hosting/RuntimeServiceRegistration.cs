@@ -128,7 +128,7 @@ internal static class RuntimeServiceRegistration
                 sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),
                 ToEngineOptions(sp.Require<EvictionOptions>()),
                 ToEngineAuthority(sp.Require<CacheExpiryAuthority>()),
-                (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null,
+                sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled) ? GroupForKey(sp.Require<INodeLocator>()) : null,
                 localWriteLimit,
                 sp.Require<PayloadStore>()));
             _ = services.Own<ICacheOwner<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
@@ -159,7 +159,7 @@ internal static class RuntimeServiceRegistration
         }
     }
 
-    private static Func<CacheKey, string> GroupForKey(INodeLocator owners) => key => owners.GetOwner(key.Namespace, key.Key);
+    private static Func<string, string, string> GroupForKey(INodeLocator owners) => owners.GetOwner;
 
     private static EngineEvictionOptions ToEngineOptions(EvictionOptions options) => new()
     {

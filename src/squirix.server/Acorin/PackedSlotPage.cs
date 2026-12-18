@@ -57,7 +57,7 @@ internal sealed class PackedSlotPage<T>
             return Volatile.Read(ref _fallback)?[slot] ?? default;
         var ns = Volatile.Read(ref _namespaces)?[slot] ?? _namespace;
         var record = StoredValue.FromPage(StoredValueKind.Binary, layout.Bytes, Offset(range), Size(range), true);
-        return new SlotPayload<T>(new CacheKey(ns, string.Empty), SlotPayload<T>.AsGeneric(record));
+        return new SlotPayload<T>(new SlotKey(ns, string.Empty), SlotPayload<T>.AsGeneric(record));
     }
 
     internal void Write(int slot, SlotPayload<T> payload)

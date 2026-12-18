@@ -10,11 +10,11 @@ internal sealed class CacheEviction<T>
 {
     private readonly EngineEvictionOptions _eviction;
     private readonly EngineExpiryAuthority _expiry;
-    private readonly Func<CacheKey, string>? _groupForKey;
+    private readonly Func<string, string, string>? _groupForKey;
     private readonly Dictionary<(string Namespace, string Group), EvictionScope<T>>? _scopes;
     private readonly SlotStore<T> _store;
 
-    internal CacheEviction(EngineEvictionOptions eviction, EngineExpiryAuthority expiry, Func<CacheKey, string>? groupForKey, SlotStore<T> store)
+    internal CacheEviction(EngineEvictionOptions eviction, EngineExpiryAuthority expiry, Func<string, string, string>? groupForKey, SlotStore<T> store)
     {
         _eviction = eviction;
         _expiry = expiry;
@@ -126,5 +126,5 @@ internal sealed class CacheEviction<T>
         return node.Occupant;
     }
 
-    private (string Namespace, string Group) ScopeOf(CacheKey key) => (_eviction.EvictOnMemoryPressure ? string.Empty : key.Namespace, _groupForKey?.Invoke(key) ?? string.Empty);
+    private (string Namespace, string Group) ScopeOf(CacheKey key) => (_eviction.EvictOnMemoryPressure ? string.Empty : key.Namespace, _groupForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty);
 }

@@ -30,131 +30,113 @@ internal sealed class DomainErrorMappingCacheDecorator<T> : IRequestCache<T>
         _pressure = pressure;
     }
 
-    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return WithMappingAsync(
-        static (inner, args, ct, context) => inner.GetEntryAsync(new CacheKey(args.CacheName, args.Key), ct, context),
-        new ReadKeyArgs(cacheName, key),
-        request,
-        cancellationToken);
+            static (inner, args, ct, context) => inner.AddOrGetAsync(args.OperationId, args.Key, args.Entry, ct, context),
+            new SetEntryArgs<T>(operationId, cacheKey, entry),
+            request,
+            cancellationToken);
     }
 
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
-    {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
-        return WithMappingAsync(
-        static (inner, args, ct, context) => inner.GetValueWithDeadlineAsync(new CacheKey(args.CacheName, args.Key), ct, context),
-        new ReadKeyArgs(cacheName, key),
+    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => WithMappingAsync(
+        static (inner, args, ct, context) => inner.GetEntryAsync(args, ct, context),
+        cacheKey,
         request,
         cancellationToken);
-    }
 
-    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
-    {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
-        return WithMappingAsync(
-        static (inner, args, ct, context) => inner.GetValueAsync(new CacheKey(args.CacheName, args.Key), ct, context),
-        new ReadKeyArgs(cacheName, key),
+    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => WithMappingAsync(
+        static (inner, args, ct, context) => inner.GetValueAsync(args, ct, context),
+        cacheKey,
         request,
         cancellationToken);
-    }
 
-    public ValueTask<NodeCacheValueResult<T>> GetValueUtf8Async(string cacheName, Utf8CacheKey key, CancellationToken cancellationToken, ICacheRequestContext? request = null) => WithMappingAsync(
-        static (inner, args, ct, context) => inner.GetValueUtf8Async(args.CacheName, args.Key, ct, context),
-        (CacheName: cacheName, Key: key),
-        request,
-        cancellationToken);
+    public ValueTask<NodeCacheValueResult<T>> GetValueUtf8Async(string cacheName, Utf8CacheKey key, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        WithMappingAsync(
+            static (inner, args, ct, context) => inner.GetValueUtf8Async(args.CacheName, args.Key, ct, context),
+            (CacheName: cacheName, Key: key),
+            request,
+            cancellationToken);
+
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        WithMappingAsync(static (inner, args, ct, context) => inner.GetValueWithDeadlineAsync(args, ct, context), cacheKey, request, cancellationToken);
 
     public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return WithMappingAsync(
-        static (inner, args, ct, context) => inner.RemoveAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), ct, context),
-        new MutationKeyArgs(operationId, cacheName, key),
-        request,
-        cancellationToken);
+            static (inner, args, ct, context) => inner.RemoveAsync(args.OperationId, args.Key, ct, context),
+            new MutationKeyArgs(operationId, cacheKey),
+            request,
+            cancellationToken);
     }
 
     public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return WithMappingAsync(
-        static (inner, args, ct, context) => inner.RemoveExpirationAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), ct, context),
-        new MutationKeyArgs(operationId, cacheName, key),
-        request,
-        cancellationToken);
+            static (inner, args, ct, context) => inner.RemoveExpirationAsync(args.OperationId, args.Key, ct, context),
+            new MutationKeyArgs(operationId, cacheKey),
+            request,
+            cancellationToken);
     }
 
     public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return WithMappingAsync(
-        static (inner, args, ct, context) => inner.SetEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
-        new SetEntryArgs<T>(operationId, cacheName, key, entry),
-        request,
-        cancellationToken);
+            static (inner, args, ct, context) => inner.SetEntryAsync(args.OperationId, args.Key, args.Entry, ct, context),
+            new SetEntryArgs<T>(operationId, cacheKey, entry),
+            request,
+            cancellationToken);
     }
 
     public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return WithMappingAsync(
-        static (inner, args, ct, context) => inner.TouchAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Expiration, ct, context),
-        new TouchArgs(operationId, cacheName, key, expiration),
-        request,
-        cancellationToken);
+            static (inner, args, ct, context) => inner.TouchAsync(args.OperationId, args.Key, args.Expiration, ct, context),
+            new TouchArgs(operationId, cacheKey, expiration),
+            request,
+            cancellationToken);
     }
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask<bool> TryAddEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return WithMappingAsync(
-        static (inner, args, ct, context) => inner.TryAddEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
-        new SetEntryArgs<T>(operationId, cacheName, key, entry),
-        request,
-        cancellationToken);
+            static (inner, args, ct, context) => inner.TryAddEntryAsync(args.OperationId, args.Key, args.Entry, ct, context),
+            new SetEntryArgs<T>(operationId, cacheKey, entry),
+            request,
+            cancellationToken);
     }
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    public ValueTask<bool> TryReplaceEntryAsync(
+        string operationId,
+        CacheKey cacheKey,
+        NodeCacheEntry<T> entry,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return WithMappingAsync(
-        static (inner, args, ct, context) => inner.TryReplaceEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
-        new SetEntryArgs<T>(operationId, cacheName, key, entry),
-        request,
-        cancellationToken);
-    }
-
-    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
-    {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
-        return WithMappingAsync(
-            static (inner, args, ct, context) => inner.AddOrGetAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
-            new SetEntryArgs<T>(operationId, cacheName, key, entry),
+            static (inner, args, ct, context) => inner.TryReplaceEntryAsync(args.OperationId, args.Key, args.Entry, ct, context),
+            new SetEntryArgs<T>(operationId, cacheKey, entry),
             request,
             cancellationToken);
     }
 
     public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
-        var cacheName = cacheKey.Namespace;
-        var key = cacheKey.Key;
         return WithMappingAsync(
-        static (inner, args, ct, context) => inner.UpdateAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Value, ct, context),
-        new UpdateArgs<T>(operationId, cacheName, key, value),
-        request,
-        cancellationToken);
+            static (inner, args, ct, context) => inner.UpdateAsync(args.OperationId, args.Key, args.Value, ct, context),
+            new UpdateArgs<T>(operationId, cacheKey, value),
+            request,
+            cancellationToken);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]

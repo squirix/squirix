@@ -28,7 +28,7 @@ internal sealed partial class NodeCache<T>
                     yield return entry;
         }
 
-        public async IAsyncEnumerable<CacheKey> EnumerateScanKeysAsync(string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<string> EnumerateScanKeysAsync(string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             var scratch = new string[ScanPageSize];
             var next = new List<ScanCandidate>(ScanPageSize);
@@ -41,9 +41,8 @@ internal sealed partial class NodeCache<T>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var candidate = next[i];
-                    var key = new CacheKey(cacheName, candidate.Key);
-                    if (candidate.Group.IsIndexedKey(key, false))
-                        yield return key;
+                    if (candidate.Group.IsIndexedKey(cacheName, candidate.Key, false))
+                        yield return candidate.Key;
                 }
 
                 if (count < ScanPageSize)

@@ -37,16 +37,16 @@ public sealed class OrderedScanTests
         _ = cache.Remove(new CacheKey(cacheName, "k012"), token);
         await cache.InsertRecoveryAsync(new CacheKey(cacheName, "k011a"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("restored")), token);
 
-        var keys = new List<CacheKey>();
+        var keys = new List<string>();
         await foreach (var key in cache.Inventory.EnumerateScanKeysAsync(cacheName, "k000", token))
             keys.Add(key);
 
         _ = await Assert.That(keys.Count).IsEqualTo(259);
-        _ = await Assert.That(keys[0]).IsEqualTo(new CacheKey(cacheName, "k001"));
-        _ = await Assert.That(keys[11]).IsEqualTo(new CacheKey(cacheName, "k011a"));
-        _ = await Assert.That(keys[12]).IsEqualTo(new CacheKey(cacheName, "k013"));
-        _ = await Assert.That(keys[^1]).IsEqualTo(new CacheKey(cacheName, "k259"));
+        _ = await Assert.That(keys[0]).IsEqualTo("k001");
+        _ = await Assert.That(keys[11]).IsEqualTo("k011a");
+        _ = await Assert.That(keys[12]).IsEqualTo("k013");
+        _ = await Assert.That(keys[^1]).IsEqualTo("k259");
         for (var i = 1; i < keys.Count; i++)
-            _ = await Assert.That(string.Equals(keys[i].Namespace, cacheName, StringComparison.Ordinal) && string.CompareOrdinal(keys[i - 1].Key, keys[i].Key) < 0).IsTrue();
+            _ = await Assert.That(string.CompareOrdinal(keys[i - 1], keys[i]) < 0).IsTrue();
     }
 }
