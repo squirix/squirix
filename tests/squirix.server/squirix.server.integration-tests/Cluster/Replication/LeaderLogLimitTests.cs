@@ -61,7 +61,7 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
         var cache = owner.GetCache<StoredValue>(CacheName);
         var large = new string('x', 64 * 1024);
         for (var i = 1; i <= Writes; i++)
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"{i}:{large}"), Version = i }, cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"{i}:{large}"), Version = i }, cancellationToken);
 
         // A commit returns once node-b acknowledges, while the send to the stopped node-c may still be in flight; until it fails, node-c
         // still counts as ready, and the owner keeps the log for it. Compacting before then would be refused as a follower behind.
@@ -130,7 +130,7 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
         var cache = owner.GetCache<StoredValue>(CacheName);
         var large = new string('x', 64 * 1024);
         for (var i = 1; i <= Writes; i++)
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"{i}:{large}"), Version = i }, cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"{i}:{large}"), Version = i }, cancellationToken);
 
         var eligibility = owner.GetRequiredService<ReplicaGroupRegistry>().EligibilityFor(OwnerId);
         var slot = SlotOf(owner, "node-c");

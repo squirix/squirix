@@ -37,13 +37,13 @@ internal static class TestDoubles
     /// <summary>Creates a cache mock whose encoded-length writes dispatch to the corresponding configured writes.</summary>
     /// <typeparam name="T">The cache value type.</typeparam>
     /// <returns>The strict cache mock.</returns>
-    internal static Mock<ILogicalNamespacedCache<T>> CreateCacheWithEntryWriteOverloads<T>()
+    internal static Mock<IRequestCache<T>> CreateCacheWithEntryWriteOverloads<T>()
     {
-        var cache = ILogicalNamespacedCache<T>.Mock(MockBehavior.Strict);
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<T>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
-                 .ReturnsAsync((operationId, cacheName, key, entry, _, token) => cache.Object.SetEntryAsync(operationId, cacheName, key, entry, token));
-        _ = cache.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<T>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
-                 .ReturnsAsync((operationId, cacheName, key, entry, _, token) => cache.Object.TryAddEntryAsync(operationId, cacheName, key, entry, token));
+        var cache = IRequestCache<T>.Mock(MockBehavior.Strict);
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<T>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync((operationId, cacheKey, entry, _, token, _) => cache.Object.SetEntryAsync(operationId, cacheKey, entry, token));
+        _ = cache.TryAddEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<T>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+                 .ReturnsAsync((operationId, cacheKey, entry, _, token, _) => cache.Object.TryAddEntryAsync(operationId, cacheKey, entry, token));
         return cache;
     }
 

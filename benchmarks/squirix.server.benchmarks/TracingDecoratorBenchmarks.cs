@@ -50,7 +50,7 @@ public class TracingDecoratorBenchmarks
     public async Task GetValueAsync()
     {
         for (var i = 0; i < OperationsPerInvoke; i++)
-            _ = await _cache.GetValueAsync(CacheName, KeyName, null, CancellationToken.None).ConfigureAwait(false);
+            _ = await _cache.GetValueAsync(new CacheKey(CacheName, KeyName), CancellationToken.None).ConfigureAwait(false);
     }
 
     /// <summary>Tracer that reports tracing as disabled, like a production node without a listener.</summary>
@@ -62,24 +62,23 @@ public class TracingDecoratorBenchmarks
     }
 
     /// <summary>Cache whose value reads complete synchronously.</summary>
-    private sealed class CompletedCache : ILogicalNamespacedCache<string>
+    private sealed class CompletedCache : IRequestCache<string>
     {
-        public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask<NodeCacheValueResult<string>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new NodeCacheValueResult<string>(true, "v"));
+        public ValueTask<NodeCacheValueResult<string>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(new NodeCacheValueResult<string>(true, "v"));
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<string> entry, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<string> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<string> entry, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<string> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, string? value, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, string? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => throw new NotSupportedException();
     }
 
     /// <summary>Journal coordinator whose appends do nothing and complete either synchronously or after a yield.</summary>

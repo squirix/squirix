@@ -21,11 +21,11 @@ internal static class CachePipelineRegistration
 {
     internal static NodeServices AddSquirixCachePipeline(this NodeServices services, bool persistenceEnabled = false, bool metricsEnabled = false, bool admitBeforeCommit = false, string? orderedReadCacheName = null)
     {
-        _ = services.Own(static sp => new ClientCache<StoredValue>(sp.Require<NodeCache<StoredValue>>()));
+        _ = services.Own(static sp => new RequestCacheAdapter<StoredValue>(sp.Require<NodeCache<StoredValue>>()));
 
         AddOwnershipGuardLayer(services, persistenceEnabled, orderedReadCacheName);
         AddCacheDecoratorChain(services, metricsEnabled, admitBeforeCommit);
-        _ = services.Own<ILogicalNamespacedCache<StoredValue>>(static sp => sp.Require<TracingCacheDecorator<StoredValue>>());
+        _ = services.Own<IRequestCache<StoredValue>>(static sp => sp.Require<TracingCacheDecorator<StoredValue>>());
         _ = services.Own<IDistributedCacheAccess>(static sp => new NodeDistributedCacheAccess(
             ResolveLocalCache(sp),
             sp.Require<ILocalCacheOwner<StoredValue>>(),
@@ -63,7 +63,7 @@ internal static class CachePipelineRegistration
     /// committed tombstone yet.
     /// </remarks>
     internal static MemoryAdmissionCacheDecorator<StoredValue> CreateAdmissionDecorator(
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         PressureGate gate,
         ICacheEntrySizeEstimator<StoredValue> estimator,
         Func<string, string, string, bool>? hasRecordedOutcome)
@@ -82,7 +82,7 @@ internal static class CachePipelineRegistration
     /// <summary>Resolves the owner-local cache: replicated commits on activated hosts, direct pipeline otherwise.</summary>
     /// <param name="sp">Service provider.</param>
     /// <returns>The local cache pipeline.</returns>
-    private static ILogicalNamespacedCache<StoredValue> ResolveLocalCache(IServiceProvider sp)
+    private static IRequestCache<StoredValue> ResolveLocalCache(IServiceProvider sp)
     {
         var inner = sp.Require<OwnerLocalCache>().Value;
 
@@ -151,7 +151,7 @@ internal static class CachePipelineRegistration
             sp.Require<TopologyOptions>().NodeId));
     }
 
-    private static ILogicalNamespacedCache<StoredValue> AfterMemoryAdmission(IServiceProvider services) =>
+    private static IRequestCache<StoredValue> AfterMemoryAdmission(IServiceProvider services) =>
         services.Find<MemoryAdmissionCacheDecorator<StoredValue>>() ?? ResolveLocalCache(services);
 
     private static void AddOwnershipGuardLayer(NodeServices services, bool persistenceEnabled, string? orderedReadCacheName)
@@ -163,7 +163,7 @@ internal static class CachePipelineRegistration
                 sp.Require<IServerLoggerFactory>().CreateLogger<DurableMutationExecutor>(),
                 UsesJournaledCapacity(sp)));
             _ = services.Own(sp => new JournalLoggingCacheDecorator<StoredValue>(
-                sp.Require<ClientCache<StoredValue>>(),
+                sp.Require<RequestCacheAdapter<StoredValue>>(),
                 sp.Require<IJournalCoordinator>(),
                 sp.Require<DurableMutationExecutor>(),
                 sp.Require<TimeProvider>(),
@@ -178,7 +178,7 @@ internal static class CachePipelineRegistration
             return;
         }
 
-        _ = services.Own(static sp => new OwnerLocalCache(sp.Require<ClientCache<StoredValue>>()));
+        _ = services.Own(static sp => new OwnerLocalCache(sp.Require<RequestCacheAdapter<StoredValue>>()));
     }
 
     private static bool UsesJournaledCapacity(IServiceProvider services) =>

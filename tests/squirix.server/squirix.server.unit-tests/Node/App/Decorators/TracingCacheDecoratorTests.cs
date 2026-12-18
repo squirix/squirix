@@ -42,18 +42,18 @@ public sealed class TracingCacheDecoratorTests
                 spans.Add(activity);
         };
         ActivitySource.AddActivityListener(listener);
-        var innerExpectations = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = innerExpectations.GetValueAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        var innerExpectations = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = innerExpectations.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                              .ReturnsAsync(ValueTask.FromResult(new NodeCacheValueResult<string>(false, null)));
-        _ = innerExpectations.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = innerExpectations.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                              .ReturnsAsync(ValueTask.CompletedTask);
-        _ = innerExpectations.AddOrGetAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = innerExpectations.AddOrGetAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                              .ReturnsAsync(ValueTask.FromResult(new NodeCacheAddOrGetResult<string>(false, new NodeCacheValueResult<string>(true, "existing"))));
         var cache = new TracingCacheDecorator<string>(innerExpectations.Object, nodeId);
 
-        _ = await cache.GetValueAsync("c", "k", null, cancellationToken);
-        await cache.SetEntryAsync("op", "c", "k", new NodeCacheEntry<string>("v"), null, cancellationToken);
-        _ = await cache.AddOrGetAsync("op", "c", "k", new NodeCacheEntry<string>("v"), null, cancellationToken);
+        _ = await cache.GetValueAsync(new CacheKey("c", "k"), cancellationToken);
+        await cache.SetEntryAsync("op", new CacheKey("c", "k"), new NodeCacheEntry<string>("v"), cancellationToken);
+        _ = await cache.AddOrGetAsync("op", new CacheKey("c", "k"), new NodeCacheEntry<string>("v"), cancellationToken);
 
         Activity[] captured;
         lock (spansLock)
@@ -75,15 +75,15 @@ public sealed class TracingCacheDecoratorTests
     public async Task ResultsAndFaultsPassThrough(CancellationToken cancellationToken)
     {
         var failure = new InvalidOperationException("set failed");
-        var innerExpectations = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = innerExpectations.GetValueAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        var innerExpectations = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = innerExpectations.GetValueAsync(Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                              .ReturnsAsync(ValueTask.FromResult(new NodeCacheValueResult<string>(true, "v")));
-        _ = innerExpectations.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>())
+        _ = innerExpectations.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                              .ReturnsAsync((_, _, _, _, _) => ValueTask.FromException(failure));
         var cache = new TracingCacheDecorator<string>(innerExpectations.Object, "node");
 
-        var result = await cache.GetValueAsync("c", "k", null, cancellationToken);
-        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(cache.SetEntryAsync("op", "c", "k", new NodeCacheEntry<string>("v"), null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var result = await cache.GetValueAsync(new CacheKey("c", "k"), cancellationToken);
+        var thrown = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(cache.SetEntryAsync("op", new CacheKey("c", "k"), new NodeCacheEntry<string>("v"), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(result).IsEqualTo(new NodeCacheValueResult<string>(true, "v"));
         _ = await Assert.That(thrown).IsSameReferenceAs(failure);

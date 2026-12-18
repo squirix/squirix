@@ -7,6 +7,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
@@ -71,7 +72,7 @@ public class ReplicaMemberPressureBenchmarks
         await _registry.OpenAsync(CancellationToken.None).ConfigureAwait(false);
 
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         var led = new ReplicaGroupCommitter[1];
         led[0] = new ReplicaGroupCommitter(
             _registry,

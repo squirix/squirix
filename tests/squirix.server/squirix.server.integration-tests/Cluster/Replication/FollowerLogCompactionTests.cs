@@ -63,7 +63,7 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
         var started = Stopwatch.GetTimestamp();
         for (var i = 1; i <= writes || compactions < requiredCompactions; i++)
         {
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, Entry(i), cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry(i), cancellationToken);
             var retention = await follower.GetRetentionAsync(cancellationToken);
             if (retention.SnapshotIndex != snapshotIndex)
             {
@@ -130,7 +130,7 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
         await WriteAsync(owner, key, writes + laterWrites + 1, 1, cancellationToken);
         await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, [(FollowerId, restarted)], cancellationToken);
         await AwaitAppliedAsync(restarted, (await GroupLog(owner).GetStatusAsync(cancellationToken)).LastLogIndex - 1, cancellationToken);
-        var value = (await LocalChain(restarted).GetEntryAsync(CacheName, key, cancellationToken))?.Value is { Kind: StoredValueKind.Text } text ? System.Text.Encoding.UTF8.GetString(text.Bytes) : null;
+        var value = (await LocalChain(restarted).GetEntryAsync(new CacheKey(CacheName, key), cancellationToken))?.Value is { Kind: StoredValueKind.Text } text ? System.Text.Encoding.UTF8.GetString(text.Bytes) : null;
         var expected = string.Equals(value, Value(writes + laterWrites), StringComparison.Ordinal) ||
                        string.Equals(value, Value(writes + laterWrites + 1), StringComparison.Ordinal);
         _ = await Assert.That(expected).IsTrue().Because($"The restarted follower must apply the committed entries above its snapshot; value {value}.");
@@ -161,7 +161,7 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
     /// <summary>Resolves the node's local cache chain below replication, which the group appliers write to.</summary>
     /// <param name="host">The node.</param>
     /// <returns>The local cache chain.</returns>
-    private static ILogicalNamespacedCache<StoredValue> LocalChain(ITestNodeHost host) =>
+    private static IRequestCache<StoredValue> LocalChain(ITestNodeHost host) =>
         host.Services.GetRequiredService<OwnerLocalCache>().Value;
 
     /// <summary>Replaces the group log maintenance schedule.</summary>
@@ -189,7 +189,7 @@ public sealed class FollowerLogCompactionTests : NodeIntegrationTestBase
     {
         var cache = owner.GetCache<StoredValue>(CacheName);
         for (var i = from; i < from + count; i++)
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, Entry(i), cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry(i), cancellationToken);
     }
 
     /// <summary>Waits until the follower holds and applied the committed writes, then persists its applied index as one maintenance pass does.</summary>

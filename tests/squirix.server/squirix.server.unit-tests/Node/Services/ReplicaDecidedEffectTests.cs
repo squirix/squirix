@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
@@ -136,7 +137,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         var late = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(90)), CacheExpiryAuthority.CommittedRecords);
         await early.ApplyAsync(set, cancellationToken);
         await late.ApplyAsync(set, cancellationToken);
-        _ = await Assert.That(StoredValueProbe.Text((await late.Cache.GetEntryAsync(CacheName, Key, cancellationToken))?.Value)).IsEqualTo("v1");
+        _ = await Assert.That(StoredValueProbe.Text((await late.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v1");
 
         leaderClock.Advance(Ttl);
         var (tombstone, _) = await leader.Factory.PrepareExpireAsync(CacheName, Key, 2UL, cancellationToken);
@@ -245,7 +246,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
 
         var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload);
         _ = await Assert.That(record?.ExpiresUtcTicks).IsEqualTo(harness.Now.Ticks + TimeSpan.TicksPerMillisecond);
-        _ = await Assert.That(StoredValueProbe.Text((await harness.Cache.GetEntryAsync(CacheName, Key, cancellationToken))?.Value)).IsEqualTo("v");
+        _ = await Assert.That(StoredValueProbe.Text((await harness.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v");
     }
 
     /// <summary>A touch decided while the key was live writes the decided deadline even when the key expired before the apply.</summary>
@@ -264,7 +265,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(prepared.OutcomePayload)).IsTrue();
         var raw = harness.Raw(cancellationToken);
         _ = await Assert.That(raw?.ExpiresUtc).IsEqualTo(decided);
-        _ = await Assert.That(StoredValueProbe.Text((await harness.Cache.GetEntryAsync(CacheName, Key, cancellationToken))?.Value)).IsEqualTo("v1");
+        _ = await Assert.That(StoredValueProbe.Text((await harness.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v1");
     }
 
     /// <summary>A touch keeps the version and the tags of the entry it decided on.</summary>
@@ -346,11 +347,11 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
         {
             Clock = clock;
             _physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: expiry);
-            Cache = new ClientCache<StoredValue>(_physical);
+            Cache = new RequestCacheAdapter<StoredValue>(_physical);
             Factory = new ReplicaMutationFactory(Cache, "g1", 1UL, clock, NullLogger.Instance);
         }
 
-        internal ClientCache<StoredValue> Cache { get; }
+        internal RequestCacheAdapter<StoredValue> Cache { get; }
 
         internal FakeTimeProvider Clock { get; }
 

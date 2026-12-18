@@ -16,14 +16,14 @@ namespace Squirix.Server.Node.Endpoint;
 [Immutable]
 internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
 {
-    private readonly ILogicalNamespacedCache<StoredValue> _local;
+    private readonly IRequestCache<StoredValue> _local;
     private readonly ILocalCacheOwner<StoredValue> _physical;
     private readonly JournalLoggingCacheDecorator<StoredValue>? _durable;
     private readonly IBackpressureGate _gate;
     private readonly IBackpressureClientIdResolver _clients;
 
     internal NodeDistributedCacheAccess(
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         ILocalCacheOwner<StoredValue> physical,
         JournalLoggingCacheDecorator<StoredValue>? durable,
         IBackpressureGate gate,
@@ -51,13 +51,13 @@ internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
 
             if (refresh)
                 operationId = RpcMutationContracts.RequireOperationId(operationId);
-            return await replicated.AccessDistributedAsync(operationId, cacheName, key, refresh, cancellationToken, request).ConfigureAwait(false);
+            return await replicated.AccessDistributedAsync(operationId, new CacheKey(cacheName, key), refresh, cancellationToken, request).ConfigureAwait(false);
         }
     }
 
     private async ValueTask<ReadOnlyMemory<byte>?> AccessSingleAsync(string cacheName, string key, bool refresh, object? scope, CancellationToken cancellationToken)
     {
-        var entry = await _local.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var entry = await _local.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         if (entry == null)
             return null;
 
@@ -66,7 +66,7 @@ internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
         if (policy.SlidingTicks != null && !_physical.CanReadWithoutRenewal(entry))
         {
             result = _durable is { } durable
-                ? await durable.DistributedAccess.AccessDistributedAsync(string.Empty, cacheName, key, refresh, cancellationToken, scope).ConfigureAwait(false)
+                ? await durable.DistributedAccess.AccessDistributedAsync(string.Empty, new CacheKey(cacheName, key), refresh, cancellationToken, scope).ConfigureAwait(false)
                 : _physical.AccessDistributed(new CacheKey(cacheName, key), refresh, cancellationToken);
         }
 

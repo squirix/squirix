@@ -108,7 +108,7 @@ internal static class ReplicaCommitterDoubles
     /// it records the keys of the writes applied after recovery.
     /// </summary>
     [ThreadSafe]
-    internal sealed class ScriptedApplyCache : ILogicalNamespacedCache<StoredValue>
+    internal sealed class ScriptedApplyCache : IRequestCache<StoredValue>
     {
         private readonly TaskCompletionSource _applyEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _applyReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -135,22 +135,23 @@ internal static class ReplicaCommitterDoubles
         /// <summary>Gets the number of entry reads, which the prepare of a conditional write issues.</summary>
         internal int EntryReads => Volatile.Read(ref _entryReads);
 
-        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken)
+        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
             _ = Interlocked.Increment(ref _entryReads);
             return ValueTask.FromResult<NodeCacheEntry<StoredValue>?>(null);
         }
 
-        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(new NodeCacheValueResult<StoredValue>(false, default));
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken)
+        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
+            var key = cacheKey.Key;
             var attempt = Interlocked.Increment(ref _applyAttempts);
             _ = _applyEntered.TrySetResult();
             if (attempt >= FailFromApply)
@@ -166,12 +167,12 @@ internal static class ReplicaCommitterDoubles
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) =>
+        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, StoredValue value, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
         internal void Recover() => _recovered.Write(true);
 

@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
@@ -25,7 +26,7 @@ public sealed class ConditionalReplacementDurabilityTests : IsolatedStorageTestB
         var harness = new FusedWriteHarness(Dir, journal);
         var initial = FusedWriteHarness.Set(string.Empty, "initial", ttl: TimeSpan.FromMinutes(1));
         _ = await harness.Adapter.Mutations.SetEntryAsync(initial, cancellationToken);
-        var before = await harness.Cache.GetEntryAsync(initial.CacheName, initial.Key, null, cancellationToken);
+        var before = await harness.Cache.GetEntryAsync(new CacheKey(initial.CacheName, initial.Key), cancellationToken);
         journal.Writer.Write.Arm();
         var replacement = FusedWriteHarness.Set(string.Empty, "replacement", ttl: TimeSpan.FromMinutes(2));
         var writing = harness.Adapter.Mutations.ReplaceEntryIfPresentAsync(replacement, cancellationToken).AsTask();
@@ -45,7 +46,7 @@ public sealed class ConditionalReplacementDurabilityTests : IsolatedStorageTestB
             journal.Writer.Write.Release();
         }
 
-        var after = await harness.Cache.GetEntryAsync(initial.CacheName, initial.Key, null, cancellationToken);
+        var after = await harness.Cache.GetEntryAsync(new CacheKey(initial.CacheName, initial.Key), cancellationToken);
         _ = await Assert.That(after!.ExpiresUtc).IsEqualTo(before!.ExpiresUtc);
         _ = await Assert.That(after.Value.Memory.Span.SequenceEqual(before.Value.Memory.Span)).IsTrue();
         _ = await Assert.That(harness.ReadFrames(cancellationToken).Count).IsEqualTo(1);
@@ -75,7 +76,7 @@ public sealed class ConditionalReplacementDurabilityTests : IsolatedStorageTestB
 
             _ = await Assert.That((await replacing).Updated).IsTrue();
             _ = await competing;
-            var stored = await harness.Cache.GetEntryAsync(initial.CacheName, initial.Key, null, cancellationToken);
+            var stored = await harness.Cache.GetEntryAsync(new CacheKey(initial.CacheName, initial.Key), cancellationToken);
             _ = await Assert.That(stored!.ExpiresUtc).IsEqualTo(harness.Clock.GetUtcNow().UtcDateTime.AddMinutes(3));
             _ = await Assert.That(stored.Value.Memory.Span.SequenceEqual(native.Entry!.Value.Value!.JsonUtf8.Span)).IsTrue();
             _ = await Assert.That(harness.ReadFrames(cancellationToken).Count).IsEqualTo(3);

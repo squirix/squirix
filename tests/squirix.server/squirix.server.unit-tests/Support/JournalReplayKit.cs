@@ -102,7 +102,7 @@ internal sealed class JournalReplayKit
             out _);
         var physical = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
         var cache = new JournalLoggingCacheDecorator<string>(
-            new ClientCache<string>(physical),
+            new RequestCacheAdapter<string>(physical),
             journal,
             new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
             clock,
@@ -230,7 +230,7 @@ internal sealed class JournalReplayKit
         await using var session = await OpenAsync(clock, cancellationToken);
         var coordinator = (await Assert.That(session.Journal).IsTypeOf<JournalCoordinator>())!;
         var writeStart = clock.GetUtcNow().UtcDateTime;
-        await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v", expiration: ttl), null, cancellationToken);
+        await session.Cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiration: ttl), cancellationToken);
         var snapshotted = session.Physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
         _ = await Assert.That(snapshotted).IsNotNull();
 

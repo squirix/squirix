@@ -42,36 +42,40 @@ public sealed class ReplicaPendingApplyScopeTests : IsolatedStorageTestBase
 
     /// <summary>Records the apply context after an injected failure on the first write.</summary>
     [ThreadSafe]
-    private sealed class ScopeRecordingCache : ILogicalNamespacedCache<StoredValue>, IReplicaCacheMutations<StoredValue>
+    private sealed class ScopeRecordingCache : IRequestCache<StoredValue>, IReplicaCacheMutations<StoredValue>
     {
         private readonly ConcurrentQueue<(string Key, bool ReplicaApply)> _applied = new();
         private int _failNext = 1;
 
-        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult<NodeCacheEntry<StoredValue>?>(null);
+        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+            ValueTask.FromResult<NodeCacheEntry<StoredValue>?>(null);
 
-        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(new NodeCacheValueResult<StoredValue>(false, default));
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) =>
-            ApplyAsync(key, false);
+        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var key = cacheKey.Key;
+            return ApplyAsync(key, false);
+        }
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, int? encodedLength, (bool ReplicaApply, object? Scope) mutation, CancellationToken cancellationToken) =>
-            ApplyAsync(key, mutation.ReplicaApply);
+        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, int? encodedLength, (bool ReplicaApply, object? Scope) mutation, CancellationToken cancellationToken) =>
+            ApplyAsync(cacheKey.Key, mutation.ReplicaApply);
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, bool replicaApply, CancellationToken cancellationToken, object? scope = null) =>
-            RemoveAsync(operationId, cacheName, key, cancellationToken);
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, bool replicaApply, CancellationToken cancellationToken, object? scope = null) =>
+            RemoveAsync(operationId, cacheKey, cancellationToken);
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) =>
+        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, StoredValue value, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
 
         internal string[] AppliedKeys()
         {

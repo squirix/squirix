@@ -27,7 +27,7 @@ internal static class NodeEndpointServiceRegistration
         internal NodeServices AddSquirixNodeEndpointServices(bool persistenceEnabled = false)
         {
             _ = services.Own<IInboundEndpointCacheOperations<StoredValue>>(static sp =>
-                new InboundEndpointCacheOperations<StoredValue>(sp.Require<ILogicalNamespacedCache<StoredValue>>()));
+                new InboundEndpointCacheOperations<StoredValue>(sp.Require<IRequestCache<StoredValue>>()));
             if (persistenceEnabled)
             {
                 _ = services.Own<IHealthReadyDetailsProvider>(static sp => new HealthReadyDetailsProvider(

@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -82,7 +83,7 @@ public sealed class ReplicaApplyBlockTests : ServerUnitTestBase
         var writes = 0;
         var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>())
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync((_, _, _, _, _) =>
                   {
                       var write = Interlocked.Increment(ref writes);
@@ -223,7 +224,7 @@ public sealed class ReplicaApplyBlockTests : ServerUnitTestBase
         var writes = 0;
         var reapplied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cache = TestDoubles.CreateCacheWithEntryWriteOverloads<StoredValue>();
-        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>())
+        _ = cache.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync((_, _, _, _, _) =>
                   {
                       if (Interlocked.Increment(ref writes) == 1)

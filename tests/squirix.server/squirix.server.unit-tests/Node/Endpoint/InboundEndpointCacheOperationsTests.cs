@@ -126,7 +126,7 @@ public sealed class InboundEndpointCacheOperationsTests
         _ = await Assert.That(accented.Message).Contains("invalid characters", StringComparison.Ordinal);
     }
 
-    private static InboundEndpointCacheOperations<string> CreateOperations() => new(ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict).Object);
+    private static InboundEndpointCacheOperations<string> CreateOperations() => new(IRequestCache<string>.Mock(MockBehavior.Strict).Object);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference[] CreateRequestFacades(InboundEndpointCacheOperations<string> operations)

@@ -8,6 +8,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.MemoryPressure;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -36,7 +37,7 @@ public class CacheWriteSizingBenchmarks
         _value = StoredValue.FromText(new string(Unicode ? '\u754c' : 'x', Length));
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
-        var client = new ClientCache<StoredValue>(physical);
+        var client = new RequestCacheAdapter<StoredValue>(physical);
         var gate = new PressureGate(
             new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1_000_000_000 }),
             new MemoryUsageAccounting(physical),
@@ -49,7 +50,7 @@ public class CacheWriteSizingBenchmarks
     /// <returns>The completion of the write.</returns>
     /// <exception cref="InvalidOperationException">The benchmark has not been initialized.</exception>
     [Benchmark]
-    public ValueTask SetAsync() => ThrowHelper.Required(_cache, "Benchmark was not initialized.").SetEntryAsync("op", "cache", "key", new NodeCacheEntry<StoredValue>(_value), null, CancellationToken.None);
+    public ValueTask SetAsync() => ThrowHelper.Required(_cache, "Benchmark was not initialized.").SetEntryAsync("op", new CacheKey("cache", "key"), new NodeCacheEntry<StoredValue>(_value), CancellationToken.None);
 
     /// <summary>Releases the instruments.</summary>
     [GlobalCleanup]

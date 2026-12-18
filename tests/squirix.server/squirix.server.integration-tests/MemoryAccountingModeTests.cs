@@ -39,9 +39,9 @@ public sealed class MemoryAccountingModeTests : NodeIntegrationTestBase
         _ = await Assert.That(node.GetService<PressureGate>()).IsNull();
         _ = await Assert.That(node.GetService<ICriticalMemoryPressureReader>()).IsNull();
         _ = await Assert.That(node.GetService<MemoryPressureMetrics>()).IsNull();
-        var cache = node.GetRequiredService<ILogicalNamespacedCache<StoredValue>>();
-        await cache.SetEntryAsync(string.Empty, "users", "alice", BuildEntry("ok"), cancellationToken);
-        var read = await cache.GetValueAsync("users", "alice", cancellationToken);
+        var cache = node.GetRequiredService<IRequestCache<StoredValue>>();
+        await cache.SetEntryAsync(string.Empty, new CacheKey("users", "alice"), BuildEntry("ok"), cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey("users", "alice"), cancellationToken);
         _ = await Assert.That(read.Found).IsTrue();
         _ = await Assert.That(node.GetRequiredService<ILocalCacheStats>().EstimatedBytes).IsEqualTo(0L);
     }
@@ -60,19 +60,19 @@ public sealed class MemoryAccountingModeTests : NodeIntegrationTestBase
         };
         await using var cluster = await StartClusterAsync("n1", options, cancellationToken);
         var node = cluster["n1"];
-        var cache = node.GetRequiredService<ILogicalNamespacedCache<StoredValue>>();
+        var cache = node.GetRequiredService<IRequestCache<StoredValue>>();
         var stats = node.GetRequiredService<IMemoryUsageAccounting>();
-        await cache.SetEntryAsync(string.Empty, "users", "alice", BuildEntry("small"), cancellationToken);
+        await cache.SetEntryAsync(string.Empty, new CacheKey("users", "alice"), BuildEntry("small"), cancellationToken);
         var bytes = stats.ReadEstimatedBytes();
         _ = await Assert.That(bytes).IsGreaterThan(0L);
         var large = BuildEntry(new string('v', 4096));
-        var write = cache.SetEntryAsync(string.Empty, "users", "alice", large, cancellationToken);
+        var write = cache.SetEntryAsync(string.Empty, new CacheKey("users", "alice"), large, cancellationToken);
         _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(write, TimeSpan.FromSeconds(5), TimeProvider.System, cancellationToken);
         _ = await Assert.That(stats.ReadEstimatedBytes()).IsEqualTo(bytes);
         _ = await Assert.That(stats.ReadRejectedWriteCount()).IsEqualTo(1L);
-        var read = await cache.GetValueAsync("users", "alice", cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey("users", "alice"), cancellationToken);
         _ = await Assert.That(read.Value.Memory.Length).IsEqualTo(5);
-        _ = await Assert.That(await cache.RemoveAsync(string.Empty, "users", "alice", cancellationToken)).IsTrue();
+        _ = await Assert.That(await cache.RemoveAsync(string.Empty, new CacheKey("users", "alice"), cancellationToken)).IsTrue();
         _ = await Assert.That(stats.ReadEstimatedBytes()).IsEqualTo(0L);
     }
 }

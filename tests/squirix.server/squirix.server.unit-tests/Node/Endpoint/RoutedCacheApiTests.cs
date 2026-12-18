@@ -16,7 +16,7 @@ public sealed class RoutedCacheApiTests
     [Test]
     public void ConstructorRequiresCacheName()
     {
-        var namespaced = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict).Object;
+        var namespaced = IRequestCache<string>.Mock(MockBehavior.Strict).Object;
         const string? cacheName = null;
         _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(namespaced, cacheName, static (ns, name) => _ = new RoutedCacheApi<string>(ns, name!));
     }
@@ -25,7 +25,7 @@ public sealed class RoutedCacheApiTests
     [Test]
     public void ConstructorRequiresNamespacedCache()
     {
-        ILogicalNamespacedCache<string>? namespaced = null;
+        IRequestCache<string>? namespaced = null;
         _ = NodeExceptionAssert.For<ArgumentNullException>().Throws(namespaced, static ns => _ = new RoutedCacheApi<string>(ns!, "cache-a"));
     }
 }

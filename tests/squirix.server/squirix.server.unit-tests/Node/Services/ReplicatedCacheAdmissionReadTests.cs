@@ -39,7 +39,7 @@ public sealed class ReplicatedCacheAdmissionReadTests : ServerUnitTestBase
         var gateway = new ScriptedGateway();
         await using var committers = Lead(registry, gateway, cache);
         _ = await AuthorizeAsync(registry, committers, cancellationToken);
-        await cache.SetEntryAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), Entry("b"), cancellationToken);
         var logIndexBefore = await LastLogIndexAsync(registry, cancellationToken);
         using var meter = new Meter("test");
         var admission = CreateAdmission(new ReplicatedCache(cache, committers, true), meter);
@@ -68,7 +68,7 @@ public sealed class ReplicatedCacheAdmissionReadTests : ServerUnitTestBase
         var cache = new StubCache();
         await using var committers = Lead(registry, gateway, cache);
         _ = await AuthorizeAsync(registry, committers, cancellationToken);
-        await cache.SetEntryAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), Entry("b"), cancellationToken);
         registry.StateFor("n2").BecomeFollower(2UL, false);
         var sentBefore = gateway.Requests;
         using var meter = new Meter("test");
@@ -99,7 +99,7 @@ public sealed class ReplicatedCacheAdmissionReadTests : ServerUnitTestBase
         var cache = new StubCache();
         await using var committers = Lead(registry, gateway, cache);
         _ = await AuthorizeAsync(registry, committers, cancellationToken);
-        await cache.SetEntryAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), Entry("b"), cancellationToken);
         gateway.Set("n2", FollowerMode.Down);
         gateway.Set("n3", FollowerMode.Down);
         var logIndexBefore = await LastLogIndexAsync(registry, cancellationToken);
@@ -134,7 +134,7 @@ public sealed class ReplicatedCacheAdmissionReadTests : ServerUnitTestBase
         using var meter = new Meter("test");
         var admission = CreateAdmission(new ReplicatedCache(cache, committers, true), meter);
 
-        var updating = admission.UpdateAsync(NewOperationId(), CacheName, "b", StoredValue.FromText("c"), null, cancellationToken).AsTask();
+        var updating = admission.UpdateAsync(NewOperationId(), new CacheKey(CacheName, "b"), StoredValue.FromText("c"), cancellationToken).AsTask();
         var waited = !updating.IsCompleted;
         time.Advance(ElectionTiming.ElectionTimeout);
         var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(updating, HangGuard, TimeProvider.System, cancellationToken);
@@ -151,9 +151,9 @@ public sealed class ReplicatedCacheAdmissionReadTests : ServerUnitTestBase
         CancellationToken cancellationToken)
     {
         if (getOrAdd)
-            return await admission.AddOrGetAsync(operationId, CacheName, "b", Entry("c"), null, cancellationToken);
+            return await admission.AddOrGetAsync(operationId, new CacheKey(CacheName, "b"), Entry("c"), cancellationToken);
 
-        var added = await admission.TryAddEntryAsync(operationId, CacheName, "b", Entry("c"), null, cancellationToken);
+        var added = await admission.TryAddEntryAsync(operationId, new CacheKey(CacheName, "b"), Entry("c"), cancellationToken);
         return new NodeCacheAddOrGetResult<StoredValue>(added, default);
     }
 }

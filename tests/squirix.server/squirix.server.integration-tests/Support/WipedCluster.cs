@@ -113,8 +113,8 @@ internal static class WipedCluster
         var cache = host.GetCache<StoredValue>(CacheName);
         var key = host.FindKeyOwnedBy(CacheName, ownerId);
 
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("kept"), Version = 1 }, cancellationToken);
-        var read = await cache.GetValueAsync(CacheName, key, cancellationToken);
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("kept"), Version = 1 }, cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey(CacheName, key), cancellationToken);
 
         _ = await Assert.That((read.Found, StoredValueProbe.Text(read.Value))).IsEqualTo((true, "kept"));
     }
@@ -129,7 +129,7 @@ internal static class WipedCluster
         var cache = host.GetCache<StoredValue>(CacheName);
         var key = host.FindKeyOwnedBy(CacheName, ownerId);
 
-        var failure = await NodeAsyncAssert.ThrowsAnyAsync<ServerCallException>(cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("refused"), Version = 1 }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var failure = await NodeAsyncAssert.ThrowsAnyAsync<ServerCallException>(cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("refused"), Version = 1 }, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
     }

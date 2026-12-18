@@ -25,14 +25,14 @@ namespace Squirix.Server.Node.Services;
 internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 {
     private readonly ReplicaGroupCommitters _committers;
-    private readonly ILogicalNamespacedCache<StoredValue> _inner;
+    private readonly IRequestCache<StoredValue> _inner;
     private readonly bool _quorumReads;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicatedCache" /> class.</summary>
     /// <param name="inner">Local cache pipeline used for reads and ordered applies.</param>
     /// <param name="committers">The serialized replicated committers of the led groups.</param>
     /// <param name="quorumReads">Whether reads fence on the elected leader of their group; only for groups led by election.</param>
-    internal ReplicatedCache(ILogicalNamespacedCache<StoredValue> inner, ReplicaGroupCommitters committers, bool quorumReads = false)
+    internal ReplicatedCache(IRequestCache<StoredValue> inner, ReplicaGroupCommitters committers, bool quorumReads = false)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(committers);
@@ -48,10 +48,13 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// of the group this node leads statically is refused (Unavailable) while its copy is not complete.
     /// </exception>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public async ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var entry = await _inner.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var entry = await _inner.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         return IsExpired(entry?.ExpiresUtc) ? await ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false) : entry;
     }
 
@@ -62,10 +65,13 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// </exception>
     /// <remarks>Reads the value and the deadline of a live entry without building the entry; only an expired entry is read whole, by the tombstone decision.</remarks>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public async ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var read = await _inner.GetValueWithDeadlineAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var read = await _inner.GetValueWithDeadlineAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         if (!IsExpired(read.ExpiresUtc))
             return new NodeCacheValueResult<StoredValue>(read.Found, read.Value);
 
@@ -76,13 +82,15 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// <inheritdoc />
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(
-        string cacheName,
-        string key,
-        ICacheRequestContext? request,
-        CancellationToken cancellationToken)
+        CacheKey cacheKey,
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var read = await _inner.GetValueWithDeadlineAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var read = await _inner.GetValueWithDeadlineAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         if (!IsExpired(read.ExpiresUtc))
             return read;
 
@@ -91,46 +99,71 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     }
 
     /// <inheritdoc />
-    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => new(
+    public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return new(
         _committers.ForKey(cacheName, key).CommitRemoveAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
+    }
 
     /// <inheritdoc />
-    public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => new(
+    public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return new(
         _committers.ForKey(cacheName, key).CommitRemoveExpirationAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
+    }
 
     /// <inheritdoc />
     public ValueTask SetEntryAsync(
         string operationId,
-        string cacheName,
-        string key,
+        CacheKey cacheKey,
         NodeCacheEntry<StoredValue> entry,
-        ICacheRequestContext? request,
-        CancellationToken cancellationToken) => new(_committers.ForKey(cacheName, key).CommitSetAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
+        return new(_committers.ForKey(cacheName, key).CommitSetAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+    }
 
     /// <inheritdoc />
     public ValueTask<bool> TryReplaceEntryAsync(
         string operationId,
-        string cacheName,
-        string key,
+        CacheKey cacheKey,
         NodeCacheEntry<StoredValue> entry,
-        ICacheRequestContext? request,
-        CancellationToken cancellationToken) =>
-        new(_committers.ForKey(cacheName, key).CommitReplaceEntryAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
+        return new(_committers.ForKey(cacheName, key).CommitReplaceEntryAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+    }
 
     /// <inheritdoc />
-    public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        new(_committers.ForKey(cacheName, key).CommitTouchAsync(operationId, cacheName, key, expiration, cancellationToken, request?.LogScope));
+    public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return new(_committers.ForKey(cacheName, key).CommitTouchAsync(operationId, cacheName, key, expiration, cancellationToken, request?.LogScope));
+    }
 
     /// <inheritdoc />
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<bool> TryAddEntryAsync(
         string operationId,
-        string cacheName,
-        string key,
+        CacheKey cacheKey,
         NodeCacheEntry<StoredValue> entry,
-        ICacheRequestContext? request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         var committer = _committers.ForKey(cacheName, key);
         var live = await ExistingForAddAsync(committer, operationId, cacheName, key, cancellationToken).ConfigureAwait(false);
         return live == null && await committer.CommitTryAddAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope).ConfigureAwait(false);
@@ -140,19 +173,21 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<NodeCacheAddOrGetResult<StoredValue>> AddOrGetAsync(
         string operationId,
-        string cacheName,
-        string key,
+        CacheKey cacheKey,
         NodeCacheEntry<StoredValue> entry,
-        ICacheRequestContext? request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         var committer = _committers.ForKey(cacheName, key);
         var live = await ExistingForAddAsync(committer, operationId, cacheName, key, cancellationToken).ConfigureAwait(false);
         if (live == null && await committer.CommitTryAddAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope).ConfigureAwait(false))
             return new NodeCacheAddOrGetResult<StoredValue>(true, default);
 
         var observed = live == null
-            ? await GetValueAsync(cacheName, key, request, cancellationToken).ConfigureAwait(false)
+            ? await GetValueAsync(cacheKey, cancellationToken, request).ConfigureAwait(false)
             : new NodeCacheValueResult<StoredValue>(true, live.Value);
         return new NodeCacheAddOrGetResult<StoredValue>(false, observed);
     }
@@ -161,12 +196,14 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<bool> UpdateAsync(
         string operationId,
-        string cacheName,
-        string key,
+        CacheKey cacheKey,
         StoredValue value,
-        ICacheRequestContext? request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         var committer = _committers.ForKey(cacheName, key);
         if (await PeekEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false) != null ||
             committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
@@ -178,25 +215,25 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 
     /// <summary>Reads an adapter entry, serializing sliding access through the group commit gate.</summary>
     /// <param name="operationId">Client operation identifier for Refresh.</param>
-    /// <param name="cacheName">Target cache name.</param>
-    /// <param name="key">Target key.</param>
+    /// <param name="cacheKey">Target cache key.</param>
     /// <param name="refresh">Whether to omit the payload from the result.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="request">Explicit request log correlation context.</param>
     /// <returns>The value observed by Get, if any.</returns>
     internal async ValueTask<ReadOnlyMemory<byte>?> AccessDistributedAsync(
         string operationId,
-        string cacheName,
-        string key,
+        CacheKey cacheKey,
         bool refresh,
         CancellationToken cancellationToken,
         ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
         var committer = _committers.ForKey(cacheName, key);
         if (refresh && committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
             return await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope).ConfigureAwait(false);
 
-        var entry = await GetEntryAsync(cacheName, key, request, cancellationToken).ConfigureAwait(false);
+        var entry = await GetEntryAsync(cacheKey, cancellationToken, request).ConfigureAwait(false);
         if (refresh && committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
             return await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope).ConfigureAwait(false);
 
@@ -231,7 +268,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// </remarks>
     internal async ValueTask<NodeCacheEntry<StoredValue>?> PeekEntryAsync(string cacheName, string key, CancellationToken cancellationToken)
     {
-        var entry = await _inner.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var entry = await _inner.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         return IsExpired(entry?.ExpiresUtc) ? null : entry;
     }
 
@@ -249,7 +286,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     internal async ValueTask<NodeCacheEntryPeek<StoredValue>> PeekFencedEntryAsync(string cacheName, string key, CancellationToken cancellationToken)
     {
         await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
-        var entry = await _inner.GetEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var entry = await _inner.GetEntryAsync(new CacheKey(cacheName, key), cancellationToken).ConfigureAwait(false);
         return new NodeCacheEntryPeek<StoredValue>(entry, IsExpired(entry?.ExpiresUtc));
     }
 

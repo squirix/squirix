@@ -282,12 +282,12 @@ public sealed class ReplicaStateSinkTests : ServerUnitTestBase
             _refuseAt = refuseAt;
         }
 
-        internal ILogicalNamespacedCache<StoredValue> Wrap(ILogicalNamespacedCache<StoredValue> inner)
+        internal IRequestCache<StoredValue> Wrap(IRequestCache<StoredValue> inner)
         {
-            var rock = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
-            _ = rock.RemoveAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            var rock = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+            _ = rock.RemoveAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                     .ReturnsAsync((operationId, cacheName, key, token) => Next() ? throw Refusal() : inner.RemoveAsync(operationId, cacheName, key, token));
-            _ = rock.SetEntryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
+            _ = rock.SetEntryAsync(Arg.Any<string>(), Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                     .ReturnsAsync((operationId, cacheName, key, entry, length, token) => Next() ? throw Refusal() : inner.SetEntryAsync(operationId, cacheName, key, entry, length, token));
             return rock.Object;
         }

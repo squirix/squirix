@@ -255,7 +255,7 @@ public abstract class NodeIntegrationTestBase : IDisposable
     /// <param name="host">The started test node host providing access to the service provider.</param>
     /// <returns>The resolved <see cref="ICacheApi{T}" /> instance.</returns>
     /// <exception cref="InvalidOperationException">Thrown if <see cref="ICacheApi{T}" /> is not registered in the node’s service provider.</exception>
-    private protected static ILogicalNamespacedCache<StoredValue> GetCache(ITestNodeHost host) => host.GetCache<StoredValue>("default");
+    private protected static IRequestCache<StoredValue> GetCache(ITestNodeHost host) => host.GetCache<StoredValue>("default");
 
     /// <summary>Starts one node per topology entry with a shared peer set.</summary>
     /// <param name="topology">Node identifiers paired with their listen URIs, in start order.</param>

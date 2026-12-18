@@ -30,7 +30,7 @@ namespace Squirix.Server.Benchmarks;
 public class ReplicaLeaderReapplyBenchmarks
 {
     private ReplicaGroupApplier? _applier;
-    private ILogicalNamespacedCache<StoredValue>? _cache;
+    private IRequestCache<StoredValue>? _cache;
     private JournalBenchmarkHost? _host;
     private byte[][] _records = [];
 
@@ -127,38 +127,58 @@ public class ReplicaLeaderReapplyBenchmarks
 
     /// <summary>Memory side of the journaled cache: the decorator under measurement writes the journal frame, this stores the entry.</summary>
     [ThreadSafe]
-    private sealed class InMemoryCache : ILogicalNamespacedCache<StoredValue>, ILocalCacheRawReader<StoredValue>
+    private sealed class InMemoryCache : IRequestCache<StoredValue>, ILocalCacheRawReader<StoredValue>
     {
         private readonly ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>> _store = new();
 
         public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
             _store.GetValueOrDefault(key);
 
-        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(_store.GetValueOrDefault(new CacheKey(cacheName, key)));
-
-        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult(
-            _store.TryGetValue(new CacheKey(cacheName, key), out var entry)
-                ? new NodeCacheValueResult<StoredValue>(true, entry.Value)
-                : new NodeCacheValueResult<StoredValue>(false, default));
-
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult(
-            _store.TryRemove(new CacheKey(cacheName, key), out _));
-
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult(false);
-
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken)
+        public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return ValueTask.FromResult(_store.GetValueOrDefault(new CacheKey(cacheName, key)));
+        }
+
+        public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return ValueTask.FromResult(
+                _store.TryGetValue(new CacheKey(cacheName, key), out var entry)
+                    ? new NodeCacheValueResult<StoredValue>(true, entry.Value)
+                    : new NodeCacheValueResult<StoredValue>(false, default));
+        }
+
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return ValueTask.FromResult(
+                _store.TryRemove(new CacheKey(cacheName, key), out _));
+        }
+
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
+
+        public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
             _store[new CacheKey(cacheName, key)] = entry;
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) =>
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             ValueTask.FromResult(false);
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(_store.TryAdd(new CacheKey(cacheName, key), entry));
+        public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+        {
+            var cacheName = cacheKey.Namespace;
+            var key = cacheKey.Key;
+            return ValueTask.FromResult(_store.TryAdd(new CacheKey(cacheName, key), entry));
+        }
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, StoredValue value, CancellationToken cancellationToken) => ValueTask.FromResult(false);
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, StoredValue value, CancellationToken cancellationToken, ICacheRequestContext? request = null) => ValueTask.FromResult(false);
     }
 }

@@ -47,9 +47,9 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task OutcomeLookupUsesKeyGroup(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Arg.Any<string>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
-        _ = inner.SetEntryAsync("op-1", CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(Arg.Is<CacheKey>(static cacheKey => string.Equals(cacheKey.Namespace, CacheName, StringComparison.Ordinal)), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        _ = inner.SetEntryAsync("op-1", new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.CompletedTask);
         var accounting = CreateAccounting();
         var cache = Create(
             inner.Object,
@@ -59,8 +59,8 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
                                                     && string.Equals(operationId, "op-1", StringComparison.Ordinal),
             1);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(cache.SetEntryAsync("op-1", CacheName, OtherKey, entry, null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
-        await cache.SetEntryAsync("op-1", CacheName, Key, entry, null, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(cache.SetEntryAsync("op-1", new CacheKey(CacheName, OtherKey), entry, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        await cache.SetEntryAsync("op-1", new CacheKey(CacheName, Key), entry, cancellationToken);
 
         _ = await Assert.That(accounting.ReadRejectedWriteCount()).IsEqualTo(1L);
     }
@@ -71,13 +71,13 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task RecordedSetReplaysUnderPressure(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
-        _ = inner.SetEntryAsync("op-1", CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        _ = inner.SetEntryAsync("op-1", new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.CompletedTask);
         var accounting = CreateAccounting();
         var cache = Create(inner.Object, accounting, static (_, _, operationId) => string.Equals(operationId, "op-1", StringComparison.Ordinal), 1);
 
-        await cache.SetEntryAsync("op-1", CacheName, Key, entry, null, cancellationToken);
+        await cache.SetEntryAsync("op-1", new CacheKey(CacheName, Key), entry, cancellationToken);
 
         _ = await Assert.That(accounting.ReadRejectedWriteCount()).IsEqualTo(0L);
     }
@@ -88,18 +88,18 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task RecordedUpdateAndAddReplayUnderPressure(CancellationToken cancellationToken)
     {
         var stored = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var present = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = present.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(stored));
-        _ = present.UpdateAsync("op-1", CacheName, Key, "v2", Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult(true));
-        var absent = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = absent.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
-        _ = absent.TryAddEntryAsync("op-1", CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult(true));
+        var present = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = present.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(stored));
+        _ = present.UpdateAsync("op-1", new CacheKey(CacheName, Key), "v2", Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
+        var absent = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = absent.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        _ = absent.TryAddEntryAsync("op-1", new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
         var updateAccounting = CreateAccounting();
         var addAccounting = CreateAccounting();
         var updated = await Create(present.Object, updateAccounting, static (_, _, operationId) => string.Equals(operationId, "op-1", StringComparison.Ordinal), 1)
-           .UpdateAsync("op-1", CacheName, Key, "v2", null, cancellationToken);
+           .UpdateAsync("op-1", new CacheKey(CacheName, Key), "v2", cancellationToken);
         var added = await Create(absent.Object, addAccounting, static (_, _, operationId) => string.Equals(operationId, "op-1", StringComparison.Ordinal), 1)
-           .TryAddEntryAsync("op-1", CacheName, Key, stored, null, cancellationToken);
+           .TryAddEntryAsync("op-1", new CacheKey(CacheName, Key), stored, cancellationToken);
 
         _ = await Assert.That(updated).IsTrue();
         _ = await Assert.That(updateAccounting.ReadRejectedWriteCount()).IsEqualTo(0L);
@@ -113,12 +113,12 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task RetriedAddReplaysRecordedOutcome(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
-        _ = inner.TryAddEntryAsync("op-1", CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult(true));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
+        _ = inner.TryAddEntryAsync("op-1", new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
         var cache = Create(inner.Object, CreateAccounting(), static (_, _, operationId) => string.Equals(operationId, "op-1", StringComparison.Ordinal));
 
-        var added = await cache.TryAddEntryAsync("op-1", CacheName, Key, entry, null, cancellationToken);
+        var added = await cache.TryAddEntryAsync("op-1", new CacheKey(CacheName, Key), entry, cancellationToken);
 
         _ = await Assert.That(added).IsTrue();
     }
@@ -128,12 +128,12 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     [Test]
     public async Task RetriedUpdateReplaysRecordedOutcome(CancellationToken cancellationToken)
     {
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
-        _ = inner.UpdateAsync("op-1", CacheName, Key, "v2", Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult(true));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        _ = inner.UpdateAsync("op-1", new CacheKey(CacheName, Key), "v2", Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
         var cache = Create(inner.Object, CreateAccounting(), static (_, _, operationId) => string.Equals(operationId, "op-1", StringComparison.Ordinal));
 
-        var updated = await cache.UpdateAsync("op-1", CacheName, Key, "v2", null, cancellationToken);
+        var updated = await cache.UpdateAsync("op-1", new CacheKey(CacheName, Key), "v2", cancellationToken);
 
         _ = await Assert.That(updated).IsTrue();
     }
@@ -144,12 +144,12 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task SingleCopyAddAnsweredHere(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
         var cache = Create(inner.Object, CreateAccounting(), null);
 
         // The inner double has no add set up: a call would throw.
-        var added = await cache.TryAddEntryAsync("op-3", CacheName, Key, entry, null, cancellationToken);
+        var added = await cache.TryAddEntryAsync("op-3", new CacheKey(CacheName, Key), entry, cancellationToken);
 
         _ = await Assert.That(added).IsFalse();
     }
@@ -160,17 +160,17 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task SingleCopySetSkipsRead(CancellationToken cancellationToken)
     {
         var reads = 0;
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>())
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
                  .ReturnsAsync((_, _, _) =>
                   {
                       _ = Interlocked.Increment(ref reads);
                       return ValueTask.FromResult<NodeCacheEntry<string>?>(Small);
                   });
-        _ = inner.SetEntryAsync("op-1", CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.CompletedTask);
+        _ = inner.SetEntryAsync("op-1", new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.CompletedTask);
         var cache = Create(inner.Object, CreateAccounting(), null);
 
-        await cache.SetEntryAsync("op-1", CacheName, Key, new NodeCacheEntry<string> { Value = new string('x', 4096), Version = 1 }, null, cancellationToken);
+        await cache.SetEntryAsync("op-1", new CacheKey(CacheName, Key), new NodeCacheEntry<string> { Value = new string('x', 4096), Version = 1 }, cancellationToken);
 
         _ = await Assert.That(reads).IsEqualTo(0);
     }
@@ -181,12 +181,12 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task UnrecordedAddAnsweredHere(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
         var cache = Create(inner.Object, CreateAccounting(), static (_, _, _) => false);
 
         // The inner double has no add set up: a call would throw.
-        var added = await cache.TryAddEntryAsync("op-2", CacheName, Key, entry, null, cancellationToken);
+        var added = await cache.TryAddEntryAsync("op-2", new CacheKey(CacheName, Key), entry, cancellationToken);
 
         _ = await Assert.That(added).IsFalse();
     }
@@ -197,12 +197,12 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task UnrecordedSetRefusedUnderPressure(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
         var accounting = CreateAccounting();
         var cache = Create(inner.Object, accounting, static (_, _, _) => false, 1);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(cache.SetEntryAsync("op-2", CacheName, Key, entry, null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(cache.SetEntryAsync("op-2", new CacheKey(CacheName, Key), entry, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(accounting.ReadRejectedWriteCount()).IsEqualTo(1L);
     }
@@ -213,16 +213,16 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task FencedReadThatFindsKeyAbsentAdmitsAdd(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
-        _ = inner.TryAddEntryAsync("op-1", CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult(true));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
+        _ = inner.TryAddEntryAsync("op-1", new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
         var instance = inner.Object;
         var admitted = await Create(instance, CreateAccounting(), static (_, _, _) => false, 10_000_000_000, FencedAbsentAsync)
-           .TryAddEntryAsync("op-1", CacheName, Key, entry, null, cancellationToken);
+           .TryAddEntryAsync("op-1", new CacheKey(CacheName, Key), entry, cancellationToken);
         var accounting = CreateAccounting();
         var refusing = Create(instance, accounting, static (_, _, _) => false, 1, FencedAbsentAsync);
 
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(refusing.TryAddEntryAsync("op-2", CacheName, Key, entry, null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(refusing.TryAddEntryAsync("op-2", new CacheKey(CacheName, Key), entry, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(admitted).IsTrue();
         _ = await Assert.That(accounting.ReadRejectedWriteCount()).IsEqualTo(1L);
@@ -233,12 +233,12 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     [Test]
     public async Task FencedReadThatFindsKeyAdmitsUpdate(CancellationToken cancellationToken)
     {
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
-        _ = inner.UpdateAsync("op-1", CacheName, Key, "v2", Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult(true));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(null));
+        _ = inner.UpdateAsync("op-1", new CacheKey(CacheName, Key), "v2", Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
         var cache = Create(inner.Object, CreateAccounting(), static (_, _, _) => false, 10_000_000_000, static (_, _, _) => ValueTask.FromResult(new NodeCacheEntryPeek<string>(Small, false)));
 
-        var updated = await cache.UpdateAsync("op-1", CacheName, Key, "v2", null, cancellationToken);
+        var updated = await cache.UpdateAsync("op-1", new CacheKey(CacheName, Key), "v2", cancellationToken);
 
         _ = await Assert.That(updated).IsTrue();
     }
@@ -249,12 +249,12 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task RecordedRetrySkipsFence(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
-        _ = inner.TryAddEntryAsync("op-1", CacheName, Key, Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult(true));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
+        _ = inner.TryAddEntryAsync("op-1", new CacheKey(CacheName, Key), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult(true));
         var cache = Create(inner.Object, CreateAccounting(), static (_, _, _) => true, 10_000_000_000, static (_, _, _) => throw new InvalidOperationException("The fence must not run."));
 
-        var added = await cache.TryAddEntryAsync("op-1", CacheName, Key, entry, null, cancellationToken);
+        var added = await cache.TryAddEntryAsync("op-1", new CacheKey(CacheName, Key), entry, cancellationToken);
 
         _ = await Assert.That(added).IsTrue();
     }
@@ -265,8 +265,8 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     public async Task FenceRefusalWritesNothing(CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<string> { Value = "v", Version = 1 };
-        var inner = ILogicalNamespacedCache<string>.Mock(MockBehavior.Strict);
-        _ = inner.GetEntryAsync(CacheName, Key, Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
+        var inner = IRequestCache<string>.Mock(MockBehavior.Strict);
+        _ = inner.GetEntryAsync(new CacheKey(CacheName, Key), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>()).ReturnsAsync(ValueTask.FromResult<NodeCacheEntry<string>?>(entry));
         var cache = Create(
             inner.Object,
             CreateAccounting(),
@@ -275,7 +275,7 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
             static (_, _, _) => ValueTask.FromException<NodeCacheEntryPeek<string>>(new ServerCallException(FrameStatus.Unavailable, "unconfirmed")));
 
         // The inner double has no add set up: a call would throw a different exception.
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(cache.TryAddEntryAsync("op-2", CacheName, Key, entry, null, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(cache.TryAddEntryAsync("op-2", new CacheKey(CacheName, Key), entry, cancellationToken).AsTask(), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(refused.StatusCode).IsEqualTo(FrameStatus.Unavailable);
     }
@@ -288,7 +288,7 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     private static MemoryUsageAccounting CreateAccounting() => new(new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
 
     private MemoryAdmissionCacheDecorator<string> Create(
-        ILogicalNamespacedCache<string> inner,
+        IRequestCache<string> inner,
         MemoryUsageAccounting accounting,
         Func<string, string, string, bool>? hasRecordedOutcome,
         long maxEstimatedCacheBytes = 10_000_000_000,

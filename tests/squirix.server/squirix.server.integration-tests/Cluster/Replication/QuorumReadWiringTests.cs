@@ -43,7 +43,7 @@ public sealed class QuorumReadWiringTests : NodeIntegrationTestBase
 
         await fabric.IsolateAsync(Owner);
         await ledger.UntilAsync(() => !owner.GetRequiredService<IGroupLeaderTable>().HasLocalAuthority(Owner, out _), "the cut-off owner holds no authority", cancellationToken);
-        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(owner.GetCache<StoredValue>(Scope).GetEntryAsync(Scope, key, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(owner.GetCache<StoredValue>(Scope).GetEntryAsync(new CacheKey(Scope, key), cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(refused.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue();
     }
@@ -59,10 +59,10 @@ public sealed class QuorumReadWiringTests : NodeIntegrationTestBase
         await ReplicaGroupFollowers.AwaitVerifiedAsync(owner, cancellationToken);
         var cache = owner.GetCache<StoredValue>(Scope);
         var key = owner.FindKeyOwnedBy(Scope, Owner);
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), Scope, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") }, cancellationToken);
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(Scope, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") }, cancellationToken);
 
         await fabric.IsolateAsync(Owner);
-        var read = await cache.GetEntryAsync(Scope, key, cancellationToken);
+        var read = await cache.GetEntryAsync(new CacheKey(Scope, key), cancellationToken);
 
         _ = await Assert.That(StoredValueProbe.Text(read?.Value)).IsEqualTo("v");
     }

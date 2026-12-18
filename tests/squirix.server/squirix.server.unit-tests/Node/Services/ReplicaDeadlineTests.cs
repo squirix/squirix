@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.Logging;
@@ -56,7 +57,7 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
         clock.Advance(TimeSpan.FromMinutes(2));
         await ApplyAsync(cache, touch, cancellationToken);
 
-        var entry = await cache.GetEntryAsync(CacheName, Key, cancellationToken);
+        var entry = await cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken);
         _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(deadline);
     }
 
@@ -74,7 +75,7 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
         clock.Advance(TimeSpan.FromMinutes(10));
         await ApplyAsync(cache, touch, cancellationToken);
 
-        var read = await cache.GetValueAsync(CacheName, Key, cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey(CacheName, Key), cancellationToken);
         _ = await Assert.That(read.Found).IsFalse().Because("A Touch whose deadline passed must expire the entry, not leave it untouched.");
     }
 
@@ -135,8 +136,8 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
         var replayed = NewCache(clock);
         await ApplyAsync(replayed, write, cancellationToken);
 
-        _ = await Assert.That((await first.GetEntryAsync(CacheName, Key, cancellationToken))?.ExpiresUtc).IsEqualTo(deadline);
-        _ = await Assert.That((await replayed.GetEntryAsync(CacheName, Key, cancellationToken))?.ExpiresUtc).IsEqualTo(deadline);
+        _ = await Assert.That((await first.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.ExpiresUtc).IsEqualTo(deadline);
+        _ = await Assert.That((await replayed.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.ExpiresUtc).IsEqualTo(deadline);
     }
 
     /// <summary>A write with both expirations pins the earlier deadline, and a write with neither pins none.</summary>
@@ -156,15 +157,15 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
         _ = await Assert.That(Decode(never).ExpiresUtcTicks).IsEqualTo(0L);
     }
 
-    private static Task ApplyAsync(ILogicalNamespacedCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
+    private static Task ApplyAsync(IRequestCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
         ReplicaCacheApplier.ApplyAsync(cache, Decode(mutation), cancellationToken);
 
     private static ReplicaLogRecord Decode(PreparedReplicaMutation mutation) =>
         ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
 
-    private static ClientCache<StoredValue> NewCache(TimeProvider clock)
+    private static RequestCacheAdapter<StoredValue> NewCache(TimeProvider clock)
     {
         var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        return new ClientCache<StoredValue>(physical);
+        return new RequestCacheAdapter<StoredValue>(physical);
     }
 }

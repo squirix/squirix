@@ -270,7 +270,7 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
     private static ValueTask WriteAsync(ITestNodeHost owner, string key, string value, long version, CancellationToken cancellationToken)
     {
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(value), Version = version };
-        return owner.GetCache<StoredValue>(WipedCluster.CacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), WipedCluster.CacheName, key, entry, cancellationToken);
+        return owner.GetCache<StoredValue>(WipedCluster.CacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(WipedCluster.CacheName, key), entry, cancellationToken);
     }
 
     /// <summary>Starts the three-node cluster with automatic failover and waits for every owner to lead its group.</summary>

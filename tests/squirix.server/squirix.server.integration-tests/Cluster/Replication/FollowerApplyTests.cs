@@ -58,7 +58,7 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
             _ = await Assert.That(host.GetRequiredService<ReplicaTransferReceiver>()).IsNotNull().Because("A replicated node composes the receiver of state transfers.");
             for (var i = 0; i < Writes; i++)
             {
-                var entry = await LocalChain(host).GetEntryAsync(CacheName, keys[i], cancellationToken);
+                var entry = await LocalChain(host).GetEntryAsync(new CacheKey(CacheName, keys[i]), cancellationToken);
                 _ = await Assert.That(StoredValueProbe.Text(entry?.Value)).IsEqualTo(Value(i + 1)).Because($"{follower} must hold the committed write {i + 1} in memory.");
             }
         }
@@ -91,7 +91,7 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
         _ = await Assert.That(flushed.LastAppliedIndex).IsEqualTo(start.CommitIndex).Because("The restarted follower applied every committed entry again from the restart point.");
         for (var i = 0; i < Writes; i++)
         {
-            var entry = await LocalChain(restarted).GetEntryAsync(CacheName, keys[i], cancellationToken);
+            var entry = await LocalChain(restarted).GetEntryAsync(new CacheKey(CacheName, keys[i]), cancellationToken);
             _ = await Assert.That(StoredValueProbe.Text(entry?.Value)).IsEqualTo(Value(i + 1));
         }
     }
@@ -159,7 +159,7 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
     /// <summary>Resolves the node's local cache chain below replication, which the group appliers write to.</summary>
     /// <param name="host">The node.</param>
     /// <returns>The local cache chain.</returns>
-    private static ILogicalNamespacedCache<StoredValue> LocalChain(ITestNodeHost host) =>
+    private static IRequestCache<StoredValue> LocalChain(ITestNodeHost host) =>
         host.Services.GetRequiredService<OwnerLocalCache>().Value;
 
     /// <summary>Writes distinct keys owned by node-a, one entry each.</summary>
@@ -172,7 +172,7 @@ public sealed class FollowerApplyTests : NodeIntegrationTestBase
         var cache = owner.GetCache<StoredValue>(CacheName);
         var keys = OwnedKeys(owner);
         for (var i = 0; i < Writes; i++)
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, keys[i], new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(Value(i + 1)), Version = i + 1 }, cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, keys[i]), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(Value(i + 1)), Version = i + 1 }, cancellationToken);
 
         return (first, keys);
     }

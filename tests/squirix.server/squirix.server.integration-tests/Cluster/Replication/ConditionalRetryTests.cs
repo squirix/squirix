@@ -27,9 +27,9 @@ public sealed class ConditionalRetryTests : NodeIntegrationTestBase
         var (cache, key) = await OwnedCacheAsync(cluster, cancellationToken);
         var operationId = Guid.NewGuid().ToString("N");
 
-        var added = await cache.TryAddEntryAsync(operationId, CacheName, key, Entry("first"), cancellationToken);
-        var retried = await cache.TryAddEntryAsync(operationId, CacheName, key, Entry("first"), cancellationToken);
-        var other = await cache.TryAddEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, Entry("second"), cancellationToken);
+        var added = await cache.TryAddEntryAsync(operationId, new CacheKey(CacheName, key), Entry("first"), cancellationToken);
+        var retried = await cache.TryAddEntryAsync(operationId, new CacheKey(CacheName, key), Entry("first"), cancellationToken);
+        var other = await cache.TryAddEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry("second"), cancellationToken);
 
         _ = await Assert.That(added).IsTrue();
         _ = await Assert.That(retried).IsTrue();
@@ -43,11 +43,11 @@ public sealed class ConditionalRetryTests : NodeIntegrationTestBase
     {
         await using var cluster = await StartClusterAsync("node-a", "node-b", "node-c", Options("conditional-retry-refused"), cancellationToken);
         var (cache, key) = await OwnedCacheAsync(cluster, cancellationToken);
-        _ = await cache.TryAddEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, Entry("winner"), cancellationToken);
+        _ = await cache.TryAddEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry("winner"), cancellationToken);
         _ = cluster["node-a"].GetRequiredService<ReplicaGroupRegistry>().TryGetLog("node-a", out var log);
         var before = (await log!.GetStatusAsync(cancellationToken)).LastLogIndex;
 
-        var refused = await cache.TryAddEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, Entry("loser"), cancellationToken);
+        var refused = await cache.TryAddEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry("loser"), cancellationToken);
         var after = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
 
         _ = await Assert.That(refused).IsFalse();
@@ -63,9 +63,9 @@ public sealed class ConditionalRetryTests : NodeIntegrationTestBase
         var (cache, key) = await OwnedCacheAsync(cluster, cancellationToken);
         var operationId = Guid.NewGuid().ToString("N");
 
-        await cache.SetEntryAsync(operationId, CacheName, key, Entry("value"), cancellationToken);
-        await cache.SetEntryAsync(operationId, CacheName, key, Entry("value"), cancellationToken);
-        var stored = await cache.GetValueAsync(CacheName, key, cancellationToken);
+        await cache.SetEntryAsync(operationId, new CacheKey(CacheName, key), Entry("value"), cancellationToken);
+        await cache.SetEntryAsync(operationId, new CacheKey(CacheName, key), Entry("value"), cancellationToken);
+        var stored = await cache.GetValueAsync(new CacheKey(CacheName, key), cancellationToken);
 
         _ = await Assert.That(stored.Found).IsTrue();
         _ = await Assert.That(StoredValueProbe.Text(stored.Value)).IsEqualTo("value");
@@ -79,7 +79,7 @@ public sealed class ConditionalRetryTests : NodeIntegrationTestBase
     /// <param name="cluster">The running RF=3 cluster.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The pipeline and the key.</returns>
-    private static async Task<(ILogicalNamespacedCache<StoredValue> Cache, string Key)> OwnedCacheAsync(
+    private static async Task<(IRequestCache<StoredValue> Cache, string Key)> OwnedCacheAsync(
         TestCluster<IntegrationStartOptions> cluster,
         CancellationToken cancellationToken)
     {

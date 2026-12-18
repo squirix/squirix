@@ -11,6 +11,7 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -212,7 +213,7 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         await using var harness = await OpenAsync(dir, cancellationToken);
         var now = harness.Clock.GetUtcNow().UtcDateTime;
         var physical = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var follower = new ClientCache<StoredValue>(physical);
+        var follower = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(follower, "g1", 1UL, harness.Clock, NullLogger.Instance);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "red", ["size"] = "m" }.ToFrozenDictionary(StringComparer.Ordinal);
         var writes = new (string Key, NodeCacheEntry<StoredValue> Entry)[]
@@ -253,7 +254,7 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         _ = await Assert.That(physical.GetEntry(new CacheKey(CacheName, "k-sliding"), cancellationToken)?.ExpiresUtc).IsEqualTo(now.AddMinutes(10));
     }
 
-    private static Task ApplyAsync(ILogicalNamespacedCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
+    private static Task ApplyAsync(IRequestCache<StoredValue> cache, PreparedReplicaMutation mutation, CancellationToken cancellationToken) =>
         ReplicaCacheApplier.ApplyAsync(
             cache,
             ReplicaLogCodec.DecodeBorrowed(mutation.CanonicalPayload).GetValueOrDefault(),

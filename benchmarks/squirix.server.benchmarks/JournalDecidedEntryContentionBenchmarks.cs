@@ -52,7 +52,7 @@ public class JournalDecidedEntryContentionBenchmarks
         var entry = ThrowHelper.Required(_smallEntry, "Benchmark entry was not initialized.");
         var writes = new Task[_independentKeys.Length];
         for (var index = 0; index < writes.Length; index++)
-            writes[index] = decorator.SetEntryAsync("op", SmallCache, _independentKeys[index], entry, CancellationToken.None).AsTask();
+            writes[index] = decorator.SetEntryAsync("op", new CacheKey(SmallCache, _independentKeys[index]), entry, CancellationToken.None).AsTask();
 
         return Task.WhenAll(writes);
     }
@@ -65,7 +65,7 @@ public class JournalDecidedEntryContentionBenchmarks
     /// <summary>Runs small sets while a 1 MiB entry is touched in a loop on another key.</summary>
     /// <returns>A task that completes when all sets finish.</returns>
     [Benchmark(OperationsPerInvoke = OperationsPerInvoke)]
-    public Task SetWithTouch1MiBAsync() => SetWhileAsync(static (decorator, ct) => decorator.TouchAsync("op", LargeCache, "key", TimeSpan.FromMinutes(10), ct));
+    public Task SetWithTouch1MiBAsync() => SetWhileAsync(static (decorator, ct) => decorator.TouchAsync("op", new CacheKey(LargeCache, "key"), TimeSpan.FromMinutes(10), ct));
 
     /// <summary>Runs small sets while a 1 MiB entry is replaced by an update in a loop on another key.</summary>
     /// <returns>A task that completes when all sets finish.</returns>
@@ -73,7 +73,7 @@ public class JournalDecidedEntryContentionBenchmarks
     public Task SetWithUpdate1MiBAsync()
     {
         var value = _largeValue;
-        return SetWhileAsync((decorator, ct) => decorator.UpdateAsync("op", LargeCache, "key", value, ct));
+        return SetWhileAsync((decorator, ct) => decorator.UpdateAsync("op", new CacheKey(LargeCache, "key"), value, ct));
     }
 
     /// <summary>Creates the group-commit journal, the executor and the decorator over a stub cache.</summary>
@@ -127,7 +127,7 @@ public class JournalDecidedEntryContentionBenchmarks
         try
         {
             for (var i = 0; i < OperationsPerInvoke; i++)
-                await decorator.SetEntryAsync("op", SmallCache, "key", entry, CancellationToken.None).ConfigureAwait(false);
+                await decorator.SetEntryAsync("op", new CacheKey(SmallCache, "key"), entry, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -137,7 +137,7 @@ public class JournalDecidedEntryContentionBenchmarks
     }
 
     /// <summary>Cache stub that holds one 1 MiB entry with a deadline in the large cache and accepts every write.</summary>
-    private sealed class StubCache : ILogicalNamespacedCache<string>, ILocalCacheRawReader<string>
+    private sealed class StubCache : IRequestCache<string>, ILocalCacheRawReader<string>
     {
         private readonly NodeCacheEntry<string> _large;
 
@@ -146,29 +146,37 @@ public class JournalDecidedEntryContentionBenchmarks
             _large = new NodeCacheEntry<string> { Value = largeValue, ExpiresUtc = DateTime.UtcNow.AddDays(1) };
         }
 
-        public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(string cacheName, string key, CancellationToken cancellationToken) => new(_large);
+        public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) => new(_large);
 
         public NodeCacheEntry<string> GetEntryRaw(CacheKey key, CancellationToken cancellationToken) => _large;
 
-        public ValueTask<NodeCacheValueResult<string>> GetValueAsync(string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<NodeCacheValueResult<string>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             new(new NodeCacheValueResult<string>(true, null));
 
-        public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             throw new NotSupportedException();
 
-        public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, CancellationToken cancellationToken) =>
+        public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             throw new NotSupportedException();
 
-        public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<string> entry, CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask SetEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<string> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null) => ValueTask.CompletedTask;
 
-        public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, CancellationToken cancellationToken) =>
+        public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             throw new NotSupportedException();
 
-        public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<string> entry, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+        public ValueTask<bool> TryAddEntryAsync(
+            string operationId,
+            CacheKey cacheKey,
+            NodeCacheEntry<string> entry,
+            CancellationToken cancellationToken,
+            ICacheRequestContext? request = null) => throw new NotSupportedException();
 
-        public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, string? value, CancellationToken cancellationToken) =>
+        public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, string? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
             throw new NotSupportedException();
     }
 }

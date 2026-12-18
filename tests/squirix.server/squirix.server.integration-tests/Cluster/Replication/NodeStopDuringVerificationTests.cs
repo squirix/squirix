@@ -47,9 +47,9 @@ public sealed class NodeStopDuringVerificationTests : NodeIntegrationTestBase
         var key = survivor.FindKeyOwnedBy(CacheName, SurvivorId);
         var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("after-stops"), Version = 1 };
 
-        await survivor.GetCache<StoredValue>(CacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, entry, cancellationToken);
+        await survivor.GetCache<StoredValue>(CacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), entry, cancellationToken);
 
-        var stored = await survivor.GetCache<StoredValue>(CacheName).GetEntryAsync(CacheName, key, cancellationToken);
+        var stored = await survivor.GetCache<StoredValue>(CacheName).GetEntryAsync(new CacheKey(CacheName, key), cancellationToken);
         _ = await Assert.That(StoredValueProbe.Text(stored?.Value)).IsEqualTo("after-stops").Because("The cluster must stay writable after the owner was stopped mid-handshake.");
         _ = await Assert.That(recorder.Find(MaterialLeakedEventId)).IsNull().Because("Every outbound connection must have closed within the shutdown budget.");
     }

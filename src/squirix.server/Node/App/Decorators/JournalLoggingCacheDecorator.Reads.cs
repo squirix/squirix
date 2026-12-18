@@ -8,35 +8,43 @@ namespace Squirix.Server.Node.App.Decorators;
 
 internal sealed partial class JournalLoggingCacheDecorator<T>
 {
-    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        string.Equals(cacheName, _orderedReadCacheName, StringComparison.Ordinal)
+    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        return string.Equals(cacheKey.Namespace, _orderedReadCacheName, StringComparison.Ordinal)
             ? _executor.ReadUnderMutationLockAsync(
-                new CacheKey(cacheName, key),
+                cacheKey,
                 _inner,
-                static (inner, address, token) => inner.GetEntryAsync(address.Namespace, address.Key, token),
+                static (inner, address, token) => inner.GetEntryAsync(address, token),
                 cancellationToken)
-            : _inner.GetEntryAsync(cacheName, key, cancellationToken);
+            : _inner.GetEntryAsync(cacheKey, cancellationToken);
+    }
 
-    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        string.Equals(cacheName, _orderedReadCacheName, StringComparison.Ordinal)
+    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        return string.Equals(cacheKey.Namespace, _orderedReadCacheName, StringComparison.Ordinal)
             ? _executor.ReadUnderMutationLockAsync(
-                new CacheKey(cacheName, key),
+                cacheKey,
                 _inner,
-                static (inner, address, token) => inner.GetValueAsync(address.Namespace, address.Key, token),
+                static (inner, address, token) => inner.GetValueAsync(address, token),
                 cancellationToken)
-            : _inner.GetValueAsync(cacheName, key, cancellationToken);
+            : _inner.GetValueAsync(cacheKey, cancellationToken);
+    }
 
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        string.Equals(cacheName, _orderedReadCacheName, StringComparison.Ordinal)
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        return string.Equals(cacheKey.Namespace, _orderedReadCacheName, StringComparison.Ordinal)
             ? _executor.ReadUnderMutationLockAsync(
-                new CacheKey(cacheName, key),
+                cacheKey,
                 _inner,
-                static (inner, address, token) => inner.GetValueWithDeadlineAsync(address.Namespace, address.Key, token),
+                static (inner, address, token) => inner.GetValueWithDeadlineAsync(address, token),
                 cancellationToken)
-            : _inner.GetValueWithDeadlineAsync(cacheName, key, cancellationToken);
+            : _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken);
+    }
 
-    public async ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        await TryAddEntryAsync(operationId, cacheName, key, entry, request, cancellationToken).ConfigureAwait(false)
+    public async ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        return await TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request).ConfigureAwait(false)
             ? new NodeCacheAddOrGetResult<T>(true, default)
-            : new NodeCacheAddOrGetResult<T>(false, await GetValueAsync(cacheName, key, request, cancellationToken).ConfigureAwait(false));
+            : new NodeCacheAddOrGetResult<T>(false, await GetValueAsync(cacheKey, cancellationToken, request).ConfigureAwait(false));
+    }
 }

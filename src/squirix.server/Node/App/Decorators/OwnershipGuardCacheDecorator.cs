@@ -32,7 +32,7 @@ namespace Squirix.Server.Node.App.Decorators;
 [Immutable]
 internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
 {
-    private readonly ILogicalNamespacedCache<T> _inner;
+    private readonly IRequestCache<T> _inner;
     private readonly bool _leaderHints;
     private readonly IGroupLeaderTable _leaders;
     private readonly INodeLocator _locator;
@@ -46,7 +46,7 @@ internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
     /// <param name="leaderHints">Whether elections lead the groups, so a stale-owner refusal names the elected leader in the hint trailers.</param>
     /// <param name="inner">The next cache in the pipeline.</param>
     /// <param name="routing">The group already found for a matching inbound request.</param>
-    internal OwnershipGuardCacheDecorator(string self, INodeLocator locator, IGroupLeaderTable leaders, bool leaderHints, ILogicalNamespacedCache<T> inner, IRoutedKeyContext? routing = null)
+    internal OwnershipGuardCacheDecorator(string self, INodeLocator locator, IGroupLeaderTable leaders, bool leaderHints, IRequestCache<T> inner, IRoutedKeyContext? routing = null)
     {
         ArgumentNullException.ThrowIfNull(self);
         ArgumentNullException.ThrowIfNull(locator);
@@ -60,70 +60,103 @@ internal sealed class OwnershipGuardCacheDecorator<T> : IRequestCache<T>
         _routing = routing;
     }
 
-    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.GetEntryForRequestAsync(cacheName, key, cancellationToken, request);
+        return _inner.GetEntryAsync(cacheKey, cancellationToken, request);
     }
 
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.GetValueWithDeadlineForRequestAsync(cacheName, key, cancellationToken, request);
+        return _inner.GetValueWithDeadlineAsync(cacheKey, cancellationToken, request);
     }
 
-    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.GetValueForRequestAsync(cacheName, key, cancellationToken, request);
+        return _inner.GetValueAsync(cacheKey, cancellationToken, request);
     }
 
-    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.RemoveForRequestAsync(operationId, cacheName, key, cancellationToken, request);
+        return _inner.RemoveAsync(operationId, cacheKey, cancellationToken, request);
     }
 
-    public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.RemoveExpirationForRequestAsync(operationId, cacheName, key, cancellationToken, request);
+        return _inner.RemoveExpirationAsync(operationId, cacheKey, cancellationToken, request);
     }
 
-    public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.SetEntryForRequestAsync(operationId, cacheName, key, entry, cancellationToken, request);
+        return _inner.SetEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
     }
 
-    public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.TouchForRequestAsync(operationId, cacheName, key, expiration, cancellationToken, request);
+        return _inner.TouchAsync(operationId, cacheKey, expiration, cancellationToken, request);
     }
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.TryAddEntryForRequestAsync(operationId, cacheName, key, entry, cancellationToken, request);
+        return _inner.TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
     }
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.TryReplaceEntryForRequestAsync(operationId, cacheName, key, entry, cancellationToken, request);
+        return _inner.TryReplaceEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
     }
 
-    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.AddOrGetForRequestAsync(operationId, cacheName, key, entry, cancellationToken, request);
+        return _inner.AddOrGetAsync(operationId, cacheKey, entry, cancellationToken, request);
     }
 
-    public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, T? value, ICacheRequestContext? request, CancellationToken cancellationToken)
+    public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+
         EnsureLocalOwner(cacheName, key, request);
-        return _inner.UpdateForRequestAsync(operationId, cacheName, key, value, cancellationToken, request);
+        return _inner.UpdateAsync(operationId, cacheKey, value, cancellationToken, request);
     }
 
     private void EnsureLocalOwner(string cacheName, string key, IRoutedKeyContext? request)

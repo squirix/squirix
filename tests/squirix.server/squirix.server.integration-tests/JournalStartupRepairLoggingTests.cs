@@ -123,8 +123,8 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
     private static async Task AssertEntriesReadableAsync(ITestNodeHost node, CancellationToken cancellationToken)
     {
         var cache = node.GetCache<StoredValue>(CacheName);
-        var first = await cache.GetValueAsync(CacheName, "repair-key-1", cancellationToken);
-        var second = await cache.GetValueAsync(CacheName, "repair-key-2", cancellationToken);
+        var first = await cache.GetValueAsync(new CacheKey(CacheName, "repair-key-1"), cancellationToken);
+        var second = await cache.GetValueAsync(new CacheKey(CacheName, "repair-key-2"), cancellationToken);
         _ = await Assert.That((first.Found, StoredValueProbe.Text(first.Value))).IsEqualTo((true, "value-1"));
         _ = await Assert.That((second.Found, StoredValueProbe.Text(second.Value))).IsEqualTo((true, "value-2"));
     }
@@ -150,7 +150,7 @@ public sealed class JournalStartupRepairLoggingTests : NodeIntegrationTestBase
         for (var i = 1; i <= 2; i++)
         {
             var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{i}"), Version = i };
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, $"repair-key-{i}", entry, cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, $"repair-key-{i}"), entry, cancellationToken);
         }
     }
 }

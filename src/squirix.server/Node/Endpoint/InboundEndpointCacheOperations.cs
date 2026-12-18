@@ -14,10 +14,10 @@ internal sealed class InboundEndpointCacheOperations<T> : IInboundEndpointCacheO
 {
     private readonly ConcurrentDictionary<string, RoutedCacheApi<T>> _apiByCache = new(StringComparer.Ordinal);
     private readonly Lock _creationLock = new();
-    private readonly ILogicalNamespacedCache<T> _namespaced;
+    private readonly IRequestCache<T> _namespaced;
     private int _cachedCount;
 
-    internal InboundEndpointCacheOperations(ILogicalNamespacedCache<T> namespaced)
+    internal InboundEndpointCacheOperations(IRequestCache<T> namespaced)
     {
         ArgumentNullException.ThrowIfNull(namespaced);
         _namespaced = namespaced;

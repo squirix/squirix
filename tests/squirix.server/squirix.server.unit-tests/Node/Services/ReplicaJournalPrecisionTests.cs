@@ -54,7 +54,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
         await ApplyThroughJournalAsync(persistence, clock, records, cancellationToken);
         var recovered = await RecoverAsync(persistence, clock, cancellationToken);
         var direct = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var directCache = new ClientCache<StoredValue>(direct);
+        var directCache = new RequestCacheAdapter<StoredValue>(direct);
         foreach (var record in records)
             await ReplicaCacheApplier.ApplyAsync(directCache, in record, cancellationToken);
 
@@ -89,7 +89,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
             out _);
         var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var cache = new JournalLoggingCacheDecorator<StoredValue>(
-            new ClientCache<StoredValue>(physical),
+            new RequestCacheAdapter<StoredValue>(physical),
             journal,
             new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance),
             clock,
@@ -98,7 +98,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
             await ReplicaCacheApplier.ApplyAsync(cache, in record, cancellationToken);
     }
 
-    private static async Task LeaderAppliesAsync(ClientCache<StoredValue> cache, List<ReplicaLogRecord> records, PreparedReplicaMutation prepared, CancellationToken cancellationToken)
+    private static async Task LeaderAppliesAsync(RequestCacheAdapter<StoredValue> cache, List<ReplicaLogRecord> records, PreparedReplicaMutation prepared, CancellationToken cancellationToken)
     {
         var record = ReplicaLogCodec.DecodeBorrowed(prepared.CanonicalPayload) ?? ThrowHelper.Throw<ReplicaLogRecord>(new InvalidOperationException("The prepared record must decode."));
         await ReplicaCacheApplier.ApplyAsync(cache, in record, cancellationToken);
@@ -108,7 +108,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
     private static async Task<List<ReplicaLogRecord>> PrepareRecordsAsync(FakeTimeProvider clock, CancellationToken cancellationToken)
     {
         var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
-        var cache = new ClientCache<StoredValue>(physical);
+        var cache = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["t"] = "1" }.ToFrozenDictionary(StringComparer.Ordinal);
         var records = new List<ReplicaLogRecord>();

@@ -164,7 +164,7 @@ public sealed class TopologyAgreementTests : NodeIntegrationTestBase
         await using (var single = await StartClusterAsync("n1", options, cancellationToken))
         {
             var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("v") };
-            await GetCache(single["n1"]).SetEntryAsync(Guid.NewGuid().ToString("N"), ServerCacheNames.DefaultNamespace, "rf1-key", entry, cancellationToken);
+            await GetCache(single["n1"]).SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(ServerCacheNames.DefaultNamespace, "rf1-key"), entry, cancellationToken);
         }
 
         await using var cluster = CreateCluster([new ClusterNode("n1", GetNextHttpUri()), new ClusterNode("n2", GetNextHttpUri())]);

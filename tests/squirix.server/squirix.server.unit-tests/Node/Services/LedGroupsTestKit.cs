@@ -43,7 +43,7 @@ internal static class LedGroupsTestKit
         ReplicaGroupRegistry registry,
         string groupId,
         IReplicaRpcGateway gateway,
-        ILogicalNamespacedCache<StoredValue> cache,
+        IRequestCache<StoredValue> cache,
         TimeProvider clock,
         (TimeProvider BudgetClock, IJournalCoordinatorLifecycle? Recovery) seams,
         ReplicaGroupApplier? applier = null) =>
@@ -67,7 +67,7 @@ internal static class LedGroupsTestKit
         ReplicaGroupRegistry registry,
         string groupId,
         IReplicaRpcGateway gateway,
-        ILogicalNamespacedCache<StoredValue> cache,
+        IRequestCache<StoredValue> cache,
         TimeSpan compactionWait) =>
         new(registry, new RotatingLocator(), gateway, cache, (groupId, "n1"), new ReplicaTopologyStamp(ReplicaOwnerTestKit.Fingerprint, 1), NullLogger<ReplicaGroupCommitter>.Instance)
         {
@@ -90,7 +90,7 @@ internal static class LedGroupsTestKit
         ReplicaGroupRegistry registry,
         string groupId,
         IReplicaRpcGateway gateway,
-        ILogicalNamespacedCache<StoredValue> cache,
+        IRequestCache<StoredValue> cache,
         ReplicaGroupApplier applier) =>
         CreateElectedBudgetCommitter(registry, groupId, gateway, (cache, applier), TimeProvider.System);
 
@@ -105,7 +105,7 @@ internal static class LedGroupsTestKit
         ReplicaGroupRegistry registry,
         string groupId,
         IReplicaRpcGateway gateway,
-        (ILogicalNamespacedCache<StoredValue> Cache, ReplicaGroupApplier Applier) local,
+        (IRequestCache<StoredValue> Cache, ReplicaGroupApplier Applier) local,
         TimeProvider budgetClock) =>
         CreateElectedBudgetCommitter(registry, groupId, gateway, local, budgetClock, NullLogger<ReplicaGroupCommitter>.Instance);
 
@@ -121,7 +121,7 @@ internal static class LedGroupsTestKit
         ReplicaGroupRegistry registry,
         string groupId,
         IReplicaRpcGateway gateway,
-        (ILogicalNamespacedCache<StoredValue> Cache, ReplicaGroupApplier Applier) local,
+        (IRequestCache<StoredValue> Cache, ReplicaGroupApplier Applier) local,
         TimeProvider budgetClock,
         IServerLogger<ReplicaGroupCommitter> log) =>
         new(registry, new RotatingLocator(), gateway, local.Cache, (groupId, "n1"), new ReplicaTopologyStamp(ReplicaOwnerTestKit.Fingerprint, 1), log)
@@ -172,7 +172,7 @@ internal static class LedGroupsTestKit
     internal static ReplicaGroupCommitters LeadTwo(
         ReplicaGroupRegistry registry,
         (IReplicaRpcGateway OfN1, IReplicaRpcGateway OfN2) gateways,
-        ILogicalNamespacedCache<StoredValue> cache,
+        IRequestCache<StoredValue> cache,
         TimeProvider clock,
         ReplicaGroupAppliers? appliers = null)
     {

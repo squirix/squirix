@@ -30,10 +30,10 @@ public sealed class AcorinQuotaTests : NodeIntegrationTestBase
         };
 
         await using var cluster = await StartClusterAsync(nodeId, options, cancellationToken);
-        var cache = cluster[nodeId].GetRequiredService<ILogicalNamespacedCache<StoredValue>>();
-        await cache.SetEntryAsync("first", "default", "key", Entry("first"), cancellationToken);
-        await cache.SetEntryAsync("second", "default", "key", Entry("second"), cancellationToken);
-        var result = await cache.GetValueAsync("default", "key", cancellationToken);
+        var cache = cluster[nodeId].GetRequiredService<IRequestCache<StoredValue>>();
+        await cache.SetEntryAsync("first", new CacheKey("default", "key"), Entry("first"), cancellationToken);
+        await cache.SetEntryAsync("second", new CacheKey("default", "key"), Entry("second"), cancellationToken);
+        var result = await cache.GetValueAsync(new CacheKey("default", "key"), cancellationToken);
         _ = await Assert.That(result.Found).IsTrue();
         _ = await Assert.That(result.Value.Memory.Span.SequenceEqual("second"u8)).IsTrue();
     }

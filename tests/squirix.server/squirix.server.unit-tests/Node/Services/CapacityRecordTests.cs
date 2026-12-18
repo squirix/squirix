@@ -6,6 +6,7 @@ using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
@@ -30,8 +31,8 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
         var options = new EvictionOptions { Capacity = 2 };
         var leader = Create(options);
         var follower = Create(options);
-        var local = new ClientCache<StoredValue>(leader);
-        var remote = new ClientCache<StoredValue>(follower);
+        var local = new RequestCacheAdapter<StoredValue>(leader);
+        var remote = new RequestCacheAdapter<StoredValue>(follower);
         var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, leader.SelectCapacityVictim);
         const string scope = "orders";
         var a = new CacheKey(scope, "a");
@@ -77,7 +78,7 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
     {
         const string scope = "users";
         var physical = Create(new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Lfu });
-        var local = new ClientCache<StoredValue>(physical);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, physical.SelectCapacityVictim);
         var first = new CacheKey(scope, "first");
         var second = new CacheKey(scope, "second");

@@ -4,7 +4,9 @@ using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Squirix.Server.Acorin;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Utils;
 
@@ -50,8 +52,8 @@ public class ReplicaMutationPrepareBenchmarks
     public async Task SetupAsync()
     {
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical);
-        await local.SetEntryAsync("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1)), CancellationToken.None).ConfigureAwait(false);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
+        await local.SetEntryAsync("op-1", new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1)), CancellationToken.None).ConfigureAwait(false);
         _factory = new ReplicaMutationFactory(local, "n1", 1UL, TimeProvider.System, NullLogger.Instance);
     }
 }

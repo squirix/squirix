@@ -15,7 +15,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
 {
     private readonly ILocalCacheOwner<StoredValue> _cache;
     private readonly IMemoryPressureStateEvaluator _evaluator;
-    private readonly ILogicalNamespacedCache<StoredValue> _local;
+    private readonly IRequestCache<StoredValue> _local;
     private readonly ReplicaGroupCommitters? _groups;
     private readonly TimeProvider _clock;
     private readonly IServerLogger<MemoryEvictionService> _logger;
@@ -24,7 +24,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
     internal MemoryEvictionService(
         ILocalCacheOwner<StoredValue> cache,
         IMemoryPressureStateEvaluator evaluator,
-        ILogicalNamespacedCache<StoredValue> local,
+        IRequestCache<StoredValue> local,
         ReplicaGroupCommitters? groups,
         TimeProvider clock,
         IServerLogger<MemoryEvictionService> logger)
@@ -69,7 +69,7 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
         if (_groups == null)
         {
             return _cache.SelectPressureVictim(string.Empty) is { } key &&
-                await _local.RemoveAsync(Guid.NewGuid().ToString("N"), key.Namespace, key.Key, token).ConfigureAwait(false);
+                await _local.RemoveAsync(Guid.NewGuid().ToString("N"), key, token).ConfigureAwait(false);
         }
 
         var leaders = _groups.LedCommitters;

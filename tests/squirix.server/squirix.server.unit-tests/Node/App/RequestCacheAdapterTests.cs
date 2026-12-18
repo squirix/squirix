@@ -4,16 +4,17 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
-namespace Squirix.Server.UnitTests.LocalCache;
+namespace Squirix.Server.UnitTests.Node.App;
 
 /// <summary>Tests the adapter from cache name and key to the physical cache.</summary>
 [Immutable]
-public sealed class ClientCacheTests : ServerUnitTestBase
+public sealed class RequestCacheAdapterTests : ServerUnitTestBase
 {
     private const string CacheName = "orders";
     private const string Key = "item";
@@ -24,9 +25,9 @@ public sealed class ClientCacheTests : ServerUnitTestBase
     public async Task ValueHitReturnsStoredValue(CancellationToken cancellationToken)
     {
         var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var cache = new ClientCache<string>(physical);
-        await cache.SetEntryAsync("op", CacheName, Key, new NodeCacheEntry<string>("v"), cancellationToken);
+        var cache = new RequestCacheAdapter<string>(physical);
+        await cache.SetEntryAsync("op", new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), cancellationToken);
 
-        _ = await Assert.That(await cache.GetValueAsync(CacheName, Key, cancellationToken)).IsEqualTo(new NodeCacheValueResult<string>(true, "v"));
+        _ = await Assert.That(await cache.GetValueAsync(new CacheKey(CacheName, Key), cancellationToken)).IsEqualTo(new NodeCacheValueResult<string>(true, "v"));
     }
 }

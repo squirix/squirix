@@ -24,7 +24,7 @@ internal static class TestNodeHostExtensions
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>The write operation.</returns>
         internal ValueTask SeedBinaryAsync(string cacheName, string key, ReadOnlyMemory<byte> value, CancellationToken cancellationToken) =>
-            host.GetCache<StoredValue>(cacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), cacheName, key, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(value.ToArray())), cancellationToken);
+            host.GetCache<StoredValue>(cacheName).SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(cacheName, key), new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(value.ToArray())), cancellationToken);
 
         /// <summary>Finds a cache key owned by the given node.</summary>
         /// <param name="cacheName">Target cache namespace.</param>
@@ -49,11 +49,11 @@ internal static class TestNodeHostExtensions
         /// <typeparam name="T">Cached value type.</typeparam>
         /// <param name="cacheName">Target cache namespace.</param>
         /// <returns>The requested cache.</returns>
-        internal ILogicalNamespacedCache<T> GetCache<T>(string cacheName)
+        internal IRequestCache<T> GetCache<T>(string cacheName)
         {
             ArgumentNullException.ThrowIfNull(host);
             _ = ServerCacheName.ParsePublic(cacheName);
-            return host.Services.GetRequiredService<ILogicalNamespacedCache<T>>();
+            return host.Services.GetRequiredService<IRequestCache<T>>();
         }
 
         /// <summary>Resolves a required service from the node's root service provider.</summary>

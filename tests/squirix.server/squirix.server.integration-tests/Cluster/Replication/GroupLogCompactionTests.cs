@@ -114,7 +114,7 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
             while (true)
             {
                 i++;
-                await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{i}"), Version = i }, cancellationToken);
+                await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{i}"), Version = i }, cancellationToken);
                 if (i >= writes && Volatile.Read(ref compactions.Value) >= requiredCompactions)
                     break;
 
@@ -171,7 +171,7 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
         _ = await Assert.That(fileBytes).IsEqualTo(compactedRetention.LogBytes);
 
         var ownerKey = owner.FindKeyOwnedBy(CacheName, OwnerId);
-        await owner.GetCache<StoredValue>(CacheName).SetEntryAsync(operations[1], CacheName, ownerKey, Entry(2), cancellationToken);
+        await owner.GetCache<StoredValue>(CacheName).SetEntryAsync(operations[1], new CacheKey(CacheName, ownerKey), Entry(2), cancellationToken);
         _ = await Assert.That((await ownerLog.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(compacted.LastLogIndex);
 
         await cluster.StopNodeAsync(OwnerId);
@@ -179,16 +179,16 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
         var log = OwnerLog(restarted);
         var key = restarted.FindKeyOwnedBy(CacheName, OwnerId);
         await VerifyAsync(cluster, restarted, cancellationToken);
-        var read = await restarted.GetCache<StoredValue>(CacheName).GetValueAsync(CacheName, key, cancellationToken);
+        var read = await restarted.GetCache<StoredValue>(CacheName).GetValueAsync(new CacheKey(CacheName, key), cancellationToken);
         var before = await log.GetStatusAsync(cancellationToken);
         var retention = await log.GetRetentionAsync(cancellationToken);
 
         // The retry takes the path of the original write, which reaches the group idempotency state the snapshot restored. The first
         // write found the key absent and went through as a conditional add, so the retried write is the second, a plain set.
         var cache = restarted.GetCache<StoredValue>(CacheName);
-        await cache.SetEntryAsync(operations[1], CacheName, key, Entry(2), cancellationToken);
+        await cache.SetEntryAsync(operations[1], new CacheKey(CacheName, key), Entry(2), cancellationToken);
         var retried = await log.GetStatusAsync(cancellationToken);
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, Entry(overwrites + 1), cancellationToken);
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), Entry(overwrites + 1), cancellationToken);
         var next = await log.GetStatusAsync(cancellationToken);
 
         _ = await Assert.That(read.Found).IsTrue();
@@ -341,7 +341,7 @@ public sealed class GroupLogCompactionTests : NodeIntegrationTestBase
         for (var i = 1; i <= count; i++)
         {
             operations[i - 1] = Guid.NewGuid().ToString("N");
-            await cache.SetEntryAsync(operations[i - 1], CacheName, key, Entry(i), cancellationToken);
+            await cache.SetEntryAsync(operations[i - 1], new CacheKey(CacheName, key), Entry(i), cancellationToken);
         }
 
         await ReplicaGroupFollowers.AwaitCaughtUpAsync(owner, OwnerId, followers, cancellationToken);

@@ -10,6 +10,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -121,7 +122,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         CancellationToken cancellationToken,
         ReplicaTransferOptions? options = null,
         ICacheEntrySizeEstimator<StoredValue>? estimator = null,
-        Func<ILogicalNamespacedCache<StoredValue>, ILogicalNamespacedCache<StoredValue>>? decorateSinkCache = null)
+        Func<IRequestCache<StoredValue>, IRequestCache<StoredValue>>? decorateSinkCache = null)
     {
         if (!File.Exists(GroupStoragePaths.GetMetadataPath(dir, GroupId)))
             await TransferFixtures.SeedBehindAsync(dir, cancellationToken);
@@ -132,7 +133,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         await registry.OpenAsync(cancellationToken);
         var physical = new NodeCache<StoredValue>(clock, estimator ?? new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
         var meter = new Meter("state-harness");
-        var local = new ClientCache<StoredValue>(physical);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         var events = new EventRecordingLogger();
         var appliers = new ReplicaGroupAppliers(registry, local, "n1", events, new ReplicationMetrics(meter));
         var committers = new ReplicaGroupCommitters([], "n9", Locator(), clock);

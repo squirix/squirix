@@ -20,47 +20,47 @@ internal sealed class JournalPayloadPrepareCacheDecorator<T> : IRequestCache<T>,
         _journal = journal;
     }
 
-    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.GetEntryAsync(cacheName, key, request, cancellationToken);
+    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.GetEntryAsync(cacheKey, cancellationToken, request);
 
-    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.GetValueAsync(cacheName, key, request, cancellationToken);
+    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.GetValueAsync(cacheKey, cancellationToken, request);
 
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.GetValueWithDeadlineAsync(cacheName, key, request, cancellationToken);
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.GetValueWithDeadlineAsync(cacheKey, cancellationToken, request);
 
-    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.RemoveAsync(operationId, cacheName, key, request, cancellationToken);
+    public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.RemoveAsync(operationId, cacheKey, cancellationToken, request);
 
-    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, bool replicaApply, CancellationToken cancellationToken, object? scope = null) =>
-        _journal.RemoveAsync(operationId, cacheName, key, replicaApply, cancellationToken, scope);
+    public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, bool replicaApply, CancellationToken cancellationToken, object? scope = null) =>
+        _journal.RemoveAsync(operationId, cacheKey, replicaApply, cancellationToken, scope);
 
-    public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.RemoveExpirationAsync(operationId, cacheName, key, request, cancellationToken);
+    public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.RemoveExpirationAsync(operationId, cacheKey, cancellationToken, request);
 
-    ValueTask IRequestCache<T>.SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.SetEntryAsync(operationId, cacheName, key, entry, request, cancellationToken);
+    ValueTask IRequestCache<T>.SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request) =>
+        _journal.SetEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
 
     /// <inheritdoc />
     /// <remarks>An entry with a relative expiration is measured like any other: resolving it adds a deadline the known length may not cover.</remarks>
-    public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, int? encodedLength, CancellationToken cancellationToken) =>
-        _journal.SetEntryAsync(operationId, cacheName, key, entry, encodedLength, default, cancellationToken);
+    public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, int? encodedLength, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.SetEntryAsync(operationId, cacheKey, entry, encodedLength, (false, request?.LogScope), cancellationToken);
 
-    public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, int? encodedLength, (bool ReplicaApply, object? Scope) mutation, CancellationToken cancellationToken) =>
-        _journal.SetEntryAsync(operationId, cacheName, key, entry, encodedLength, mutation, cancellationToken);
+    public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, int? encodedLength, (bool ReplicaApply, object? Scope) mutation, CancellationToken cancellationToken) =>
+        _journal.SetEntryAsync(operationId, cacheKey, entry, encodedLength, mutation, cancellationToken);
 
-    public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.TouchAsync(operationId, cacheName, key, expiration, request, cancellationToken);
+    public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.TouchAsync(operationId, cacheKey, expiration, cancellationToken, request);
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.TryAddEntryAsync(operationId, cacheName, key, entry, request, cancellationToken);
+    public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.TryAddEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.TryReplaceEntryAsync(operationId, cacheName, key, entry, request, cancellationToken);
+    public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.TryReplaceEntryAsync(operationId, cacheKey, entry, cancellationToken, request);
 
-    public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, T? value, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.UpdateAsync(operationId, cacheName, key, value, request, cancellationToken);
+    public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.UpdateAsync(operationId, cacheKey, value, cancellationToken, request);
 
-    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        _journal.AddOrGetAsync(operationId, cacheName, key, entry, request, cancellationToken);
+    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>
+        _journal.AddOrGetAsync(operationId, cacheKey, entry, cancellationToken, request);
 }

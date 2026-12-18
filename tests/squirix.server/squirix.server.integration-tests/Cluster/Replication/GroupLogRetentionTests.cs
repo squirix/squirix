@@ -132,7 +132,7 @@ public sealed class GroupLogRetentionTests : NodeIntegrationTestBase
         for (var i = 1; i <= Overwrites; i++)
         {
             var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText($"value-{i}"), Version = i };
-            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, entry, cancellationToken);
+            await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), entry, cancellationToken);
         }
     }
 

@@ -43,7 +43,7 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
         var cache = Create(physical, meter, 1_000_000);
 
-        await cache.SetEntryAsync("op", "cache", "key", entry, null, cancellationToken);
+        await cache.SetEntryAsync("op", new CacheKey("cache", "key"), entry, cancellationToken);
         var stored = await Assert.That(physical.GetEntry(new CacheKey("cache", "key"), cancellationToken)).IsNotNull();
 
         _ = await Assert.That(stored.Value.Bytes).IsSameReferenceAs(value.Bytes);
@@ -71,8 +71,8 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         var fits = Create(fitting, meter, expectedBytes + 1);
         var tight = Create(refused, meter, expectedBytes);
 
-        await fits.SetEntryAsync("op", "cache", "key", entry, null, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(tight.SetEntryAsync("op", "cache", "key", entry, null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        await fits.SetEntryAsync("op", new CacheKey("cache", "key"), entry, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(tight.SetEntryAsync("op", new CacheKey("cache", "key"), entry, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(BytesOf(fitting)).IsEqualTo(expectedBytes);
         _ = await Assert.That(BytesOf(refused)).IsEqualTo(0L);
@@ -89,8 +89,8 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), options);
         var cache = Create(physical, meter, 300, options);
         var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"));
-        await cache.SetEntryAsync("first", "cache", "a", value, null, cancellationToken);
-        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(cache.SetEntryAsync("second", "cache", "b", value, null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        await cache.SetEntryAsync("first", new CacheKey("cache", "a"), value, cancellationToken);
+        _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException>(cache.SetEntryAsync("second", new CacheKey("cache", "b"), value, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(physical.GetValue(new CacheKey("cache", "a"), cancellationToken).Found).IsTrue();
         _ = await Assert.That(physical.GetValue(new CacheKey("cache", "b"), cancellationToken).Found).IsFalse();
@@ -123,7 +123,7 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
             "node",
             meter);
         return new MemoryAdmissionCacheDecorator<StoredValue>(
-            new ClientCache<StoredValue>(physical),
+            new RequestCacheAdapter<StoredValue>(physical),
             gate,
             CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), options ?? new EvictionOptions()));
     }

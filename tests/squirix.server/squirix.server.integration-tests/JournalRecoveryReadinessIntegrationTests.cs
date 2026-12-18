@@ -47,13 +47,13 @@ public sealed class JournalRecoveryReadinessIntegrationTests : NodeIntegrationTe
         }
     }
 
-    private static async Task AssertRecoveredStateAsync(ILogicalNamespacedCache<StoredValue> cache, CancellationToken cancellationToken)
+    private static async Task AssertRecoveredStateAsync(IRequestCache<StoredValue> cache, CancellationToken cancellationToken)
     {
-        var recovered = await cache.GetValueAsync(ServerCacheNames.DefaultNamespace, PersistedKey, cancellationToken);
+        var recovered = await cache.GetValueAsync(new CacheKey(ServerCacheNames.DefaultNamespace, PersistedKey), cancellationToken);
         _ = await Assert.That(recovered.Found).IsTrue();
         _ = await Assert.That(StoredValueProbe.Text(recovered.Value)).IsEqualTo("persisted-value");
 
-        var writtenDuringRecovery = await cache.GetValueAsync(ServerCacheNames.DefaultNamespace, DuringRecoveryKey, cancellationToken);
+        var writtenDuringRecovery = await cache.GetValueAsync(new CacheKey(ServerCacheNames.DefaultNamespace, DuringRecoveryKey), cancellationToken);
         _ = await Assert.That(writtenDuringRecovery.Found).IsTrue();
         _ = await Assert.That(StoredValueProbe.Text(writtenDuringRecovery.Value)).IsEqualTo("during-recovery");
     }
@@ -64,11 +64,11 @@ public sealed class JournalRecoveryReadinessIntegrationTests : NodeIntegrationTe
         _ = await Assert.That(await GetLiveStatusCodeAsync(node.ManagementUri, cancellationToken)).IsEqualTo(HttpStatusCode.OK);
 
         var cache = GetCache(node);
-        var beforeReplay = await cache.GetValueAsync(ServerCacheNames.DefaultNamespace, PersistedKey, cancellationToken);
+        var beforeReplay = await cache.GetValueAsync(new CacheKey(ServerCacheNames.DefaultNamespace, PersistedKey), cancellationToken);
         _ = await Assert.That(beforeReplay.Found).IsFalse();
 
         var entry = BuildEntry("during-recovery");
-        var writeTask = cache.SetEntryAsync(IntegrationMutationOpIds.Default, ServerCacheNames.DefaultNamespace, DuringRecoveryKey, entry, cancellationToken).AsTask();
+        var writeTask = cache.SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, DuringRecoveryKey), entry, cancellationToken).AsTask();
 
         // Replay is held by the test until Release, so this negative window cannot fail falsely; it only gives a premature completion time to surface.
         var writeStarted = await Task.WhenAny(writeTask, Task.Delay(TimeSpan.FromMilliseconds(250), TimeProvider.System, cancellationToken));
@@ -95,7 +95,7 @@ public sealed class JournalRecoveryReadinessIntegrationTests : NodeIntegrationTe
     {
         await using var seedCluster = await StartClusterAsync(NodeId, new IntegrationStartOptions { UsePersistence = true, ExtraScope = Scope }, cancellationToken);
         var seedCache = GetCache(seedCluster[NodeId]);
-        await seedCache.SetEntryAsync(IntegrationMutationOpIds.Default, ServerCacheNames.DefaultNamespace, PersistedKey, BuildEntry("persisted-value"), cancellationToken);
+        await seedCache.SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, PersistedKey), BuildEntry("persisted-value"), cancellationToken);
     }
 
     private ValueTask<TestCluster<IntegrationStartOptions>> StartDelayedReplayNodeAsync(Uri restartUrl, RecoveryReplayDelaySignal replayDelay, CancellationToken cancellationToken)

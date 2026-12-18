@@ -17,9 +17,9 @@ internal sealed class BackpressureCacheDecorator<T> : IRequestCache<T>
 {
     private readonly IBackpressureClientIdResolver _clientIdResolver;
     private readonly IBackpressureGate _gate;
-    private readonly ILogicalNamespacedCache<T> _inner;
+    private readonly IRequestCache<T> _inner;
 
-    internal BackpressureCacheDecorator(ILogicalNamespacedCache<T> inner, IBackpressureGate gate, IBackpressureClientIdResolver clientIdResolver)
+    internal BackpressureCacheDecorator(IRequestCache<T> inner, IBackpressureGate gate, IBackpressureClientIdResolver clientIdResolver)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(gate);
@@ -29,97 +29,149 @@ internal sealed class BackpressureCacheDecorator<T> : IRequestCache<T>
         _clientIdResolver = clientIdResolver;
     }
 
-    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask<NodeCacheEntry<T>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
         CacheOperationNames.GetEntry,
-        static (inner, args, context, ct) => inner.GetEntryForRequestAsync(args.CacheName, args.Key, ct, context),
+        static (inner, args, context, ct) => inner.GetEntryAsync(new CacheKey(args.CacheName, args.Key), ct, context),
         new ReadKeyArgs(cacheName, key),
         request,
         cancellationToken);
+    }
 
-    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask<NodeCacheValueRead<T>> GetValueWithDeadlineAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
         CacheOperationNames.GetEntry,
-        static (inner, args, context, ct) => inner.GetValueWithDeadlineForRequestAsync(args.CacheName, args.Key, ct, context),
+        static (inner, args, context, ct) => inner.GetValueWithDeadlineAsync(new CacheKey(args.CacheName, args.Key), ct, context),
         new ReadKeyArgs(cacheName, key),
         request,
         cancellationToken);
+    }
 
-    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask<NodeCacheValueResult<T>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
         CacheOperationNames.Get,
-        static (inner, args, context, ct) => inner.GetValueForRequestAsync(args.CacheName, args.Key, ct, context),
+        static (inner, args, context, ct) => inner.GetValueAsync(new CacheKey(args.CacheName, args.Key), ct, context),
         new ReadKeyArgs(cacheName, key),
         request,
         cancellationToken);
+    }
 
-    public ValueTask<NodeCacheValueResult<T>> GetValueUtf8Async(string cacheName, Utf8CacheKey key, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask<NodeCacheValueResult<T>> GetValueUtf8Async(string cacheName, Utf8CacheKey key, CancellationToken cancellationToken, ICacheRequestContext? request = null) => WithBackpressureAsync(
         CacheOperationNames.Get,
-        static (inner, args, context, ct) => inner.GetValueUtf8ForRequestAsync(args.CacheName, in args.Key, ct, context),
+        static (inner, args, context, ct) => inner.GetValueUtf8Async(args.CacheName, args.Key, ct, context),
         (CacheName: cacheName, Key: key),
         request,
         cancellationToken);
 
-    public ValueTask<bool> RemoveAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
         CacheOperationNames.Remove,
-        static (inner, args, context, ct) => inner.RemoveForRequestAsync(args.OperationId, args.CacheName, args.Key, ct, context),
+        static (inner, args, context, ct) => inner.RemoveAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), ct, context),
         new MutationKeyArgs(operationId, cacheName, key),
         request,
         cancellationToken);
+    }
 
-    public ValueTask<bool> RemoveExpirationAsync(string operationId, string cacheName, string key, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
         CacheOperationNames.RemoveExpiration,
-        static (inner, args, context, ct) => inner.RemoveExpirationForRequestAsync(args.OperationId, args.CacheName, args.Key, ct, context),
+        static (inner, args, context, ct) => inner.RemoveExpirationAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), ct, context),
         new MutationKeyArgs(operationId, cacheName, key),
         request,
         cancellationToken);
+    }
 
-    public ValueTask SetEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask SetEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
         CacheOperationNames.Set,
-        static (inner, args, context, ct) => inner.SetEntryForRequestAsync(args.OperationId, args.CacheName, args.Key, args.Entry, ct, context),
+        static (inner, args, context, ct) => inner.SetEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
         new SetEntryArgs<T>(operationId, cacheName, key, entry),
         request,
         cancellationToken);
+    }
 
-    public ValueTask<bool> TouchAsync(string operationId, string cacheName, string key, TimeSpan expiration, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask<bool> TouchAsync(string operationId, CacheKey cacheKey, TimeSpan expiration, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
         CacheOperationNames.Touch,
-        static (inner, args, context, ct) => inner.TouchForRequestAsync(args.OperationId, args.CacheName, args.Key, args.Expiration, ct, context),
+        static (inner, args, context, ct) => inner.TouchAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Expiration, ct, context),
         new TouchArgs(operationId, cacheName, key, expiration),
         request,
         cancellationToken);
+    }
 
-    public ValueTask<bool> TryAddEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        WithBackpressureAsync(
+    public ValueTask<bool> TryAddEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
             CacheOperationNames.TryAdd,
-            static (inner, args, context, ct) => inner.TryAddEntryForRequestAsync(args.OperationId, args.CacheName, args.Key, args.Entry, ct, context),
+            static (inner, args, context, ct) => inner.TryAddEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
             new SetEntryArgs<T>(operationId, cacheName, key, entry),
             request,
             cancellationToken);
+    }
 
-    public ValueTask<bool> TryReplaceEntryAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        WithBackpressureAsync(
+    public ValueTask<bool> TryReplaceEntryAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
             CacheOperationNames.Update,
-            static (inner, args, context, ct) => inner.TryReplaceEntryForRequestAsync(args.OperationId, args.CacheName, args.Key, args.Entry, ct, context),
+            static (inner, args, context, ct) => inner.TryReplaceEntryAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
             new SetEntryArgs<T>(operationId, cacheName, key, entry),
             request,
             cancellationToken);
+    }
 
-    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, string cacheName, string key, NodeCacheEntry<T> entry, ICacheRequestContext? request, CancellationToken cancellationToken) =>
-        WithBackpressureAsync(
+    public ValueTask<NodeCacheAddOrGetResult<T>> AddOrGetAsync(string operationId, CacheKey cacheKey, NodeCacheEntry<T> entry, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
             CacheOperationNames.GetOrAdd,
-            static (inner, args, context, ct) => inner.AddOrGetForRequestAsync(args.OperationId, args.CacheName, args.Key, args.Entry, ct, context),
+            static (inner, args, context, ct) => inner.AddOrGetAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Entry, ct, context),
             new SetEntryArgs<T>(operationId, cacheName, key, entry),
             request,
             cancellationToken);
+    }
 
-    public ValueTask<bool> UpdateAsync(string operationId, string cacheName, string key, T? value, ICacheRequestContext? request, CancellationToken cancellationToken) => WithBackpressureAsync(
+    public ValueTask<bool> UpdateAsync(string operationId, CacheKey cacheKey, T? value, CancellationToken cancellationToken, ICacheRequestContext? request = null)
+    {
+        var cacheName = cacheKey.Namespace;
+        var key = cacheKey.Key;
+        return WithBackpressureAsync(
         CacheOperationNames.Update,
-        static (inner, args, context, ct) => inner.UpdateForRequestAsync(args.OperationId, args.CacheName, args.Key, args.Value, ct, context),
+        static (inner, args, context, ct) => inner.UpdateAsync(args.OperationId, new CacheKey(args.CacheName, args.Key), args.Value, ct, context),
         new UpdateArgs<T>(operationId, cacheName, key, value),
         request,
         cancellationToken);
+    }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask WithBackpressureAsync<TState>(
         string operation,
-        Func<ILogicalNamespacedCache<T>, TState, ICacheRequestContext?, CancellationToken, ValueTask> invoke,
+        Func<IRequestCache<T>, TState, ICacheRequestContext?, CancellationToken, ValueTask> invoke,
         TState state,
         ICacheRequestContext? request,
         CancellationToken cancellationToken)
@@ -135,7 +187,7 @@ internal sealed class BackpressureCacheDecorator<T> : IRequestCache<T>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<TResult> WithBackpressureAsync<TState, TResult>(
         string operation,
-        Func<ILogicalNamespacedCache<T>, TState, ICacheRequestContext?, CancellationToken, ValueTask<TResult>> invoke,
+        Func<IRequestCache<T>, TState, ICacheRequestContext?, CancellationToken, ValueTask<TResult>> invoke,
         TState state,
         ICacheRequestContext? request,
         CancellationToken cancellationToken)

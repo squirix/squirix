@@ -59,7 +59,7 @@ public sealed class HealthReadinessTests : NodeIntegrationTestBase
         var node = cluster[nodeId];
         var cache = GetCache(node);
 
-        await cache.SetEntryAsync(IntegrationMutationOpIds.Default, ServerCacheNames.DefaultNamespace, "health:k1", BuildEntry("v", version: 1), cancellationToken);
+        await cache.SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, "health:k1"), BuildEntry("v", version: 1), cancellationToken);
 
         var json = await FetchReadyDetailsAsync(node.ManagementUri, cancellationToken);
 
@@ -83,7 +83,7 @@ public sealed class HealthReadinessTests : NodeIntegrationTestBase
         const string nodeId = "node-health-no-accounting";
         await using var cluster = await StartClusterAsync(nodeId, new IntegrationStartOptions { UsePersistence = usePersistence }, cancellationToken);
         var node = cluster[nodeId];
-        await GetCache(node).SetEntryAsync(IntegrationMutationOpIds.Default, ServerCacheNames.DefaultNamespace, "health:off", BuildEntry("v", version: 1), cancellationToken);
+        await GetCache(node).SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, "health:off"), BuildEntry("v", version: 1), cancellationToken);
 
         using var live = await HttpClient.GetAsync(new Uri(node.ManagementUri, "/health/live"), cancellationToken);
         using var ready = await HttpClient.GetAsync(new Uri(node.ManagementUri, "/health/ready"), cancellationToken);
@@ -106,7 +106,7 @@ public sealed class HealthReadinessTests : NodeIntegrationTestBase
         var snapshot = node.GetRequiredService<Coordinator>();
         var ledger = node.GetRequiredService<Ledger>();
         var previousIndex = (await ledger.ReadCurrentOrDefaultAsync(cancellationToken)).LastSnapshot?.Index ?? 0;
-        await GetCache(node).SetEntryAsync(IntegrationMutationOpIds.Default, ServerCacheNames.DefaultNamespace, "health:backlog", BuildEntry("v", version: 1), cancellationToken);
+        await GetCache(node).SetEntryAsync(IntegrationMutationOpIds.Default, new CacheKey(ServerCacheNames.DefaultNamespace, "health:backlog"), BuildEntry("v", version: 1), cancellationToken);
 
         if (!await snapshot.SnapshotAsync(node.GetRequiredService<IJournalCoordinator>(), cancellationToken))
             await SnapshotPublicationWait.WaitAsync(ledger, snapshot, previousIndex, TimeSpan.FromSeconds(30), cancellationToken);

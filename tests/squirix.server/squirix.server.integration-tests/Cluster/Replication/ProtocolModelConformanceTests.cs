@@ -324,7 +324,7 @@ public sealed class ProtocolModelConformanceTests
         Task commit,
         CancellationToken cancellationToken)
     {
-        var applier = new ReplicaGroupApplier(ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict).Object, NullLogger.Instance);
+        var applier = new ReplicaGroupApplier(IRequestCache<StoredValue>.Mock(MockBehavior.Strict).Object, NullLogger.Instance);
         applier.ResetTo(pipeline.AppliedIndex);
         var wait = applier.WaitAppliedAsync(readIndex, cancellationToken);
 

@@ -38,13 +38,7 @@ public sealed class JournalDeadlinePinningReplayTests : IsolatedStorageTestBase
     public async Task SetPinsAbsoluteDeadlineEverywhere(CancellationToken cancellationToken)
     {
         var written = await Kit.WriteAsync(
-            static (cache, clock, ct) => cache.SetEntryAsync(
-                UnitMutationOpIds.Default,
-                CacheName,
-                Key,
-                new NodeCacheEntry<string>("v", expiresUtc: clock.GetUtcNow().UtcDateTime.Add(Ttl)),
-                null,
-                ct),
+            static (cache, clock, ct) => cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v", expiresUtc: clock.GetUtcNow().UtcDateTime.Add(Ttl)), ct),
             TimeSpan.Zero,
             PastStart,
             1,
@@ -61,8 +55,8 @@ public sealed class JournalDeadlinePinningReplayTests : IsolatedStorageTestBase
         var written = await Kit.WriteAsync(
             static async (cache, ct) =>
             {
-                await cache.SetEntryAsync(UnitMutationOpIds.Default, CacheName, Key, new NodeCacheEntry<string>("v"), null, ct);
-                _ = await Assert.That(await cache.TouchAsync(UnitMutationOpIds.Default, CacheName, Key, Ttl, null, ct)).IsTrue();
+                await cache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), ct);
+                _ = await Assert.That(await cache.TouchAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, Key), Ttl, ct)).IsTrue();
             },
             TimeSpan.Zero,
             PastStart,

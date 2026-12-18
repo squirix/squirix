@@ -129,8 +129,8 @@ public sealed class ReplicaGroupBootstrapTests : NodeIntegrationTestBase
         var cache = owner.GetCache<StoredValue>(CacheName);
         var key = owner.FindKeyOwnedBy(CacheName, OwnerId);
 
-        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), CacheName, key, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("seeded"), Version = 1 }, cancellationToken);
-        var read = await cache.GetValueAsync(CacheName, key, cancellationToken);
+        await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("seeded"), Version = 1 }, cancellationToken);
+        var read = await cache.GetValueAsync(new CacheKey(CacheName, key), cancellationToken);
 
         _ = await Assert.That((read.Found, StoredValueProbe.Text(read.Value))).IsEqualTo((true, "seeded"));
     }

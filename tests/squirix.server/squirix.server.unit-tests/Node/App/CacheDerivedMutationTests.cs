@@ -6,55 +6,56 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
-namespace Squirix.Server.UnitTests.LocalCache;
+namespace Squirix.Server.UnitTests.Node.App;
 
 /// <summary>Unit tests for derived cache mutations on the server local cache surface.</summary>
 [Immutable]
 public sealed class CacheDerivedMutationTests : ServerUnitTestBase
 {
-    /// <summary>Ensures ClientCache SetEntryAsync without expiration clears a previous TTL and tags instead of carrying them over.</summary>
+    /// <summary>Ensures RequestCacheAdapter SetEntryAsync without expiration clears a previous TTL and tags instead of carrying them over.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientSetWithoutExpiryClearsTtl(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
         var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
-        var clientCache = new ClientCache<string>(physical);
+        var clientCache = new RequestCacheAdapter<string>(physical);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "a" }.ToFrozenDictionary(StringComparer.Ordinal);
         var expiring = new NodeCacheEntry<string>("old", expiration: TimeSpan.FromMinutes(10), tags: tags);
-        await clientCache.SetEntryAsync(UnitMutationOpIds.Default, "orders", "k", expiring, cancellationToken);
+        await clientCache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), expiring, cancellationToken);
 
-        await clientCache.SetEntryAsync(UnitMutationOpIds.Default, "orders", "k", new NodeCacheEntry<string> { Value = "new" }, cancellationToken);
+        await clientCache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), new NodeCacheEntry<string> { Value = "new" }, cancellationToken);
         timeProvider.Advance(TimeSpan.FromMinutes(11));
 
-        var entry = await clientCache.GetEntryAsync("orders", "k", cancellationToken);
+        var entry = await clientCache.GetEntryAsync(new CacheKey("orders", "k"), cancellationToken);
         _ = await Assert.That(entry).IsNotNull();
         _ = await Assert.That(entry!.Value).IsEqualTo("new");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
         _ = await Assert.That(entry.Tags).IsNull();
     }
 
-    /// <summary>Ensures ClientCache UpdateAsync preserves expiration through the adapter.</summary>
+    /// <summary>Ensures RequestCacheAdapter UpdateAsync preserves expiration through the adapter.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ClientUpdateAsyncPreservesExpiry(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
         var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
-        var clientCache = new ClientCache<string>(physical);
+        var clientCache = new RequestCacheAdapter<string>(physical);
         var expires = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(10);
-        await clientCache.SetEntryAsync(UnitMutationOpIds.Default, "orders", "k", new NodeCacheEntry<string> { Value = "old", ExpiresUtc = expires }, cancellationToken);
+        await clientCache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), new NodeCacheEntry<string> { Value = "old", ExpiresUtc = expires }, cancellationToken);
 
-        var updated = await clientCache.UpdateAsync(UnitMutationOpIds.Default, "orders", "k", "new", cancellationToken);
+        var updated = await clientCache.UpdateAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), "new", cancellationToken);
 
         _ = await Assert.That(updated).IsTrue();
-        var entry = await clientCache.GetEntryAsync("orders", "k", cancellationToken);
+        var entry = await clientCache.GetEntryAsync(new CacheKey("orders", "k"), cancellationToken);
         _ = await Assert.That(entry).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("new");
         _ = await Assert.That(entry.ExpiresUtc).IsEqualTo(expires);
