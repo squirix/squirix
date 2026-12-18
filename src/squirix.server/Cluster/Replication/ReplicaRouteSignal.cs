@@ -58,26 +58,26 @@ internal sealed class ReplicaRouteSignal
     /// <see cref="TimedWaitResult.Signaled" /> when a publication happened after <paramref name="version" />; <see cref="TimedWaitResult.TimedOut" />
     /// on timeout; <see cref="TimedWaitResult.Canceled" /> when the token was canceled first.
     /// </returns>
-    internal async Task<TimedWaitResult> WaitAsync(long version, TimeSpan delay, TimeProvider timeProvider, CancellationToken cancellationToken)
+    internal Task<TimedWaitResult> WaitAsync(long version, TimeSpan delay, TimeProvider timeProvider, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         Task changed;
         lock (_sync)
         {
             if (_version != version)
-                return TimedWaitResult.Signaled;
+                return Task.FromResult(TimedWaitResult.Signaled);
 
             if (delay <= TimeSpan.Zero && delay != Timeout.InfiniteTimeSpan)
-                return TimedWaitResult.TimedOut;
+                return Task.FromResult(TimedWaitResult.TimedOut);
 
             _changed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             changed = _changed.Task;
         }
 
-        return await TimedWait.WaitAsync(
+        return TimedWait.WaitAsync(
             changed,
             delay,
             timeProvider,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
     }
 }

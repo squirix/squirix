@@ -31,13 +31,13 @@ public sealed class CacheEntryJsonValueTests : ServerUnitTestBase
     [Arguments("12345678901234567890")]
     [Arguments("1.2345678901234567890123")]
     [Arguments("1E+400")]
-    public async Task DecodedJsonKeepsInputBytes(string json)
+    public Task DecodedJsonKeepsInputBytes(string json)
     {
         var source = JsonValueKit.Create(json);
 
         var decoded = RoundTrip(source);
 
-        await SequenceAssert.EqualMemoryAsync(source.Bytes, decoded.Bytes);
+        return SequenceAssert.EqualMemoryAsync(source.Bytes, decoded.Bytes);
     }
 
     /// <summary>A decoded value owns its bytes: clearing the buffer it was read from does not change it.</summary>

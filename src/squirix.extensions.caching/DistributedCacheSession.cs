@@ -117,10 +117,10 @@ internal sealed class DistributedCacheSession<T> : IAsyncDisposable
         }
     }
 
-    private async Task StopAsync(Task<T>? connection)
+    private Task StopAsync(Task<T>? connection)
     {
         var cleanup = CleanupAsync(connection);
         ObserveFault(cleanup);
-        await cleanup.WaitAsync(TimeSpan.FromSeconds(30), _clock, CancellationToken.None).ConfigureAwait(false);
+        return cleanup.WaitAsync(TimeSpan.FromSeconds(30), _clock, CancellationToken.None);
     }
 }

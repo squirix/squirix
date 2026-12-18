@@ -61,7 +61,7 @@ public class ReplicaLeaderReapplyBenchmarks
     /// <returns>A task that completes when every entry is applied.</returns>
     /// <exception cref="InvalidOperationException">Thrown when the benchmark was not initialized.</exception>
     [Benchmark]
-    public async Task ReapplyBacklogAsync()
+    public Task ReapplyBacklogAsync()
     {
         var applier = ThrowHelper.Required(_applier, "Benchmark applier was not initialized.");
         var records = _records;
@@ -69,7 +69,7 @@ public class ReplicaLeaderReapplyBenchmarks
         using (ExecutionContext.SuppressFlow())
             reapply = Task.Factory.StartNew(() => ReapplyAsync(applier, records), CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
 
-        await reapply.ConfigureAwait(false);
+        return reapply;
     }
 
     /// <summary>Creates the journal coordinator, the journaled cache and the pre-encoded backlog for the current parameter set.</summary>

@@ -222,11 +222,11 @@ public sealed class ProcessPortIsolationTests
         return Process.Start(info) ?? ThrowStartFailed();
     }
 
-    private static async Task StopChildAsync(Process child)
+    private static Task StopChildAsync(Process child)
     {
         if (!child.HasExited)
             child.Kill();
-        await child.WaitForExitAsync(CancellationToken.None);
+        return child.WaitForExitAsync(CancellationToken.None);
     }
 
     private static Task StopChildrenAsync(List<Process> children)

@@ -57,6 +57,7 @@ internal sealed class ClusterLeaderProbe<TOptions>
     /// A leader is required but none holds authority at the start, a running node saw a later term, the leader changed, or two nodes held
     /// authority in one term.
     /// </exception>
+#pragma warning disable VSTHRD202 // The async state machine returns initial validation failures through the task.
     internal async Task AssertNoElectionAsync(string groupId, TimeSpan watch, bool requireLeader, CancellationToken cancellationToken)
     {
         var ledger = Ledger(groupId);
@@ -71,6 +72,7 @@ internal sealed class ClusterLeaderProbe<TOptions>
             $"group {groupId} keeps leader {leader.NodeId} in term {leader.Term} and no node sees a term above {term}",
             cancellationToken);
     }
+#pragma warning restore VSTHRD202
 
     /// <summary>Gets the election safety record of a group, created on first use.</summary>
     /// <param name="groupId">The replica group.</param>

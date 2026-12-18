@@ -280,7 +280,7 @@ internal static class ConformanceTestKit
 
         private static FollowerLogAppendResult Reply(ulong term) => new(true, string.Empty, term, 1UL);
 
-        private async Task ReleaseBusyAsync()
+        private Task ReleaseBusyAsync()
         {
             foreach (var parked in _busy)
                 _ = parked?.TrySetResult(Reply(_term));
@@ -289,7 +289,7 @@ internal static class ConformanceTestKit
             lock (_sync)
                 requests = [.. _pending];
 
-            await Task.WhenAll(requests).ConfigureAwait(false);
+            return Task.WhenAll(requests);
         }
 
         private void Send(int slot)

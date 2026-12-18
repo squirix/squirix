@@ -171,7 +171,7 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
         _ = await Assert.That(published.LastSnapshot?.ReplayFromJournalSegment).IsEqualTo(2);
     }
 
-    private static async Task SnapshotOnceAsync(Ledger store, IJournalCoordinator journal, CancellationToken cancellationToken)
+    private static Task SnapshotOnceAsync(Ledger store, IJournalCoordinator journal, CancellationToken cancellationToken)
     {
         var writerExpectations = ISnapshotWriter.Mock(MockBehavior.Strict);
         _ = writerExpectations.AllocateIndex(Arg.Any<int>()).Returns(static publishedIndex => publishedIndex + 1);
@@ -180,7 +180,7 @@ public sealed class ManifestJournalTests : IsolatedStorageTestBase
             Arg.Any<IReadOnlyList<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>>(),
             Arg.Any<IReadOnlyList<PersistedIdempotencyRecord>>(),
             Arg.Any<CancellationToken>()).ReturnsAsync(ValueTask.FromResult("snap-test-path"));
-        await SnapshotOnceAsync(store, journal, writerExpectations.Object, cancellationToken);
+        return SnapshotOnceAsync(store, journal, writerExpectations.Object, cancellationToken);
     }
 
     private static Task SnapshotOnceAsync(Ledger store, IJournalCoordinator journal, ISnapshotWriter writer, CancellationToken cancellationToken) =>

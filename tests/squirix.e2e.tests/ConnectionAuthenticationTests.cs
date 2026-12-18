@@ -198,13 +198,13 @@ public sealed class ConnectionAuthenticationTests
 
         internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal async Task AuthorizeAsync(CancellationToken cancellationToken)
+        internal Task AuthorizeAsync(CancellationToken cancellationToken)
         {
             if (Interlocked.Exchange(ref _armed, 0) == 0)
-                return;
+                return Task.CompletedTask;
 
             _ = Entered.TrySetResult();
-            await Release.Task.WaitAsync(cancellationToken);
+            return Release.Task.WaitAsync(cancellationToken);
         }
 
         internal void CaptureConnection(Action requestClose) => _ = Connection.TrySetResult(requestClose);

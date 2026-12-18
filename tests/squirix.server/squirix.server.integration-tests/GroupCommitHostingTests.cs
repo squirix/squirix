@@ -171,13 +171,13 @@ public sealed class GroupCommitHostingTests : NodeIntegrationTestBase
         options.Journal.GroupCommitMaxBatch = Concurrency;
     }
 
-    private static async Task WriteBurstAsync(CacheWireClient client, int round, CancellationToken cancellationToken)
+    private static Task WriteBurstAsync(CacheWireClient client, int round, CancellationToken cancellationToken)
     {
         var writes = new Task[Concurrency];
         for (var i = 0; i < Concurrency; i++)
             writes[i] = client.SetEntryAsync(CreateSet($"distinct-{round}-{i}", "value"), cancellationToken: cancellationToken);
 
-        await Task.WhenAll(writes).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
+        return Task.WhenAll(writes).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
     }
 
     private static SetEntryAsyncRequest CreateSet(string key, string value) => new()

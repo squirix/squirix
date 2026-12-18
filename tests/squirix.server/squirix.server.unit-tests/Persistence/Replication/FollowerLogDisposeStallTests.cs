@@ -400,12 +400,12 @@ public sealed class FollowerLogDisposeStallTests : IsolatedStorageTestBase
         _ = await Assert.That(logger.Count(AppendUnconfirmedEventId)).IsEqualTo(1);
     }
 
-    private static async Task DisposeStalledAsync(FollowerLog log, FakeTimeProvider clock, CancellationToken cancellationToken)
+    private static Task DisposeStalledAsync(FollowerLog log, FakeTimeProvider clock, CancellationToken cancellationToken)
     {
         // The budget timer is armed synchronously by DisposeAsync, so advancing the shutdown clock expires it deterministically.
         var disposing = log.DisposeAsync().AsTask();
         clock.Advance(ShutdownBudget);
-        await disposing.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
+        return disposing.WaitAsync(StallTimeout, TimeProvider.System, cancellationToken);
     }
 
     private static bool OpensForWrite(string path)

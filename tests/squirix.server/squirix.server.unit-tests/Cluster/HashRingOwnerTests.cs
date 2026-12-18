@@ -103,7 +103,7 @@ public sealed class HashRingOwnerTests : ServerUnitTestBase
 
     /// <summary>Concurrent keys and namespaces keep matching independently calculated owners.</summary>
     [Test]
-    public async Task ConcurrentLookupsMatchIndependentRing()
+    public Task ConcurrentLookupsMatchIndependentRing()
     {
         string[] nodes = ["n1", "n2", "n3"];
         var locator = RuntimeServiceRegistration.CreateHashLocator(nodes);
@@ -138,7 +138,7 @@ public sealed class HashRingOwnerTests : ServerUnitTestBase
                 TaskScheduler.Default);
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        return Task.WhenAll(tasks);
     }
 
     private static List<(string CacheName, string Key)> SampleKeys()

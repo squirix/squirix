@@ -101,13 +101,13 @@ public class ReplicatedWriteThroughputBenchmarks : IAsyncDisposable
     /// <returns>A task that completes when the workload has finished.</returns>
     [Benchmark(OperationsPerInvoke = TotalOperations)]
     [BenchmarkCategory("write")]
-    public async Task MixedReplicatedWorkloadAsync()
+    public Task MixedReplicatedWorkloadAsync()
     {
         var workers = new Task[Clients];
         for (var client = 0; client < workers.Length; client++)
             workers[client] = RunClientAsync(client, OperationsOf(client));
 
-        await Task.WhenAll(workers).ConfigureAwait(false);
+        return Task.WhenAll(workers);
     }
 
     /// <summary>Allocates the latency slots of the next iteration.</summary>

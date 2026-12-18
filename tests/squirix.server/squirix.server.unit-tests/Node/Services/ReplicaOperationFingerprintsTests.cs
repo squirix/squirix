@@ -111,14 +111,14 @@ public sealed class ReplicaOperationFingerprintsTests : ServerUnitTestBase
     [Arguments(0)]
     [Arguments(10)]
     [Arguments(10_000)]
-    public async Task UpdateFingerprintMatchesSerializedBytes(int jsonLength)
+    public Task UpdateFingerprintMatchesSerializedBytes(int jsonLength)
     {
         var value = jsonLength == 0 ? StoredValue.FromInteger(42L) : StoredValue.FromJson(JsonValueKit.Create(ArrayOfOnes(jsonLength)).Bytes);
         var bytes = ServerWireMapping.CacheValueToWire(value).ToByteArray();
 
         var fingerprint = ReplicaOperationFingerprints.Update(OperationId, CacheName, Key, in value);
 
-        await SequenceAssert.EqualAsync(Oracle(ReplicaMutationKinds.Update, bytes), fingerprint);
+        return SequenceAssert.EqualAsync(Oracle(ReplicaMutationKinds.Update, bytes), fingerprint);
     }
 
     private static void AppendField(IncrementalHash hash, string field)

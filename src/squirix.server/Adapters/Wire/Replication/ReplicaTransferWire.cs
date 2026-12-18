@@ -112,11 +112,11 @@ internal static class ReplicaTransferWire
     /// <param name="request">The authenticated wire request.</param>
     /// <param name="cancellationToken">Cancellation token of the RPC.</param>
     /// <returns>The admission reply or a checksum refusal for an out-of-range length.</returns>
-    private static async Task<ReplicaTransferReply> BeginAsync(ReplicaTransferReceiver receiver, TransferReplicaStateRequest request, CancellationToken cancellationToken)
+    private static Task<ReplicaTransferReply> BeginAsync(ReplicaTransferReceiver receiver, TransferReplicaStateRequest request, CancellationToken cancellationToken)
     {
         var begin = request.Begin;
         if (begin.SnapshotBytes > int.MaxValue)
-            return OutOfRange(receiver, request, "Begin", "snapshot-length-out-of-range");
+            return Task.FromResult(OutOfRange(receiver, request, "Begin", "snapshot-length-out-of-range"));
 
         var envelope = RequiredHeader(request);
         var baseline = new ReplicaTransferBaseline(
@@ -127,7 +127,7 @@ internal static class ReplicaTransferWire
             envelope.TopologyFingerprint,
             envelope.ConfigurationGeneration,
             begin.CeilingChecked);
-        return await receiver.BeginAsync(SenderOf(request), baseline, cancellationToken).ConfigureAwait(false);
+        return receiver.BeginAsync(SenderOf(request), baseline, cancellationToken);
     }
 
     /// <summary>Forwards final entry totals after checking that the sequence fits the receiver's numeric range.</summary>

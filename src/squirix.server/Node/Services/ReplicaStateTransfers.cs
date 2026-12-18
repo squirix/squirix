@@ -246,7 +246,7 @@ internal sealed class ReplicaStateTransfers
             Paused = () => ReplicaTransferLog.Paused(_log, committer.GroupId, lease.NodeId),
             OthersWait = othersWait ? static () => true : null,
         };
-        var result = await stream.RunAsync(snapshot, _entries, cancellationToken).ConfigureAwait(false);
+        var result = await stream.RunAsync(in snapshot, _entries, cancellationToken).ConfigureAwait(false);
         UpdateCooldown(committer.GroupId, lease.NodeId, in result, clock);
         var name = ReplicaTransferOutcomeNames.Of(result.Outcome);
         var elapsed = clock.GetElapsedTime(started);

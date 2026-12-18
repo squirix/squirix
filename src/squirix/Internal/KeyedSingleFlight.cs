@@ -119,14 +119,14 @@ internal sealed class KeyedSingleFlight<TValue, TResult>
     /// <param name="send">The send step.</param>
     /// <param name="cancellationToken">The caller token.</param>
     /// <returns>The result of the caller's own request.</returns>
-#pragma warning disable ZA1101, MA0215 // The async state machine is what turns a synchronous throw into a faulted task.
+#pragma warning disable ZA1101, MA0215, VSTHRD202 // The async state machine is what turns a synchronous throw into a faulted task.
     private static async Task<TResult> SendAsync<TState>(
         TState state,
         TValue? produced,
         Func<TState, TValue?, CancellationToken, Task<TResult>> send,
         CancellationToken cancellationToken) =>
         await send(state, produced, cancellationToken).ConfigureAwait(false);
-#pragma warning restore ZA1101, MA0215
+#pragma warning restore ZA1101, MA0215, VSTHRD202
 
     /// <summary>Produces the value, marks the flight as sent and sends the request, all with the shared token of the flight.</summary>
     /// <typeparam name="TState">The caller state type.</typeparam>
