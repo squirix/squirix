@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -36,7 +35,7 @@ internal static class GenerationPublisher
             throw new IOException($"Cannot replace '{active}', OS error {Marshal.GetLastPInvokeError()}.");
     }
 
-    internal static void SyncParent(string stem) => FileEx.FlushDirectoryEntry(stem);
+    internal static void SyncParent(string stem) => EngineFile.FlushDirectoryEntry(stem);
 
     private static string WindowsPath(string path)
     {

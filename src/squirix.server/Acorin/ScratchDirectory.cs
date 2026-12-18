@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -38,7 +37,7 @@ internal sealed class ScratchDirectory : IDisposable
     internal static ScratchDirectory Create(IEngineLogger logger, string root, Func<string, SafeFileHandle> createLease)
     {
         root = ResolveRoot(System.IO.Path.GetFullPath(root), MaxRootLinks);
-        DirectorySymlinkGuard.EnsureNoSymlinksInChain(root, null);
+        EngineDirectorySymlinkGuard.EnsureNoSymlinksInChain(root, null);
         Reclaim(logger, root);
 
         while (true)
@@ -65,7 +64,7 @@ internal sealed class ScratchDirectory : IDisposable
 
             try
             {
-                _ = DirectoryEx.CreateDirectory(path);
+                _ = EngineDirectory.CreateDirectory(path);
                 return new ScratchDirectory(path, lease, logger);
             }
             catch
@@ -80,11 +79,11 @@ internal sealed class ScratchDirectory : IDisposable
     {
         var current = System.IO.Path.GetPathRoot(path)!;
         var relative = path.AsSpan(current.Length);
-        while (PathEx.TryReadNextSegment(ref relative, out var segment))
+        while (EnginePath.TryReadNextSegment(ref relative, out var segment))
         {
             current = System.IO.Path.Join(current.AsSpan(), segment);
             var directory = new DirectoryInfo(current);
-            if (!directory.Exists || !DirectorySymlinkGuard.IsSymlink(directory))
+            if (!directory.Exists || !EngineDirectorySymlinkGuard.IsSymlink(directory))
                 continue;
             if (linksRemaining-- == 0)
                 throw new IOException("Too many symbolic links in the scratch root.");
@@ -98,7 +97,7 @@ internal sealed class ScratchDirectory : IDisposable
     }
 
     private static SafeFileHandle OpenNewLease(string path) =>
-        FileEx.OpenPrivate(path, FileMode.CreateNew, FileAccess.ReadWrite, LeaseShare);
+        EngineFile.OpenPrivate(path, FileMode.CreateNew, FileAccess.ReadWrite, LeaseShare);
 
     private static bool LockIsEnforced(string path)
     {
@@ -136,14 +135,14 @@ internal sealed class ScratchDirectory : IDisposable
             var directory = marker[..^LeaseSuffix.Length];
             try
             {
-                if (DirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
+                if (EngineDirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
                     continue;
 
                 using var candidate = File.OpenHandle(marker, FileMode.Open, FileAccess.ReadWrite, LeaseShare);
 
                 // Probe the existing file so cleanup can start even when no new entry fits on disk.
                 if (LockIsEnforced(marker) && File.Exists(marker) &&
-                    !DirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
+                    !EngineDirectorySymlinkGuard.IsSymlink(new FileInfo(marker)))
                     DeleteScratch(logger, directory);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -170,7 +169,7 @@ internal sealed class ScratchDirectory : IDisposable
         try
         {
             // File.GetAttributes distinguishes a missing directory from a dangling link.
-            if (DirectorySymlinkGuard.IsSymlink(new DirectoryInfo(path), static entry => entry.LinkTarget, static entry => File.GetAttributes(entry.FullName)))
+            if (EngineDirectorySymlinkGuard.IsSymlink(new DirectoryInfo(path), static entry => entry.LinkTarget, static entry => File.GetAttributes(entry.FullName)))
                 throw new IOException("Target directory is a symlink/junction.");
 
             var stem = System.IO.Path.Join(path, "payloads");
@@ -199,7 +198,7 @@ internal sealed class ScratchDirectory : IDisposable
     {
         if (!Directory.Exists(path))
             return;
-        DirectorySymlinkGuard.EnsureRegularDirectory(path, false, true);
+        EngineDirectorySymlinkGuard.EnsureRegularDirectory(path, false, true);
         foreach (var file in Directory.EnumerateFiles(path))
             File.Delete(file);
         Directory.Delete(path);

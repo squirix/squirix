@@ -5,7 +5,6 @@ using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -317,7 +316,7 @@ internal sealed class ExtentLog : IDisposable
             _beforeFlush = beforeFlush;
             _mirror = mirror;
             _ownsAppendMirror = mirror != null;
-            _handle = FileEx.OpenPrivate(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
+            _handle = EngineFile.OpenPrivate(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
         }
 
         internal int Length { get; private set; }

@@ -4,7 +4,6 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -55,7 +54,7 @@ internal static class IndexCheckpoint
         BinaryPrimitives.WriteInt64LittleEndian(header[24..], RandomAccess.GetLength(values));
         BinaryPrimitives.WriteInt64LittleEndian(header[32..], KeyHasher.AlgorithmId);
         BinaryPrimitives.WriteInt64LittleEndian(header[40..], hashSeed);
-        using (var output = FileEx.OpenPrivate(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var output = EngineFile.OpenPrivate(temp, FileMode.Create, FileAccess.Write, FileShare.None))
         using (var checksum = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
         {
             RandomAccess.Write(output, header, 0);

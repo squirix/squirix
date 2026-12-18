@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -179,7 +178,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
             if (!TryGetLiveLocked(key, out var node, in prepared))
                 return false;
 
-            var expiresUtc = UtcNow.SaturatedAdd(expiration);
+            var expiresUtc = EngineDateTime.SaturatedAdd(UtcNow, expiration);
             var previous = node.ExpiresUtc;
             if (previous == null)
                 _footprint?.ResizeForDeadline(this, key, in node, expiresUtc);
@@ -796,7 +795,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         {
             if (entry.Expiration is not { } ttl)
                 return entry.ExpiresUtc;
-            var relative = clock.GetUtcNow().UtcDateTime.SaturatedAdd(ttl);
+            var relative = EngineDateTime.SaturatedAdd(clock.GetUtcNow().UtcDateTime, ttl);
             return entry.ExpiresUtc is { } absolute && absolute <= relative ? absolute : relative;
         }
     }

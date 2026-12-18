@@ -11,6 +11,7 @@ internal static partial class NativeMethods
 
     private const string LibcLibraryName = "libc";
     private const string Kernel32LibraryName = "kernel32.dll";
+    private const string RestartManagerLibraryName = "rstrtmgr.dll";
 
     /// <summary>Applies an advice to a memory mapping.</summary>
     /// <param name="address">The page-aligned start address.</param>
@@ -120,4 +121,57 @@ internal static partial class NativeMethods
     [LibraryImport(Lz4LibraryName, EntryPoint = "LZ4_decompress_safe")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
     internal static partial int Lz4Decompress(in byte src, ref byte dst, int length, int capacity);
+
+    /// <summary>Opens a file descriptor through <c language="csharp">open(2)</c>.</summary>
+    /// <param name="path">The NUL-terminated UTF-8 path bytes.</param>
+    /// <param name="flags">The <c language="csharp">open(2)</c> flags. Creation flags such as <c language="csharp">O_CREAT</c> are not supported, because this declaration omits the variadic <c language="csharp">mode</c> argument.</param>
+    /// <returns>The file descriptor, or a negative value on failure.</returns>
+    /// <remarks>This import is valid on Unix platforms only.</remarks>
+    [LibraryImport(LibcLibraryName, EntryPoint = "open", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    internal static partial int OpenDirectoryDescriptor([In] byte[] path, int flags);
+
+    /// <summary>Starts a Restart Manager session through <c language="csharp">RmStartSession</c>.</summary>
+    /// <param name="sessionHandle">Receives the session handle.</param>
+    /// <param name="sessionFlags">Reserved; zero.</param>
+    /// <param name="sessionKey">A buffer of at least 66 bytes (33 UTF-16 code units) that receives the session key.</param>
+    /// <returns>A Win32 error code; zero on success.</returns>
+    [SupportedOSPlatform("windows")]
+    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmStartSession")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static partial int RestartManagerStartSession(out uint sessionHandle, uint sessionFlags, [Out] byte[] sessionKey);
+
+    /// <summary>Registers files with a Restart Manager session through <c language="csharp">RmRegisterResources</c>.</summary>
+    /// <param name="sessionHandle">The session handle.</param>
+    /// <param name="fileCount">The number of entries in <paramref name="fileNames" />.</param>
+    /// <param name="fileNames">The full file paths to register.</param>
+    /// <param name="applicationCount">Zero: no applications are registered.</param>
+    /// <param name="applications">Zero: no applications are registered.</param>
+    /// <param name="serviceCount">Zero: no services are registered.</param>
+    /// <param name="serviceNames">Zero: no services are registered.</param>
+    /// <returns>A Win32 error code; zero on success.</returns>
+    [SupportedOSPlatform("windows")]
+    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmRegisterResources", StringMarshalling = StringMarshalling.Utf16)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static partial int RestartManagerRegisterFiles(uint sessionHandle, uint fileCount, [In] string[] fileNames, uint applicationCount, nint applications, uint serviceCount, nint serviceNames);
+
+    /// <summary>Lists the applications that hold the registered resources through <c language="csharp">RmGetList</c>.</summary>
+    /// <param name="sessionHandle">The session handle.</param>
+    /// <param name="needed">Receives the number of records required.</param>
+    /// <param name="count">The capacity of <paramref name="processInfo" /> on input; the number of records written on output.</param>
+    /// <param name="processInfo">The buffer of <c language="csharp">RM_PROCESS_INFO</c> records, 668 bytes each.</param>
+    /// <param name="rebootReasons">Receives the reboot reasons bit mask.</param>
+    /// <returns>A Win32 error code; zero on success and 234 when the buffer is too small.</returns>
+    [SupportedOSPlatform("windows")]
+    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmGetList")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static partial int RestartManagerGetList(uint sessionHandle, out uint needed, ref uint count, [Out] byte[] processInfo, out uint rebootReasons);
+
+    /// <summary>Ends a Restart Manager session through <c language="csharp">RmEndSession</c>.</summary>
+    /// <param name="sessionHandle">The session handle.</param>
+    /// <returns>A Win32 error code; zero on success.</returns>
+    [SupportedOSPlatform("windows")]
+    [LibraryImport(RestartManagerLibraryName, EntryPoint = "RmEndSession")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    internal static partial int RestartManagerEndSession(uint sessionHandle);
 }

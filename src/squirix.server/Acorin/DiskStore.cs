@@ -10,7 +10,6 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Utils;
 
 namespace Squirix.Server.Acorin;
 
@@ -92,8 +91,8 @@ internal sealed class DiskStore : IDisposable
         _window = new WriteWindow(WriteWindowTuner.MinBytes, ramHeads ? 0 : 8L * buckets);
         _closeWindow = CloseWindow;
         _writeback.NextHint = ChunkBytes;
-        DirectorySymlinkGuard.EnsureNoSymlinksInChain(Path.GetDirectoryName(_generation.Stem)!, null);
-        _ownership = FileEx.OpenPrivate(_generation.Stem + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        EngineDirectorySymlinkGuard.EnsureNoSymlinksInChain(Path.GetDirectoryName(_generation.Stem)!, null);
+        _ownership = EngineFile.OpenPrivate(_generation.Stem + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
         {
             if (!reopen && File.Exists(_generation.Stem + ".generation"))
@@ -219,7 +218,7 @@ internal sealed class DiskStore : IDisposable
         if (File.Exists(pendingManifest + ".lock") || File.Exists(manifest + ".lock"))
             throw new IOException("Acorin generation sidecar belongs to another store.");
 
-        using (var output = FileEx.OpenPrivate(pendingManifest, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var output = EngineFile.OpenPrivate(pendingManifest, FileMode.Create, FileAccess.Write, FileShare.None))
         {
             RandomAccess.Write(output, id.ToByteArray(), 0);
             RandomAccess.FlushToDisk(output);
@@ -875,10 +874,10 @@ internal sealed class DiskStore : IDisposable
         internal static (SafeFileHandle Index, SafeFileHandle Values) OpenGeneration(string name, bool reopen)
         {
             var mode = reopen ? FileMode.Open : FileMode.CreateNew;
-            var index = FileEx.OpenPrivate(name, mode, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
+            var index = EngineFile.OpenPrivate(name, mode, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
             try
             {
-                var valueFile = FileEx.OpenPrivate(name + ".values", mode, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
+                var valueFile = EngineFile.OpenPrivate(name + ".values", mode, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
                 return (index, valueFile);
             }
             catch
@@ -901,7 +900,7 @@ internal sealed class DiskStore : IDisposable
                 throw new InvalidDataException("Invalid generation identifier");
             RecordReader.ReadExactly(input, bytes, 0);
             var directory = CompactionDirectory(stem);
-            DirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
+            EngineDirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
             return Path.Join(directory, new Guid(bytes).ToString("N"));
         }
 
@@ -957,7 +956,7 @@ internal sealed class DiskStore : IDisposable
             HeadTable.LoadHeads(owner, owner._generation.File);
         }
 
-        private static SafeFileHandle CreateFile(string name, FileOptions options) => FileEx.OpenPrivate(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
+        private static SafeFileHandle CreateFile(string name, FileOptions options) => EngineFile.OpenPrivate(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
 
         private static void FinishCompaction(DiskStore owner, Generation old, long end, long valueTail, long nextValueHint)
         {
@@ -985,7 +984,7 @@ internal sealed class DiskStore : IDisposable
 
         private static SafeFileHandle CreateCompactionIndex(string path, Func<string, FileOptions, SafeFileHandle>? createTemporary)
         {
-            _ = DirectoryEx.CreateDirectory(Path.GetDirectoryName(path)!);
+            _ = EngineDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
             return (createTemporary ?? CreateFile)(path, FileOptions.RandomAccess);
         }
 
@@ -996,7 +995,7 @@ internal sealed class DiskStore : IDisposable
             var directory = CompactionDirectory(owner._generation.Stem);
             if (!Directory.Exists(directory))
                 return;
-            DirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
+            EngineDirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
 
             foreach (var entry in Directory.EnumerateFiles(directory))
             {
