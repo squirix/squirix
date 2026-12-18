@@ -10,7 +10,7 @@
     UnitTests.Adapters / Hosting / root / Architecture / ApiSnapshots / Support
                                    (unrestricted on product namespaces)
       → UnitTests.Node.Services / Node.App / Node.*
-        → UnitTests.Cluster / LocalCache / Memory / Observability
+        → UnitTests.Cluster / Acorin / Memory / Observability
           → UnitTests.Persistence (Storage)
             → UnitTests kernel: Core, Errors, Utils, Threading
 
@@ -40,7 +40,7 @@
 
   <!-- New test areas need an explicit policy before they may acquire any dependencies. -->
   <Disallowed
-      From="/^Squirix\.Server\.UnitTests\.(?!(?:Adapters|ApiSnapshots|Architecture|Cluster|Core|Errors|Hosting|LocalCache|Memory|Networking|Node|Observability|Persistence|SourceScanning|Support|Threading|Utils)(?:\.|$)).+$/"
+      From="/^Squirix\.Server\.UnitTests\.(?!(?:Adapters|ApiSnapshots|Architecture|Cluster|Core|Errors|Hosting|Acorin|Memory|Networking|Node|Observability|Persistence|SourceScanning|Support|Threading|Utils)(?:\.|$)).+$/"
       To="*" />
 
   <!-- ═══ Package boundary ═══ -->
@@ -69,7 +69,7 @@
   <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.MemoryPressure.*" />
   <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.Observability.*" />
   <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Node.Endpoint.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Core.*" To="Squirix.Server.Acorin.*" />
   <Disallowed
       From="/^Squirix\.Server\.UnitTests\.Core(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
@@ -86,7 +86,7 @@
   <Disallowed From="Squirix.Server.UnitTests.Errors.*" To="Squirix.Server.Node.MemoryPressure.*" />
   <Disallowed From="Squirix.Server.UnitTests.Errors.*" To="Squirix.Server.Node.Observability.*" />
   <Disallowed From="Squirix.Server.UnitTests.Errors.*" To="Squirix.Server.Node.Endpoint.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Errors.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Errors.*" To="Squirix.Server.Acorin.*" />
   <Disallowed
       From="/^Squirix\.Server\.UnitTests\.Errors(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
@@ -102,7 +102,7 @@
   <Disallowed From="Squirix.Server.UnitTests.Utils.*" To="Squirix.Server.Node.MemoryPressure.*" />
   <Disallowed From="Squirix.Server.UnitTests.Utils.*" To="Squirix.Server.Node.Observability.*" />
   <Disallowed From="Squirix.Server.UnitTests.Utils.*" To="Squirix.Server.Node.Endpoint.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Utils.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Utils.*" To="Squirix.Server.Acorin.*" />
   <Disallowed
       From="/^Squirix\.Server\.UnitTests\.Utils(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
@@ -123,7 +123,7 @@
   <Disallowed From="Squirix.Server.UnitTests.Threading.*" To="Squirix.Server.Node.MemoryPressure.*" />
   <Disallowed From="Squirix.Server.UnitTests.Threading.*" To="Squirix.Server.Node.Observability.*" />
   <Disallowed From="Squirix.Server.UnitTests.Threading.*" To="Squirix.Server.Node.Endpoint.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Threading.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Threading.*" To="Squirix.Server.Acorin.*" />
   <Disallowed
       From="/^Squirix\.Server\.UnitTests\.Threading(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
@@ -133,7 +133,7 @@
   <Disallowed From="Squirix.Server.UnitTests.Persistence.*" To="Squirix.Server.Adapters.*" />
   <Disallowed From="Squirix.Server.UnitTests.Persistence.*" To="Squirix.Server.Node.Hosting.*" />
   <Disallowed From="Squirix.Server.UnitTests.Persistence.*" To="Squirix.Server.Cluster.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Persistence.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Persistence.*" To="Squirix.Server.Acorin.*" />
   <Disallowed From="Squirix.Server.UnitTests.Persistence.*" To="Squirix.Server.Node.Services.*" />
   <Disallowed From="Squirix.Server.UnitTests.Persistence.*" To="Squirix.Server.Node.Observability.*" />
   <Disallowed From="Squirix.Server.UnitTests.Persistence.*" To="Squirix.Server.Node.Backpressure.*" />
@@ -152,20 +152,20 @@
   <Disallowed From="Squirix.Server.UnitTests.Persistence.Replication.*" To="Squirix.Server.Adapters.*" />
   <Disallowed From="Squirix.Server.UnitTests.Persistence.Replication.*" To="Squirix.Server.Cluster.*" />
 
-  <!-- LocalCache: owner-cache tests must not reach transport, cluster, storage, node, or runtime
-       (mirrors Squirix.Server.LocalCache rules). -->
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Adapters.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Cluster.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Storage.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Node.Hosting.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Node.MemoryPressure.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Node.Services.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Node.App.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Node.Backpressure.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Node.Observability.*" />
-  <Disallowed From="Squirix.Server.UnitTests.LocalCache.*" To="Squirix.Server.Node.Endpoint.*" />
+  <!-- Acorin: owner-cache tests must not reach transport, cluster, storage, node, or runtime
+       (mirrors Squirix.Server.Acorin rules). -->
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Adapters.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Cluster.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Storage.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.Hosting.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.MemoryPressure.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.Services.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.App.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.Backpressure.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.Observability.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.Endpoint.*" />
   <Disallowed
-      From="/^Squirix\.Server\.UnitTests\.LocalCache(?:\.|$)/"
+      From="/^Squirix\.Server\.UnitTests\.Acorin(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
 
   <!-- Cluster: routing/membership tests must not depend on adapters, hosting, or the decorator pipeline
@@ -190,7 +190,7 @@
        and runtime (mirrors Squirix.Server.Cluster.Replication rules; adapter-level replication tests
        belong to UnitTests.Adapters.Wire.Replication). -->
   <Disallowed From="Squirix.Server.UnitTests.Cluster.Replication.*" To="Squirix.Server.Cluster.Transport.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Cluster.Replication.*" To="Squirix.Server.LocalCache.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Cluster.Replication.*" To="Squirix.Server.Acorin.*" />
   <Disallowed From="Squirix.Server.UnitTests.Cluster.Replication.*" To="Squirix.Server.Errors.*" />
   <Disallowed From="Squirix.Server.UnitTests.Cluster.Replication.*" To="Squirix.Server.Utils.*" />
   <Disallowed
@@ -267,8 +267,8 @@
       From="/^Squirix\.Server\.UnitTests\.Hosting(?:\.|$)/"
       To="/^Squirix\.Server\.UnitTests(?:$|\.(?!(?:Hosting|Support)(?:\.|$)).*)$/" />
   <Disallowed
-      From="/^Squirix\.Server\.UnitTests\.LocalCache(?:\.|$)/"
-      To="/^Squirix\.Server\.UnitTests(?:$|\.(?!(?:LocalCache|Support)(?:\.|$)).*)$/" />
+      From="/^Squirix\.Server\.UnitTests\.Acorin(?:\.|$)/"
+      To="/^Squirix\.Server\.UnitTests(?:$|\.(?!(?:Acorin|Support)(?:\.|$)).*)$/" />
   <Disallowed
       From="/^Squirix\.Server\.UnitTests\.Memory(?:\.|$)/"
       To="/^Squirix\.Server\.UnitTests(?:$|\.(?!(?:Memory|Support)(?:\.|$)).*)$/" />
