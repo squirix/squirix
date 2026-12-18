@@ -2,12 +2,13 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics.Metrics;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.MemoryPressure;
@@ -52,7 +53,7 @@ public sealed class AdmissionDeadlineAgreementTests : DisposableServerUnitTestBa
     public async Task ObjectValueWriteFitsExactlyThenIsRefused(CancellationToken cancellationToken)
     {
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromJson(System.Text.Encoding.UTF8.GetBytes($$"""{"Data":"{{new string('y', 2000)}}"}""")), 1, null, TimeSpan.FromMinutes(1));
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromJson(Encoding.UTF8.GetBytes($$"""{"Data":"{{new string('y', 2000)}}"}""")), 1, null, TimeSpan.FromMinutes(1));
         var growth = MemoryAdmissionJournalExtensions.ComputeNetGrowthForReplace(new CacheKey(CacheName, Key), null, entry, estimator, out _);
         var (fitting, fittingCache) = Create(growth + 1, estimator);
         var (tight, tightCache) = Create(growth, estimator);

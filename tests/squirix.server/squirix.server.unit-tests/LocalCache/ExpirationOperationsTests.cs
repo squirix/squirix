@@ -1,10 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
-using Squirix.Server.LocalCache.Acorin;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using Squirix.Testing;

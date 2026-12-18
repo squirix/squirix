@@ -1,10 +1,11 @@
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
@@ -104,7 +105,7 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
         _ = await Assert.That(copy.CurrentTerm).IsEqualTo(leader.CurrentTerm);
         _ = await Assert.That(StoredValueProbe.Text(repaired)).IsEqualTo("before");
         await (Local: local, Key: cacheKey).WaitUntilValueAsync(
-            static (state, token) => ValueTask.FromResult(string.Equals(System.Text.Encoding.UTF8.GetString(state.Local.GetValue(state.Key, token).Value.Bytes), "after", StringComparison.Ordinal)),
+            static (state, token) => ValueTask.FromResult(string.Equals(Encoding.UTF8.GetString(state.Local.GetValue(state.Key, token).Value.Bytes), "after", StringComparison.Ordinal)),
             WipedCluster.Bound,
             cancellationToken);
     }

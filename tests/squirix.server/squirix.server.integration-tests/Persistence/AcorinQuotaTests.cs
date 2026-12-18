@@ -1,9 +1,9 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache.Acorin;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit.Hosting;
 using TUnit.Assertions;

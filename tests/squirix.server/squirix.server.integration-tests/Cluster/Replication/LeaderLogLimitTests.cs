@@ -1,10 +1,11 @@
 using System;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
@@ -149,7 +150,7 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
         var follower = cluster["node-c"].GetRequiredService<NodeCache<StoredValue>>();
         var expected = $"{Writes}:{large}";
         await (Cache: follower, Key: new CacheKey(CacheName, key), Expected: expected).WaitUntilValueAsync(
-            static (state, token) => ValueTask.FromResult(state.Cache.GetValue(state.Key, token).Value is { Kind: StoredValueKind.Text } text && string.Equals(System.Text.Encoding.UTF8.GetString(text.Bytes), state.Expected, StringComparison.Ordinal)),
+            static (state, token) => ValueTask.FromResult(state.Cache.GetValue(state.Key, token).Value is { Kind: StoredValueKind.Text } text && string.Equals(Encoding.UTF8.GetString(text.Bytes), state.Expected, StringComparison.Ordinal)),
             Bound,
             cancellationToken);
         var held = follower.GetValue(new CacheKey(CacheName, key), cancellationToken);

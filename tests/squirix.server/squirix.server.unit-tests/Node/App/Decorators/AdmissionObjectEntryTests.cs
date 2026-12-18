@@ -1,11 +1,12 @@
 using System;
 using System.Diagnostics.Metrics;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.MemoryPressure;
@@ -43,7 +44,7 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
         var gate = new PressureGate(new StateEvaluator(options), accounting, Self, _testMeter);
         var inner = new ClientCache<StoredValue>(physical, physical);
         var cache = new MemoryAdmissionCacheDecorator<StoredValue>(inner, gate, estimator);
-        var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromJson(System.Text.Encoding.UTF8.GetBytes($$"""{"Data":"{{new string('y', 250_000)}}"}""")), Version = 1 };
+        var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromJson(Encoding.UTF8.GetBytes($$"""{"Data":"{{new string('y', 250_000)}}"}""")), Version = 1 };
 
         _ = await Assert.That(await cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "a", entry, null, cancellationToken)).IsTrue();
         _ = await NodeAsyncAssert.ThrowsAsync<ResourceExhaustedException, bool>(cache.TryAddEntryAsync(UnitMutationOpIds.Default, CacheName, "b", entry, null, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);

@@ -1,8 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Composition;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;

@@ -1,13 +1,12 @@
 using System;
 using System.Diagnostics.Metrics;
+using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
-using Squirix.Server.LocalCache.Acorin;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.MemoryPressure;

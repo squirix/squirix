@@ -3,10 +3,11 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.Storage.Codecs;
 using TUnit.Assertions;
@@ -38,7 +39,7 @@ public sealed class StoredValueTests
         [
             default, StoredValue.FromBoolean(false), StoredValue.FromBoolean(true), StoredValue.FromInteger(long.MaxValue),
             StoredValue.FromDouble(-0d), StoredValue.FromText("é"), StoredValue.FromBinary([0, 255]),
-            StoredValue.FromJson(System.Text.Encoding.UTF8.GetBytes("""{ "n": 2, "n": 1 }""")),
+            StoredValue.FromJson(Encoding.UTF8.GetBytes("""{ "n": 2, "n": 1 }""")),
         ];
         var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
         var key = CacheKey.Default("shared");
@@ -123,7 +124,7 @@ public sealed class StoredValueTests
     [Test]
     public async Task JsonSliceOwnsOnlyItsPayload()
     {
-        var frame = System.Text.Encoding.UTF8.GetBytes("xx[0]yy");
+        var frame = Encoding.UTF8.GetBytes("xx[0]yy");
         var value = StoredValue.FromJson(frame.AsMemory(2, 3));
         Array.Clear(frame);
         _ = await Assert.That(value.Kind).IsEqualTo(StoredValueKind.Json);

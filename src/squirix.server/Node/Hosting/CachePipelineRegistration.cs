@@ -1,10 +1,10 @@
 using System;
 using System.Diagnostics.Metrics;
+using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;

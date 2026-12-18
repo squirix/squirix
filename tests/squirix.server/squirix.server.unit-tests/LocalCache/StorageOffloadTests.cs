@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.LocalCache.Acorin;
+using Squirix.Server.Acorin;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;

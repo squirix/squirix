@@ -4,8 +4,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Threading;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 
 namespace Squirix.Server.Benchmarks.CompactPages;
 

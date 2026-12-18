@@ -1,11 +1,12 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
-using Squirix.Server.LocalCache.Acorin;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -75,7 +76,7 @@ public sealed class AcorinKeyedCacheTests
         cache.Set(first, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(1)), cancellationToken);
         cache.Set(second, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(2)), cancellationToken);
 
-        var utf8 = new Utf8CacheKey(System.Text.Encoding.UTF8.GetBytes(key), 0);
+        var utf8 = new Utf8CacheKey(Encoding.UTF8.GetBytes(key), 0);
         _ = await Assert.That(cache.GetValueUtf8(first.Namespace, in utf8, cancellationToken).Value.Integer).IsEqualTo(1L);
         _ = await Assert.That(cache.GetValueUtf8(second.Namespace, in utf8, cancellationToken).Value.Integer).IsEqualTo(2L);
         _ = await Assert.That(cache.Remove(first, cancellationToken)).IsTrue();
@@ -92,7 +93,7 @@ public sealed class AcorinKeyedCacheTests
         var clock = new FakeTimeProvider();
         ILocalCacheOwner<StoredValue> cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
         var key = new CacheKey("lookup", new string('é', 256));
-        var utf8 = new Utf8CacheKey(System.Text.Encoding.UTF8.GetBytes(key.Key), key.GetHashCode());
+        var utf8 = new Utf8CacheKey(Encoding.UTF8.GetBytes(key.Key), key.GetHashCode());
         var duration = TimeSpan.FromSeconds(1);
         cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(7), expiration: duration), cancellationToken);
 
@@ -372,7 +373,7 @@ public sealed class AcorinKeyedCacheTests
     {
         for (var i = 0; i < 256; i++)
         {
-            var key = new CacheKey("parallel", i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var key = new CacheKey("parallel", i.ToString(CultureInfo.InvariantCulture));
             if (Group(store, key) != firstGroup)
                 return key;
         }
@@ -385,7 +386,7 @@ public sealed class AcorinKeyedCacheTests
         var expected = Group(store, first);
         for (var i = 0; i < 4096; i++)
         {
-            var key = new CacheKey(first.Namespace, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var key = new CacheKey(first.Namespace, i.ToString(CultureInfo.InvariantCulture));
             if (Group(store, key) == expected)
                 return key;
         }
@@ -401,7 +402,7 @@ public sealed class AcorinKeyedCacheTests
         var targetGroup = Group(store, key);
         for (var i = 0; i < 256; i++)
         {
-            var candidate = new CacheKey(key.Namespace, i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var candidate = new CacheKey(key.Namespace, i.ToString(CultureInfo.InvariantCulture));
             var group = Group(store, candidate);
             if (group != targetGroup && group != pausedGroup)
                 return candidate;
@@ -417,7 +418,7 @@ public sealed class AcorinKeyedCacheTests
         var scope = HashCode.Combine(first.Namespace, string.Empty) & mask;
         for (var i = 0; i < 256; i++)
         {
-            var key = new CacheKey("parallel" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), "second");
+            var key = new CacheKey("parallel" + i.ToString(CultureInfo.InvariantCulture), "second");
             if (Group(store, key) != firstGroup && (HashCode.Combine(key.Namespace, string.Empty) & mask) != scope)
                 return key;
         }

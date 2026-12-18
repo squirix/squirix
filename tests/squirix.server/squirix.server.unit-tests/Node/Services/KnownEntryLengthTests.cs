@@ -3,13 +3,14 @@ using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics.Metrics;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Services;
@@ -152,7 +153,7 @@ public sealed class KnownEntryLengthTests : IsolatedStorageTestBase
 
             var stored = chain.Physical.GetEntry(new CacheKey(CacheName, "dup"), cancellationToken);
             _ = await Assert.That(stored!.Value.Kind).IsEqualTo(StoredValueKind.Json);
-            _ = await Assert.That(System.Text.Encoding.UTF8.GetString(stored.Value.Bytes)).IsEqualTo("""{"a":1,"b":"some text","a":2}""");
+            _ = await Assert.That(Encoding.UTF8.GetString(stored.Value.Bytes)).IsEqualTo("""{"a":1,"b":"some text","a":2}""");
             accounted = BytesOf(chain.Physical);
             walked = await WalkedBytesAsync(chain.Physical, estimator, cancellationToken);
         }

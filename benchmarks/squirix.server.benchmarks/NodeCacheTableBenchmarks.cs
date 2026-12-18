@@ -2,8 +2,8 @@ using System;
 using System.Globalization;
 using System.Threading;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 
 namespace Squirix.Server.Benchmarks;
 

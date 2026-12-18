@@ -1,11 +1,11 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
-using Squirix.Server.LocalCache.Acorin;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -128,7 +128,7 @@ public sealed class AcorinOwnedRecordTests
         barrier.SignalAndWait(cancellationToken);
         var consistent = true;
         ILocalCacheOwner<StoredValue> owner = cache;
-        var lookup = new Utf8CacheKey(System.Text.Encoding.UTF8.GetBytes(key.Key), 0) { Destination = new ValueReadBuffer() };
+        var lookup = new Utf8CacheKey(Encoding.UTF8.GetBytes(key.Key), 0) { Destination = new ValueReadBuffer() };
         for (var i = 0; i < 1000; i++)
         {
             var copied = owner.GetValueUtf8(key.Namespace, in lookup, cancellationToken);
