@@ -131,7 +131,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         var logOptions = new FollowerLogOptions { TimeProvider = clock, ShutdownTimeProvider = TimeProvider.System };
         var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, TransferFixtures.Fingerprint, 1UL, NullLoggerFactory.Instance, logOptions) { ElectionClock = clock };
         await registry.OpenAsync(cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, estimator ?? new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, estimator ?? new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         var meter = new Meter("state-harness");
         var local = new RequestCacheAdapter<StoredValue>(physical);
         var events = new EventRecordingLogger();

@@ -72,7 +72,7 @@ public sealed class ReplicaGroupEntriesTests : ServerUnitTestBase
     public async Task PastDeadlineEntryKeptWithCommittedExpiry(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         Seed(physical, cancellationToken);
         clock.Advance(Ttl + Ttl);
 

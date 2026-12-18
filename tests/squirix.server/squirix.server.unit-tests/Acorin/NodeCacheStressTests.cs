@@ -44,9 +44,9 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
         const int keyCount = 64;
         const int workers = 8;
         const int iterations = 25_000;
-        var policy = Unsafe.As<int, EvictionPolicyType>(ref policyInt);
+        var policy = Unsafe.As<int, EngineEvictionPolicy>(ref policyInt);
         var estimator = new CacheEntrySizeEstimator<string>();
-        var cache = new NodeCache<string>(TimeProvider.System, estimator, new EvictionOptions { Capacity = capacity, Policy = policy });
+        var cache = new NodeCache<string>(TimeProvider.System, estimator, new EngineEvictionOptions { Capacity = capacity, Policy = policy });
         var keys = CreateKeys(keyCount);
 
         var jobs = new Task[workers];
@@ -75,7 +75,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
 
         _ = await Assert.That(maxObserved).IsBetween(0, capacity);
         _ = await Assert.That(EntryCountOf(cache)).IsBetween(0, capacity);
-        _ = await Assert.That(BytesOf(cache)).IsEqualTo(await SumOfLiveEntriesAsync(cache, estimator, cancellationToken) + ((policy == EvictionPolicyType.Lru ? 52L : 40L) * EntryCountOf(cache)));
+        _ = await Assert.That(BytesOf(cache)).IsEqualTo(await SumOfLiveEntriesAsync(cache, estimator, cancellationToken) + ((policy == EngineEvictionPolicy.Lru ? 52L : 40L) * EntryCountOf(cache)));
         _ = await Assert.That(EntryCountOf(cache)).IsEqualTo(await CountLiveEntriesAsync(cache, cancellationToken));
     }
 

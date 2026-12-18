@@ -54,7 +54,7 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
     public async Task CommittedCaptureKeepsExpired(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new NodeCache<StoredValue>(time, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var cache = new NodeCache<StoredValue>(time, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         var deadline = time.GetUtcNow().UtcDateTime.AddSeconds(1);
         cache.Set(new CacheKey("ns", "expiring"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("e"), 1, deadline), cancellationToken);
 

@@ -49,12 +49,12 @@ internal sealed class CacheEntrySizeEstimator<T> : ICacheEntrySizeEstimator<T>
     /// <param name="estimator">Base entry-size estimator.</param>
     /// <param name="options">Eviction configuration.</param>
     /// <returns>The estimator appropriate for this cache.</returns>
-    internal static ICacheEntrySizeEstimator<T> ForEviction(ICacheEntrySizeEstimator<T> estimator, EvictionOptions options)
+    internal static ICacheEntrySizeEstimator<T> ForEviction(ICacheEntrySizeEstimator<T> estimator, EngineEvictionOptions options)
     {
         if (!options.Enabled || estimator is BoundedEstimator)
             return estimator;
 
-        var overhead = options.Policy == EvictionPolicyType.Lru ? 52 : 40;
+        var overhead = options.Policy == EngineEvictionPolicy.Lru ? 52 : 40;
         if (estimator is CacheEntrySizeEstimator<T> builtIn)
             return builtIn._overhead == 0 ? new CacheEntrySizeEstimator<T>(overhead) : estimator;
 

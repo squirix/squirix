@@ -216,7 +216,7 @@ public sealed class StorageCompactionTests
     {
         const int budget = (128 << 20) + (128 << 10);
         using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu }, payloads: store);
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Lfu }, payloads: store);
         var first = CacheKey.Default("first");
         var second = CacheKey.Default("second");
         var third = CacheKey.Default("third");

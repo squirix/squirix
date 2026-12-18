@@ -20,7 +20,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
 {
     private readonly DeadlineIndex _deadlines;
     private readonly CacheEviction<T> _eviction;
-    private readonly CacheExpiryAuthority _expiry;
+    private readonly EngineExpiryAuthority _expiry;
     private readonly Footprint? _footprint;
     private readonly Lock _lock;
     private readonly SlotStore<T> _store;
@@ -31,8 +31,8 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     /// <param name="estimator">Estimates the bytes of each stored entry, or <see langword="null" /> to disable memory accounting.</param>
     /// <param name="eviction">The eviction options; unbounded LRU when <see langword="null" />.</param>
     /// <param name="expiry">
-    /// Who decides expiry. <see cref="CacheExpiryAuthority.LocalClock" /> treats an entry past its deadline as absent;
-    /// <see cref="CacheExpiryAuthority.CommittedRecords" /> keeps it present until a committed record removes it.
+    /// Who decides expiry. <see cref="EngineExpiryAuthority.LocalClock" /> treats an entry past its deadline as absent;
+    /// <see cref="EngineExpiryAuthority.CommittedRecords" /> keeps it present until a committed record removes it.
     /// </param>
     /// <param name="groupForKey">Original replication owner of a key for bounded caches.</param>
     /// <param name="synchronization">The shared admission budget and optional physical group lock.</param>
@@ -40,8 +40,8 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
     internal CacheGroup(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
-        EvictionOptions eviction,
-        CacheExpiryAuthority expiry,
+        EngineEvictionOptions eviction,
+        EngineExpiryAuthority expiry,
         Func<CacheKey, string>? groupForKey,
         (MemoryBudget? Budget, Lock? Gate) synchronization,
         (PayloadStore? Payloads, bool IndexRedisSlots) storage)
@@ -334,8 +334,8 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
 
     /// <summary>Tells whether this node treats an entry as gone because its deadline passed on the node clock.</summary>
     /// <param name="expiresUtc">The deadline of the stored entry, or <see langword="null" /> for none.</param>
-    /// <returns><see langword="false" /> under <see cref="CacheExpiryAuthority.CommittedRecords" />, where only a committed record removes an entry.</returns>
-    private bool IsExpired(DateTime? expiresUtc) => _expiry == CacheExpiryAuthority.LocalClock && expiresUtc is { } expires && expires <= UtcNow;
+    /// <returns><see langword="false" /> under <see cref="EngineExpiryAuthority.CommittedRecords" />, where only a committed record removes an entry.</returns>
+    private bool IsExpired(DateTime? expiresUtc) => _expiry == EngineExpiryAuthority.LocalClock && expiresUtc is { } expires && expires <= UtcNow;
 
     private bool RemoveLocked(CacheKey key, scoped in PreparedAcorinKey prepared)
     {
@@ -448,8 +448,8 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
 
     /// <summary>The deadline index: a heap of deadlines, earliest first, apart from skipped keys, with one canonical item per entry, at or before its deadline.</summary>
     /// <remarks>
-    /// Under <see cref="CacheExpiryAuthority.CommittedRecords" /> an entry past its deadline stays until a committed record removes it, so the
-    /// index only lists it. Under <see cref="CacheExpiryAuthority.LocalClock" /> the local expiry sweep removes it. The heap is lazy: the item of
+    /// Under <see cref="EngineExpiryAuthority.CommittedRecords" /> an entry past its deadline stays until a committed record removes it, so the
+    /// index only lists it. Under <see cref="EngineExpiryAuthority.LocalClock" /> the local expiry sweep removes it. The heap is lazy: the item of
     /// an entry, canonical when its generation equals <see cref="CacheSlot{T}.IndexedGeneration" />, is pushed when the entry is stored and when its deadline appears
     /// or moves before that, never when it moves later. When an item reaches the top, it is dropped when its entry left the store, was replaced or
     /// has another canonical item; it is dropped when the entry lost its deadline; it is put back with the later deadline of its entry; otherwise
@@ -483,7 +483,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
             ArgumentNullException.ThrowIfNull(include);
-            if (_owner._expiry != CacheExpiryAuthority.CommittedRecords)
+            if (_owner._expiry != EngineExpiryAuthority.CommittedRecords)
                 return [];
 
             lock (_owner._lock)
@@ -494,7 +494,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         /// <remarks>Pops the due items in batches of <see cref="RemoveBatchSize" /> per cache lock hold, so a large backlog cannot stall writers.</remarks>
         public int RemoveExpired()
         {
-            if (_owner._expiry != CacheExpiryAuthority.LocalClock)
+            if (_owner._expiry != EngineExpiryAuthority.LocalClock)
                 return 0;
 
             var removed = 0;
@@ -516,7 +516,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
             ArgumentNullException.ThrowIfNull(include);
-            if (groups[0]._expiry != CacheExpiryAuthority.CommittedRecords)
+            if (groups[0]._expiry != EngineExpiryAuthority.CommittedRecords)
                 return [];
 
             return ListDue(groups, nowUtc.Ticks, max, include);

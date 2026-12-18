@@ -67,7 +67,7 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
     [Test]
     public async Task LfuEvictionReleasesVictimBytes(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(new FakeTimeProvider(Start), Estimator, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), Estimator, new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Lfu });
         var popular = Entry("popular");
         var third = Entry("third and larger");
         cache.Set(KeyA, popular, cancellationToken);
@@ -87,7 +87,7 @@ public sealed class NodeCacheEvictionFootprintTests : ServerUnitTestBase
     [Test]
     public async Task LfuEvictionOfNewcomerKeepsTotal(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(new FakeTimeProvider(Start), Estimator, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), Estimator, new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Lfu });
         var first = Entry("first");
         var second = Entry("second one");
         cache.Set(KeyA, first, cancellationToken);

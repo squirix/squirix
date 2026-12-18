@@ -100,7 +100,7 @@ public class ReplicatedCacheValueReadBenchmarks
         _registry = new ReplicaGroupRegistry(_dir, ["n1"], 3, Fingerprint, 1, NullLoggerFactory.Instance, logOptions) { ElectionClock = TimeProvider.System };
         await _registry.OpenAsync(CancellationToken.None).ConfigureAwait(false);
 
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         _local = new RequestCacheAdapter<StoredValue>(physical);
         var led = new ReplicaGroupCommitter[1];
         led[0] = CreateCommitter(_registry, _local);

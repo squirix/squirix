@@ -164,7 +164,7 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-batch-expiry-faulting");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         var failure = new InvalidOperationException("The read of the key failed.");
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new FaultingReadCache(new RequestCacheAdapter<StoredValue>(physical), "bad", failure), clock);
         foreach (var key in new[] { "a", "b" })

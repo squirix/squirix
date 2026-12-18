@@ -24,7 +24,7 @@ public sealed class MemoryEvictionServiceTests : ServerUnitTestBase
     [Test]
     public async Task MemorySweepRemovesOnlyEnoughColdEntries(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), new EvictionOptions { EvictOnMemoryPressure = true });
+        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), new EngineEvictionOptions { EvictOnMemoryPressure = true });
         ILocalCacheStats stats = cache;
         var local = new RequestCacheAdapter<StoredValue>(cache);
         cache.Set(CacheKey.Default("a"), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('a', 512)) }, cancellationToken);

@@ -16,14 +16,14 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
     private readonly Lock _deadlineListingLock = new();
     private readonly MemoryStore? _backing;
     private readonly PayloadStore.BackingCompaction? _compaction;
-    private readonly EvictionOptions _eviction;
+    private readonly EngineEvictionOptions _eviction;
     private readonly Func<CacheKey, string>? _ownerForKey;
 
     internal NodeCache(
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
-        EvictionOptions? eviction = null,
-        CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock,
+        EngineEvictionOptions? eviction = null,
+        EngineExpiryAuthority expiry = EngineExpiryAuthority.LocalClock,
         Func<CacheKey, string>? groupForKey = null,
         long? criticalMemoryThresholdBytes = null,
         PayloadStore? payloads = null)
@@ -35,15 +35,15 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
         TimeProvider timeProvider,
         ICacheEntrySizeEstimator<T>? estimator,
         (PayloadStore? Payloads, bool IndexRedisSlots) storage,
-        EvictionOptions? eviction = null,
-        CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock,
+        EngineEvictionOptions? eviction = null,
+        EngineExpiryAuthority expiry = EngineExpiryAuthority.LocalClock,
         Func<CacheKey, string>? groupForKey = null,
         long? criticalMemoryThresholdBytes = null)
     {
         var payloads = storage.Payloads;
         _compaction = payloads?.Compaction;
         _backing = payloads?.BackingStore;
-        _eviction = eviction ?? new EvictionOptions();
+        _eviction = eviction ?? new EngineEvictionOptions();
         _ownerForKey = groupForKey;
         var options = estimator == null ? null : CacheEntrySizeEstimator<T>.ForEviction(estimator, _eviction);
         var budget = options != null && criticalMemoryThresholdBytes is { } threshold ? new MemoryBudget(threshold) : null;

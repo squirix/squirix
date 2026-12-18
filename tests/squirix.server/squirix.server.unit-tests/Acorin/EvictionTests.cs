@@ -19,7 +19,7 @@ namespace Squirix.Server.UnitTests.Acorin;
 public sealed class EvictionTests : ServerUnitTestBase
 {
     /// <summary>
-    /// Ensures that when <see cref="EvictionPolicyType.Fifo" /> is active,
+    /// Ensures that when <see cref="EngineEvictionPolicy.Fifo" /> is active,
     /// the oldest inserted entry is evicted once capacity is exceeded,
     /// regardless of subsequent accesses.
     /// </summary>
@@ -27,7 +27,7 @@ public sealed class EvictionTests : ServerUnitTestBase
     [Test]
     public async Task FifoPolicyEvictsOldestInserted(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Fifo });
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Fifo });
 
         cache.Set(CacheKey.Default("a"), new NodeCacheEntry<int> { Value = 1 }, cancellationToken);
         cache.Set(CacheKey.Default("b"), new NodeCacheEntry<int> { Value = 2 }, cancellationToken);
@@ -51,7 +51,7 @@ public sealed class EvictionTests : ServerUnitTestBase
     [Test]
     public async Task FifoResSetDoesNotRefreshPosition(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Fifo });
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Fifo });
 
         cache.Set(CacheKey.Default("a"), new NodeCacheEntry<int> { Value = 1 }, cancellationToken);
         cache.Set(CacheKey.Default("b"), new NodeCacheEntry<int> { Value = 2 }, cancellationToken);
@@ -68,14 +68,14 @@ public sealed class EvictionTests : ServerUnitTestBase
     }
 
     /// <summary>
-    /// Ensures that when <see cref="EvictionPolicyType.Lru" /> is active (default),
+    /// Ensures that when <see cref="EngineEvictionPolicy.Lru" /> is active (default),
     /// the least recently used entry is evicted once capacity is exceeded.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task LruPolicyEvictsLeastRecentlyUsed(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EvictionOptions { Capacity = 2 }); // Policy defaults to LRU
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EngineEvictionOptions { Capacity = 2 }); // Policy defaults to LRU
 
         cache.Set(CacheKey.Default("a"), new NodeCacheEntry<int> { Value = 1 }, cancellationToken);
         cache.Set(CacheKey.Default("b"), new NodeCacheEntry<int> { Value = 2 }, cancellationToken);
@@ -99,7 +99,7 @@ public sealed class EvictionTests : ServerUnitTestBase
     [Test]
     public async Task LruResSetRefreshesPosition(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EvictionOptions { Capacity = 2 });
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EngineEvictionOptions { Capacity = 2 });
 
         cache.Set(CacheKey.Default("a"), new NodeCacheEntry<int> { Value = 1 }, cancellationToken);
         cache.Set(CacheKey.Default("b"), new NodeCacheEntry<int> { Value = 2 }, cancellationToken);
@@ -128,7 +128,7 @@ public sealed class EvictionTests : ServerUnitTestBase
         const int calls = 1000;
         var a = CacheKey.Default("a");
         var b = CacheKey.Default("b");
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EvictionOptions { Capacity = 2 });
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EngineEvictionOptions { Capacity = 2 });
         cache.Set(a, new NodeCacheEntry<int> { Value = 1 }, cancellationToken);
         cache.Set(b, new NodeCacheEntry<int> { Value = 2 }, cancellationToken);
         for (var i = 0; i < calls; i++)
@@ -142,7 +142,7 @@ public sealed class EvictionTests : ServerUnitTestBase
     }
 
     /// <summary>
-    /// Ensures that when <see cref="EvictionPolicyType.Lfu" /> is active, the least frequently used entry is evicted once capacity is
+    /// Ensures that when <see cref="EngineEvictionPolicy.Lfu" /> is active, the least frequently used entry is evicted once capacity is
     /// exceeded.
     /// </summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -152,7 +152,7 @@ public sealed class EvictionTests : ServerUnitTestBase
         const int reads = 2;
         var a = CacheKey.Default("a");
         var b = CacheKey.Default("b");
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Lfu });
         cache.Set(a, new NodeCacheEntry<int> { Value = 1 }, cancellationToken);
         cache.Set(b, new NodeCacheEntry<int> { Value = 2 }, cancellationToken);
         for (var i = 0; i < reads; i++)
@@ -171,7 +171,7 @@ public sealed class EvictionTests : ServerUnitTestBase
     [Test]
     public async Task CapacityIsLocalToCacheAndOwner(CancellationToken cancellationToken)
     {
-        var options = new EvictionOptions { Capacity = 1 };
+        var options = new EngineEvictionOptions { Capacity = 1 };
         var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), options, groupForKey: static key => key.Key[..1]);
         var one = new CacheKey("one", "a1");
         var otherOwner = new CacheKey("one", "b1");
@@ -191,7 +191,7 @@ public sealed class EvictionTests : ServerUnitTestBase
     [Test]
     public async Task LfuReinsertStartsWithOneAccess(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Lfu });
         var a = CacheKey.Default("a");
         var b = CacheKey.Default("b");
         var c = CacheKey.Default("c");
@@ -217,7 +217,7 @@ public sealed class EvictionTests : ServerUnitTestBase
     [Arguments(true)]
     public async Task LfuPreservesMinimumAndTieOrder(bool touchExisting, CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lfu });
+        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>(), new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Lfu });
         var a = CacheKey.Default("a");
         var b = CacheKey.Default("b");
         var c = CacheKey.Default("c");

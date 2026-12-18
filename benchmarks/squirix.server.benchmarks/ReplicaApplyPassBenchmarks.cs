@@ -93,7 +93,7 @@ public class ReplicaApplyPassBenchmarks
 
         _host = await JournalBenchmarkHost.CreateAsync("replica-apply-pass-journal", new PersistenceOptions { JournalMaxSegmentMb = 64 }, CancellationToken.None)
             .ConfigureAwait(false);
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         _meter = new Meter("replica-apply-pass-bench");
         var appliers = new ReplicaGroupAppliers(_registry, new RequestCacheAdapter<StoredValue>(physical), GroupId, NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(_meter));
         _committers = new ReplicaGroupCommitters([], "n9", new SingleGroupLocator(), TimeProvider.System);

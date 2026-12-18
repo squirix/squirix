@@ -15,7 +15,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Acorin;
 
 /// <summary>
-/// Under <see cref="CacheExpiryAuthority.CommittedRecords" /> the cache lists the keys past their deadline from a deadline index, earliest
+/// Under <see cref="EngineExpiryAuthority.CommittedRecords" /> the cache lists the keys past their deadline from a deadline index, earliest
 /// first, without walking the stored entries; a key stays listed until a committed record removes it or its deadline moves (#1031).
 /// </summary>
 [Immutable]
@@ -28,7 +28,7 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     [Test]
     public async Task ListsDueKeysEarliestFirst(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(CacheExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
         Set(cache, "late", TimeSpan.FromSeconds(3), cancellationToken);
         Set(cache, "early", TimeSpan.FromSeconds(1), cancellationToken);
         Set(cache, "live", TimeSpan.FromHours(1), cancellationToken);
@@ -50,7 +50,7 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     [Test]
     public async Task ListingLeavesKeysDue(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(CacheExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
         Set(cache, "a", TimeSpan.FromSeconds(1), cancellationToken);
         Set(cache, "b", TimeSpan.FromSeconds(2), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(5));
@@ -71,7 +71,7 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     [Test]
     public async Task SkippedKeysDoNotStarveOthers(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(CacheExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
         for (var i = 1; i <= 10; i++)
             Set(cache, "skipped" + i.ToString(CultureInfo.InvariantCulture), TimeSpan.FromSeconds(i), cancellationToken);
 
@@ -97,7 +97,7 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     [Test]
     public async Task ChangedEntriesAreNotListed(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(CacheExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
         foreach (var key in new[] { "touched", "persisted", "removed", "rewritten", "kept" })
             Set(cache, key, TimeSpan.FromSeconds(1), cancellationToken);
 
@@ -117,7 +117,7 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     [Test]
     public async Task LocalClockCacheListsNone(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(CacheExpiryAuthority.LocalClock);
+        var (cache, clock) = Create(EngineExpiryAuthority.LocalClock);
         Set(cache, "a", TimeSpan.FromSeconds(1), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(5));
 
@@ -129,7 +129,7 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
     [Test]
     public async Task DueOrderSurvivesBulkDeletion(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(CacheExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
         for (var i = 0; i < 2048; i++)
             Set(cache, i.ToString(CultureInfo.InvariantCulture), TimeSpan.FromSeconds(i + 1), cancellationToken);
         for (var i = 510; i < 2048; i++)
@@ -146,7 +146,7 @@ public sealed class ExpiredKeyListingTests : ServerUnitTestBase
             _ = await Assert.That(keys[i]).IsEqualTo(i == 40 ? "new" : i.ToString(CultureInfo.InvariantCulture));
     }
 
-    private static (NodeCache<object?> Cache, FakeTimeProvider Clock) Create(CacheExpiryAuthority expiry)
+    private static (NodeCache<object?> Cache, FakeTimeProvider Clock) Create(EngineExpiryAuthority expiry)
     {
         var clock = new FakeTimeProvider(Start);
         return (new NodeCache<object?>(clock, new CacheEntrySizeEstimator<object?>(), expiry: expiry), clock);

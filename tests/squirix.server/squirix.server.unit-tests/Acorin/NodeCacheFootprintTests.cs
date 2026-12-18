@@ -99,7 +99,7 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     public async Task CommittedExpiryKeepsEstimateUntilRemoved(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var cache = Create(clock, null, CacheExpiryAuthority.CommittedRecords);
+        var cache = Create(clock, null, EngineExpiryAuthority.CommittedRecords);
         var entry = Entry("short lived", Start.UtcDateTime.AddMinutes(1));
         cache.Set(KeyA, entry, cancellationToken);
         clock.Advance(TimeSpan.FromMinutes(2));
@@ -117,7 +117,7 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     [Test]
     public async Task EvictionReleasesEstimate(CancellationToken cancellationToken)
     {
-        var cache = Create(new FakeTimeProvider(Start), new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Fifo });
+        var cache = Create(new FakeTimeProvider(Start), new EngineEvictionOptions { Capacity = 1, Policy = EngineEvictionPolicy.Fifo });
         var newest = Entry("newest value");
         cache.Set(KeyA, Entry("a much longer value that goes first"), cancellationToken);
 
@@ -263,7 +263,7 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
         _ = estimator.MeasureValue(Arg.Any<string?>()).Returns(0L);
         _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<long>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
-        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object, new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Lru });
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object, new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Lru });
         cache.Set(KeyA, Entry("oldest"), cancellationToken);
         cache.Set(KeyB, Entry("newest"), cancellationToken);
         armed = true;
@@ -308,7 +308,7 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
 
     private static long Cost(CacheKey key, NodeCacheEntry<string> entry) => Estimator.EstimateBytes(key, entry, false);
 
-    private static NodeCache<string> Create(TimeProvider clock, EvictionOptions? eviction = null, CacheExpiryAuthority expiry = CacheExpiryAuthority.LocalClock) =>
+    private static NodeCache<string> Create(TimeProvider clock, EngineEvictionOptions? eviction = null, EngineExpiryAuthority expiry = EngineExpiryAuthority.LocalClock) =>
         new(clock, Estimator, eviction, expiry);
 
     private static NodeCacheEntry<string> Entry(string value, DateTime? expiresUtc = null) => new(value, 1, expiresUtc);

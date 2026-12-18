@@ -24,7 +24,7 @@ public sealed class SlotInventoryTests
     public async Task TracksInsertionEvictionAndRemoval(bool keyed, CancellationToken token)
     {
         using var payloads = keyed ? PayloadStore.Create(NullLogger<PayloadStore>.Instance) : null;
-        var eviction = new EvictionOptions { Capacity = 2, Policy = EvictionPolicyType.Fifo };
+        var eviction = new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Fifo };
         var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), (payloads, true), eviction);
         var first = new CacheKey("cache", "{moving}first");
         var second = new CacheKey("cache", "{moving}second");

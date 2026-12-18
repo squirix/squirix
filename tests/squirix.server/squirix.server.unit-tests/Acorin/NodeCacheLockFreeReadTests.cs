@@ -189,7 +189,7 @@ public sealed class NodeCacheLockFreeReadTests : ServerUnitTestBase
     [Test]
     public async Task ReadKeepsDeadlineKind(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), expiry: EngineExpiryAuthority.CommittedRecords);
         var local = new DateTime(2100, 3, 4, 5, 6, 7, DateTimeKind.Local);
         var unspecified = new DateTime(2100, 3, 4, 5, 6, 7, DateTimeKind.Unspecified);
         var localKey = CacheKey.Default("local");

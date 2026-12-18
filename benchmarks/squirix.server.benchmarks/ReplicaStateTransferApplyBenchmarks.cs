@@ -107,7 +107,7 @@ public class ReplicaStateTransferApplyBenchmarks
 
         _host = await JournalBenchmarkHost.CreateAsync("replica-transfer-apply-journal", new PersistenceOptions { JournalMaxSegmentMb = 64 }, CancellationToken.None)
             .ConfigureAwait(false);
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         var client = new RequestCacheAdapter<StoredValue>(physical);
         var logging = new JournalLoggingCacheDecorator<StoredValue>(
             client,

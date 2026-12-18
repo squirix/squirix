@@ -90,10 +90,10 @@ public class NodeCacheContentionBenchmarks
         for (var i = 0; i < _keys.Length; i++)
             _keys[i] = CacheKey.Default(string.Create(CultureInfo.InvariantCulture, $"k{i}"));
 
-        var expiry = CommittedRecords ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock;
+        var expiry = CommittedRecords ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
         var estimator = new CacheEntrySizeEstimator<StoredValue>();
         var cache = new NodeCache<StoredValue>(TimeProvider.System, estimator, expiry: expiry);
-        var bounded = new NodeCache<StoredValue>(TimeProvider.System, estimator, new EvictionOptions { Capacity = KeyCount * 2, Policy = EvictionPolicyType.Lru }, expiry);
+        var bounded = new NodeCache<StoredValue>(TimeProvider.System, estimator, new EngineEvictionOptions { Capacity = KeyCount * 2, Policy = EngineEvictionPolicy.Lru }, expiry);
         _cache = cache;
         _bounded = bounded;
         _baseline = new ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>>();

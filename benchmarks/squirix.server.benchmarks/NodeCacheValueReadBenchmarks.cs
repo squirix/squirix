@@ -61,7 +61,7 @@ public class NodeCacheValueReadBenchmarks
         var lruPhysical = new NodeCache<StoredValue>(
             TimeProvider.System,
             new CacheEntrySizeEstimator<StoredValue>(),
-            new EvictionOptions { Capacity = LruCapacity, Policy = EvictionPolicyType.Lru });
+            new EngineEvictionOptions { Capacity = LruCapacity, Policy = EngineEvictionPolicy.Lru });
         _lruCache = new RequestCacheAdapter<StoredValue>(lruPhysical);
         await _lruCache.SetEntryAsync("setup", new CacheKey(Key.Namespace, Key.Key), Entry(), CancellationToken.None).ConfigureAwait(false);
         await _lruCache.SetEntryAsync("setup", new CacheKey(OtherKey.Namespace, OtherKey.Key), Entry(), CancellationToken.None).ConfigureAwait(false);

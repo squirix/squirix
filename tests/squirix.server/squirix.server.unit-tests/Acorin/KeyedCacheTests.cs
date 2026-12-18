@@ -230,7 +230,7 @@ public sealed class KeyedCacheTests
         using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
         var store = payloads.BackingStore!;
         var clock = new FakeTimeProvider();
-        var cache = new NodeCache<StoredValue>(clock, null, expiry: CacheExpiryAuthority.CommittedRecords, payloads: payloads);
+        var cache = new NodeCache<StoredValue>(clock, null, expiry: EngineExpiryAuthority.CommittedRecords, payloads: payloads);
         var late = new CacheKey("parallel", "first");
         var early = FindOtherGroup(store, Group(store, late));
         cache.Set(late, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(1), expiration: TimeSpan.FromSeconds(2)), cancellationToken);
@@ -344,10 +344,10 @@ public sealed class KeyedCacheTests
         _ = await Assert.That(HasBackingRecord(storage, second)).IsFalse();
     }
 
-    private static EvictionOptions? EvictionFor(WritePolicy policy) => policy switch
+    private static EngineEvictionOptions? EvictionFor(WritePolicy policy) => policy switch
     {
-        WritePolicy.Capacity => new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Fifo },
-        WritePolicy.Pressure => new EvictionOptions { EvictOnMemoryPressure = true },
+        WritePolicy.Capacity => new EngineEvictionOptions { Capacity = 1, Policy = EngineEvictionPolicy.Fifo },
+        WritePolicy.Pressure => new EngineEvictionOptions { EvictOnMemoryPressure = true },
         _ => null,
     };
 

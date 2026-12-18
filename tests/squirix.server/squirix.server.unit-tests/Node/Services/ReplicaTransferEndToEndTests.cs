@@ -146,7 +146,7 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
 
         internal Rig(ReplicaStateHarness harness)
         {
-            Cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+            Cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
             Gateway = new RoutedGateway(harness) { FollowerDown = true };
         }
 

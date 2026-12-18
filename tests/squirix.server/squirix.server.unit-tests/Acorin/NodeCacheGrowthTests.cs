@@ -62,7 +62,7 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
     [Test]
     public async Task GrowthKeepsFifoVictimOrder(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), new EvictionOptions { Capacity = 49, Policy = EvictionPolicyType.Fifo });
+        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>(), new EngineEvictionOptions { Capacity = 49, Policy = EngineEvictionPolicy.Fifo });
         var keys = CollidingKeys(63);
         foreach (var key in keys)
             cache.Set(key, new NodeCacheEntry<string>(key.Key), cancellationToken);
@@ -122,7 +122,7 @@ public sealed class NodeCacheGrowthTests : ServerUnitTestBase
     public async Task ReclaimedSlotsListOnlyCurrentDeadlines(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: EngineExpiryAuthority.CommittedRecords);
         var keys = new CacheKey[800];
         var entry = new NodeCacheEntry<string>("value", 1, null, TimeSpan.FromMinutes(1));
         for (var i = 0; i < keys.Length; i++)

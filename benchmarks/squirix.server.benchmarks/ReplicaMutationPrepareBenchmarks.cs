@@ -51,7 +51,7 @@ public class ReplicaMutationPrepareBenchmarks
     [GlobalSetup]
     public async Task SetupAsync()
     {
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: CacheExpiryAuthority.CommittedRecords);
+        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         await local.SetEntryAsync("op-1", new CacheKey(CacheName, Key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, TimeSpan.FromDays(1)), CancellationToken.None).ConfigureAwait(false);
         _factory = new ReplicaMutationFactory(local, "n1", 1UL, TimeProvider.System, NullLogger.Instance);

@@ -28,7 +28,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     public async Task ExpiryAndRecoveryWithoutAccounting(bool committedExpiry, CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var expiry = committedExpiry ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock;
+        var expiry = committedExpiry ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
         var cache = new NodeCache<string>(clock, null, expiry: expiry);
         ILocalCacheStats stats = cache;
         var key = new CacheKey("ns", "key");
@@ -73,7 +73,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         const int capacity = 24;
         var clock = new FakeTimeProvider(Start);
         var estimator = new CacheEntrySizeEstimator<string>();
-        var eviction = new EvictionOptions { Capacity = capacity, Policy = EvictionPolicyType.Fifo };
+        var eviction = new EngineEvictionOptions { Capacity = capacity, Policy = EngineEvictionPolicy.Fifo };
         var cache = new NodeCache<string>(clock, enabled ? estimator : null, eviction);
         ILocalCacheStats stats = cache;
         var keys = new CacheKey[48];

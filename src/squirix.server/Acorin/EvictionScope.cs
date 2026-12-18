@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
-using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
 
@@ -12,15 +11,15 @@ internal sealed class EvictionScope<T>
     private const int SampleSize = 16;
     private readonly Lock _gate = new();
     private readonly List<EvictionNode<T>>? _sample;
-    private readonly EvictionPolicyType _policy;
+    private readonly EngineEvictionPolicy _policy;
     private int _cursor;
     private EvictionNode<T>? _oldest;
     private EvictionNode<T>? _newest;
 
-    internal EvictionScope(EvictionPolicyType policy)
+    internal EvictionScope(EngineEvictionPolicy policy)
     {
         _policy = policy;
-        _sample = policy == EvictionPolicyType.Lru ? [] : null;
+        _sample = policy == EngineEvictionPolicy.Lru ? [] : null;
     }
 
     internal int Count { get; private set; }
@@ -51,7 +50,7 @@ internal sealed class EvictionScope<T>
     {
         if (_sample != null)
             node.MarkRecent();
-        else if (_policy == EvictionPolicyType.Lfu && node.Position >= 0)
+        else if (_policy == EngineEvictionPolicy.Lfu && node.Position >= 0)
             Unlink(node);
     }
 

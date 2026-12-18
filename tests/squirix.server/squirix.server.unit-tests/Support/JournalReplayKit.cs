@@ -142,7 +142,8 @@ internal sealed class JournalReplayKit
     internal async Task<NodeCache<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: expiry);
+        var engineExpiry = expiry == CacheExpiryAuthority.CommittedRecords ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
+        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: engineExpiry);
         var dependencies = new RecoveryDependencies<string>(
             Persistence,
             manifestStore,

@@ -8,13 +8,13 @@ namespace Squirix.Server.Acorin;
 /// <typeparam name="T">The stored value type.</typeparam>
 internal sealed class CacheEviction<T>
 {
-    private readonly EvictionOptions _eviction;
-    private readonly CacheExpiryAuthority _expiry;
+    private readonly EngineEvictionOptions _eviction;
+    private readonly EngineExpiryAuthority _expiry;
     private readonly Func<CacheKey, string>? _groupForKey;
     private readonly Dictionary<(string Namespace, string Group), EvictionScope<T>>? _scopes;
     private readonly SlotStore<T> _store;
 
-    internal CacheEviction(EvictionOptions eviction, CacheExpiryAuthority expiry, Func<CacheKey, string>? groupForKey, SlotStore<T> store)
+    internal CacheEviction(EngineEvictionOptions eviction, EngineExpiryAuthority expiry, Func<CacheKey, string>? groupForKey, SlotStore<T> store)
     {
         _eviction = eviction;
         _expiry = expiry;
@@ -22,7 +22,7 @@ internal sealed class CacheEviction<T>
         _store = store;
         if (!eviction.Enabled)
             return;
-        if (eviction.Capacity <= 0 || (eviction.EvictOnMemoryPressure && (eviction.Capacity != null || eviction.Policy != EvictionPolicyType.Lru)))
+        if (eviction.Capacity <= 0 || (eviction.EvictOnMemoryPressure && (eviction.Capacity != null || eviction.Policy != EngineEvictionPolicy.Lru)))
             throw new ArgumentOutOfRangeException(nameof(eviction));
         _scopes = [];
     }
@@ -65,7 +65,7 @@ internal sealed class CacheEviction<T>
                 victim = existing.Policy;
         }
 
-        if (capacityDecided || _expiry != CacheExpiryAuthority.LocalClock || !HasCapacity ||
+        if (capacityDecided || _expiry != EngineExpiryAuthority.LocalClock || !HasCapacity ||
             !_scopes!.TryGetValue(ScopeOf(key), out var scope) || scope.Count < _eviction.Capacity)
             return true;
 

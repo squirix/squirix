@@ -110,7 +110,7 @@ internal static class RuntimeServiceRegistration
         {
             services.UseDefault(new EvictionOptions());
             if (memoryAccountingEnabled)
-                _ = services.Own<ICacheEntrySizeEstimator<StoredValue>>(static sp => CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), sp.Require<EvictionOptions>()));
+                _ = services.Own<ICacheEntrySizeEstimator<StoredValue>>(static sp => CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), ToEngineOptions(sp.Require<EvictionOptions>())));
 
             // Default server clock. Tests may register a fake TimeProvider that overrides this, so cache
             // expiration can be advanced deterministically instead of relying on real-time delays.
@@ -126,8 +126,8 @@ internal static class RuntimeServiceRegistration
             _ = services.Own(sp => new NodeCache<StoredValue>(
                 sp.Require<TimeProvider>(),
                 sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),
-                sp.Require<EvictionOptions>(),
-                sp.Require<CacheExpiryAuthority>(),
+                ToEngineOptions(sp.Require<EvictionOptions>()),
+                ToEngineAuthority(sp.Require<CacheExpiryAuthority>()),
                 (sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled)) ? GroupForKey(sp.Require<INodeLocator>()) : null,
                 localWriteLimit,
                 sp.Require<PayloadStore>()));
@@ -160,6 +160,26 @@ internal static class RuntimeServiceRegistration
     }
 
     private static Func<CacheKey, string> GroupForKey(INodeLocator owners) => key => owners.GetOwner(key.Namespace, key.Key);
+
+    private static EngineEvictionOptions ToEngineOptions(EvictionOptions options) => new()
+    {
+        Capacity = options.Capacity,
+        EvictOnMemoryPressure = options.EvictOnMemoryPressure,
+        Policy = options.Policy switch
+        {
+            EvictionPolicyType.Lru => EngineEvictionPolicy.Lru,
+            EvictionPolicyType.Fifo => EngineEvictionPolicy.Fifo,
+            EvictionPolicyType.Lfu => EngineEvictionPolicy.Lfu,
+            _ => throw new ArgumentOutOfRangeException(nameof(options)),
+        },
+    };
+
+    private static EngineExpiryAuthority ToEngineAuthority(CacheExpiryAuthority authority) => authority switch
+    {
+        CacheExpiryAuthority.LocalClock => EngineExpiryAuthority.LocalClock,
+        CacheExpiryAuthority.CommittedRecords => EngineExpiryAuthority.CommittedRecords,
+        _ => throw new ArgumentOutOfRangeException(nameof(authority)),
+    };
 
     /// <summary>Creates the router of single-key RPCs over the leader table of the node.</summary>
     /// <param name="sp">The service provider.</param>

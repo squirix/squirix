@@ -28,7 +28,7 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
     {
         const ushort standardVersion = 8;
         const ushort evictionVersion = 9;
-        var options = new EvictionOptions { Capacity = 2 };
+        var options = new EngineEvictionOptions { Capacity = 2 };
         var leader = Create(options);
         var follower = Create(options);
         var local = new RequestCacheAdapter<StoredValue>(leader);
@@ -77,7 +77,7 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
     public async Task LfuCanDiscardIncomingReplicatedKey(CancellationToken cancellationToken)
     {
         const string scope = "users";
-        var physical = Create(new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Lfu });
+        var physical = Create(new EngineEvictionOptions { Capacity = 1, Policy = EngineEvictionPolicy.Lfu });
         var local = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, physical.SelectCapacityVictim);
         var first = new CacheKey(scope, "first");
@@ -101,6 +101,6 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
         _ = await Assert.That(StoredValueProbe.Text(physical.GetValue(first, cancellationToken).Value)).IsEqualTo("replacement");
     }
 
-    private static NodeCache<StoredValue> Create(EvictionOptions options) =>
-        new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), options, CacheExpiryAuthority.CommittedRecords);
+    private static NodeCache<StoredValue> Create(EngineEvictionOptions options) =>
+        new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), options, EngineExpiryAuthority.CommittedRecords);
 }

@@ -85,7 +85,7 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
     public async Task RefusedInsertKeepsEvictionCandidate(CancellationToken cancellationToken)
     {
         using var meter = new Meter("bounded-admission");
-        var options = new EvictionOptions { Capacity = 1 };
+        var options = new EngineEvictionOptions { Capacity = 1 };
         var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), options);
         var cache = Create(physical, meter, 300, options);
         var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"));
@@ -115,7 +115,7 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         _ = await Assert.That(PreparedJournalEntryBase.MeasureEncodedLength(oversized)).IsEqualTo(EntryLimitKit.LargeFixtureBytes + 1);
     }
 
-    private static MemoryAdmissionCacheDecorator<StoredValue> Create(NodeCache<StoredValue> physical, Meter meter, long limit, EvictionOptions? options = null)
+    private static MemoryAdmissionCacheDecorator<StoredValue> Create(NodeCache<StoredValue> physical, Meter meter, long limit, EngineEvictionOptions? options = null)
     {
         var gate = new PressureGate(
             new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = limit, HighPressureThresholdPercent = 99, CriticalPressureThresholdPercent = 100 }),
@@ -125,7 +125,7 @@ public sealed class StringWriteSizingTests : ServerUnitTestBase
         return new MemoryAdmissionCacheDecorator<StoredValue>(
             new RequestCacheAdapter<StoredValue>(physical),
             gate,
-            CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), options ?? new EvictionOptions()));
+            CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), options ?? new EngineEvictionOptions()));
     }
 
     private static string ValueFor(int kind) => kind switch
