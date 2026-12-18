@@ -85,10 +85,10 @@ internal static class ToolCommand
     /// <summary>Stops a process tree and waits for the owned process to exit.</summary>
     /// <param name="process">The process owned by the caller.</param>
     /// <returns>A task that completes when the process stops.</returns>
-    internal static async Task StopAsync(Process process)
+    internal static Task StopAsync(Process process)
     {
         if (process.HasExited)
-            return;
+            return Task.CompletedTask;
 
         try
         {
@@ -99,8 +99,8 @@ internal static class ToolCommand
             // The process exited after HasExited was checked.
         }
 
-        await process.WaitForExitAsync(CancellationToken.None)
-            .WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, CancellationToken.None).ConfigureAwait(false);
+        return process.WaitForExitAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(30), TimeProvider.System, CancellationToken.None);
     }
 
     private static async Task WaitAndLimitDrainingAsync(Process process, CancellationTokenSource readStop, TimeSpan timeout, CancellationToken cancellationToken)
