@@ -7,7 +7,7 @@ using Squirix.Server.Core;
 
 namespace Squirix.Server.Acorin;
 
-internal sealed partial class CacheStore<T>
+internal sealed partial class NodeCache<T>
 {
     public ILocalCacheSlotInventory<T> Inventory { get; }
 
