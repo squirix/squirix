@@ -162,21 +162,21 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
 
     private static StoredValue Decode(ArraySegment<byte> record, StoredValueKind kind)
     {
-        if (kind <= StoredValueKind.Double)
+        if (kind > StoredValueKind.Double)
         {
-            var bits = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(sizeof(int) + (2 * sizeof(long))));
-            return kind switch
-            {
-                StoredValueKind.Null => default,
-                StoredValueKind.Boolean => StoredValue.FromBoolean(bits == 2),
-                StoredValueKind.Integer => StoredValue.FromInteger(bits),
-                _ => StoredValue.FromDouble(BitConverter.Int64BitsToDouble(bits)),
-            };
+            return record.Array is { } bytes
+                ? StoredValue.FromPayloadSuffix(kind, bytes, record.Offset + HeaderSize)
+                : throw new InvalidOperationException("Acorin record has no backing array.");
         }
 
-        return record.Array is { } bytes
-            ? StoredValue.FromPayloadSuffix(kind, bytes, record.Offset + HeaderSize)
-            : throw new InvalidOperationException("Acorin record has no backing array.");
+        var bits = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(sizeof(int) + (2 * sizeof(long))));
+        return kind switch
+        {
+            StoredValueKind.Null => default,
+            StoredValueKind.Boolean => StoredValue.FromBoolean(bits == 2),
+            StoredValueKind.Integer => StoredValue.FromInteger(bits),
+            _ => StoredValue.FromDouble(BitConverter.Int64BitsToDouble(bits)),
+        };
     }
 
     private void PublishResident(in CacheSlot<T> node, CacheKey key, long retiredRevision)
@@ -198,9 +198,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
     }
 
     private CacheReadOutcome CheckMiss(long placement) =>
-        (placement & 1) != 0 || placement != Volatile.Read(ref _placementVersion)
-            ? CacheReadOutcome.Unsure
-            : CacheReadOutcome.Absent;
+        (placement & 1) != 0 || placement != Volatile.Read(ref _placementVersion) ? CacheReadOutcome.Unsure : CacheReadOutcome.Absent;
 
     private CacheSlot<T> Resolve(ReadOnlySpan<byte> record)
     {
@@ -215,8 +213,7 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
     {
         node = default;
         var resident = Volatile.Read(ref _resident);
-        return resident != null && resident.TryGetValue(
-            new CacheKey(key.CacheName, key.Utf8.IsEmpty ? new string(key.Chars) : Encoding.UTF8.GetString(key.Utf8)), out node);
+        return resident != null && resident.TryGetValue(new CacheKey(key.CacheName, key.Utf8.IsEmpty ? new string(key.Chars) : Encoding.UTF8.GetString(key.Utf8)), out node);
     }
 
     private void RemoveResident(CacheKey key)

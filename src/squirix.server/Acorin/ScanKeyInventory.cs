@@ -16,7 +16,7 @@ internal sealed class ScanKeyInventory
         if (_namespaces.TryGetValue(key.Namespace, out var keys))
             _ = keys.Add(key.Key);
         else
-            _namespaces.Add(key.Namespace, new SortedSet<string>([key.Key], StringComparer.Ordinal));
+            _namespaces.Add(key.Namespace, [with(StringComparer.Ordinal), key.Key]);
     }
 
     internal void Remove(CacheKey key)

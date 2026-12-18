@@ -139,12 +139,12 @@ internal sealed class PayloadStore : IDisposable
             return snapshot.Value;
 
         var result = ReadBytes(key, kind);
-        if (kind is StoredValueKind.Text or StoredValueKind.Json && result.Memory.Length <= MaximumSnapshotBytes)
-        {
-            // Callers hold the cache lock. Published bytes are never edited or returned to a pool.
-            var snapshots = _snapshots ??= new Snapshot[SnapshotSlots];
-            snapshots[index] = new Snapshot(record, result);
-        }
+        if (kind is not (StoredValueKind.Text or StoredValueKind.Json) || result.Memory.Length > MaximumSnapshotBytes)
+            return result;
+
+        // Callers hold the cache lock. Published bytes are never edited or returned to a pool.
+        var snapshots = _snapshots ??= new Snapshot[SnapshotSlots];
+        snapshots[index] = new Snapshot(record, result);
 
         return result;
     }

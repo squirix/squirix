@@ -223,8 +223,6 @@ internal sealed class ValueAllocator
         return Committed - reclaim + AllocationCharge(length);
     }
 
-    internal int TrimSparse(int limit) => _immutableRecords ? 0 : new SparseTrim(this).Run(limit);
-
     private static long OwnedCharge(int length) => length == 0 ? 0 : (long.CreateTruncating(length) + sizeof(int) + 31) & ~7L;
 
     private Region AllocateMedium(int length)
@@ -427,116 +425,6 @@ internal sealed class ValueAllocator
         internal ReadGroup? Readers;
 
         internal int Used;
-    }
-
-    [StructLayout(LayoutKind.Auto)]
-    private readonly struct SparseTrim
-    {
-        private readonly ValueAllocator _arena;
-
-        internal SparseTrim(ValueAllocator arena)
-        {
-            _arena = arena;
-        }
-
-        internal int Run(int limit)
-        {
-            if (_arena.PrivateFills != 0 || _arena._pool == null || limit == 0)
-                return 0;
-            var pairs = FindSparsePairs();
-            var moved = 0;
-            foreach (var (old, ids) in pairs)
-            {
-                var mask = (ids.First == 0 ? 1 : 0) | (ids.Second == 0 ? 2 : 0);
-                if (mask != old.FreeMask)
-                    throw new InvalidOperationException("Inconsistent pair occupancy");
-                if (mask is 1 or 2)
-                    TrimSingle(_arena._pool, old, ids);
-                else
-                    TrimPair(_arena._pool, old, ids, mask);
-                if (++moved >= limit)
-                    break;
-            }
-
-            return moved;
-        }
-
-        private Dictionary<Twin, (int First, int Second)> FindSparsePairs()
-        {
-            var pairs = new Dictionary<Twin, (int First, int Second)>();
-            for (var i = 0; i < _arena._pageCount; i++)
-            {
-                var g = _arena._pages[i].Readers;
-                if (g?.Owner is not { Slab: { } slab } twin || BitOperations.PopCount(Volatile.Read(ref slab.Free)) < 24)
-                    continue;
-                _ = pairs.TryGetValue(twin, out var ids);
-                if (g.Slot == 0)
-                    ids.First = i + 1;
-                else
-                    ids.Second = i + 1;
-                pairs[twin] = ids;
-            }
-
-            return pairs;
-        }
-
-        private ReadGroup? Prepare(int pageId, Twin old, Twin next)
-        {
-            if (pageId == 0)
-                return null;
-            var reader = _arena._pages[pageId - 1].Readers!;
-            reader.WaitForReaders();
-            var slot = reader.Slot;
-            old.Buffer.AsSpan(old.Offset + (slot * SlotWidth), SlotWidth).CopyTo(next.Buffer.AsSpan(slot * SlotWidth));
-            return new ReadGroup(next.Buffer) { Owner = next, Slot = slot, Start = reader.Start - old.Offset };
-        }
-
-        private void TrimPair(PairPool pool, Twin old, (int First, int Second) ids, int mask)
-        {
-            var next = new Twin { FreeMask = mask };
-            var first = Prepare(ids.First, old, next);
-            var second = Prepare(ids.Second, old, next);
-            if (first != null)
-            {
-                _arena._pages[ids.First - 1].Buffer = next.Buffer;
-                _arena._pages[ids.First - 1].Readers = first;
-            }
-
-            if (second != null)
-            {
-                _arena._pages[ids.Second - 1].Buffer = next.Buffer;
-                _arena._pages[ids.Second - 1].Readers = second;
-            }
-
-            if (old.Available is { } node)
-            {
-                node.Value = next;
-                next.Available = node;
-                old.Available = null;
-            }
-
-            pool.Return(old);
-        }
-
-        private void TrimSingle(PairPool pool, Twin old, (int First, int Second) ids)
-        {
-            var pageId = (ids.First == 0 ? ids.Second : ids.First) - 1;
-            ref var page = ref _arena._pages[pageId];
-            var prior = page.Readers!;
-            prior.WaitForReaders();
-            var length = page.Used;
-            if (length < 65536 || length > SlotWidth)
-                throw new InvalidOperationException("Invalid survivor capacity");
-            var buffer = GC.AllocateUninitializedArray<byte>(length);
-            var reader = new ReadGroup(buffer);
-            prior.Bytes.AsSpan(prior.Start, length).CopyTo(buffer);
-            _arena._available.Remove(old.Available!);
-            old.Available = null;
-            page.Buffer = buffer;
-            page.Readers = reader;
-            _ = Interlocked.Add(ref _arena._committed, length - (2 * SlotWidth));
-            pool.Return(old);
-        }
     }
 
     internal sealed class Extent : SafeHandle

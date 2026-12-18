@@ -11,8 +11,7 @@ namespace Squirix.Server.Acorin;
 
 internal sealed partial class CacheGroup<T>
 {
-    internal async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(
-        int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
+    internal async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var produced = 0;
         foreach (var key in CopyInventory(slot))
@@ -27,8 +26,7 @@ internal sealed partial class CacheGroup<T>
         }
     }
 
-    internal async IAsyncEnumerable<CacheKey> EnumerateKeysAsync(
-        int? slot, bool includeExpired, [EnumeratorCancellation] CancellationToken cancellationToken)
+    internal async IAsyncEnumerable<CacheKey> EnumerateKeysAsync(int? slot, bool includeExpired, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var produced = 0;
         foreach (var key in CopyInventory(slot))
@@ -47,7 +45,8 @@ internal sealed partial class CacheGroup<T>
     {
         lock (_lock)
         {
-            var inventory = _store.Inventory ?? ThrowHelper.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
+            var inventory = _store.Inventory ??
+                            ThrowHelper.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Ordered traversal requires the dynamic catalog key index."));
             return inventory.CopyScanKeysAfter(cacheName, afterKey, page);
         }
     }

@@ -29,8 +29,6 @@ internal sealed class ReadPrefetcher
 
     internal long Errors => Interlocked.Read(ref _errors);
 
-    internal long Populated => Interlocked.Read(ref _populated);
-
     internal void RecordRead(SafeFileHandle file, long offset)
     {
         var region = offset / RegionBytes;

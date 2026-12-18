@@ -240,7 +240,9 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
             if (!TryGetLiveLocked(key, out var node, in prepared))
                 return null;
 
-            var (payload, renewTo, expired) = DistributedCacheAccess.Decide(new NodeCacheEntry<T>(Reader.ReadValueLocked(in node, in prepared), expiresUtc: node.ExpiresUtc), UtcNow);
+            var (payload, renewTo, expired) = DistributedCacheAccess.Decide(
+                new NodeCacheEntry<T>(Reader.ReadValueLocked(in node, in prepared), expiresUtc: node.ExpiresUtc),
+                UtcNow);
             if (expired)
             {
                 _ = RemoveLocked(key, in prepared);
@@ -386,8 +388,11 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         /// <param name="read">The fields of the entry.</param>
         /// <returns><see langword="true" /> when the key holds an entry to return.</returns>
         /// <remarks>Policy tracking uses the observed node. Reinserting the same key creates a different node.</remarks>
-        internal bool TryRead(CacheKey key, bool live, out CacheEntryRead<T> read) =>
-            TryRead(new CacheLookupKey(key.Namespace, key.Key), _owner._store.Keyed == null ? key.GetHashCode() : 0, live, out read);
+        internal bool TryRead(CacheKey key, bool live, out CacheEntryRead<T> read) => TryRead(
+            new CacheLookupKey(key.Namespace, key.Key),
+            _owner._store.Keyed == null ? key.GetHashCode() : 0,
+            live,
+            out read);
 
         internal bool TryRead(in CacheLookupKey key, int hash, bool live, out CacheEntryRead<T> read, scoped in PreparedAcorinKey prepared = default)
         {
@@ -403,7 +408,8 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
             return true;
         }
 
-        internal T? ReadValueLocked(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default) => _owner._store.Keyed is { } keyed ? keyed.ReadValue(in node, in prepared) : node.Value;
+        internal T? ReadValueLocked(in CacheSlot<T> node, scoped in PreparedAcorinKey prepared = default) =>
+            _owner._store.Keyed is { } keyed ? keyed.ReadValue(in node, in prepared) : node.Value;
 
         internal bool IsLiveKey(CacheKey key)
         {
@@ -511,8 +517,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
             return removed;
         }
 
-        internal static IReadOnlyList<CacheKey> ListAcrossGroups(
-            CacheGroup<T>[] groups, DateTime nowUtc, int max, Func<CacheKey, bool> include)
+        internal static IReadOnlyList<CacheKey> ListAcrossGroups(CacheGroup<T>[] groups, DateTime nowUtc, int max, Func<CacheKey, bool> include)
         {
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(max);
             ArgumentNullException.ThrowIfNull(include);
@@ -660,8 +665,7 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         private bool TryPopDue(long nowTicks, out Deadline item, out long priority)
         {
             var heap = _heap;
-            if (_draining is { } source && source.TryPeek(out _, out var oldPriority) &&
-                (!heap.TryPeek(out _, out var newPriority) || oldPriority < newPriority))
+            if (_draining is { } source && source.TryPeek(out _, out var oldPriority) && (!heap.TryPeek(out _, out var newPriority) || oldPriority < newPriority))
                 heap = source;
 
             if (!heap.TryPeek(out item, out priority) || priority > nowTicks)
@@ -734,13 +738,10 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         private bool TryPeek(out long priority)
         {
             var current = _heap.TryPeek(out _, out priority);
-            if (_draining is { } source && source.TryPeek(out _, out var older))
-            {
-                priority = current ? Math.Min(priority, older) : older;
-                return true;
-            }
-
-            return current;
+            if (_draining is not { } source || !source.TryPeek(out _, out var older))
+                return current;
+            priority = current ? Math.Min(priority, older) : older;
+            return true;
         }
 
         /// <summary>An item of the heap: the entry a deadline was recorded for, and the deadline then.</summary>
@@ -755,7 +756,14 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
 
     private static class WritePreparation
     {
-        internal static void Insert(CacheGroup<T> owner, (CacheKey Key, int Hash) target, NodeCacheEntry<T> entry, long? bytes, WriteKind kind, CacheKey? victim, scoped in PreparedAcorinKey prepared)
+        internal static void Insert(
+            CacheGroup<T> owner,
+            (CacheKey Key, int Hash) target,
+            NodeCacheEntry<T> entry,
+            long? bytes,
+            WriteKind kind,
+            CacheKey? victim,
+            scoped in PreparedAcorinKey prepared)
         {
             EvictionNode<T>? planned = null;
             if (owner._eviction.Enabled && !owner._eviction.TryPlanInsert(target.Key, kind >= WriteKind.JournaledSet, victim, out planned))
@@ -831,10 +839,9 @@ internal sealed partial class CacheGroup<T> : ILocalCacheStats, ILocalCacheSnaps
         /// expiration: resolving a relative expiration adds a deadline the length may not cover, so that entry is measured.
         /// </param>
         /// <returns>The estimated bytes.</returns>
-        internal long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength) =>
-            knownEncodedLength is { } length && entry.Expiration == null
-                ? _estimator.EstimateBytesForEncodedLength(key, entry, length)
-                : _estimator.EstimateBytes(key, entry, false);
+        internal long EstimateInsert(CacheKey key, NodeCacheEntry<T> entry, int? knownEncodedLength) => knownEncodedLength is { } length && entry.Expiration == null
+            ? _estimator.EstimateBytesForEncodedLength(key, entry, length)
+            : _estimator.EstimateBytes(key, entry, false);
 
         internal long Read() => Volatile.Read(ref _total);
 

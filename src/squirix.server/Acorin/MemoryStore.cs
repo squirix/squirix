@@ -136,45 +136,13 @@ internal sealed class MemoryStore : IDisposable
 
     internal bool HasDeferredDeletions => _disk.DeferredDeletionCount != 0;
 
-    internal long PrefetchErrors => _disk.Primary.Prefetcher?.Errors ?? 0;
-
-    internal long PrefetchPopulations => _disk.Primary.Prefetcher?.Populated ?? 0;
-
     internal (long Spill, long Data, long Index, int Dirty, long Hints, long HintErrors) LastFlush { get; private set; }
 
     internal int MaintenanceWaiters => _lifetime.WaitingWriteCount + ScratchMaintenance.WaitingWriters(_residentIndex.GenerationLifetimes);
 
-    internal int MediumBlocksCreated
-    {
-        get
-        {
-            var total = 0;
-            foreach (var arena in _residentIndex.Arenas)
-                total = checked(total + arena.MediumBlocksCreated);
-
-            return total;
-        }
-    }
-
-    internal int PinsMade
-    {
-        get
-        {
-            var total = 0;
-            foreach (var arena in _residentIndex.Arenas)
-                total = checked(total + arena.PinsMade);
-
-            return total;
-        }
-    }
-
     internal long PressureFences => _disk.PressureFences;
 
-    internal long PressureTicks => _disk.PressureTicks;
-
     internal ref long PublishedLarge => ref _largeValues.PublishedLarge;
-
-    internal long ReadConflicts => Interlocked.Read(ref _readConflicts);
 
     internal int Reuses
     {
@@ -183,22 +151,6 @@ internal sealed class MemoryStore : IDisposable
             var total = 0;
             foreach (var arena in _residentIndex.Arenas)
                 total = checked(total + arena.Reuses);
-
-            return total;
-        }
-    }
-
-    internal DiskStore.SectorStatistics SectorStats => _disk.SectorStats;
-
-    internal long TombstoneHints => _disk.TombstoneHints;
-
-    private long ArenaBytesForCheck
-    {
-        get
-        {
-            long total = 0;
-            foreach (var arena in _residentIndex.Arenas)
-                total = checked(total + arena.Committed);
 
             return total;
         }
@@ -253,24 +205,19 @@ internal sealed class MemoryStore : IDisposable
         }
     }
 
-    internal static MemoryStore CreateScratch(IServerLogger logger, string path, int buckets, long totalBudget, int maxSets, long? scratchBudget = null) =>
-        new(logger, path, buckets, totalBudget, new OpenOptions(4096, 4096, maxSets, 317, false, false, true, scratchBudget));
+    internal static MemoryStore CreateScratch(IServerLogger logger, string path, int buckets, long totalBudget, int maxSets, long? scratchBudget = null) => new(
+        logger,
+        path,
+        buckets,
+        totalBudget,
+        new OpenOptions(4096, 4096, maxSets, 317, false, false, true, scratchBudget));
 
-    internal static MemoryStore Reopen(IServerLogger logger, string path, int buckets, long totalBudget, int maxSets = 1 << 20) =>
-        new(logger, path, buckets, totalBudget, new OpenOptions(4096, 4096, maxSets, 317, true));
-
-    internal (long Pool, long Loan, long Committed) BudgetView()
-    {
-        long borrowed = 0;
-        long baseline = 0;
-        for (var i = 0; i < _capacity.Limits.Length; i++)
-        {
-            borrowed = checked(borrowed + _capacity.Limits[i]);
-            baseline = checked(baseline + _capacity.BaseLimits[i]);
-        }
-
-        return (_capacity.SharedCapacity, borrowed - baseline, ArenaBytesForCheck);
-    }
+    internal static MemoryStore Reopen(IServerLogger logger, string path, int buckets, long totalBudget, int maxSets = 1 << 20) => new(
+        logger,
+        path,
+        buckets,
+        totalBudget,
+        new OpenOptions(4096, 4096, maxSets, 317, true));
 
     internal DiskStore.CompactionResult Compact(long now, Func<string, FileOptions, SafeFileHandle>? temporary = null, bool flushResidents = true, bool reconcileChanges = false)
     {
@@ -286,9 +233,7 @@ internal sealed class MemoryStore : IDisposable
             ObjectDisposedException.ThrowIf(_closed, this);
             if (flushResidents)
                 FlushDirty();
-            var result = _disk.Segmented
-                ? _disk.CompactScratch(BackingStores.ExclusiveMaintenance, now, temporary, reconcileChanges)
-                : _disk.Primary.Compact(now, temporary);
+            var result = _disk.Segmented ? _disk.CompactScratch(BackingStores.ExclusiveMaintenance, now, temporary, reconcileChanges) : _disk.Primary.Compact(now, temporary);
             for (var i = 0; i < _residentIndex.Entries.Length; i++)
             {
                 ref var slot = ref _residentIndex.Entries[i].Slot;
@@ -347,8 +292,6 @@ internal sealed class MemoryStore : IDisposable
             ExitMaintenance();
         }
     }
-
-    internal DiskStore.WritebackStatistics WritebackStats() => _disk.WritebackStats();
 
     internal void Flush()
     {
@@ -422,28 +365,6 @@ internal sealed class MemoryStore : IDisposable
         if (ResidentWriter.TrySetInHome(this, home, hash, key, value, deadline))
             return;
         ResidentWriter.SetWithBacking(this, home, hash, key, value, deadline);
-    }
-
-    internal int TrimSparsePages(int limit)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        _lifetime.EnterReadLock();
-        try
-        {
-            ObjectDisposedException.ThrowIf(_closed, this);
-            var moved = 0;
-            for (var i = 0; i < _residentIndex.Gates.Length && moved < limit; i++)
-            {
-                using (_residentIndex.Gates[i].Acquire())
-                    moved += _residentIndex.Arenas[i].TrimSparse(Math.Min(limit - moved, 4));
-            }
-
-            return moved;
-        }
-        finally
-        {
-            _lifetime.ExitReadLock();
-        }
     }
 
     private int HomeOf(ReadOnlySpan<byte> key) => ResidentLookup.HomeOf(this, KeyHasher.Compute(key, _seed));
@@ -847,7 +768,15 @@ internal sealed class MemoryStore : IDisposable
         long ScratchMirrorBytes);
 
     [StructLayout(LayoutKind.Auto)]
-    private readonly record struct OpenOptions(int SlotSize, int HistorySlots, int MaxSets, long Seed, bool ReopenExisting, bool FlushOnDispose = true, bool ImmutableRecords = false, long? ScratchBudget = null);
+    private readonly record struct OpenOptions(
+        int SlotSize,
+        int HistorySlots,
+        int MaxSets,
+        long Seed,
+        bool ReopenExisting,
+        bool FlushOnDispose = true,
+        bool ImmutableRecords = false,
+        long? ScratchBudget = null);
 
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct ResidentRead(int Size, int Offset, ValueAllocator.ReadGroup? Group)
@@ -885,11 +814,10 @@ internal sealed class MemoryStore : IDisposable
         internal static int WaitingWriters(StoreLifetime[]? segments)
         {
             var waiting = 0;
-            if (segments != null)
-            {
-                foreach (var segment in segments)
-                    waiting += segment.WaitingWriteCount;
-            }
+            if (segments == null)
+                return waiting;
+            foreach (var segment in segments)
+                waiting += segment.WaitingWriteCount;
 
             return waiting;
         }
@@ -961,8 +889,7 @@ internal sealed class MemoryStore : IDisposable
 
         internal static int GroupFor(MemoryStore owner, ReadOnlySpan<byte> key) => GroupFor(owner, Hash(owner, key));
 
-        internal static int GroupFor(MemoryStore owner, ulong hash) =>
-            ResidentLookup.HomeOf(owner, hash) & (owner._residentIndex.StripeCount - 1);
+        internal static int GroupFor(MemoryStore owner, ulong hash) => ResidentLookup.HomeOf(owner, hash) & (owner._residentIndex.StripeCount - 1);
 
         internal static void Set(MemoryStore owner, ReadOnlySpan<byte> key, ReadOnlySpan<byte> header, ReadOnlySpan<byte> value, ulong? preparedHash = null)
         {
@@ -971,7 +898,6 @@ internal sealed class MemoryStore : IDisposable
             if (ResidentWriter.TrySetInHome(owner, home, hash, key, value, 0, header))
                 return;
 
-            // The backing store's append path consumes contiguous records.
             var length = checked(header.Length + value.Length);
             var buffer = ArrayPool<byte>.Shared.Rent(length);
             try
@@ -1059,8 +985,7 @@ internal sealed class MemoryStore : IDisposable
             var disk = owner._disk.For(hash);
             return TryReadPrefixInGroup(owner, home, hash, key, prefix, out var matched)
                 ? matched
-                : !disk.HasNoBackingRecord(hash) &&
-                    disk.TryReadCapturedPrefix(key, prefix, hash, disk.CaptureHead(hash));
+                : !disk.HasNoBackingRecord(hash) && disk.TryReadCapturedPrefix(key, prefix, hash, disk.CaptureHead(hash));
         }
 
         private static bool TryReadPrefixInGroup(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, Span<byte> prefix, out bool matched)
@@ -1161,11 +1086,10 @@ internal sealed class MemoryStore : IDisposable
                 }
 
                 var record = ResidentLookup.Arena(owner, index).GetSharedBytes(entry.Region, slot.ValueOffset, slot.Size);
-                if (published[index] is not { Length: > 0 } && entry.Region.Length != 0)
-                {
-                    BinaryPrimitives.WriteInt32LittleEndian(record.Array, slot.HasExpiry ? slot.KeySize | int.MinValue : slot.KeySize);
-                    Volatile.Write(ref published[index], record.Array);
-                }
+                if (published[index] is { Length: > 0 } || entry.Region.Length == 0)
+                    return record;
+                BinaryPrimitives.WriteInt32LittleEndian(record.Array, slot.HasExpiry ? slot.KeySize | int.MinValue : slot.KeySize);
+                Volatile.Write(ref published[index], record.Array);
 
                 return record;
             }
@@ -1371,7 +1295,7 @@ internal sealed class MemoryStore : IDisposable
             var epoch = owner._residentIndex.Epochs[set];
             var record = ResidentLookup.Block(owner, index);
             var current = owner._largeValues.Images[lane];
-            if (current is { } && current.Epoch == epoch && current.Hash == hash && current.KeyLength == slot.KeySize &&
+            if (current is not null && current.Epoch == epoch && current.Hash == hash && current.KeyLength == slot.KeySize &&
                 record[..slot.KeySize].SequenceEqual(current.Data.AsSpan(0, slot.KeySize)))
                 return;
 
@@ -2061,7 +1985,14 @@ internal sealed class MemoryStore : IDisposable
             owner._residentIndex.Entries[index].Slot.Dirty = false;
         }
 
-        internal static void Install(MemoryStore owner, (int Set, int Index, ulong Hash, bool SameKey) target, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long deadline, bool dirty, ReadOnlySpan<byte> header = default)
+        internal static void Install(
+            MemoryStore owner,
+            (int Set, int Index, ulong Hash, bool SameKey) target,
+            ReadOnlySpan<byte> key,
+            ReadOnlySpan<byte> value,
+            long deadline,
+            bool dirty,
+            ReadOnlySpan<byte> header = default)
         {
             var (set, index, hash, sameKey) = target;
             if (!sameKey)
@@ -2076,9 +2007,7 @@ internal sealed class MemoryStore : IDisposable
             var arena = ResidentLookup.Arena(owner, index);
 
             // Only a record already shared with a reader needs copy-on-write.
-            var data = owner._residentIndex.ImmutableRecords
-                ? ReplaceRegion(owner, set, index, length, arena)
-                : EnsureRegion(owner, set, index, length, slot.Present, arena);
+            var data = owner._residentIndex.ImmutableRecords ? ReplaceRegion(owner, set, index, length, arena) : EnsureRegion(owner, set, index, length, slot.Present, arena);
             var recordLock = arena.ReadGroupOf(data);
             recordLock?.WaitForReaders();
             recordLock?.AlignValue(key.Length + (deadline != 0 ? 8 : 0));
@@ -2224,7 +2153,14 @@ internal sealed class MemoryStore : IDisposable
             return true;
         }
 
-        internal static bool TrySetInHome(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long deadline, ReadOnlySpan<byte> header = default)
+        internal static bool TrySetInHome(
+            MemoryStore owner,
+            int home,
+            ulong hash,
+            ReadOnlySpan<byte> key,
+            ReadOnlySpan<byte> value,
+            long deadline,
+            ReadOnlySpan<byte> header = default)
         {
             var gate = ResidentLookup.Gate(owner, home);
             if (gate.SingleGate is { IsHeldByCurrentThread: true })
@@ -2300,8 +2236,7 @@ internal sealed class MemoryStore : IDisposable
                 step = 64;
             if (length >= 65536)
                 step = Math.Min(step, 512);
-            var capacity = int.CreateTruncating(
-                Math.Min(CapacityLedger.Available(owner, set, index), (long.CreateTruncating(length) + step - 1) & -long.CreateTruncating(step)));
+            var capacity = int.CreateTruncating(Math.Min(CapacityLedger.Available(owner, set, index), (long.CreateTruncating(length) + step - 1) & -long.CreateTruncating(step)));
             if (!arena.CanAllocate(capacity, owner._capacity.Limits[set & (owner._residentIndex.StripeCount - 1)], data))
                 capacity = length;
             return ReplaceRegion(owner, set, index, capacity, arena);

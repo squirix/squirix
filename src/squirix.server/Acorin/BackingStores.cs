@@ -59,11 +59,10 @@ internal sealed class BackingStores : IDisposable
                 var stem = Segmented ? SegmentStem(path, opened) : path;
                 var segment = new DiskStore(logger, stem, in segmentOptions, values, _space);
                 _stores[opened] = segment;
-                if (_lastCompactedBytes != null && _lastCompactedTurns != null)
-                {
-                    _lastCompactedBytes[opened] = segment.BackingBytes;
-                    _lastCompactedTurns[opened] = -1;
-                }
+                if (_lastCompactedBytes == null || _lastCompactedTurns == null)
+                    continue;
+                _lastCompactedBytes[opened] = segment.BackingBytes;
+                _lastCompactedTurns[opened] = -1;
             }
         }
         catch
@@ -104,10 +103,6 @@ internal sealed class BackingStores : IDisposable
 
     internal long PressureFences => Sum(static store => store.PressureFences);
 
-    internal long PressureTicks => Sum(static store => store.PressureTicks);
-
-    internal long TombstoneHints => Sum(static store => store.TombstoneHints);
-
     internal bool NeedsCompaction
     {
         get
@@ -122,28 +117,6 @@ internal sealed class BackingStores : IDisposable
             }
 
             return false;
-        }
-    }
-
-    internal DiskStore.SectorStatistics SectorStats
-    {
-        get
-        {
-            var total = Primary.SectorStats;
-            for (var i = 1; i < _stores.Length; i++)
-            {
-                var stats = _stores[i].SectorStats;
-                total = total with
-                {
-                    HeadBytes = total.HeadBytes + stats.HeadBytes,
-                    OverflowReads = total.OverflowReads + stats.OverflowReads,
-                    OverflowWrites = total.OverflowWrites + stats.OverflowWrites,
-                    MirroredBytes = total.MirroredBytes + stats.MirroredBytes,
-                };
-            }
-
-            // The shared large-value cache already reports its total through the first segment.
-            return total;
         }
     }
 
@@ -202,23 +175,6 @@ internal sealed class BackingStores : IDisposable
         }
 
         return (data, index, hints, errors);
-    }
-
-    internal DiskStore.WritebackStatistics WritebackStats()
-    {
-        var total = Primary.WritebackStats();
-        for (var i = 1; i < _stores.Length; i++)
-        {
-            var stats = _stores[i].WritebackStats();
-            total = new DiskStore.WritebackStatistics(
-                total.Limit + stats.Limit,
-                total.SmallObservations + stats.SmallObservations,
-                total.LargeObservations + stats.LargeObservations,
-                total.Expansions + stats.Expansions,
-                total.Contractions + stats.Contractions);
-        }
-
-        return total;
     }
 
     internal DiskStore.CompactionResult Maintain((Func<int, bool> TryEnter, Action<int> Exit) maintenance, long now, bool seekReclamation)

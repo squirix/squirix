@@ -91,11 +91,13 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
 
     public bool HasCapacity => _eviction.Capacity != null;
 
-    public IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateLiveAsync(CancellationToken cancellationToken) =>
-        _groups.Length == 1 ? _groups[0].Snapshot.EnumerateLiveAsync(cancellationToken) : Snapshots.LiveEntriesAsync(_groups, cancellationToken);
+    public IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateLiveAsync(CancellationToken cancellationToken) => _groups.Length == 1
+        ? _groups[0].Snapshot.EnumerateLiveAsync(cancellationToken)
+        : Snapshots.LiveEntriesAsync(_groups, cancellationToken);
 
-    IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken) =>
-        _groups.Length == 1 ? _groups[0].Snapshot.EnumerateLiveKeysAsync(cancellationToken) : Snapshots.LiveKeysAsync(_groups, cancellationToken);
+    IAsyncEnumerable<CacheKey> ILocalCacheSnapshotReader<T>.EnumerateLiveKeysAsync(CancellationToken cancellationToken) => _groups.Length == 1
+        ? _groups[0].Snapshot.EnumerateLiveKeysAsync(cancellationToken)
+        : Snapshots.LiveKeysAsync(_groups, cancellationToken);
 
     NodeCacheEntry<T>? ILocalCacheRawReader<T>.GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
         TryRead(key, false, cancellationToken, out var read) ? read.ToEntry() : null;
@@ -114,8 +116,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
         return removed;
     }
 
-    public NodeCacheEntry<T>? GetEntry(CacheKey key, CancellationToken cancellationToken) =>
-        TryRead(key, true, cancellationToken, out var read) ? read.ToEntry() : null;
+    public NodeCacheEntry<T>? GetEntry(CacheKey key, CancellationToken cancellationToken) => TryRead(key, true, cancellationToken, out var read) ? read.ToEntry() : null;
 
     public NodeCacheValueResult<T> GetValue(CacheKey key, CancellationToken cancellationToken) =>
         TryRead(key, true, cancellationToken, out var read) ? new NodeCacheValueResult<T>(true, read.Value) : default;
@@ -127,9 +128,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
     {
         cancellationToken.ThrowIfCancellationRequested();
         var lookup = new CacheLookupKey(cacheName, default, key.Bytes.Span);
-        var policyGroup = HasCapacity
-            ? PolicyGroup(cacheName, _ownerForKey?.Invoke(new CacheKey(cacheName, Encoding.UTF8.GetString(key.Bytes.Span))) ?? string.Empty)
-            : null;
+        var policyGroup = HasCapacity ? PolicyGroup(cacheName, _ownerForKey?.Invoke(new CacheKey(cacheName, Encoding.UTF8.GetString(key.Bytes.Span))) ?? string.Empty) : null;
         return TryRead(in lookup, key.Hash, policyGroup, true, out var read, key.Destination) ? new NodeCacheValueResult<T>(true, read.Value) : default;
     }
 
@@ -139,8 +138,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask<bool> RemoveRecoveryAsync(CacheKey key, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(Remove(key, cancellationToken));
+    public ValueTask<bool> RemoveRecoveryAsync(CacheKey key, CancellationToken cancellationToken) => ValueTask.FromResult(Remove(key, cancellationToken));
 
     public bool Remove(CacheKey key, CancellationToken cancellationToken)
     {
@@ -212,13 +210,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
         return oldest?.Key;
     }
 
-    public bool Upsert(
-        CacheKey key,
-        NodeCacheEntry<T> entry,
-        int? encodedLength,
-        WriteKind writeKind,
-        CancellationToken cancellationToken,
-        CacheKey? victim = null)
+    public bool Upsert(CacheKey key, NodeCacheEntry<T> entry, int? encodedLength, WriteKind writeKind, CancellationToken cancellationToken, CacheKey? victim = null)
     {
         using var encoded = PrepareMutation(key, stackalloc byte[256], out var group, out var prepared);
         var deadline = 0L;
@@ -240,7 +232,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
     private KeyedSlotIndex<T>.EncodedKey PrepareMutation(CacheKey key, Span<byte> scratch, out CacheGroup<T> group, out PreparedAcorinKey prepared)
     {
         var policyGroup = HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key) ?? string.Empty) : null;
-        if (_backing is not { } backing)
+        if (_backing is null)
         {
             group = policyGroup ?? _groups[key.GetHashCode() & (_groups.Length - 1)];
             prepared = default;
@@ -249,8 +241,8 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
 
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         var encoded = new KeyedSlotIndex<T>.EncodedKey(in lookup, scratch);
-        var hash = MemoryStore.OwnedRecords.Hash(backing, encoded.Bytes);
-        group = policyGroup ?? _groups[MemoryStore.OwnedRecords.GroupFor(backing, hash)];
+        var hash = MemoryStore.OwnedRecords.Hash(_backing, encoded.Bytes);
+        group = policyGroup ?? _groups[MemoryStore.OwnedRecords.GroupFor(_backing, hash)];
         prepared = new PreparedAcorinKey(encoded.Bytes, hash, null);
         return encoded;
     }
@@ -265,12 +257,12 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
 
     private bool TryRead(in CacheLookupKey lookup, int textHash, CacheGroup<T>? policyGroup, bool live, out CacheEntryRead<T> read, ValueReadBuffer? destination = null)
     {
-        if (_backing is not { } backing)
+        if (_backing is null)
             return (policyGroup ?? _groups[textHash & (_groups.Length - 1)]).Reader.TryRead(in lookup, textHash, live, out read);
 
         using var encoded = new KeyedSlotIndex<T>.EncodedKey(in lookup, stackalloc byte[256]);
-        var hash = MemoryStore.OwnedRecords.Hash(backing, encoded.Bytes);
-        var group = policyGroup ?? _groups[MemoryStore.OwnedRecords.GroupFor(backing, hash)];
+        var hash = MemoryStore.OwnedRecords.Hash(_backing, encoded.Bytes);
+        var group = policyGroup ?? _groups[MemoryStore.OwnedRecords.GroupFor(_backing, hash)];
         var prepared = new PreparedAcorinKey(encoded.Bytes, hash, destination);
         return group.Reader.TryRead(in lookup, textHash, live, out read, in prepared);
     }
@@ -279,13 +271,13 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
     /// <param name="scope">The policy namespace.</param>
     /// <param name="owner">The original replication owner.</param>
     /// <returns>The group responsible for this eviction scope.</returns>
-    private CacheGroup<T> PolicyGroup(string scope, string owner) =>
-        _groups[HashCode.Combine(scope, owner) & (_groups.Length - 1)];
+    private CacheGroup<T> PolicyGroup(string scope, string owner) => _groups[HashCode.Combine(scope, owner) & (_groups.Length - 1)];
 
     private static class Snapshots
     {
         internal static async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> LiveEntriesAsync(
-            CacheGroup<T>[] groups, [EnumeratorCancellation] CancellationToken cancellationToken)
+            CacheGroup<T>[] groups,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var group in groups)
             {
@@ -297,8 +289,7 @@ internal sealed partial class NodeCache<T> : ILocalCacheOwner<T>, ILocalCacheRaw
             }
         }
 
-        internal static async IAsyncEnumerable<CacheKey> LiveKeysAsync(
-            CacheGroup<T>[] groups, [EnumeratorCancellation] CancellationToken cancellationToken)
+        internal static async IAsyncEnumerable<CacheKey> LiveKeysAsync(CacheGroup<T>[] groups, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var group in groups)
             {

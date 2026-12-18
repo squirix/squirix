@@ -21,24 +21,14 @@ internal sealed partial class NodeCache<T>
             _groups = groups;
         }
 
-        public async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(
-            int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var group in _groups)
                 await foreach (var entry in group.EnumerateSlotAsync(slot, cancellationToken).ConfigureAwait(false))
                     yield return entry;
         }
 
-        public async IAsyncEnumerable<CacheKey> EnumerateKeysAsync(
-            int? slot, bool includeExpired, [EnumeratorCancellation] CancellationToken cancellationToken)
-        {
-            foreach (var group in _groups)
-                await foreach (var key in group.EnumerateKeysAsync(slot, includeExpired, cancellationToken).ConfigureAwait(false))
-                    yield return key;
-        }
-
-        public async IAsyncEnumerable<CacheKey> EnumerateScanKeysAsync(
-            string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
+        public async IAsyncEnumerable<CacheKey> EnumerateScanKeysAsync(string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             var scratch = new string[ScanPageSize];
             var next = new List<ScanCandidate>(ScanPageSize);

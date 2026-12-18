@@ -77,12 +77,11 @@ internal sealed class ReadCache
         for (var i = 0; i < Ways; i++)
         {
             var way = (state.Next + i) & (Ways - 1);
-            if (_entries[first + way].Record == null)
-            {
-                state.Next = (way + 1) & (Ways - 1);
-                state.Skipped = 0;
-                return first + way;
-            }
+            if (_entries[first + way].Record != null)
+                continue;
+            state.Next = (way + 1) & (Ways - 1);
+            state.Skipped = 0;
+            return first + way;
         }
 
         // A cyclic scan would otherwise replace every copy before its next hit.

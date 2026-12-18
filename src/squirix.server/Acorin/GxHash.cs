@@ -88,7 +88,7 @@ internal static class GxHash
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<byte> ReadBlock(ReadOnlySpan<byte> bytes) => Vector128.Create<byte>(bytes);
+    private static Vector128<byte> ReadBlock(ReadOnlySpan<byte> bytes) => Vector128.Create(bytes);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<byte> Combine(Vector128<byte> state, Vector128<byte> block)

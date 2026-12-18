@@ -153,20 +153,6 @@ internal sealed class DiskStore : IDisposable
 
     internal long PressureFences => _window.Waits;
 
-    internal long PressureTicks => _window.WaitTicks;
-
-    internal SectorStatistics SectorStats => new(
-        _largeValueCache?.Hits,
-        _directory.CompactDirectory?.LongLength * 4 ?? 0,
-        _directory.OverflowReads,
-        _directory.OverflowWrites,
-        _directory.MirroredBytes,
-        Records?.Hits,
-        Records?.Writes,
-        Records?.Stats);
-
-    internal long TombstoneHints => Interlocked.Read(ref _writeback.TombstoneHints);
-
     internal long ValueSyncNs { get; private set; }
 
     private SafeFileHandle Handle => _generation.File;
@@ -227,34 +213,33 @@ internal sealed class DiskStore : IDisposable
         GenerationPublisher.SyncParent(_generation.Path);
 
         // A later ordinary Flush or Compact still needs the latest directory in the index file.
-        if (!string.Equals(_generation.Path, _generation.CommittedPath, StringComparison.Ordinal))
+        if (string.Equals(_generation.Path, _generation.CommittedPath, StringComparison.Ordinal))
+            return;
+        var id = Guid.ParseExact(Path.GetFileName(_generation.Path), "N");
+        var manifest = _generation.Stem + ".generation";
+        var pendingManifest = manifest + ".pending";
+        if (File.Exists(pendingManifest + ".lock") || File.Exists(manifest + ".lock"))
+            throw new IOException("Acorin generation sidecar belongs to another store.");
+
+        using (var output = FileEx.OpenPrivate(pendingManifest, FileMode.Create, FileAccess.Write, FileShare.None))
         {
-            var id = Guid.ParseExact(Path.GetFileName(_generation.Path), "N");
-            var manifest = _generation.Stem + ".generation";
-            var pendingManifest = manifest + ".pending";
-            if (File.Exists(pendingManifest + ".lock") || File.Exists(manifest + ".lock"))
-                throw new IOException("Acorin generation sidecar belongs to another store.");
-
-            using (var output = FileEx.OpenPrivate(pendingManifest, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                RandomAccess.Write(output, id.ToByteArray(), 0);
-                RandomAccess.FlushToDisk(output);
-            }
-
-            try
-            {
-                GenerationPublisher.Publish(pendingManifest, manifest);
-            }
-            catch
-            {
-                _generation.UncertainPublication = true;
-                throw;
-            }
-
-            var old = _generation.CommittedPath;
-            _generation.CommittedPath = _generation.Path;
-            GenerationFiles.RetireGeneration(this, old);
+            RandomAccess.Write(output, id.ToByteArray(), 0);
+            RandomAccess.FlushToDisk(output);
         }
+
+        try
+        {
+            GenerationPublisher.Publish(pendingManifest, manifest);
+        }
+        catch
+        {
+            _generation.UncertainPublication = true;
+            throw;
+        }
+
+        var old = _generation.CommittedPath;
+        _generation.CommittedPath = _generation.Path;
+        GenerationFiles.RetireGeneration(this, old);
     }
 
     internal CompactionResult Compact(long now, Func<string, FileOptions, SafeFileHandle>? createTemporary = null)
@@ -283,15 +268,13 @@ internal sealed class DiskStore : IDisposable
         Func<string, FileOptions, SafeFileHandle>? createTemporary,
         bool reconcileChanges,
         Func<bool>? validateCapture = null,
-        Func<bool>? tryEnterMaintenance = null) =>
-        GenerationFiles.Scratch.Compact(this, (maintenance.Enter, maintenance.Exit, tryEnterMaintenance), now, createTemporary, reconcileChanges, validateCapture);
-
-    internal WritebackStatistics WritebackStats() => new(
-        _window.Limit,
-        _tuner.SmallObservations,
-        _tuner.LargeObservations,
-        _tuner.Expansions,
-        _tuner.Contractions);
+        Func<bool>? tryEnterMaintenance = null) => GenerationFiles.Scratch.Compact(
+        this,
+        (maintenance.Enter, maintenance.Exit, tryEnterMaintenance),
+        now,
+        createTemporary,
+        reconcileChanges,
+        validateCapture);
 
     /// <summary>MemoryStore holds the shared generation lifetime throughout traversal and hot-set epoch validation.</summary>
     /// <param name="hash">Hash of the exact key bytes.</param>
@@ -339,8 +322,7 @@ internal sealed class DiskStore : IDisposable
     internal bool TryReadCapturedPrefix(ReadOnlySpan<byte> key, Span<byte> prefix, ulong hash, long head) =>
         RecordReader.ReadChain(this, new Lookup(key, prefix, 0, hash, true), head, out _) >= prefix.Length;
 
-    internal void Remove(ulong hash, ReadOnlySpan<byte> key) =>
-        RecordWriter.Append(this, hash, key, default, 0, true);
+    internal void Remove(ulong hash, ReadOnlySpan<byte> key) => RecordWriter.Append(this, hash, key, default, 0, true);
 
     internal void Set(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt = 0, bool populateReadCache = true)
     {
@@ -547,29 +529,30 @@ internal sealed class DiskStore : IDisposable
     }
 
     [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct CompactionResult(long BytesBefore, long BytesAfter, long Examined, long Kept, TimeSpan ExclusivePause, TimeSpan LockWait, bool Published = true);
+    internal readonly record struct CompactionResult(
+        long BytesBefore,
+        long BytesAfter,
+        long Examined,
+        long Kept,
+        TimeSpan ExclusivePause,
+        TimeSpan LockWait,
+        bool Published = true);
 
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct Options(int Buckets, int HistorySlots, bool Reopen, bool RamHeads, int RecordCacheBytes, long FileCacheReserve, long HashSeed);
 
     [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct SectorStatistics(
-        [property: JsonPropertyName("sharedHits")] long? SharedHits,
-        [property: JsonPropertyName("headBytes")] long HeadBytes,
-        [property: JsonPropertyName("overflowReads")] long OverflowReads,
-        [property: JsonPropertyName("overflowWrites")] long OverflowWrites,
-        [property: JsonPropertyName("mirroredBytes")] long MirroredBytes,
-        [property: JsonPropertyName("recentHits")] long? RecentHits,
-        [property: JsonPropertyName("recentWrites")] long? RecentWrites,
-        [property: JsonPropertyName("packedCache")] RecordCache.Statistics? PackedCache);
-
-    [StructLayout(LayoutKind.Auto)]
     internal readonly record struct WritebackStatistics(
-        [property: JsonPropertyName("limit")] int Limit,
-        [property: JsonPropertyName("small")] long SmallObservations,
-        [property: JsonPropertyName("large")] long LargeObservations,
-        [property: JsonPropertyName("up")] long Expansions,
-        [property: JsonPropertyName("down")] long Contractions);
+        [property: JsonPropertyName("limit")]
+        int Limit,
+        [property: JsonPropertyName("small")]
+        long SmallObservations,
+        [property: JsonPropertyName("large")]
+        long LargeObservations,
+        [property: JsonPropertyName("up")]
+        long Expansions,
+        [property: JsonPropertyName("down")]
+        long Contractions);
 
     internal static class HeadTable
     {
@@ -1040,8 +1023,7 @@ internal sealed class DiskStore : IDisposable
                     continue;
 
                 var stem = entry[..(entry.Length - suffix.Length)];
-                if (File.Exists(stem + ".lock") ||
-                    (string.Equals(stem, owner._generation.CommittedPath, StringComparison.Ordinal) && suffix is not ".commit.pending"))
+                if (File.Exists(stem + ".lock") || (string.Equals(stem, owner._generation.CommittedPath, StringComparison.Ordinal) && suffix is not ".commit.pending"))
                     continue;
                 obsolete.Add(entry);
             }
@@ -1139,14 +1121,7 @@ internal sealed class DiskStore : IDisposable
                     copy.FlushLegacyScratchCandidate();
 
                     var next = new Generation { File = index, Values = values, Path = temp, Stem = owner._generation.Stem, CommittedPath = temp };
-                    return Publish(
-                        owner,
-                        maintenance,
-                        copy,
-                        (before, reconcileChanges ? capturedHeads : null),
-                        (next, heads, signatures),
-                        validateCapture,
-                        ref previous);
+                    return Publish(owner, maintenance, copy, (before, reconcileChanges ? capturedHeads : null), (next, heads, signatures), validateCapture, ref previous);
                 }
                 catch (UnauthorizedAccessException error) when (copy == null)
                 {
@@ -1217,8 +1192,7 @@ internal sealed class DiskStore : IDisposable
                     owner._directory.Signatures = next.Signatures;
                     owner._directory.HeadsDirty = false;
                     ResetWriteback(owner, end, valueEnd, nextHint);
-                    return new CompactionResult(
-                        before, after, examined, kept, Stopwatch.GetElapsedTime(started), Stopwatch.GetElapsedTime(requested, started));
+                    return new CompactionResult(before, after, examined, kept, Stopwatch.GetElapsedTime(started), Stopwatch.GetElapsedTime(requested, started));
                 }
                 finally
                 {
@@ -1291,7 +1265,7 @@ internal sealed class DiskStore : IDisposable
                 return true;
             }
 
-            private static CompactionResult ScratchSkipped(long before) => new(before, before, 0, 0, default, default, false);
+            private static CompactionResult ScratchSkipped(long before) => new(before, before, 0, 0, TimeSpan.Zero, TimeSpan.Zero, false);
         }
     }
 
@@ -1501,14 +1475,7 @@ internal sealed class DiskStore : IDisposable
                 AppendDurable(owner, hash, key, value, expiresAt, removed, populateReadCache);
         }
 
-        private static void AppendDurable(
-            DiskStore owner,
-            ulong hash,
-            ReadOnlySpan<byte> key,
-            ReadOnlySpan<byte> value,
-            long expiresAt,
-            bool removed,
-            bool populateReadCache)
+        private static void AppendDurable(DiskStore owner, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt, bool removed, bool populateReadCache)
         {
             var bucket = int.CreateTruncating(hash & uint.CreateTruncating(owner._directory.Mask));
             lock (owner._stripes[bucket % owner._stripes.Length])
@@ -1566,14 +1533,7 @@ internal sealed class DiskStore : IDisposable
             }
         }
 
-        private static void AppendScratch(
-            DiskStore owner,
-            ulong hash,
-            ReadOnlySpan<byte> key,
-            ReadOnlySpan<byte> value,
-            long expiresAt,
-            bool removed,
-            bool populateReadCache)
+        private static void AppendScratch(DiskStore owner, ulong hash, ReadOnlySpan<byte> key, ReadOnlySpan<byte> value, long expiresAt, bool removed, bool populateReadCache)
         {
             var scratch = owner._scratch!;
             var bucket = int.CreateTruncating(hash & uint.CreateTruncating(owner._directory.Mask));
@@ -1662,8 +1622,7 @@ internal sealed class DiskStore : IDisposable
             return position;
         }
 
-        private static long ReserveValuePosition(DiskStore owner, int length) =>
-            length == 0 ? 0 : Interlocked.Add(ref owner._generation.ValueTail, length) - length;
+        private static long ReserveValuePosition(DiskStore owner, int length) => length == 0 ? 0 : Interlocked.Add(ref owner._generation.ValueTail, length) - length;
 
         private static void WriteBounded(DiskStore owner, SafeFileHandle destination, ReadOnlySpan<byte> bytes, long position, bool exclusive)
         {
@@ -1711,7 +1670,9 @@ internal sealed class DiskStore : IDisposable
         }
 
         internal ExtentLog.Writer Writer { get; } = new();
+
         internal Lock WriteGate { get; } = new();
+
         internal bool RetirementBusy => Volatile.Read(ref _retirement)?.IsAlive == true;
 
         public void Dispose() => Writer.Dispose();
@@ -1897,8 +1858,7 @@ internal sealed class DiskStore : IDisposable
         {
             var appendDelta = _source._scratch != null;
             _dirtyBytes = 0;
-            _useRangeWriteback = !appendDelta && OperatingSystem.IsLinux() && Environment.Is64BitProcess &&
-                !_source._writeback.RangeUnavailable;
+            _useRangeWriteback = !appendDelta && OperatingSystem.IsLinux() && Environment.Is64BitProcess && !_source._writeback.RangeUnavailable;
 
             // The initial copy already contains the visible record set at capture. Link
             // intervening records over that base, preserving deletes and expired writes.

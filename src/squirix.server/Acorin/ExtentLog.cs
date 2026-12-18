@@ -55,7 +55,7 @@ internal sealed class ExtentLog : IDisposable
                 throw new InvalidOperationException("Extent appends must be contiguous and ordered.");
 
             var end = checked(logicalOffset + value.Length);
-            var original = (Active: _active, Length: _active?.Length ?? 0, Count: _extents.Count);
+            var original = (Active: _active, Length: _active?.Length ?? 0, _extents.Count);
             try
             {
                 while (!value.IsEmpty)
@@ -64,11 +64,10 @@ internal sealed class ExtentLog : IDisposable
                     var length = Math.Min(value.Length, ExtentBytes - extent.Length);
                     extent.Append(value[..length], AfterExtentWrite);
                     value = value[length..];
-                    if (extent.Length == ExtentBytes)
-                    {
-                        _lastTicket = _writer.Enqueue(this, extent);
-                        _active = null;
-                    }
+                    if (extent.Length != ExtentBytes)
+                        continue;
+                    _lastTicket = _writer.Enqueue(this, extent);
+                    _active = null;
                 }
 
                 Volatile.Write(ref _end, end);
