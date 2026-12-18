@@ -2,12 +2,12 @@
     <PropertyGroup Label="CentralPackageManagement">
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
         <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
-        <TUnitVersion>1.92.1</TUnitVersion>
+        <TUnitVersion>1.95.3</TUnitVersion>
     </PropertyGroup>
     <!-- Solution-wide Roslyn analyzers (see Directory.Build.props / GlobalAnalyzers). -->
     <ItemGroup Label="Analyzers">
         <PackageVersion Include="ErrorProne.NET.CoreAnalyzers" Version="0.9.0-beta.4"/>
-        <PackageVersion Include="Meziantou.Analyzer" Version="3.0.355"/>
+        <PackageVersion Include="Meziantou.Analyzer" Version="3.0.357"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0"/>
         <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0"/>
@@ -36,7 +36,7 @@
         <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0"/>
         <PackageVersion Include="Microsoft.Testing.Extensions.HangDump" Version="2.5.3"/>
         <PackageVersion Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3"/>
-        <PackageVersion Include="StackExchange.Redis" Version="3.5.0"/>
+        <PackageVersion Include="StackExchange.Redis" Version="3.5.15"/>
         <PackageVersion Include="TUnit" Version="$(TUnitVersion)"/>
         <PackageVersion Include="TUnit.Assertions" Version="$(TUnitVersion)"/>
         <PackageVersion Include="TUnit.Core" Version="$(TUnitVersion)"/>
