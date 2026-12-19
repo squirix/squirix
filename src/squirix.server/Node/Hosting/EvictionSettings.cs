@@ -9,10 +9,10 @@ internal static class EvictionSettings
 {
     internal static EvictionOptions? Read(JsonElement root)
     {
-        if (!root.TryGetProperty("CacheEviction", out var section))
+        if (!root.TryGetProperty("Eviction", out var section))
             return null;
         if (section.ValueKind != JsonValueKind.Object)
-            throw new InvalidOperationException("CacheEviction must be an object.");
+            throw new InvalidOperationException("Eviction must be an object.");
 
         string? mode = null;
         int? maxKeys = null;
@@ -27,7 +27,7 @@ internal static class EvictionSettings
                     maxKeys = count;
                     break;
                 default:
-                    throw new InvalidOperationException($"Invalid or duplicate CacheEviction.{property.Name}. Use mode and, for keyCount, a positive integer maxKeys.");
+                    throw new InvalidOperationException($"Invalid or duplicate Eviction.{property.Name}. Use mode and, for keyCount, a positive integer maxKeys.");
             }
         }
 
@@ -39,8 +39,8 @@ internal static class EvictionSettings
         ("disabled", null) => null,
         ("memory", null) => new EvictionOptions { EvictOnMemoryPressure = true },
         ("keyCount", > 0) => new EvictionOptions { Capacity = maxKeys },
-        ("keyCount", _) => throw new InvalidOperationException("CacheEviction.maxKeys is required for keyCount mode."),
-        ("memory" or "disabled", _) => throw new InvalidOperationException("CacheEviction.maxKeys applies only to keyCount mode."),
-        _ => throw new InvalidOperationException("CacheEviction.mode must be disabled, keyCount or memory."),
+        ("keyCount", _) => throw new InvalidOperationException("Eviction.maxKeys is required for keyCount mode."),
+        ("memory" or "disabled", _) => throw new InvalidOperationException("Eviction.maxKeys applies only to keyCount mode."),
+        _ => throw new InvalidOperationException("Eviction.mode must be disabled, keyCount or memory."),
     };
 }

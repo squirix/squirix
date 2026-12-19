@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -190,7 +189,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         var log = new EventRecordingLogger();
         var gateway = new ReplicaCommitterDoubles.ParkingGateway { HeldNode = "n2" };
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         var committer = CreateCommitter(registry, gateway, new RequestCacheAdapter<StoredValue>(physical), clock, log, (shutdownClock, budget));
         try
         {
@@ -242,7 +241,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         clock.Advance(Ttl);
         _ = await leader.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken);
         var records = await RecordsAsync(leader.Registry, cancellationToken);
-        var followerPhysical = new NodeCache<StoredValue>(new FakeTimeProvider(Start + (Ttl * 10)), new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var followerPhysical = TestCache.CreateStoredValue(new FakeTimeProvider(Start + (Ttl * 10)), committedRecords: true);
         var follower = new RequestCacheAdapter<StoredValue>(followerPhysical);
 
         await ReplicaCacheApplier.ApplyAsync(follower, records[0], cancellationToken);
@@ -463,7 +462,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         return CachePipelineRegistration.CreateAdmissionDecorator(
             leader.Cache,
             gate,
-            new CacheEntrySizeEstimator<StoredValue>(),
+            new AdmissionSizeEstimator<StoredValue>(),
             Bind.To<ReplicaGroupRegistry, Func<string, string, string, bool>>(
                 leader.Registry,
                 static r => (cacheName, _, operationId) => r.HasRecordedOutcome("n1", cacheName, operationId)));
@@ -496,7 +495,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
         internal Leader(ReplicaGroupRegistry registry, FakeTimeProvider clock)
         {
             Registry = registry;
-            Physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+            Physical = TestCache.CreateStoredValue(clock, committedRecords: true);
             var local = new RequestCacheAdapter<StoredValue>(Physical);
             Committer = CreateCommitter(registry, Gateway, local, clock);
             Cache = new ReplicatedCache(local, LeadOwn(Committer));
@@ -508,7 +507,7 @@ public sealed class ReplicaExpiryClockTests : ServerUnitTestBase
 
         internal ScriptedGateway Gateway { get; } = new();
 
-        internal NodeCache<StoredValue> Physical { get; }
+        internal ICacheOwner<StoredValue> Physical { get; }
 
         internal ReplicaGroupRegistry Registry { get; }
 

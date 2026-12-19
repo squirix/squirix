@@ -2,10 +2,8 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -54,14 +52,11 @@ public class NodeCacheValueReadBenchmarks
     [GlobalSetup]
     public async Task SetupAsync()
     {
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System);
         _cache = new RequestCacheAdapter<StoredValue>(physical);
         await _cache.SetEntryAsync("setup", new CacheKey(Key.Namespace, Key.Key), Entry(), CancellationToken.None).ConfigureAwait(false);
 
-        var lruPhysical = new NodeCache<StoredValue>(
-            TimeProvider.System,
-            new CacheEntrySizeEstimator<StoredValue>(),
-            new EngineEvictionOptions { Capacity = LruCapacity, Policy = EngineEvictionPolicy.Lru });
+        var lruPhysical = BenchmarkCache.CreateStoredValue(TimeProvider.System, LruCapacity);
         _lruCache = new RequestCacheAdapter<StoredValue>(lruPhysical);
         await _lruCache.SetEntryAsync("setup", new CacheKey(Key.Namespace, Key.Key), Entry(), CancellationToken.None).ConfigureAwait(false);
         await _lruCache.SetEntryAsync("setup", new CacheKey(OtherKey.Namespace, OtherKey.Key), Entry(), CancellationToken.None).ConfigureAwait(false);

@@ -5,7 +5,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
-using Squirix.Server.Core;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -23,7 +25,7 @@ public sealed class OwnedRecordTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
             store.Set("key"u8, "before"u8);
             var previous = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
             var reread = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
@@ -49,7 +51,7 @@ public sealed class OwnedRecordTests
     [Arguments(65536)]
     public async Task PrefixAllowsBufferReuse(int length)
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var engine = storage.BackingStore!;
 
         // Warm the complete prefix and overwrite cycle before counting managed allocations.
@@ -66,9 +68,9 @@ public sealed class OwnedRecordTests
     [Test]
     public async Task BufferedReadKeepsPrivateRecord()
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var engine = storage.BackingStore!;
-        var buffer = new ValueReadBuffer();
+        var buffer = new ReadBuffer();
         var value = new byte[4096];
         engine.Set("key"u8, value);
         _ = MemoryStore.OwnedRecords.Read(engine, "key"u8, 0, destination: buffer);
@@ -103,16 +105,16 @@ public sealed class OwnedRecordTests
     [Arguments(true)]
     public async Task BinaryReadSurvivesConcurrentWrites(bool withTtl, CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
-        var key = new CacheKey("versions", "concurrent");
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: storage);
+        var key = new SlotKey("versions", "concurrent");
         DateTime? deadline = withTtl ? DateTime.UtcNow.AddMinutes(5) : null;
         var first = new byte[4096];
         var second = new byte[4096];
         Array.Fill<byte>(first, 1);
         Array.Fill<byte>(second, 2);
-        var one = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(first), 1, deadline);
-        var two = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(second), 2, deadline);
+        var one = new SlotEntry<SlotValue>(SlotValue.FromBinary(first), 1, deadline);
+        var two = new SlotEntry<SlotValue>(SlotValue.FromBinary(second), 2, deadline);
         cache.Set(key, one, cancellationToken);
         var held = cache.GetValue(key, cancellationToken).Value.Memory;
         using var barrier = new Barrier(2);
@@ -128,8 +130,8 @@ public sealed class OwnedRecordTests
             TaskScheduler.Default);
         barrier.SignalAndWait(cancellationToken);
         var consistent = true;
-        ICacheOwner<StoredValue> owner = cache;
-        var lookup = new Utf8CacheKey(Encoding.UTF8.GetBytes(key.Key), 0) { Destination = new ValueReadBuffer() };
+        var owner = cache;
+        var lookup = new SlotUtf8Key(Encoding.UTF8.GetBytes(key.Key), 0) { Destination = new ReadBuffer() };
         for (var i = 0; i < 1000; i++)
         {
             var copied = owner.GetValueUtf8(key.Namespace, in lookup, cancellationToken);
@@ -155,7 +157,7 @@ public sealed class OwnedRecordTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
             store.Set("key"u8, []);
             var empty = MemoryStore.OwnedRecords.Read(store, "key"u8, 0);
             _ = await Assert.That(empty.Array).IsNotNull();
@@ -193,13 +195,13 @@ public sealed class OwnedRecordTests
             var path = Path.Join(folder.FullName, "records");
             var bytes = new byte[length];
             "record-header"u8.CopyTo(bytes);
-            using (var initial = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 1))
+            using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
             {
                 initial.Set("key"u8, bytes);
                 _ = initial.CreateRecoveryPoint();
             }
 
-            using var engine = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
+            using var engine = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
             var prefix = new byte["record-header"u8.Length];
             _ = await Assert.That(MemoryStore.OwnedRecords.TryReadPrefix(engine, "key"u8, prefix)).IsTrue();
             var before = GC.GetAllocatedBytesForCurrentThread();
@@ -225,7 +227,7 @@ public sealed class OwnedRecordTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "records"), 64, 128L << 20, 2);
+            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "records"), 64, 128L << 20, 2);
             var backingBefore = store.BackingBytes;
             var (count, found, matches) = ReadOverflowPrefix(store);
             _ = await Assert.That(count).IsEqualTo(33);
@@ -292,7 +294,7 @@ public sealed class OwnedRecordTests
             var payload = new byte[4096];
             payload.AsSpan().Fill(91);
             Span<byte> key = stackalloc byte[sizeof(int)];
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "records"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "records"), 64, 128L << 20, 1);
             var initialBytes = store.BackingBytes;
             for (var value = 0; value < count; value++)
             {
@@ -323,7 +325,7 @@ public sealed class OwnedRecordTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "records"), 64, 128L << 20, 16);
+            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "records"), 64, 128L << 20, 16);
             Span<byte> prefix = stackalloc byte[3];
             store.Set("key"u8, "first"u8);
             var first = MemoryStore.OwnedRecords.TryReadPrefix(store, "key"u8, prefix) && prefix.SequenceEqual("fir"u8);
@@ -367,7 +369,7 @@ public sealed class OwnedRecordTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
+            using var store = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(directory.FullName, "records"), 64, 128L << 20, 1);
             Span<byte> first = stackalloc byte[sizeof(int)];
             Span<byte> second = stackalloc byte[sizeof(int)];
             FindTagCollision(first, second);

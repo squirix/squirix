@@ -19,7 +19,10 @@ public sealed class BinaryValueTests
     [Test]
     public async Task TypedSdkUsesExtendedFrames(CancellationToken cancellationToken)
     {
-        await using var cluster = await HostedCluster.StartSingleNodeAsync(nameof(TypedSdkUsesExtendedFrames), timeProvider: TimeProvider.System, cancellationToken: cancellationToken);
+        await using var cluster = await HostedCluster.StartSingleNodeAsync(
+            nameof(TypedSdkUsesExtendedFrames),
+            timeProvider: TimeProvider.System,
+            cancellationToken: cancellationToken);
         var cache = await cluster.GetCacheAsync<string>("extended-frames", cancellationToken: cancellationToken);
         var value = new string('x', 9 * 1024 * 1024) + "end";
 
@@ -35,7 +38,11 @@ public sealed class BinaryValueTests
     [Test]
     public async Task ClientReadsBinaryAfterRestart(CancellationToken cancellationToken)
     {
-        await using var cluster = await HostedCluster.StartSingleNodeAsync(nameof(ClientReadsBinaryAfterRestart), persistence: true, timeProvider: TimeProvider.System, cancellationToken: cancellationToken);
+        await using var cluster = await HostedCluster.StartSingleNodeAsync(
+            nameof(ClientReadsBinaryAfterRestart),
+            persistence: true,
+            timeProvider: TimeProvider.System,
+            cancellationToken: cancellationToken);
         (string Key, byte[] Expected)[] entries = [("empty", []), ("small", new byte[1024]), ("large", new byte[65536])];
         foreach (var (key, expected) in entries)
         {

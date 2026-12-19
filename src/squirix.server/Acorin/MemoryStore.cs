@@ -8,7 +8,10 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Core;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Memory;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Acorin.Staging;
 
 namespace Squirix.Server.Acorin;
 
@@ -55,12 +58,12 @@ internal sealed class MemoryStore : IDisposable
     private long _readConflicts;
     private ResidentIndex _residentIndex;
 
-    internal MemoryStore(IEngineLogger logger, string path, int buckets, long totalBudget, int slotSize = 4096, int historySlots = 4096, int maxSets = 1 << 20, long seed = 317)
+    internal MemoryStore(IDiagnosticSink logger, string path, int buckets, long totalBudget, int slotSize = 4096, int historySlots = 4096, int maxSets = 1 << 20, long seed = 317)
         : this(logger, path, buckets, totalBudget, new OpenOptions(slotSize, historySlots, maxSets, seed, false))
     {
     }
 
-    private MemoryStore(IEngineLogger logger, string path, int buckets, long totalBudget, in OpenOptions options)
+    private MemoryStore(IDiagnosticSink logger, string path, int buckets, long totalBudget, in OpenOptions options)
     {
         var (slotSize, historySlots, maxSets, hashSeed, reopenExisting, flushOnDispose, immutableRecords, scratchBudget) = options;
         _residentIndex.ImmutableRecords = immutableRecords;
@@ -77,7 +80,7 @@ internal sealed class MemoryStore : IDisposable
 
         _capacity.SharedCapacity = hotBudget - StoreLayout.HotCharge(sets, initialSlotBytes, immutableRecords);
         var mirrorCharge = scratchBudget != null ? BackingStores.MirrorCharge : 0;
-        Memory = new Budget(layoutBudget, runtimeReserve, fileReserve, fixedState, hotBudget, sets * Ways, slotSize, scratchBudget != null ? 0 : historySlots, mirrorCharge);
+        Memory = new MemoryLayout(layoutBudget, runtimeReserve, fileReserve, fixedState, hotBudget, sets * Ways, slotSize, scratchBudget != null ? 0 : historySlots, mirrorCharge);
         _seed = hashSeed;
         _residentIndex.ColdMasks = new ulong[sets * 2];
         _residentIndex.Entries = new Entry[sets * Ways];
@@ -125,7 +128,7 @@ internal sealed class MemoryStore : IDisposable
 
     internal long BackingBytes => _disk.BackingBytes;
 
-    internal Budget LayoutBudget => Memory;
+    internal MemoryLayout LayoutBudget => Memory;
 
     internal long ScratchAppendLimit => _disk.AppendLimit;
 
@@ -155,11 +158,9 @@ internal sealed class MemoryStore : IDisposable
         }
     }
 
-    private Budget Memory { get; }
+    private MemoryLayout Memory { get; }
 
     private long RecycleCharge { get; set; }
-
-    private long RecycleHits { get; set; }
 
     private ref long RetainedSlack => ref _capacity.RetainedSlack;
 
@@ -204,14 +205,14 @@ internal sealed class MemoryStore : IDisposable
         }
     }
 
-    internal static MemoryStore CreateScratch(IEngineLogger logger, string path, int buckets, long totalBudget, int maxSets, long? scratchBudget = null) => new(
+    internal static MemoryStore CreateScratch(IDiagnosticSink logger, string path, int buckets, long totalBudget, int maxSets, long? scratchBudget = null) => new(
         logger,
         path,
         buckets,
         totalBudget,
         new OpenOptions(4096, 4096, maxSets, 317, false, false, true, scratchBudget));
 
-    internal static MemoryStore Reopen(IEngineLogger logger, string path, int buckets, long totalBudget, int maxSets = 1 << 20) => new(
+    internal static MemoryStore Reopen(IDiagnosticSink logger, string path, int buckets, long totalBudget, int maxSets = 1 << 20) => new(
         logger,
         path,
         buckets,
@@ -755,7 +756,7 @@ internal sealed class MemoryStore : IDisposable
     }
 
     [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct Budget(
+    internal readonly record struct MemoryLayout(
         long Total,
         long RuntimeReserve,
         long FileCacheReserve,
@@ -912,7 +913,7 @@ internal sealed class MemoryStore : IDisposable
             }
         }
 
-        internal static ArraySegment<byte> Read(MemoryStore owner, ReadOnlySpan<byte> key, long now, ulong? preparedHash = null, ValueReadBuffer? destination = null)
+        internal static ArraySegment<byte> Read(MemoryStore owner, ReadOnlySpan<byte> key, long now, ulong? preparedHash = null, ReadBuffer? destination = null)
         {
             var hash = preparedHash ?? Hash(owner, key);
             var home = ResidentLookup.HomeOf(owner, hash);
@@ -1056,7 +1057,7 @@ internal sealed class MemoryStore : IDisposable
             return default;
         }
 
-        private static ArraySegment<byte> ReadResident(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, long now, ValueReadBuffer? destination)
+        private static ArraySegment<byte> ReadResident(MemoryStore owner, int home, ulong hash, ReadOnlySpan<byte> key, long now, ReadBuffer? destination)
         {
             var tag = ResidentLookup.Tag(hash);
             var lane = ResidentLookup.Gate(owner, home).Lane(((home >> owner._residentIndex.StripeShift) << 2) | (tag & 3));
@@ -1077,7 +1078,7 @@ internal sealed class MemoryStore : IDisposable
 
                 // Null means unread, an empty array marks a private record copied once.
                 // A second read or an owning reader publishes an immutable snapshot.
-                if (destination != null && published[index] == null && slot.Size <= ValueReadBuffer.Limit)
+                if (destination != null && published[index] == null && slot.Size <= ReadBuffer.Limit)
                 {
                     var copy = destination.Copy(bytes.Slice(slot.ValueOffset, slot.Size));
                     Volatile.Write(ref published[index], []);
@@ -1575,7 +1576,6 @@ internal sealed class MemoryStore : IDisposable
                     reused = entry;
                     owner.RecycleCharge -= entry.Bytes.Length;
                     owner.StandbyCharge += entry.Bytes.Length;
-                    owner.RecycleHits++;
                     return true;
                 }
 

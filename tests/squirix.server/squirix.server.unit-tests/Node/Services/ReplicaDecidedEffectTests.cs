@@ -3,7 +3,6 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -130,11 +129,11 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     public async Task ExpireRecordDeletesOnSkewedClocks(CancellationToken cancellationToken)
     {
         var leaderClock = new FakeTimeProvider();
-        var leader = new Harness(leaderClock, EngineExpiryAuthority.CommittedRecords);
+        var leader = new Harness(leaderClock, true);
         var set = leader.Factory.PrepareSet("op-1", CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, null, Ttl), 1UL);
         await leader.ApplyAsync(set, cancellationToken);
-        var early = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(-30)), EngineExpiryAuthority.CommittedRecords);
-        var late = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(90)), EngineExpiryAuthority.CommittedRecords);
+        var early = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(-30)), true);
+        var late = new Harness(new FakeTimeProvider(leaderClock.GetUtcNow().AddSeconds(90)), true);
         await early.ApplyAsync(set, cancellationToken);
         await late.ApplyAsync(set, cancellationToken);
         _ = await Assert.That(StoredValueProbe.Text((await late.Cache.GetEntryAsync(new CacheKey(CacheName, Key), cancellationToken))?.Value)).IsEqualTo("v1");
@@ -153,7 +152,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     [Test]
     public async Task ExpireRecordCarriesExpiredIdentity(CancellationToken cancellationToken)
     {
-        var harness = new Harness(new FakeTimeProvider(), EngineExpiryAuthority.CommittedRecords);
+        var harness = new Harness(new FakeTimeProvider(), true);
         var deadline = harness.Now.Add(Ttl);
         await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 4, deadline), cancellationToken);
         harness.Clock.Advance(Ttl);
@@ -174,7 +173,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     [Test]
     public async Task ExpireOfLiveKeyPreparesNothing(CancellationToken cancellationToken)
     {
-        var harness = new Harness(new FakeTimeProvider(), EngineExpiryAuthority.CommittedRecords);
+        var harness = new Harness(new FakeTimeProvider(), true);
         var (absentTombstone, absentCurrent) = await harness.Factory.PrepareExpireAsync(CacheName, Key, 1UL, cancellationToken);
         await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
 
@@ -196,7 +195,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     [Arguments(ReplicaMutationKinds.RemoveExpiration)]
     public async Task ExpiredKeyFoldsIntoConditionalWrite(string kind, CancellationToken cancellationToken)
     {
-        var harness = new Harness(new FakeTimeProvider(), EngineExpiryAuthority.CommittedRecords);
+        var harness = new Harness(new FakeTimeProvider(), true);
         await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
         harness.Clock.Advance(Ttl);
 
@@ -217,7 +216,7 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     [Test]
     public async Task ExpiredKeyCountsAsAbsentForAddAndRemove(CancellationToken cancellationToken)
     {
-        var harness = new Harness(new FakeTimeProvider(), EngineExpiryAuthority.CommittedRecords);
+        var harness = new Harness(new FakeTimeProvider(), true);
         await harness.SeedAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1"), 1, harness.Now.Add(Ttl)), cancellationToken);
         harness.Clock.Advance(Ttl);
 
@@ -341,12 +340,12 @@ public sealed class ReplicaDecidedEffectTests : ServerUnitTestBase
     /// <summary>A cache on its own clock with the factory that prepares against it.</summary>
     private sealed class Harness
     {
-        private readonly NodeCache<StoredValue> _physical;
+        private readonly ICacheOwner<StoredValue> _physical;
 
-        internal Harness(FakeTimeProvider clock, EngineExpiryAuthority expiry = EngineExpiryAuthority.LocalClock)
+        internal Harness(FakeTimeProvider clock, bool committedRecords = false)
         {
             Clock = clock;
-            _physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: expiry);
+            _physical = TestCache.CreateStoredValue(clock, committedRecords: committedRecords);
             Cache = new RequestCacheAdapter<StoredValue>(_physical);
             Factory = new ReplicaMutationFactory(Cache, "g1", 1UL, clock, NullLogger.Instance);
         }

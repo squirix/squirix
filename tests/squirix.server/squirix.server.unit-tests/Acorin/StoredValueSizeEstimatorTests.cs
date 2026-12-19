@@ -1,6 +1,7 @@
 using System.Text;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.UnitTests.Support;
@@ -10,7 +11,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Acorin;
 
-/// <summary>Unit tests for <see cref="CacheEntrySizeEstimator{T}" />.</summary>
+/// <summary>Unit tests for <see cref="EntrySizeEstimator{T}" />.</summary>
 [Immutable]
 public sealed class StoredValueSizeEstimatorTests : ServerUnitTestBase
 {
@@ -21,10 +22,10 @@ public sealed class StoredValueSizeEstimatorTests : ServerUnitTestBase
     [Test]
     public async Task JsonValueWeighsItsBytes()
     {
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var key = new CacheKey(CacheName, Key);
-        var small = new NodeCacheEntry<StoredValue>(StoredValue.FromJson(Encoding.UTF8.GetBytes("[]")));
-        var large = new NodeCacheEntry<StoredValue>(StoredValue.FromJson(Encoding.UTF8.GetBytes("[" + new string('9', 5000) + "]")));
+        var estimator = new EntrySizeEstimator<SlotValue>();
+        var key = new SlotKey(CacheName, Key);
+        var small = new SlotEntry<SlotValue>(SlotValue.FromJson(Encoding.UTF8.GetBytes("[]")));
+        var large = new SlotEntry<SlotValue>(SlotValue.FromJson(Encoding.UTF8.GetBytes("[" + new string('9', 5000) + "]")));
 
         _ = await Assert.That(estimator.EstimateBytes(key, large, false) - estimator.EstimateBytes(key, small, false)).IsEqualTo(5000L);
         _ = await Assert.That(estimator.MeasureValue(small.Value)).IsEqualTo(2L + JsonUtf8Value.OverheadBytes);
@@ -35,10 +36,10 @@ public sealed class StoredValueSizeEstimatorTests : ServerUnitTestBase
     [Test]
     public async Task TextCountsTheRetainedRepresentation()
     {
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var key = new CacheKey(CacheName, Key);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(new string('x', 4096) + "界😀"));
-        var empty = estimator.EstimateBytes(key, new NodeCacheEntry<StoredValue>(default), false);
+        var estimator = new EntrySizeEstimator<SlotValue>();
+        var key = new SlotKey(CacheName, Key);
+        var entry = new SlotEntry<SlotValue>(SlotValue.FromText(new string('x', 4096) + "界😀"));
+        var empty = estimator.EstimateBytes(key, new SlotEntry<SlotValue>(default), false);
 
         _ = await Assert.That(estimator.MeasureValue(entry.Value)).IsEqualTo(4103L);
         _ = await Assert.That(estimator.EstimateBytes(key, entry, false) - empty).IsEqualTo(4103L);

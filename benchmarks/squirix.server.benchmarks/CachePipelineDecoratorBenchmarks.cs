@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Threading.Tasks.Sources;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
@@ -77,8 +76,8 @@ public class CachePipelineDecoratorBenchmarks
         _meter = new Meter("Squirix.Benchmarks.PipelineAdmission");
         _metricsMeter = new Meter("Squirix.Benchmarks.PipelineMetrics");
         _gate = new AdmissionGate(new AdmissionOptions(), new BackpressureMetrics(_meter), TimeProvider.System);
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var accounting = new MemoryUsageAccounting(new NodeCache<StoredValue>(TimeProvider.System, estimator));
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var accounting = new MemoryUsageAccounting(BenchmarkCache.CreateStoredValue(TimeProvider.System));
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var pressureGate = new PressureGate(new StateEvaluator(options), accounting, NodeId, _meter);
         _pipeline = CreatePipeline(new SuspendingCache(), pressureGate, estimator, _gate, _metricsMeter);
@@ -110,7 +109,7 @@ public class CachePipelineDecoratorBenchmarks
     private static TracingCacheDecorator<StoredValue> CreatePipeline(
         IRequestCache<StoredValue> inner,
         PressureGate pressureGate,
-        CacheEntrySizeEstimator<StoredValue> estimator,
+        IAdmissionSizeEstimator<StoredValue> estimator,
         AdmissionGate gate,
         Meter meter)
     {

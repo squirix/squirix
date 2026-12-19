@@ -4,6 +4,10 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
@@ -26,7 +30,7 @@ public sealed class StorageRecoveryTests
             var payload = new byte[8193];
             for (var i = 0; i < payload.Length; i++)
                 payload[i] = byte.CreateTruncating((i * 37) + (i / 251));
-            using (var store = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 16))
+            using (var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 16))
             {
                 store.Set("removed"u8, "old"u8);
                 store.Set("key"u8, payload, 200);
@@ -35,7 +39,7 @@ public sealed class StorageRecoveryTests
                 _ = store.CreateRecoveryPoint();
             }
 
-            using var recovered = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 16);
+            using var recovered = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 16);
             var buffer = new byte[payload.Length];
             var length = recovered.Get("key"u8, buffer, 199, out var fromRam);
             _ = await Assert.That(length).IsEqualTo(payload.Length);
@@ -58,13 +62,15 @@ public sealed class StorageRecoveryTests
         try
         {
             var path = Path.Join(folder.FullName, "cache");
-            using (var store = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 16))
+            using (var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 16))
                 store.Set("key"u8, "value"u8);
 
-            var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(path, static path =>
-            {
-                using var reopened = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 16);
-            });
+            var failure = NodeExceptionAssert.For<InvalidDataException>().Throws(
+                path,
+                static path =>
+                {
+                    using var reopened = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 16);
+                });
             _ = await Assert.That(failure.Message.Contains("No recovery point was published", StringComparison.Ordinal)).IsTrue();
         }
         finally
@@ -81,14 +87,14 @@ public sealed class StorageRecoveryTests
         try
         {
             var path = Path.Join(folder.FullName, "cache");
-            using (var store = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 16))
+            using (var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 16))
             {
                 store.Set("key"u8, "committed"u8);
                 _ = store.CreateRecoveryPoint();
                 store.Set("key"u8, "uncommitted"u8);
             }
 
-            using var reopened = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 16);
+            using var reopened = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 16);
             var value = new byte["committed"u8.Length];
             _ = await Assert.That(reopened.Get("key"u8, value, 0, out _)).IsEqualTo(value.Length);
             _ = await Assert.That(value.AsSpan().SequenceEqual("committed"u8)).IsTrue();
@@ -107,7 +113,7 @@ public sealed class StorageRecoveryTests
         try
         {
             var path = Path.Join(folder.FullName, "cache");
-            using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 16);
+            using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 16);
             store.Set("key"u8, "value"u8);
             store.BeforeHeadPublication = FailHeadPublication;
             _ = NodeExceptionAssert.For<IOException>().Throws(store, static store => store.Dispose());
@@ -129,12 +135,11 @@ public sealed class StorageRecoveryTests
         {
             var path = Path.Join(folder.FullName, "cache");
             var options = new DiskStore.Options(64, 0, false, false, 0, 0, 317);
-            using var store = new DiskStore(NullLogger<DiskStore>.Instance, path, in options, null);
+            using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), path, in options, null);
             var keptHash = KeyHasher.Compute("kept"u8, 317);
             store.Set(keptHash, "kept"u8, "value"u8, 0);
             store.BeforeHeadPublication = FailHeadPublication;
-            var failure = NodeExceptionAssert.For<IOException>().Throws(store, static store =>
-                store.Set(KeyHasher.Compute("key"u8, 317), "key"u8, new byte[65536], 0));
+            var failure = NodeExceptionAssert.For<IOException>().Throws(store, static store => store.Set(KeyHasher.Compute("key"u8, 317), "key"u8, new byte[65536], 0));
             _ = await Assert.That(failure.Message).IsEqualTo("Injected head publication failure.");
             var output = new byte["value"u8.Length];
             _ = await Assert.That(store.GetUnderResidentStripe(keptHash, "kept"u8, output, 0, out _)).IsEqualTo(output.Length);
@@ -158,10 +163,12 @@ public sealed class StorageRecoveryTests
     public async Task RejectsRecordCacheSmallerThanOneImage()
     {
         const int imageBytes = 4096 + (4096 / 32);
-        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(imageBytes - 1, static bytes =>
-        {
-            using var cache = new RecordCache(bytes);
-        });
+        _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+            imageBytes - 1,
+            static bytes =>
+            {
+                using var cache = new RecordCache(bytes);
+            });
         using var valid = new RecordCache(imageBytes);
         _ = await Assert.That(valid.Stats.Capacity).IsEqualTo(imageBytes);
     }
@@ -187,7 +194,7 @@ public sealed class StorageRecoveryTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "cache"), 64, 128L << 20, maxSets: 16);
+            using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "cache"), 64, 128L << 20, maxSets: 16);
             store.Set("shared"u8, new byte[65536]);
             _ = Parallel.For(0, 6, worker => OverwriteOrReadValue(store, worker));
             var result = new byte[65536];
@@ -209,7 +216,7 @@ public sealed class StorageRecoveryTests
         try
         {
             var path = Path.Join(folder.FullName, "cache");
-            using (var store = new MemoryStore(NullLogger<MemoryStore>.Instance, path, buckets, 128L << 20, maxSets: 16))
+            using (var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, buckets, 128L << 20, maxSets: 16))
             {
                 store.Set("key"u8, "value"u8);
                 _ = store.CreateRecoveryPoint();
@@ -218,7 +225,7 @@ public sealed class StorageRecoveryTests
             const int firstRecord = buckets * sizeof(long);
             WriteSelfLink(path, firstRecord);
 
-            using var reopened = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, buckets, 128L << 20, 16);
+            using var reopened = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, buckets, 128L << 20, 16);
             var error = NodeExceptionAssert.For<InvalidDataException>().Throws(reopened, static store => _ = store.Get("key"u8, [], 0, out _));
             _ = await Assert.That(error.Message).IsEqualTo("Invalid link in cold-store chain");
         }
@@ -238,15 +245,17 @@ public sealed class StorageRecoveryTests
             var path = Path.Join(folder.FullName, "cache");
             var values = path + ".values";
             await File.WriteAllBytesAsync(values, [42], CancellationToken.None);
-            _ = NodeExceptionAssert.For<IOException>().Throws(path, static path =>
-            {
-                using var store = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 16);
-            });
+            _ = NodeExceptionAssert.For<IOException>().Throws(
+                path,
+                static path =>
+                {
+                    using var store = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 16);
+                });
             _ = await Assert.That(File.Exists(path)).IsFalse();
             var saved = await File.ReadAllBytesAsync(values, CancellationToken.None);
             _ = await Assert.That(saved.AsSpan().SequenceEqual("*"u8)).IsTrue();
             File.Delete(values);
-            using var retry = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 16);
+            using var retry = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 16);
             _ = await Assert.That(File.Exists(path)).IsTrue();
         }
         finally

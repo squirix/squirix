@@ -3,12 +3,12 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using Squirix.Testing;
 using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
@@ -86,7 +86,7 @@ internal static class ReplicaExpiryKit
     {
         internal Leader(ReplicaGroupRegistry registry, IReplicaRpcGateway gateway, FakeTimeProvider clock, bool budgetOnClock = false)
         {
-            Physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+            Physical = TestCache.CreateStoredValue(clock, committedRecords: true);
             var local = new RequestCacheAdapter<StoredValue>(Physical);
             Committer = budgetOnClock
                 ? CreateCommitter(registry, gateway, local, clock, NullLogger<ReplicaGroupCommitter>.Instance, (TimeProvider.System, ShutdownBudget))
@@ -95,7 +95,7 @@ internal static class ReplicaExpiryKit
 
         internal ReplicaGroupCommitter Committer { get; }
 
-        internal NodeCache<StoredValue> Physical { get; }
+        internal ICacheOwner<StoredValue> Physical { get; }
 
         public ValueTask DisposeAsync() => Committer.DisposeAsync();
 

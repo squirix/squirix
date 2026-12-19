@@ -2,7 +2,6 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
@@ -91,7 +90,7 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
             throw new TimeoutException($"The owner did not admit node-c within {Bound}; compaction outcome {outcome}, slot state {eligibility.StateFor(slot)}.", exception);
         }
 
-        var held = restarted.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey(CacheName, key), cancellationToken);
+        var held = restarted.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(CacheName, key), cancellationToken);
         var metrics = await HttpClient.GetStringAsync(new Uri(owner.ManagementUri, "/metrics"), cancellationToken);
 
         _ = await Assert.That(outcome).IsEqualTo(ReplicaLogCompactionOutcome.CompactedPastFollower);
@@ -147,7 +146,7 @@ public sealed class LeaderLogLimitTests : NodeIntegrationTestBase
             Bound,
             cancellationToken);
 
-        var follower = cluster["node-c"].GetRequiredService<NodeCache<StoredValue>>();
+        var follower = cluster["node-c"].GetRequiredService<ICacheOwner<StoredValue>>();
         var expected = $"{Writes}:{large}";
         await (Cache: follower, Key: new CacheKey(CacheName, key), Expected: expected).WaitUntilValueAsync(
             static (state, token) => ValueTask.FromResult(state.Cache.GetValue(state.Key, token).Value is { Kind: StoredValueKind.Text } text && string.Equals(Encoding.UTF8.GetString(text.Bytes), state.Expected, StringComparison.Ordinal)),

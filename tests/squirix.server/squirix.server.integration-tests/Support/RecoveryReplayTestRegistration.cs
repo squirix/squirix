@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Services;
@@ -69,7 +68,7 @@ internal static class RecoveryReplayTestRegistration
             _ = services.AddSingleton(_signal);
             ReplaceSingleton<ICacheRecovery<StoredValue>>(
                 services,
-                static sp => new DelayedLocalCacheRecoveryDecorator<StoredValue>(sp.GetRequiredService<NodeCache<StoredValue>>(), sp.GetRequiredService<RecoveryReplayDelaySignal>()));
+                static sp => new DelayedLocalCacheRecoveryDecorator<StoredValue>(sp.GetRequiredService<ICacheOwner<StoredValue>>(), sp.GetRequiredService<RecoveryReplayDelaySignal>()));
         }
 
         private static void ReplaceSingleton<TService>(TestServiceCollection services, Func<IServiceProvider, TService> factory)

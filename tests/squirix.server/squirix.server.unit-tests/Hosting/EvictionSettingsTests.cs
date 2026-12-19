@@ -54,9 +54,9 @@ public sealed class EvictionSettingsTests : IsolatedStorageTestBase
         var section = mode switch
         {
             "" => string.Empty,
-            "keyCount" => ""","CacheEviction":{"mode":"keyCount","maxKeys":2}""",
-            "memory" => ""","CacheEviction":{"mode":"memory"},"MemoryPressure":{"memoryAccountingEnabled":true,"maxEstimatedCacheBytes":123456}""",
-            _ => $$""","CacheEviction":{"mode":"{{mode}}"}""",
+            "keyCount" => ""","Eviction":{"mode":"keyCount","maxKeys":2}""",
+            "memory" => ""","Eviction":{"mode":"memory"},"MemoryPressure":{"memoryAccountingEnabled":true,"maxEstimatedCacheBytes":123456}""",
+            _ => $$""","Eviction":{"mode":"{{mode}}"}""",
         };
         var path = PathKit.Combine(Dir, "custom.json");
         await File.WriteAllTextAsync(path, """{"Cluster":{}""" + section + "}", cancellationToken);
@@ -121,9 +121,9 @@ public sealed class EvictionSettingsTests : IsolatedStorageTestBase
     public async Task InvalidModeFailsValidation(string section, CancellationToken cancellationToken)
     {
         var path = PathKit.Combine(Dir, "invalid.json");
-        await File.WriteAllTextAsync(path, """{"Squirix":{"Cluster":{},"CacheEviction":""" + section + "}}", cancellationToken);
+        await File.WriteAllTextAsync(path, """{"Squirix":{"Cluster":{},"Eviction":""" + section + "}}", cancellationToken);
         var (success, error) = await Configurator.ValidateSettingsFileAsync(path, true, cancellationToken);
         _ = await Assert.That(success).IsFalse();
-        _ = await Assert.That(error).Contains("CacheEviction.", StringComparison.Ordinal);
+        _ = await Assert.That(error).Contains("Eviction.", StringComparison.Ordinal);
     }
 }

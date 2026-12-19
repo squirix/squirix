@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling;
 
@@ -15,7 +14,7 @@ public class EntrySizingBenchmarks
     private static readonly StoredValue ValueText = StoredValue.FromText("value");
 
     private readonly NodeCacheEntry<StoredValue> _entry = new(ValueText);
-    private readonly NodeCache<StoredValue> _cache = new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+    private readonly ICacheOwner<StoredValue> _cache = BenchmarkCache.CreateStoredValue(TimeProvider.System);
 
     /// <summary>Stores an entry whose caller already owns it.</summary>
     [Benchmark]

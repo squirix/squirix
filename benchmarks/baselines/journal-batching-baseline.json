@@ -1,6 +1,6 @@
 {
-  "baselineTag": "journal-write-batching@d0d177988",
-  "baselineCommit": "d0d17798875b90d4fcca326811ad3bf23afecd68",
+  "baselineTag": "journal-write-batching@37d64f76a",
+  "baselineCommit": "37d64f76a3226a76aee56dbf5a78333451e35541",
   "timeTolerance": 0.2,
   "allocationTolerance": 0.05,
   "maxRelativeStandardError": 0.05,

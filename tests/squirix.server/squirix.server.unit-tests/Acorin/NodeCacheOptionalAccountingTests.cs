@@ -2,8 +2,9 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
-using Squirix.Server.Core;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -28,12 +29,12 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     public async Task ExpiryAndRecoveryWithoutAccounting(bool committedExpiry, CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var expiry = committedExpiry ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
+        var expiry = committedExpiry ? DeadlineAuthority.CommittedRecords : DeadlineAuthority.LocalClock;
         var cache = new NodeCache<string>(clock, null, expiry: expiry);
-        ICacheStats stats = cache;
-        var key = new CacheKey("ns", "key");
+        var stats = cache;
+        var key = new SlotKey("ns", "key");
         var ttl = TimeSpan.FromMinutes(2);
-        var entry = new NodeCacheEntry<string>("first", 1, Start.UtcDateTime.AddMinutes(5), ttl);
+        var entry = new SlotEntry<string>("first", 1, Start.UtcDateTime.AddMinutes(5), ttl);
 
         _ = await Assert.That(cache.TryAdd(key, entry, cancellationToken)).IsTrue();
         var added = cache.GetEntry(key, cancellationToken);
@@ -51,7 +52,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         _ = await Assert.That(cache.GetValue(key, cancellationToken).Found).IsEqualTo(committedExpiry);
         _ = await Assert.That(stats.EntryCount).IsEqualTo(committedExpiry ? 1 : 0);
 
-        await cache.InsertRecoveryAsync(key, new NodeCacheEntry<string>("recovered", 7), cancellationToken, 128);
+        await cache.InsertRecoveryAsync(key, new SlotEntry<string>("recovered", 7), cancellationToken, 128);
         var recovered = cache.GetEntry(key, cancellationToken);
         _ = await Assert.That(recovered?.Version).IsEqualTo(7L);
         _ = await Assert.That(recovered?.Value).IsEqualTo("recovered");
@@ -72,13 +73,13 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     {
         const int capacity = 24;
         var clock = new FakeTimeProvider(Start);
-        var estimator = new CacheEntrySizeEstimator<string>();
-        var eviction = new EngineEvictionOptions { Capacity = capacity, Policy = EngineEvictionPolicy.Fifo };
+        var estimator = new EntrySizeEstimator<string>();
+        var eviction = new AdmissionBounds { Capacity = capacity, Policy = ReplacementPolicy.Fifo };
         var cache = new NodeCache<string>(clock, enabled ? estimator : null, eviction);
-        ICacheStats stats = cache;
-        var keys = new CacheKey[48];
+        var stats = cache;
+        var keys = new SlotKey[48];
         for (var i = 0; i < keys.Length; i++)
-            keys[i] = new CacheKey("ns", $"key-{i}");
+            keys[i] = new SlotKey("ns", $"key-{i}");
 
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var workers = new Task[6];
@@ -88,7 +89,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
         start.SetResult();
         await Task.WhenAll(workers);
 
-        var chargedEstimator = CacheEntrySizeEstimator<string>.ForEviction(estimator, eviction);
+        var chargedEstimator = EntrySizeEstimator<string>.ForEviction(estimator, eviction);
         long expectedBytes = 0;
         var entryCount = 0;
         await foreach (var (key, entry) in cache.EnumerateLiveAsync(cancellationToken))
@@ -116,15 +117,15 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     [Arguments(true)]
     public async Task ConcurrentInsertsRespectQuota(bool tryAdd, CancellationToken cancellationToken)
     {
-        var estimator = new CacheEntrySizeEstimator<string>();
-        var entry = new NodeCacheEntry<string>("value");
-        var entryBytes = estimator.EstimateBytes(new CacheKey("ns", "key-0"), entry, false);
+        var estimator = new EntrySizeEstimator<string>();
+        var entry = new SlotEntry<string>("value");
+        var entryBytes = estimator.EstimateBytes(new SlotKey("ns", "key-0"), entry, false);
         var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator, criticalMemoryThresholdBytes: entryBytes * 3);
-        ICacheStats stats = cache;
+        var stats = cache;
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writes = new Task<bool>[8];
         for (var i = 0; i < writes.Length; i++)
-            writes[i] = TryInsertAsync(start.Task, cache, new CacheKey("ns", $"key-{i}"), entry, tryAdd, cancellationToken);
+            writes[i] = TryInsertAsync(start.Task, cache, new SlotKey("ns", $"key-{i}"), entry, tryAdd, cancellationToken);
 
         start.SetResult();
         var outcomes = await Task.WhenAll(writes);
@@ -140,35 +141,35 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     [Test]
     public async Task CriticalAllowsRecoveryAndShrink(CancellationToken cancellationToken)
     {
-        var estimator = new CacheEntrySizeEstimator<string>();
-        var key = new CacheKey("ns", "key");
-        var initial = new NodeCacheEntry<string>("small");
+        var estimator = new EntrySizeEstimator<string>();
+        var key = new SlotKey("ns", "key");
+        var initial = new SlotEntry<string>("small");
         var initialBytes = estimator.EstimateBytes(key, initial, false);
-        var threshold = initialBytes + CacheEntryDeadlineSize.IndexBytes;
+        var threshold = initialBytes + EntryDeadlineSize.IndexBytes;
         var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator, criticalMemoryThresholdBytes: threshold);
-        ICacheStats stats = cache;
+        var stats = cache;
         cache.Set(key, initial, cancellationToken);
 
-        var touch = NodeExceptionAssert.For<EnginePressureException>().Throws(
+        var touch = NodeExceptionAssert.For<PressureException>().Throws(
             (Cache: cache, Key: key, Token: cancellationToken),
             static s => _ = s.Cache.Touch(s.Key, TimeSpan.FromMinutes(1), s.Token));
         _ = await Assert.That(touch.WasCritical).IsFalse();
         _ = await Assert.That(cache.GetEntry(key, cancellationToken)?.ExpiresUtc).IsNull();
 
         var longerValue = new string('v', int.CreateChecked(threshold));
-        var update = NodeExceptionAssert.For<EnginePressureException>().Throws(
+        var update = NodeExceptionAssert.For<PressureException>().Throws(
             (Cache: cache, Key: key, Token: cancellationToken, Value: longerValue),
             static s => _ = s.Cache.Update(s.Key, s.Value, s.Token));
         _ = await Assert.That(update.WasCritical).IsFalse();
         _ = await Assert.That(cache.GetValue(key, cancellationToken).Value).IsEqualTo("small");
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(initialBytes);
 
-        var recovered = new NodeCacheEntry<string>(longerValue);
+        var recovered = new SlotEntry<string>(longerValue);
         await cache.InsertRecoveryAsync(key, recovered, cancellationToken);
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(estimator.EstimateBytes(key, recovered, false));
 
-        var insert = NodeExceptionAssert.For<EnginePressureException>().Throws(
-            (Cache: cache, Key: new CacheKey("ns", "other"), Entry: initial, Token: cancellationToken),
+        var insert = NodeExceptionAssert.For<PressureException>().Throws(
+            (Cache: cache, Key: new SlotKey("ns", "other"), Entry: initial, Token: cancellationToken),
             static s => _ = s.Cache.TryAdd(s.Key, s.Entry, s.Token));
         _ = await Assert.That(insert.WasCritical).IsTrue();
         _ = await Assert.That(insert.IsTryAdd).IsTrue();
@@ -184,22 +185,22 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     public async Task ExpiredSlotFundsReplacement(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var estimator = new CacheEntrySizeEstimator<string>();
-        var key = new CacheKey("ns", "key");
-        var old = new NodeCacheEntry<string>(new string('o', 128), 1, Start.UtcDateTime.AddMinutes(1));
+        var estimator = new EntrySizeEstimator<string>();
+        var key = new SlotKey("ns", "key");
+        var old = new SlotEntry<string>(new string('o', 128), 1, Start.UtcDateTime.AddMinutes(1));
         var residentBytes = estimator.EstimateBytes(key, old, false);
         var cache = new NodeCache<string>(clock, estimator, criticalMemoryThresholdBytes: residentBytes + 1);
-        ICacheStats stats = cache;
+        var stats = cache;
         cache.Set(key, old, cancellationToken);
         clock.Advance(TimeSpan.FromMinutes(2));
 
-        var oversized = new NodeCacheEntry<string>(new string('v', 512));
-        _ = NodeExceptionAssert.For<EnginePressureException>().Throws(
+        var oversized = new SlotEntry<string>(new string('v', 512));
+        _ = NodeExceptionAssert.For<PressureException>().Throws(
             (Cache: cache, Key: key, Entry: oversized, Token: cancellationToken),
             static s => _ = s.Cache.TryAdd(s.Key, s.Entry, s.Token));
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(residentBytes);
 
-        var replacement = new NodeCacheEntry<string>("smaller");
+        var replacement = new SlotEntry<string>("smaller");
         _ = await Assert.That(cache.TryAdd(key, replacement, cancellationToken)).IsTrue();
         _ = await Assert.That(cache.GetValue(key, cancellationToken).Value).IsEqualTo("smaller");
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(estimator.EstimateBytes(key, replacement, false));
@@ -209,8 +210,8 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
     private static async Task<bool> TryInsertAsync(
         Task start,
         NodeCache<string> cache,
-        CacheKey key,
-        NodeCacheEntry<string> entry,
+        SlotKey key,
+        SlotEntry<string> entry,
         bool tryAdd,
         CancellationToken cancellationToken)
     {
@@ -223,13 +224,13 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
             cache.Set(key, entry, cancellationToken);
             return true;
         }
-        catch (EnginePressureException exception) when (exception.WasCritical == false && exception.IsTryAdd == tryAdd)
+        catch (PressureException exception) when (exception.WasCritical == false && exception.IsTryAdd == tryAdd)
         {
             return false;
         }
     }
 
-    private static async Task MutateAsync(Task start, NodeCache<string> cache, CacheKey[] keys, int worker, CancellationToken cancellationToken)
+    private static async Task MutateAsync(Task start, NodeCache<string> cache, SlotKey[] keys, int worker, CancellationToken cancellationToken)
     {
         await start;
         for (var i = 0; i < 641; i++)
@@ -239,10 +240,10 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
             switch ((i + (3 * worker)) % 8)
             {
                 case 0:
-                    await cache.InsertRecoveryAsync(key, new NodeCacheEntry<string>(value, 3), cancellationToken, 64);
+                    await cache.InsertRecoveryAsync(key, new SlotEntry<string>(value, 3), cancellationToken, 64);
                     break;
                 case 1:
-                    _ = cache.TryAdd(key, new NodeCacheEntry<string>(value), cancellationToken);
+                    _ = cache.TryAdd(key, new SlotEntry<string>(value), cancellationToken);
                     break;
                 case 2:
                     _ = cache.Update(key, value, cancellationToken);
@@ -257,7 +258,7 @@ public sealed class NodeCacheOptionalAccountingTests : ServerUnitTestBase
                     _ = cache.Remove(key, cancellationToken);
                     break;
                 default:
-                    cache.Set(key, new NodeCacheEntry<string>(value, expiration: TimeSpan.FromMinutes(5)), cancellationToken);
+                    cache.Set(key, new SlotEntry<string>(value, expiration: TimeSpan.FromMinutes(5)), cancellationToken);
                     break;
             }
         }

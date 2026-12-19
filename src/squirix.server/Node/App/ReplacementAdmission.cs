@@ -1,6 +1,5 @@
 using System;
 using System.Threading;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 
@@ -12,10 +11,10 @@ namespace Squirix.Server.Node.App;
 internal sealed class ReplacementAdmission<T>
 {
     private readonly PressureGate _gate;
-    private readonly ICacheEntrySizeEstimator<T> _estimator;
+    private readonly IAdmissionSizeEstimator<T> _estimator;
     private long _pendingJournalGrowth;
 
-    internal ReplacementAdmission(PressureGate gate, ICacheEntrySizeEstimator<T> estimator)
+    internal ReplacementAdmission(PressureGate gate, IAdmissionSizeEstimator<T> estimator)
     {
         _gate = gate;
         _estimator = estimator;

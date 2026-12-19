@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
-using Squirix.Server.Core;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -23,14 +26,14 @@ public sealed class SlotInventoryTests
     [Arguments(true)]
     public async Task TracksInsertionEvictionAndRemoval(bool keyed, CancellationToken token)
     {
-        using var payloads = keyed ? PayloadStore.Create(NullLogger<PayloadStore>.Instance) : null;
-        var eviction = new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Fifo };
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), (payloads, true), eviction);
-        var first = new CacheKey("cache", "{moving}first");
-        var second = new CacheKey("cache", "{moving}second");
-        var unrelated = new CacheKey("cache", "{stationary}other");
+        using var payloads = keyed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
+        var eviction = new AdmissionBounds { Capacity = 2, Policy = ReplacementPolicy.Fifo };
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, new EntrySizeEstimator<SlotValue>(), (payloads, true), eviction);
+        var first = new SlotKey("cache", "{moving}first");
+        var second = new SlotKey("cache", "{moving}second");
+        var unrelated = new SlotKey("cache", "{stationary}other");
         var slot = RedisHashSlot.GetSlot(first.Key);
-        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"));
+        var entry = new SlotEntry<SlotValue>(SlotValue.FromText("value"));
         cache.Set(first, entry, token);
         cache.Set(unrelated, entry, token);
 
@@ -47,9 +50,9 @@ public sealed class SlotInventoryTests
         _ = await Assert.That(await ReadSlotAsync(cache.Inventory, slot, token)).IsEmpty();
     }
 
-    private static async Task<List<CacheKey>> ReadSlotAsync(ICacheSlotInventory<StoredValue> inventory, int slot, CancellationToken token)
+    private static async Task<List<SlotKey>> ReadSlotAsync(NodeCache<SlotValue>.InventoryTraversal inventory, int slot, CancellationToken token)
     {
-        var keys = new List<CacheKey>();
+        var keys = new List<SlotKey>();
         await foreach (var (key, _) in inventory.EnumerateSlotAsync(slot, token))
             keys.Add(key);
 

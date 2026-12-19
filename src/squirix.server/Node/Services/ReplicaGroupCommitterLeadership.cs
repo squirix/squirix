@@ -3,7 +3,6 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Errors;
 using Squirix.Server.Utils;
@@ -123,7 +122,7 @@ internal static class ReplicaGroupCommitterLeadership
                 // tick, so it is logged when it changes.
                 if (!tenure.ReportFault(exception.GetType()))
                     return false;
-                if (exception is IOException or InvalidDataException or JournalCapacityExceededException or ResourceExhaustedException or EnginePressureException)
+                if (exception is IOException or InvalidDataException or JournalCapacityExceededException or ResourceExhaustedException)
                     ReplicaMaintenanceLog.ReplicaPromotionStorageRetry(committer.Log, committer.GroupId, term, exception);
                 else
                     ReplicaMaintenanceLog.ReplicaPromotionRetry(committer.Log, committer.GroupId, term, exception);

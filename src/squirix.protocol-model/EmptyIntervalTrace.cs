@@ -8,8 +8,7 @@ public static class EmptyIntervalTrace
     /// <param name="appliedFence">Whether the source has applied that fence.</param>
     /// <param name="evidence">The presence of records, retained outcomes, or unresolved state blocking a certificate.</param>
     /// <returns>Whether a zero-chunk certificate is safe.</returns>
-    public static bool CanCertify(bool committedFence, bool appliedFence, bool evidence) =>
-        committedFence && appliedFence && !evidence;
+    public static bool CanCertify(bool committedFence, bool appliedFence, bool evidence) => committedFence && appliedFence && !evidence;
 
     /// <summary>Determines whether the catalog may authorize activation of the empty interval.</summary>
     /// <param name="sourceCertified">Whether the frozen source has durably certified emptiness.</param>
@@ -22,8 +21,7 @@ public static class EmptyIntervalTrace
     /// <param name="committed">The recovered position of the same item, if committed.</param>
     /// <param name="applied">The position through which the group has applied committed entries.</param>
     /// <returns>The item's durable receipt, or null until there is exact committed and applied evidence.</returns>
-    public static (ulong Index, ulong Term)? SealReceipt(
-        (ulong Index, ulong Term) proposed, (ulong Index, ulong Term)? committed, ulong applied) =>
+    public static (ulong Index, ulong Term)? SealReceipt((ulong Index, ulong Term) proposed, (ulong Index, ulong Term)? committed, ulong applied) =>
         committed == proposed && applied >= proposed.Index ? proposed : null;
 
     /// <summary>Determines whether a group may serve a key in the interval.</summary>

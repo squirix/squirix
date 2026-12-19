@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
@@ -34,7 +33,7 @@ public sealed class MemoryAccountingModeTests : NodeIntegrationTestBase
         await using var cluster = await StartClusterAsync("n1", options, cancellationToken);
         var node = cluster["n1"];
         _ = await Assert.That(node.GetService<MemoryAdmissionCacheDecorator<StoredValue>>()).IsNull();
-        _ = await Assert.That(node.GetService<ICacheEntrySizeEstimator<StoredValue>>()).IsNull();
+        _ = await Assert.That(node.GetService<IAdmissionSizeEstimator<StoredValue>>()).IsNull();
         _ = await Assert.That(node.GetService<IMemoryUsageAccounting>()).IsNull();
         _ = await Assert.That(node.GetService<PressureGate>()).IsNull();
         _ = await Assert.That(node.GetService<ICriticalMemoryPressureReader>()).IsNull();

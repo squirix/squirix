@@ -1,0 +1,48 @@
+using System;
+using System.Threading;
+
+namespace Squirix.Server.Core;
+
+/// <summary>The owner-local store used by the server's request, recovery, and maintenance paths.</summary>
+/// <typeparam name="T">The stored value type.</typeparam>
+internal interface ICacheOwner<T> : ICacheStore<T>, ICacheSnapshotReader<T>
+{
+    ICacheExpiredKeys ExpiredKeys { get; }
+
+    ICacheRawReader<T> RawReader { get; }
+
+    bool HasCapacity { get; }
+
+    /// <summary>Gets a value indicating whether the cache may operate without its backing store, keeping values resident instead of refusing writes.</summary>
+    bool CanOperateWithoutBacking { get; }
+
+    ICacheSlotInventory<T> Inventory { get; }
+
+    NodeCacheValueResult<T> GetValueUtf8(string cacheName, in Utf8CacheKey key, CancellationToken cancellationToken);
+
+    bool CanReadWithoutRenewal(NodeCacheEntry<T> entry);
+
+    ReadOnlyMemory<byte>? AccessDistributed(CacheKey key, bool refresh, CancellationToken cancellationToken);
+
+    CacheKey? SelectCapacityVictim(CacheKey key);
+
+    CacheKey? SelectPressureVictim(string group);
+
+    /// <summary>Stores an entry only when the key is absent, as the apply step of a journaled mutation whose capacity victim was already decided.</summary>
+    /// <param name="key">The cache key.</param>
+    /// <param name="entry">The entry to store.</param>
+    /// <param name="encodedLength">The journal-encoded length of <paramref name="entry" /> when known; <see langword="null" /> to measure.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="victim">The already-decided capacity victim to evict for this insert, when any.</param>
+    /// <returns><see langword="true" /> when the entry was stored.</returns>
+    bool TryAddJournaled(CacheKey key, NodeCacheEntry<T> entry, int? encodedLength, CancellationToken cancellationToken, CacheKey? victim = null);
+
+    /// <summary>Stores an entry as the apply step of a journaled mutation whose capacity victim was already decided.</summary>
+    /// <param name="key">The cache key.</param>
+    /// <param name="entry">The entry to store.</param>
+    /// <param name="encodedLength">The journal-encoded length of <paramref name="entry" /> when known; <see langword="null" /> to measure.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="victim">The already-decided capacity victim to evict for this insert, when any.</param>
+    /// <returns><see langword="true" /> when the entry was stored.</returns>
+    bool SetJournaled(CacheKey key, NodeCacheEntry<T> entry, int? encodedLength, CancellationToken cancellationToken, CacheKey? victim = null);
+}

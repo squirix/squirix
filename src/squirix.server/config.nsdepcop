@@ -212,6 +212,13 @@
       From="/^Squirix\.Server\.Acorin(?:\.|$)/"
       To="/^Squirix\.Server\.Runtime(?:$|\.(?!Contracts(?:\.|$)).*)$/" />
 
+  <!-- Acorin is autonomous: it depends only on the BCL. The blanket rule below supersedes the
+       enumerated rules above; consumers connect the engine from the outside (composition root,
+       Node.App adapters, Logging diagnostic sink) and must not be reached from inside. -->
+  <Disallowed
+      From="/^Squirix\.Server\.Acorin(?:\.|$)/"
+      To="/^Squirix\.Server\.(?!Acorin(?:\.|$)).*$/" />
+
   <!-- ═══ Cluster (distributed routing & internode transport) ═══ -->
 
   <!-- Cluster runtime must not depend on REST/gRPC adapters. -->
@@ -332,6 +339,12 @@
   <!-- Node orchestration must not reach into storage entries internals. -->
   <Disallowed From="Squirix.Server.Node.*" To="Squirix.Server.Storage.Codecs.*" />
 
+  <!-- Hosted services and endpoint routing consume cache through consumer ports (Core) and
+       Node.App adapters; only composition (Node.Hosting), the adapters themselves (Node.App),
+       and the Logging diagnostic sink may reference the engine namespace. -->
+  <Disallowed From="Squirix.Server.Node.Services.*" To="Squirix.Server.Acorin.*" />
+  <Disallowed From="Squirix.Server.Node.Endpoint.*" To="Squirix.Server.Acorin.*" />
+
   <!-- Observability must stay transport-agnostic (metrics/tracing decorators live above adapters). -->
   <Disallowed From="Squirix.Server.Node.Observability.*" To="Squirix.Server.Adapters.*" />
   <Disallowed From="Squirix.Server.Node.Observability.*" To="Squirix.Server.Networking.*" />
@@ -354,6 +367,9 @@
 
   <!-- Transport should call cache through Runtime/Contracts ports, not hosted services (today: SquirixServiceAdapter → Node.Services). -->
   <Disallowed From="Squirix.Server.Adapters.*" To="Squirix.Server.Node.Services.*" />
+
+  <!-- Transport adapters must not reference the cache engine directly; they call consumer ports. -->
+  <Disallowed From="Squirix.Server.Adapters.*" To="Squirix.Server.Acorin.*" />
   <Disallowed From="Squirix.Server.Networking.*" To="Squirix.Server.Node.Services.*" />
 
   <!-- Hosting composes each listener. Protocols and the TCP host are independent. -->

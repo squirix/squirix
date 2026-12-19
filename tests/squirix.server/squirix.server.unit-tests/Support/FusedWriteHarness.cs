@@ -4,7 +4,6 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Attributes;
@@ -51,12 +50,12 @@ internal sealed class FusedWriteHarness
         StallableJournal journal,
         IRequestCache<StoredValue>? innerOverride = null,
         Func<JournalLoggingCacheDecorator<StoredValue>, IRequestCache<StoredValue>>? chain = null,
-        Func<NodeCache<StoredValue>, ReplacementAdmission<StoredValue>>? replacementAdmission = null)
+        Func<ICacheOwner<StoredValue>, ReplacementAdmission<StoredValue>>? replacementAdmission = null)
     {
         Dir = dir;
         Journal = journal;
         Clock = JournalReplayKit.CreateWriteClock(TimeSpan.Zero);
-        Physical = new NodeCache<StoredValue>(Clock, new CacheEntrySizeEstimator<StoredValue>());
+        Physical = TestCache.CreateStoredValue(Clock);
         Executor = new DurableMutationExecutor(journal.Journal, NullLogger<DurableMutationExecutor>.Instance);
         Cache = new JournalLoggingCacheDecorator<StoredValue>(innerOverride ?? new RequestCacheAdapter<StoredValue>(Physical), journal.Journal, Executor, Clock, Physical.RawReader)
         {
@@ -81,7 +80,7 @@ internal sealed class FusedWriteHarness
     internal long FlushCount => Journal.Journal.FlushCount;
 
     /// <summary>Gets the memory the decorator applies to.</summary>
-    internal NodeCache<StoredValue> Physical { get; }
+    internal ICacheOwner<StoredValue> Physical { get; }
 
     /// <summary>Gets the journal over the stallable writer.</summary>
     private StallableJournal Journal { get; }
@@ -165,13 +164,14 @@ internal sealed class FusedWriteHarness
     /// <summary>Recovers the journal into fresh cache memory; the journal must be shut down first.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered memory.</returns>
-    internal async Task<NodeCache<StoredValue>> RecoverAsync(CancellationToken cancellationToken)
+    internal async Task<ICacheOwner<StoredValue>> RecoverAsync(CancellationToken cancellationToken)
     {
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         using var ledger = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var memory = new NodeCache<StoredValue>(Clock, new CacheEntrySizeEstimator<StoredValue>());
+        var memory = TestCache.CreateStoredValue(Clock);
         var dependencies = new RecoveryDependencies<StoredValue>(persistence, ledger, memory, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), Clock);
-        await new RecoveryService<StoredValue>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(cancellationToken);
+        var options = new RecoveryOptions { BlockOnStart = true };
+        await new RecoveryService<StoredValue>(options, NullLogger<RecoveryService<StoredValue>>.Instance, dependencies).StartAsync(cancellationToken);
         return memory;
     }
 

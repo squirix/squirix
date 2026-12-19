@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -160,12 +159,12 @@ public sealed class ReplicaExpiryBetweenPrepareAndApplyTests : ServerUnitTestBas
     {
         private readonly FakeTimeProvider _clock;
         private readonly ScriptedGateway _gateway = new();
-        private readonly NodeCache<StoredValue> _physical;
+        private readonly ICacheOwner<StoredValue> _physical;
 
         internal Owner(ReplicaGroupRegistry registry, FakeTimeProvider clock)
         {
             _clock = clock;
-            _physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+            _physical = TestCache.CreateStoredValue(clock);
             Committer = CreateCommitter(registry, _gateway, new RequestCacheAdapter<StoredValue>(_physical), clock);
         }
 

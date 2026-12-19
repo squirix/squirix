@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Disk;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -29,20 +30,24 @@ public sealed class ExtentLogTests
             var partialFlushing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var flushes = 0;
             using var writer = new ExtentLog.Writer();
-            using var log = new ExtentLog(Path.Join(folder.FullName, "cache"), 128, writer, () =>
-            {
-                var flush = Interlocked.Increment(ref flushes);
-                if (flush == 1)
+            using var log = new ExtentLog(
+                Path.Join(folder.FullName, "cache"),
+                128,
+                writer,
+                () =>
                 {
-                    fullFlushing.SetResult();
-                    WaitForRelease(releaseFullFlush);
-                }
-                else if (flush == 2)
-                {
-                    partialFlushing.SetResult();
-                    WaitForRelease(releasePartialFlush);
-                }
-            });
+                    var flush = Interlocked.Increment(ref flushes);
+                    if (flush == 1)
+                    {
+                        fullFlushing.SetResult();
+                        WaitForRelease(releaseFullFlush);
+                    }
+                    else if (flush == 2)
+                    {
+                        partialFlushing.SetResult();
+                        WaitForRelease(releasePartialFlush);
+                    }
+                });
 
             var first = new byte[ExtentBytes];
             "ab"u8.CopyTo(first.AsSpan(first.Length - 2));
@@ -88,11 +93,15 @@ public sealed class ExtentLogTests
             var stem = Path.Join(folder.FullName, "cache");
             var deleted = 0;
             using var writer = new ExtentLog.Writer();
-            using var log = new ExtentLog(stem, 0, writer, () =>
-            {
-                flushing.SetResult();
-                WaitForRelease(release);
-            });
+            using var log = new ExtentLog(
+                stem,
+                0,
+                writer,
+                () =>
+                {
+                    flushing.SetResult();
+                    WaitForRelease(release);
+                });
 
             log.Write(0, new byte[ExtentBytes + 1]);
             var close = Task.CompletedTask;
@@ -103,11 +112,13 @@ public sealed class ExtentLogTests
                     () =>
                     {
                         closing.SetResult();
-                        log.Close(true, path =>
-                        {
-                            File.Delete(path);
-                            _ = Interlocked.Increment(ref deleted);
-                        });
+                        log.Close(
+                            true,
+                            path =>
+                            {
+                                File.Delete(path);
+                                _ = Interlocked.Increment(ref deleted);
+                            });
                     },
                     CancellationToken.None,
                     TaskCreationOptions.LongRunning,
@@ -139,17 +150,15 @@ public sealed class ExtentLogTests
         try
         {
             using var writer = new ExtentLog.Writer();
-            _ = NodeExceptionAssert.For<IOException>().Throws((Directory: folder.FullName, Writer: writer), static state =>
-            {
-                using var log = new ExtentLog(
-                    Path.Join(state.Directory, "cache"),
-                    0,
-                    state.Writer,
-                    static () => throw new IOException("Injected extent flush failure."));
-                log.Write(0, new byte[ExtentBytes]);
-                _ = NodeExceptionAssert.For<IOException>().Throws(log, static extentLog => Sync(extentLog));
-                _ = NodeExceptionAssert.For<IOException>().Throws(log, static extentLog => extentLog.Write(ExtentBytes, "x"u8));
-            });
+            _ = NodeExceptionAssert.For<IOException>().Throws(
+                (Directory: folder.FullName, Writer: writer),
+                static state =>
+                {
+                    using var log = new ExtentLog(Path.Join(state.Directory, "cache"), 0, state.Writer, static () => throw new IOException("Injected extent flush failure."));
+                    log.Write(0, new byte[ExtentBytes]);
+                    _ = NodeExceptionAssert.For<IOException>().Throws(log, static extentLog => Sync(extentLog));
+                    _ = NodeExceptionAssert.For<IOException>().Throws(log, static extentLog => extentLog.Write(ExtentBytes, "x"u8));
+                });
 
             _ = await Assert.That(folder.GetFiles().Length).IsEqualTo(0);
         }
@@ -175,8 +184,10 @@ public sealed class ExtentLogTests
             var writes = 0;
             log.AfterExtentWrite = () =>
             {
-                if (++writes == failedWrite)
-                    throw new IOException("Injected full scratch volume.", OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace);
+                if (++writes != failedWrite)
+                    return;
+                var space = OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace;
+                throw new IOException("Injected full scratch volume.", space);
             };
 
             _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws(log, static extentLog => extentLog.Write(6, new byte[ExtentBytes]));

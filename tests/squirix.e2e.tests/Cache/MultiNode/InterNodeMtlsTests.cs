@@ -70,7 +70,11 @@ public sealed class InterNodeMtlsTests
         await using var clientA = await cluster.ConnectClientAsync("nodeA", cancellationToken);
         var cacheA = await clientA.GetCacheAsync<object?>("orders", cancellationToken);
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cacheA.SetAsync(rejectedKey, "blocked", cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(
+            cacheA.SetAsync(rejectedKey, "blocked", cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         await AssertForwardRejectedAsync(ex);
 
@@ -91,7 +95,11 @@ public sealed class InterNodeMtlsTests
         var cache = await ConnectForForwardingAsync(cluster, cancellationToken);
         var key = KeyOwnerHelper.TwoNode.FindKeyOwnedBy("orders", "nodeB", "e2e-untrusted-server");
 
-        var ex = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(cache.SetAsync(key, "blocked", cancellationToken: cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        var ex = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(
+            cache.SetAsync(key, "blocked", cancellationToken: cancellationToken),
+            TimeSpan.FromSeconds(30),
+            TimeProvider.System,
+            cancellationToken);
 
         await AssertForwardRejectedAsync(ex);
     }
@@ -101,7 +109,9 @@ public sealed class InterNodeMtlsTests
     [Test]
     public async Task ForwardFailsWhenPeerCertificateIsExpired(CancellationToken cancellationToken)
     {
-        await using var cluster = await HostedCluster.StartTwoNodeAsync(new MultiNodeStartOptions { NodeAProfile = TestNodeProfile.ExpiredPeerCertificate }, cancellationToken: cancellationToken);
+        await using var cluster = await HostedCluster.StartTwoNodeAsync(
+            new MultiNodeStartOptions { NodeAProfile = TestNodeProfile.ExpiredPeerCertificate },
+            cancellationToken: cancellationToken);
         var cache = await ConnectForForwardingAsync(cluster, cancellationToken);
         var key = KeyOwnerHelper.TwoNode.FindKeyOwnedBy("orders", "nodeB", "e2e-expired-peer");
 
@@ -165,8 +175,8 @@ public sealed class InterNodeMtlsTests
     private static async Task AssertForwardRejectedAsync(SquirixTransportException exception)
     {
         _ = await Assert.That(
-            exception.StatusCode == CacheTransportStatusCode.Unavailable || exception.StatusCode == CacheTransportStatusCode.Internal || exception.StatusCode == CacheTransportStatusCode.Unknown ||
-            exception.StatusCode == CacheTransportStatusCode.DeadlineExceeded).IsTrue();
+            exception.StatusCode == CacheTransportStatusCode.Unavailable || exception.StatusCode == CacheTransportStatusCode.Internal ||
+            exception.StatusCode == CacheTransportStatusCode.Unknown || exception.StatusCode == CacheTransportStatusCode.DeadlineExceeded).IsTrue();
     }
 
     private static async Task AssertForwardRejectedOrUnknownAsync(Task write, CancellationToken cancellationToken)

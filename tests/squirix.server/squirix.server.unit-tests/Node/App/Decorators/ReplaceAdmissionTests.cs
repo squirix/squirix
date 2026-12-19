@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
@@ -84,7 +83,7 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
                     new MemoryUsageAccounting(physical),
                     "node",
                     null),
-                new CacheEntrySizeEstimator<StoredValue>()));
+                new AdmissionSizeEstimator<StoredValue>()));
         const string cacheName = FusedWriteHarness.CacheName;
         const string firstKey = "a";
         const string secondKey = "b";
@@ -123,6 +122,6 @@ public sealed class ReplaceAdmissionTests : IsolatedStorageTestBase
         _ = accounting.ReadEstimatedBytes().Returns(9600);
         _ = accounting.RecordAdmissionRejection();
         var pressure = new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 10_000, CriticalPressureThresholdPercent = 95 });
-        return new ReplacementAdmission<StoredValue>(new PressureGate(pressure, accounting.Object, "node", null), new CacheEntrySizeEstimator<StoredValue>());
+        return new ReplacementAdmission<StoredValue>(new PressureGate(pressure, accounting.Object, "node", null), new AdmissionSizeEstimator<StoredValue>());
     }
 }

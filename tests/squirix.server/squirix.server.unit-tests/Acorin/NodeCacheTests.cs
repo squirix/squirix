@@ -5,8 +5,9 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
-using Squirix.Server.Core;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using Squirix.Testing;
@@ -43,7 +44,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
         var st = s as RaceState ?? ThrowHelper.Throw<RaceState>(new InvalidOperationException());
         for (var i = 0; i < 10000; i++)
         {
-            st.Cache.Set(st.Key, new NodeCacheEntry<string> { Value = "v" }, st.Ct);
+            st.Cache.Set(st.Key, new SlotEntry<string> { Value = "v" }, st.Ct);
             if (st.Cache.Update(st.Key, "v", st.Ct) && st.Cache.GetEntry(st.Key, st.Ct) == null)
                 st.FalsePositives++;
         }
@@ -60,14 +61,14 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task PlainWriteClearsMetadata(CancellationToken token)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "overwrite");
-        cache.Set(key, new NodeCacheEntry<string>("old", 3, DateTime.MaxValue, tags: TestTags), token);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "overwrite");
+        cache.Set(key, new SlotEntry<string>("old", 3, DateTime.MaxValue, tags: TestTags), token);
         var previous = cache.GetEntry(key, token);
         _ = await Assert.That(previous!.ExpiresUtc).IsNotNull();
         await AssertTagsEqualAsync(TestTags, previous.Tags);
 
-        cache.Set(key, new NodeCacheEntry<string>("new"), token);
+        cache.Set(key, new SlotEntry<string>("new"), token);
         var current = cache.GetEntry(key, token);
         _ = await Assert.That(current!.Value).IsEqualTo("new");
         _ = await Assert.That(current.ExpiresUtc).IsNull();
@@ -79,10 +80,10 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task AddPreservesTags(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        _ = cache.TryAdd(new CacheKey("ns", "added"), new NodeCacheEntry<string>("v", tags: TestTags), cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        _ = cache.TryAdd(new SlotKey("ns", "added"), new SlotEntry<string>("v", tags: TestTags), cancellationToken);
 
-        var entry = cache.GetEntry(new CacheKey("ns", "added"), cancellationToken);
+        var entry = cache.GetEntry(new SlotKey("ns", "added"), cancellationToken);
         _ = await Assert.That(entry).IsNotNull();
         await AssertTagsEqualAsync(TestTags, entry.Tags);
     }
@@ -92,10 +93,10 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task DurableRecoveryInsertPreservesTags(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        await cache.InsertRecoveryAsync(new CacheKey("ns", "recovered"), new NodeCacheEntry<string>("v", tags: TestTags), cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        await cache.InsertRecoveryAsync(new SlotKey("ns", "recovered"), new SlotEntry<string>("v", tags: TestTags), cancellationToken);
 
-        var entry = cache.GetEntry(new CacheKey("ns", "recovered"), cancellationToken);
+        var entry = cache.GetEntry(new SlotKey("ns", "recovered"), cancellationToken);
         _ = await Assert.That(entry).IsNotNull();
         await AssertTagsEqualAsync(TestTags, entry.Tags);
     }
@@ -105,12 +106,12 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task EmptySnapshotMoveNextAllocatesNothing(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var keys = new CacheKey[32];
-        var entry = new NodeCacheEntry<string>("value");
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var keys = new SlotKey[32];
+        var entry = new SlotEntry<string>("value");
         for (var i = 0; i < keys.Length; i++)
         {
-            keys[i] = new CacheKey("ns", i.ToString(CultureInfo.InvariantCulture));
+            keys[i] = new SlotKey("ns", i.ToString(CultureInfo.InvariantCulture));
             cache.Set(keys[i], entry, cancellationToken);
         }
 
@@ -134,15 +135,15 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     public async Task EnumerateLiveKeepsExpiredEntry(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new NodeCache<string>(time, new CacheEntrySizeEstimator<string>());
-        cache.Set(new CacheKey("ns", "expired"), new NodeCacheEntry<string>("old", expiration: TimeSpan.FromMinutes(1)), cancellationToken);
+        var cache = new NodeCache<string>(time, new EntrySizeEstimator<string>());
+        cache.Set(new SlotKey("ns", "expired"), new SlotEntry<string>("old", expiration: TimeSpan.FromMinutes(1)), cancellationToken);
         time.Advance(TimeSpan.FromMinutes(2));
 
-        var entries = new List<(CacheKey Key, NodeCacheEntry<string> Entry)>();
+        var entries = new List<(SlotKey Key, SlotEntry<string> Entry)>();
         await foreach (var pair in cache.EnumerateLiveAsync(cancellationToken))
             entries.Add(pair);
 
-        ICacheStats stats = cache;
+        var stats = cache;
         _ = await Assert.That(entries).IsEmpty();
         _ = await Assert.That(stats.EntryCount).IsEqualTo(1);
     }
@@ -152,10 +153,10 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task EnumerateLiveYieldsTags(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        cache.Set(new CacheKey("ns", "a"), new NodeCacheEntry<string>("1", tags: TestTags), cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        cache.Set(new SlotKey("ns", "a"), new SlotEntry<string>("1", tags: TestTags), cancellationToken);
 
-        var entries = new List<(CacheKey Key, NodeCacheEntry<string> Entry)>();
+        var entries = new List<(SlotKey Key, SlotEntry<string> Entry)>();
         await foreach (var pair in cache.EnumerateLiveAsync(cancellationToken))
             entries.Add(pair);
 
@@ -168,9 +169,9 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task RemoveExpirationReturnsTrueWhenLive(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "rm_exp_live");
-        cache.Set(key, new NodeCacheEntry<string> { Value = "v", ExpiresUtc = DateTime.UtcNow.AddMinutes(5) }, cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "rm_exp_live");
+        cache.Set(key, new SlotEntry<string> { Value = "v", ExpiresUtc = DateTime.UtcNow.AddMinutes(5) }, cancellationToken);
 
         _ = await Assert.That(cache.RemoveExpiration(key, cancellationToken)).IsTrue();
 
@@ -189,9 +190,9 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     {
         for (var i = 0; i < 50; i++)
         {
-            var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-            var key = new CacheKey("ns", "rm_exp");
-            cache.Set(key, new NodeCacheEntry<string>("v", expiration: TimeSpan.FromMinutes(5), tags: TestTags), cancellationToken);
+            var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+            var key = new SlotKey("ns", "rm_exp");
+            cache.Set(key, new SlotEntry<string>("v", expiration: TimeSpan.FromMinutes(5), tags: TestTags), cancellationToken);
 
             await RaceRemoveExpAsync(cache, key, cancellationToken);
 
@@ -205,9 +206,9 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task SetAsyncPreservesTags(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "tagged");
-        cache.Set(key, new NodeCacheEntry<string>("v", tags: TestTags), cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "tagged");
+        cache.Set(key, new SlotEntry<string>("v", tags: TestTags), cancellationToken);
 
         var entry = cache.GetEntry(key, cancellationToken);
         _ = await Assert.That(entry).IsNotNull();
@@ -219,9 +220,9 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task TouchReturnsTrueWhenLive(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "touch_live");
-        cache.Set(key, new NodeCacheEntry<string>("v"), cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "touch_live");
+        cache.Set(key, new SlotEntry<string>("v"), cancellationToken);
 
         _ = await Assert.That(cache.Touch(key, TimeSpan.FromMinutes(5), cancellationToken)).IsTrue();
 
@@ -237,9 +238,9 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     {
         for (var i = 0; i < 50; i++)
         {
-            var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-            var key = new CacheKey("ns", "touch");
-            cache.Set(key, new NodeCacheEntry<string>("v", tags: TestTags), cancellationToken);
+            var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+            var key = new SlotKey("ns", "touch");
+            cache.Set(key, new SlotEntry<string>("v", tags: TestTags), cancellationToken);
 
             await RaceTouchAsync(cache, key, cancellationToken);
 
@@ -253,8 +254,8 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task UpdateAsyncMissingKeyReturnsFalse(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        _ = await Assert.That(cache.Update(new CacheKey("ns", "missing"), "v", cancellationToken)).IsFalse();
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        _ = await Assert.That(cache.Update(new SlotKey("ns", "missing"), "v", cancellationToken)).IsFalse();
     }
 
     /// <summary>Update replaces a live value and reports success.</summary>
@@ -262,9 +263,9 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task UpdateAsyncReplacesLiveValue(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "live");
-        cache.Set(key, new NodeCacheEntry<string> { Value = "a", Version = 1 }, cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "live");
+        cache.Set(key, new SlotEntry<string> { Value = "a", Version = 1 }, cancellationToken);
 
         _ = await Assert.That(cache.Update(key, "b", cancellationToken)).IsTrue();
         var entry = cache.GetEntry(key, cancellationToken);
@@ -276,9 +277,9 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task UpdateAsyncSameValueIsNoOpSuccess(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "same");
-        cache.Set(key, new NodeCacheEntry<string> { Value = "same", Version = 1 }, cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "same");
+        cache.Set(key, new SlotEntry<string> { Value = "same", Version = 1 }, cancellationToken);
 
         _ = await Assert.That(cache.Update(key, "same", cancellationToken)).IsTrue();
     }
@@ -288,9 +289,9 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Test]
     public async Task UpdateKeepsOriginalTags(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "updated");
-        cache.Set(key, new NodeCacheEntry<string>("old", tags: TestTags), cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "updated");
+        cache.Set(key, new SlotEntry<string>("old", tags: TestTags), cancellationToken);
 
         _ = await Assert.That(cache.Update(key, "new", cancellationToken)).IsTrue();
         var entry = cache.GetEntry(key, cancellationToken);
@@ -305,13 +306,13 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     [Property(StressTrait.TraitName, StressTrait.TraitValue)]
     public async Task UpdateNoFalseSuccessWhenReclaimed(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "race438");
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "race438");
         var st = new RaceState(cache, key, cancellationToken);
 
         // Seed the key before either concurrent task starts so the reclaimer races against a present
         // entry from the first iteration instead of finishing before the updater writes the key.
-        cache.Set(key, new NodeCacheEntry<string> { Value = "v" }, cancellationToken);
+        cache.Set(key, new SlotEntry<string> { Value = "v" }, cancellationToken);
 
         var updater = Task.Factory.StartNew(UpdateRaceOp, st, cancellationToken, TaskCreationOptions.None, TaskScheduler.Default);
         var reclaimer = Task.Factory.StartNew(RemoveOp, st, cancellationToken, TaskCreationOptions.None, TaskScheduler.Default);
@@ -330,11 +331,11 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     public async Task UpdateRemovesExpiredEntryReturnsFalse(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new NodeCache<string>(time, new CacheEntrySizeEstimator<string>());
-        var key = new CacheKey("ns", "expired");
+        var cache = new NodeCache<string>(time, new EntrySizeEstimator<string>());
+        var key = new SlotKey("ns", "expired");
         cache.Set(
             key,
-            new NodeCacheEntry<string>
+            new SlotEntry<string>
             {
                 Value = "old",
                 Version = 1,
@@ -360,7 +361,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     /// <param name="cache">The cache under test.</param>
     /// <param name="key">The raced key.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    private static Task RaceRemoveExpAsync(NodeCache<string> cache, CacheKey key, CancellationToken cancellationToken)
+    private static Task RaceRemoveExpAsync(NodeCache<string> cache, SlotKey key, CancellationToken cancellationToken)
     {
         var st = new RaceState(cache, key, cancellationToken);
         var op = Task.Factory.StartNew(RemoveExpOp, st, cancellationToken, TaskCreationOptions.None, TaskScheduler.Default);
@@ -372,7 +373,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
     /// <param name="cache">The cache under test.</param>
     /// <param name="key">The raced key.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
-    private static Task RaceTouchAsync(NodeCache<string> cache, CacheKey key, CancellationToken cancellationToken)
+    private static Task RaceTouchAsync(NodeCache<string> cache, SlotKey key, CancellationToken cancellationToken)
     {
         var st = new RaceState(cache, key, cancellationToken);
         var op = Task.Factory.StartNew(TouchOp, st, cancellationToken, TaskCreationOptions.None, TaskScheduler.Default);
@@ -382,7 +383,7 @@ public sealed class NodeCacheTests : ServerUnitTestBase
 
     private sealed class RaceState
     {
-        internal RaceState(NodeCache<string> cache, CacheKey key, CancellationToken ct)
+        internal RaceState(NodeCache<string> cache, SlotKey key, CancellationToken ct)
         {
             Cache = cache;
             Key = key;
@@ -395,6 +396,6 @@ public sealed class NodeCacheTests : ServerUnitTestBase
 
         internal int FalsePositives { get; set; }
 
-        internal CacheKey Key { get; }
+        internal SlotKey Key { get; }
     }
 }

@@ -307,25 +307,25 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
             if (resolvedAddresses != null)
             {
                 foreach (var resolved in resolvedAddresses)
-                    Add(resolved);
+                    AddListener(resolved);
                 return;
             }
 
             var host = uri.DnsSafeHost;
             if (string.Equals(host, Localhost, StringComparison.OrdinalIgnoreCase))
             {
-                Add(IPAddress.Loopback);
+                AddListener(IPAddress.Loopback);
                 if (Socket.OSSupportsIPv6)
-                    Add(IPAddress.IPv6Loopback);
+                    AddListener(IPAddress.IPv6Loopback);
                 return;
             }
 
             if (!IPAddress.TryParse(host, out var address))
                 address = Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any;
-            Add(address);
+            AddListener(address);
             return;
 
-            void Add(IPAddress listenAddress)
+            void AddListener(IPAddress listenAddress)
             {
                 var bound = Bind(listenAddress, uri);
                 try

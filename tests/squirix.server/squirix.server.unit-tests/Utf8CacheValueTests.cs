@@ -4,9 +4,9 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Codecs;
+using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -93,7 +93,7 @@ public sealed class Utf8CacheValueTests
     [Test]
     public async Task ReplacementRetainsUtf8Bytes()
     {
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
         var key = CacheKey.Default("test");
         cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("first")), CancellationToken.None);
         var value = StoredValue.FromText(new string('x', 4096));
@@ -108,7 +108,7 @@ public sealed class Utf8CacheValueTests
     [Test]
     public async Task UpdateReusesUtf8Bytes()
     {
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
         var key = CacheKey.Default("test");
         cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("first")), CancellationToken.None);
         const string replacement = "Ж漢😀";

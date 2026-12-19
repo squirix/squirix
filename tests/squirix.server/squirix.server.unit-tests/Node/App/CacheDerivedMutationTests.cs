@@ -3,7 +3,6 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -25,7 +24,7 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     public async Task ClientSetWithoutExpiryClearsTtl(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(timeProvider);
         var clientCache = new RequestCacheAdapter<string>(physical);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["tenant"] = "a" }.ToFrozenDictionary(StringComparer.Ordinal);
         var expiring = new NodeCacheEntry<string>("old", expiration: TimeSpan.FromMinutes(10), tags: tags);
@@ -47,7 +46,7 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     public async Task ClientUpdateAsyncPreservesExpiry(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(timeProvider);
         var clientCache = new RequestCacheAdapter<string>(physical);
         var expires = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(10);
         await clientCache.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey("orders", "k"), new NodeCacheEntry<string> { Value = "old", ExpiresUtc = expires }, cancellationToken);
@@ -66,7 +65,7 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     [Test]
     public async Task UpdateAsyncReturnsFalseForMissingKey(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = TestCache.Create<string>(TimeProvider.System);
         var updated = cache.Update(CacheKey.Default("missing"), "new", cancellationToken);
         _ = await Assert.That(updated).IsFalse();
     }
@@ -77,7 +76,7 @@ public sealed class CacheDerivedMutationTests : ServerUnitTestBase
     public async Task UpdateKeepsExpiryOnNodeCacheAsync(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = TestCache.Create<string>(timeProvider);
         var expires = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(5);
         cache.Set(CacheKey.Default("k"), new NodeCacheEntry<string> { Value = "old", ExpiresUtc = expires }, cancellationToken);
 

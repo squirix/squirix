@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -24,13 +25,13 @@ public sealed class StorageOffloadTests
         try
         {
             var path = Path.Join(folder.FullName, "cache");
-            using (var initial = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 1))
+            using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
             {
                 initial.Set("cold"u8, "value"u8);
                 _ = initial.CreateRecoveryPoint();
             }
 
-            using var store = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
+            using var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
             FillResidentSet(store);
 
             var buffer = new byte[bufferSize];
@@ -72,13 +73,13 @@ public sealed class StorageOffloadTests
         try
         {
             var path = Path.Join(folder.FullName, "cache");
-            using (var initial = new MemoryStore(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, maxSets: 1))
+            using (var initial = new MemoryStore(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, maxSets: 1))
             {
                 initial.Set("key"u8, "before"u8);
                 _ = initial.CreateRecoveryPoint();
             }
 
-            using var store = MemoryStore.Reopen(NullLogger<MemoryStore>.Instance, path, 64, 128L << 20, 1);
+            using var store = MemoryStore.Reopen(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), path, 64, 128L << 20, 1);
             await CheckConcurrentWriteAsync(store);
         }
         finally
@@ -95,7 +96,7 @@ public sealed class StorageOffloadTests
         try
         {
             const ulong hash = 5000;
-            using var store = new DiskStore(NullLogger<DiskStore>.Instance, Path.Join(folder.FullName, "cache"), new DiskStore.Options(8192, 0, false, false, 0, 0, 317), null);
+            using var store = new DiskStore(new DiagnosticSinkAdapter(NullLogger<DiskStore>.Instance), Path.Join(folder.FullName, "cache"), new DiskStore.Options(8192, 0, false, false, 0, 0, 317), null);
             store.Set(7, "first"u8, "one"u8, 0);
             store.Set(hash, "blue"u8, "old"u8, 0);
             store.Set(hash, "cyan"u8, "two"u8, 0);

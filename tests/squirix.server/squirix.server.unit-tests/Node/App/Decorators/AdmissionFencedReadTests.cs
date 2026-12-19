@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -169,9 +168,9 @@ public sealed class AdmissionFencedReadTests : DisposableServerUnitTestBase
         Func<string, string, string, bool> hasRecordedOutcome,
         Func<string, string, CancellationToken, ValueTask<NodeCacheEntryPeek<string>>> readFenced)
     {
-        var accounting = new MemoryUsageAccounting(new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
+        var accounting = new MemoryUsageAccounting(TestCache.Create<string>(TimeProvider.System));
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), accounting, "node-a", _testMeter);
-        return new MemoryAdmissionCacheDecorator<string>(inner, gate, new CacheEntrySizeEstimator<string>(), hasRecordedOutcome, null, readFenced);
+        return new MemoryAdmissionCacheDecorator<string>(inner, gate, new AdmissionSizeEstimator<string>(), hasRecordedOutcome, null, readFenced);
     }
 }

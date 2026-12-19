@@ -235,14 +235,23 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-leader-wait-invalid");
         foreach (var value in InvalidWaits)
         {
-            _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>()
-                .Throws(new ElectionTimerOptions { LeaderWaitTimeoutOverride = value }, ElectionTimerOptions.EnsureValidLeaderWait);
+            _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(
+                new ElectionTimerOptions { LeaderWaitTimeoutOverride = value },
+                ElectionTimerOptions.EnsureValidLeaderWait);
         }
 
-        await using var registry = new ReplicaGroupRegistry(dir, Groups, 3, Fingerprint, 1UL, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+        var options = new ElectionTimerOptions { LeaderWaitTimeoutOverride = Timeout.InfiniteTimeSpan };
+        await using var registry = new ReplicaGroupRegistry(
+            dir,
+            Groups,
+            3,
+            Fingerprint,
+            1UL,
+            NullLoggerFactory.Instance,
+            new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
         {
             ElectionClock = TimeProvider.System,
-            Election = new ElectionTimerOptions { LeaderWaitTimeoutOverride = Timeout.InfiniteTimeSpan },
+            Election = options,
         };
         _ = NodeExceptionAssert.For<ArgumentOutOfRangeException>().Throws(registry, static r => _ = new ReplicaLeaderTable(r, "n1", Ring));
         var bounded = new ElectionTimerOptions { LeaderWaitTimeoutOverride = ElectionTimerOptions.MaxLeaderWaitTimeout };
@@ -406,7 +415,8 @@ public sealed class ReplicaLeaderTableTests : ServerUnitTestBase
 
     internal static async Task<ReplicaGroupRegistry> OpenTimedRegistryAsync(TempDirectory dir, TimeProvider time, CancellationToken cancellationToken)
     {
-        var registry = new ReplicaGroupRegistry(dir, Groups, 3, Fingerprint, 1UL, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }) { ElectionClock = time };
+        var followerLogOptions = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
+        var registry = new ReplicaGroupRegistry(dir, Groups, 3, Fingerprint, 1UL, NullLoggerFactory.Instance, followerLogOptions) { ElectionClock = time };
         try
         {
             await registry.OpenAsync(cancellationToken);

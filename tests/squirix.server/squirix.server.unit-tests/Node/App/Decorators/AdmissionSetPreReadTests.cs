@@ -3,7 +3,6 @@ using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
@@ -165,7 +164,7 @@ public sealed class AdmissionSetPreReadTests : DisposableServerUnitTestBase
             Cache = new MemoryAdmissionCacheDecorator<string>(
                 inner.Object,
                 gate,
-                new CacheEntrySizeEstimator<string>(),
+                new AdmissionSizeEstimator<string>(),
                 hasRecordedOutcome,
                 (_, _, _) =>
                 {

@@ -2,7 +2,6 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
@@ -97,7 +96,7 @@ public sealed class UnseededMemberTests : NodeIntegrationTestBase
         var wiped = await cluster.RestartWipedNodeAsync(Follower, cancellationToken);
         var copy = await WipedCluster.AwaitRepairedCopyAsync(wiped, WipedCluster.OwnerId, WipedCluster.OwnerId, cancellationToken);
         var leader = await WipedCluster.Log(owner, WipedCluster.OwnerId).GetStatusAsync(cancellationToken);
-        var local = wiped.GetRequiredService<NodeCache<StoredValue>>();
+        var local = wiped.GetRequiredService<ICacheOwner<StoredValue>>();
         var cacheKey = new CacheKey(WipedCluster.CacheName, key);
         var repaired = local.GetValue(cacheKey, cancellationToken).Value;
         await cache.SetEntryAsync(Guid.NewGuid().ToString("N"), new CacheKey(WipedCluster.CacheName, key), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("after"), Version = 2 }, cancellationToken);

@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
@@ -158,8 +157,8 @@ public sealed class AdmissionGetOrAddTests : DisposableServerUnitTestBase
         Func<string, string, string, bool> recorded,
         Func<string, string, CancellationToken, ValueTask<NodeCacheEntryPeek<string>>> fence)
     {
-        var estimator = new CacheEntrySizeEstimator<string>();
-        var accounting = new MemoryUsageAccounting(new NodeCache<string>(TimeProvider.System, estimator));
+        var estimator = new AdmissionSizeEstimator<string>();
+        var accounting = new MemoryUsageAccounting(TestCache.Create<string>(TimeProvider.System));
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), accounting, "node", _meter);
         return new MemoryAdmissionCacheDecorator<string>(inner, gate, estimator, recorded, null, fence);

@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
@@ -148,7 +147,7 @@ public class JournalLoggingCacheDecoratorBenchmarks
         public ValueTask<NodeCacheEntry<string>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
             var cacheName = cacheKey.Namespace;
-            return new(Sized.GetValueOrDefault(cacheName, Existing));
+            return new ValueTask<NodeCacheEntry<string>?>(Sized.GetValueOrDefault(cacheName, Existing));
         }
 
         public NodeCacheEntry<string> GetEntryRaw(CacheKey key, CancellationToken cancellationToken) => Sized.GetValueOrDefault(key.Namespace, Existing);
@@ -156,7 +155,7 @@ public class JournalLoggingCacheDecoratorBenchmarks
         public ValueTask<NodeCacheValueResult<string>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
             var cacheName = cacheKey.Namespace;
-            return new(new NodeCacheValueResult<string>(string.Equals(cacheName, ExistingCache, StringComparison.Ordinal), null));
+            return new ValueTask<NodeCacheValueResult<string>>(new NodeCacheValueResult<string>(string.Equals(cacheName, ExistingCache, StringComparison.Ordinal), null));
         }
 
         public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>

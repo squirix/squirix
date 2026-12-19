@@ -5,7 +5,6 @@ using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -155,16 +154,6 @@ internal sealed class DomainErrorMappingCacheDecorator<T> : IRequestCache<T>
             _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
             throw;
         }
-        catch (EnginePressureException rejection)
-        {
-            if (rejection.WasCritical != null && _pressure != null)
-                _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
-            throw new ResourceExhaustedException(rejection.Message, rejection, rejection.BackingWriteLimit, rejection.WasCritical, rejection.IsTryAdd);
-        }
-        catch (EngineDataLossException ex)
-        {
-            throw new ServerCallException(FrameStatus.DataLoss, ex.Message);
-        }
         catch (ServerCallException ex)
         {
             DomainTransportErrorMapper.Map(ex, cancellationToken);
@@ -186,16 +175,6 @@ internal sealed class DomainErrorMappingCacheDecorator<T> : IRequestCache<T>
         {
             _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
             throw;
-        }
-        catch (EnginePressureException rejection)
-        {
-            if (rejection.WasCritical != null && _pressure != null)
-                _pressure.ReportLocalRejection(rejection.WasCritical, rejection.IsTryAdd);
-            throw new ResourceExhaustedException(rejection.Message, rejection, rejection.BackingWriteLimit, rejection.WasCritical, rejection.IsTryAdd);
-        }
-        catch (EngineDataLossException ex)
-        {
-            throw new ServerCallException(FrameStatus.DataLoss, ex.Message);
         }
         catch (ServerCallException ex)
         {

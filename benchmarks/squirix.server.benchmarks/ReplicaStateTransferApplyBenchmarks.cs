@@ -4,7 +4,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
@@ -107,7 +106,7 @@ public class ReplicaStateTransferApplyBenchmarks
 
         _host = await JournalBenchmarkHost.CreateAsync("replica-transfer-apply-journal", new PersistenceOptions { JournalMaxSegmentMb = 64 }, CancellationToken.None)
             .ConfigureAwait(false);
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System, committedRecords: true);
         var client = new RequestCacheAdapter<StoredValue>(physical);
         var logging = new JournalLoggingCacheDecorator<StoredValue>(
             client,

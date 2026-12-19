@@ -30,7 +30,7 @@ internal sealed class CatalogMembership
         var genesisCount = 0;
         foreach (var admission in admissions)
         {
-            if (admission == null || admission.Node == null || admission.Revision == 0 || admission.Revision > revision)
+            if (admission.Node == null || admission.Revision == 0 || admission.Revision > revision)
                 throw new InvalidDataException("Catalog membership contains an invalid admission.");
 
             admission.Node.ValidateAddresses(addresses);

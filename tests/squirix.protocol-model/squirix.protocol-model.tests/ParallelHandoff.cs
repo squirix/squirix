@@ -31,7 +31,7 @@ internal sealed class ParallelHandoff
         Catalog = new RebalanceRaft(replicas);
         Transfers = new TransferProtocol(this);
         Placement = new PlacementProtocol(this);
-        _data = [new(replicas), new(replicas), new(replicas)];
+        _data = [new DataGroup(replicas), new DataGroup(replicas), new DataGroup(replicas)];
         for (var key = 0; key < Keys; key++)
             _data[_owner[key]].Authority[key] = 1;
     }

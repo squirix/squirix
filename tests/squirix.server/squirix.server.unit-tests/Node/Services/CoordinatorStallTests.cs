@@ -4,7 +4,6 @@ using System.Diagnostics.Metrics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -77,7 +76,7 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
     public async Task SnapshotPublishesWhileMemoryIsCritical(CancellationToken cancellationToken)
     {
         await using var journal = await StallableJournal.CreateAsync(Dir, false, cancellationToken);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
         cache.Set(CacheKey.Default("k"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v")), cancellationToken);
         var pressure = new CriticalMemoryPressureReader(new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1 }), new MemoryUsageAccounting(cache));
         var snapshots = CreateCoordinator(journal, cache);
@@ -162,11 +161,11 @@ public sealed class CoordinatorStallTests : IsolatedStorageTestBase
         journal.Writer.Flush.Arm();
     }
 
-    private static Coordinator CreateCoordinator(StallableJournal journal, NodeCache<StoredValue>? existingCache = null)
+    private static Coordinator CreateCoordinator(StallableJournal journal, ICacheOwner<StoredValue>? existingCache = null)
     {
         var persistence = journal.Journal.Options;
         var opt = ServerJsonSerializer.Deserialize<TriggerOptions>("""{"minGapBetweenSnapshots":"00:00:00","snapshotEveryNOps":1}""")!;
-        var cache = existingCache ?? new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = existingCache ?? TestCache.CreateStoredValue(TimeProvider.System);
         var deps = new CoordinatorDependencies(
             new CacheSnapshotCapture(cache),
             StoreFactory.CreateWriter(persistence),

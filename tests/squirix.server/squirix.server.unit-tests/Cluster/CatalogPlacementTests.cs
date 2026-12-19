@@ -66,10 +66,10 @@ public sealed class CatalogPlacementTests
     {
         ImmutableArray<CatalogSlotRange> ranges =
         [
-            new CatalogSlotRange(0, 4096, A, 1),
-            new CatalogSlotRange(4096, 8192, B, 3),
-            new CatalogSlotRange(8192, 12288, C, 7),
-            new CatalogSlotRange(12288, 16384, D, 11),
+            new(0, 4096, A, 1),
+            new(4096, 8192, B, 3),
+            new(8192, 12288, C, 7),
+            new(12288, 16384, D, 11),
         ];
         var map = new CatalogSlotMap(25, ranges);
 
@@ -89,9 +89,9 @@ public sealed class CatalogPlacementTests
     {
         ImmutableArray<CatalogSlotRange> ranges =
         [
-            new CatalogSlotRange(0, 5462, A, 5),
-            new CatalogSlotRange(5462, 10923, B, 5),
-            new CatalogSlotRange(10923, 16384, C, 5),
+            new(0, 5462, A, 5),
+            new(5462, 10923, B, 5),
+            new(10923, 16384, C, 5),
         ];
         return new CatalogSlotMap(12, ranges);
     }

@@ -1,0 +1,38 @@
+using System.Threading;
+
+namespace Squirix.Server.Acorin.Memory;
+
+/// <summary>Reserves growth against the node limit without serializing group writes.</summary>
+internal sealed class Budget
+{
+    private readonly long _threshold;
+    private long _charged;
+
+    internal Budget(long threshold)
+    {
+        _threshold = threshold;
+    }
+
+    internal void Change(long bytes)
+    {
+        if (bytes != 0)
+            _ = Interlocked.Add(ref _charged, bytes);
+    }
+
+    internal void Reserve(long growth, bool isTryAdd)
+    {
+        var before = Volatile.Read(ref _charged);
+        while (true)
+        {
+            var wasCritical = before >= _threshold;
+            if (wasCritical || growth >= _threshold - before)
+                throw new PressureException(wasCritical, isTryAdd);
+
+            var observed = Interlocked.CompareExchange(ref _charged, before + growth, before);
+            if (observed == before)
+                return;
+
+            before = observed;
+        }
+    }
+}

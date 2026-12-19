@@ -10,6 +10,7 @@
 
     IntegrationTests (root)          → Support only
     IntegrationTests.Cluster.*       → own subtree + Support
+    IntegrationTests.Acorin.*        → own subtree + Support
     IntegrationTests.Persistence.*   → own subtree + Support
     IntegrationTests.Security.*      → own subtree + Support
     IntegrationTests.Support.*       → no other IntegrationTests namespace
@@ -57,6 +58,9 @@
   <Disallowed
       From="Squirix.Server.IntegrationTests.Security.*"
       To="/^Squirix\.Server\.IntegrationTests(?:\.(?!(?:Security|Support)(?:\.|$)).*)?$/" />
+  <Disallowed
+      From="Squirix.Server.IntegrationTests.Acorin.*"
+      To="/^Squirix\.Server\.IntegrationTests(?:\.(?!(?:Acorin|Support)(?:\.|$)).*)?$/" />
 
   <!-- Root-level tests may share only Support fixtures, not area-specific helpers. -->
   <Disallowed

@@ -3,12 +3,10 @@ using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.MemoryPressure;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -35,8 +33,8 @@ public class CacheWriteSizingBenchmarks
     {
         _meter = new Meter("Squirix.Benchmarks.StringSizing");
         _value = StoredValue.FromText(new string(Unicode ? '\u754c' : 'x', Length));
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System);
         var client = new RequestCacheAdapter<StoredValue>(physical);
         var gate = new PressureGate(
             new StateEvaluator(new PressureOptions { MaxEstimatedCacheBytes = 1_000_000_000 }),

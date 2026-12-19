@@ -31,8 +31,8 @@ public class NodeCacheContentionBenchmarks
     private static readonly TimeSpan EntryTtl = TimeSpan.FromDays(1);
     private static readonly NodeCacheEntry<StoredValue> Template = new(SmallText, 1, null, EntryTtl);
     private ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>> _baseline = new();
-    private NodeCache<StoredValue>? _bounded;
-    private NodeCache<StoredValue>? _cache;
+    private ICacheOwner<StoredValue>? _bounded;
+    private ICacheOwner<StoredValue>? _cache;
     private CacheKey[] _keys = [];
 
     private enum WorkerMode
@@ -90,10 +90,9 @@ public class NodeCacheContentionBenchmarks
         for (var i = 0; i < _keys.Length; i++)
             _keys[i] = CacheKey.Default(string.Create(CultureInfo.InvariantCulture, $"k{i}"));
 
-        var expiry = CommittedRecords ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, estimator, expiry: expiry);
-        var bounded = new NodeCache<StoredValue>(TimeProvider.System, estimator, new EngineEvictionOptions { Capacity = KeyCount * 2, Policy = EngineEvictionPolicy.Lru }, expiry);
+        var committedRecords = CommittedRecords;
+        var cache = BenchmarkCache.CreateStoredValue(TimeProvider.System, committedRecords: committedRecords);
+        var bounded = BenchmarkCache.CreateStoredValue(TimeProvider.System, KeyCount * 2, committedRecords: committedRecords);
         _cache = cache;
         _bounded = bounded;
         _baseline = new ConcurrentDictionary<CacheKey, NodeCacheEntry<StoredValue>>();
@@ -132,7 +131,7 @@ public class NodeCacheContentionBenchmarks
         return done;
     }
 
-    private int CacheWorker(NodeCache<StoredValue> cache, int worker)
+    private int CacheWorker(ICacheOwner<StoredValue> cache, int worker)
     {
         var offset = worker * WorkerStride;
         var done = 0;

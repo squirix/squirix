@@ -3,7 +3,6 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -208,14 +207,14 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
         _ = await Assert.That(journaled.Tags!["team"]).IsEqualTo("a");
     }
 
-    private static async Task AssertMemoryDeadlineAsync(NodeCache<string> physical, CancellationToken cancellationToken)
+    private static async Task AssertMemoryDeadlineAsync(ICacheOwner<string> physical, CancellationToken cancellationToken)
     {
         var entry = physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
         _ = await Assert.That(entry).IsNotNull();
         _ = await Assert.That(entry!.ExpiresUtc).IsEqualTo(Start.UtcDateTime.Add(Ttl));
     }
 
-    private static async Task AssertMemoryTaggedAsync(NodeCache<string> physical, CancellationToken cancellationToken)
+    private static async Task AssertMemoryTaggedAsync(ICacheOwner<string> physical, CancellationToken cancellationToken)
     {
         var memory = physical.GetEntry(new CacheKey(CacheName, Key), cancellationToken);
         _ = await Assert.That(memory).IsNotNull();
@@ -285,11 +284,11 @@ public sealed class JournalExpiryApplyTests : IsolatedStorageTestBase
             _manifestStore = manifestStore;
             Journal = journal;
             _clock = clock;
-            Physical = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
+            Physical = TestCache.Create<string>(clock);
             Real = new RequestCacheAdapter<string>(Physical);
         }
 
-        internal NodeCache<string> Physical { get; }
+        internal ICacheOwner<string> Physical { get; }
 
         internal RequestCacheAdapter<string> Real { get; }
 

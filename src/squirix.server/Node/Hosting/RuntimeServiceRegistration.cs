@@ -1,6 +1,9 @@
 using System;
 using System.Diagnostics.Metrics;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire;
 using Squirix.Server.Cluster;
@@ -84,7 +87,7 @@ internal static class RuntimeServiceRegistration
                 sp.Find<Meter>()));
             _ = services.Own(static sp => new ReplacementAdmission<StoredValue>(
                 sp.Require<PressureGate>(),
-                sp.Require<ICacheEntrySizeEstimator<StoredValue>>()));
+                sp.Require<IAdmissionSizeEstimator<StoredValue>>()));
             _ = services.Own<ICriticalMemoryPressureReader>(static sp => new CriticalMemoryPressureReader(
                 sp.Require<IMemoryPressureStateEvaluator>(),
                 sp.Require<IMemoryUsageAccounting>()));
@@ -110,7 +113,7 @@ internal static class RuntimeServiceRegistration
         {
             services.UseDefault(new EvictionOptions());
             if (memoryAccountingEnabled)
-                _ = services.Own<ICacheEntrySizeEstimator<StoredValue>>(static sp => CacheEntrySizeEstimator<StoredValue>.ForEviction(new CacheEntrySizeEstimator<StoredValue>(), ToEngineOptions(sp.Require<EvictionOptions>())));
+                _ = services.Own<IAdmissionSizeEstimator<StoredValue>>(static sp => AdmissionSizeEstimator<StoredValue>.ForEviction(new AdmissionSizeEstimator<StoredValue>(), sp.Require<EvictionOptions>()));
 
             // Default server clock. Tests may register a fake TimeProvider that overrides this, so cache
             // expiration can be advanced deterministically instead of relying on real-time delays.
@@ -121,17 +124,18 @@ internal static class RuntimeServiceRegistration
             // RF=1 and foundation-only hosts keep the local clock.
             _ = services.Own(static sp => sp.Require<FeatureState>().NetworkReplicationEnabled ? CacheExpiryAuthority.CommittedRecords : CacheExpiryAuthority.LocalClock);
             _ = services.Own(sp => PayloadStore.Create(
-                sp.Require<IServerLoggerFactory>().CreateLogger<PayloadStore>(),
+                new DiagnosticSinkAdapter(sp.Require<IServerLoggerFactory>().CreateLogger<PayloadStore>()),
                 allowResidentFallback: committedApply));
-            _ = services.Own(sp => new NodeCache<StoredValue>(
+            _ = services.Own(sp => new NodeCache<SlotValue>(
                 sp.Require<TimeProvider>(),
-                sp.Find<ICacheEntrySizeEstimator<StoredValue>>(),
-                ToEngineOptions(sp.Require<EvictionOptions>()),
-                ToEngineAuthority(sp.Require<CacheExpiryAuthority>()),
+                memoryAccountingEnabled ? EntrySizeEstimator<SlotValue>.ForEviction(new EntrySizeEstimator<SlotValue>(), ToAdmissionBounds(sp.Require<EvictionOptions>())) : null,
+                ToAdmissionBounds(sp.Require<EvictionOptions>()),
+                ToDeadlineAuthority(sp.Require<CacheExpiryAuthority>()),
                 sp.Require<EvictionOptions>().Capacity != null || (sp.Require<EvictionOptions>().EvictOnMemoryPressure && sp.Require<FeatureState>().NetworkReplicationEnabled) ? GroupForKey(sp.Require<INodeLocator>()) : null,
                 localWriteLimit,
                 sp.Require<PayloadStore>()));
-            _ = services.Own<ICacheOwner<StoredValue>>(static sp => sp.Require<NodeCache<StoredValue>>());
+            _ = services.Own<AcorinCacheAdapter<StoredValue>>(static sp => new AcorinCacheAdapter<StoredValue>(sp.Require<NodeCache<SlotValue>>(), sp.Require<TimeProvider>(), sp.Require<PayloadStore>()));
+            _ = services.Own<ICacheOwner<StoredValue>>(static sp => sp.Require<AcorinCacheAdapter<StoredValue>>());
             _ = services.Own<ICacheStore<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
             _ = services.Own<ICacheReadOperations<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
             _ = services.Own<ICacheMutationOperations<StoredValue>>(static sp => sp.Require<ICacheOwner<StoredValue>>());
@@ -161,23 +165,23 @@ internal static class RuntimeServiceRegistration
 
     private static Func<string, string, string> GroupForKey(INodeLocator owners) => owners.GetOwner;
 
-    private static EngineEvictionOptions ToEngineOptions(EvictionOptions options) => new()
+    private static AdmissionBounds ToAdmissionBounds(EvictionOptions options) => new()
     {
         Capacity = options.Capacity,
         EvictOnMemoryPressure = options.EvictOnMemoryPressure,
         Policy = options.Policy switch
         {
-            EvictionPolicyType.Lru => EngineEvictionPolicy.Lru,
-            EvictionPolicyType.Fifo => EngineEvictionPolicy.Fifo,
-            EvictionPolicyType.Lfu => EngineEvictionPolicy.Lfu,
+            EvictionPolicyType.Lru => ReplacementPolicy.Lru,
+            EvictionPolicyType.Fifo => ReplacementPolicy.Fifo,
+            EvictionPolicyType.Lfu => ReplacementPolicy.Lfu,
             _ => throw new ArgumentOutOfRangeException(nameof(options)),
         },
     };
 
-    private static EngineExpiryAuthority ToEngineAuthority(CacheExpiryAuthority authority) => authority switch
+    private static DeadlineAuthority ToDeadlineAuthority(CacheExpiryAuthority authority) => authority switch
     {
-        CacheExpiryAuthority.LocalClock => EngineExpiryAuthority.LocalClock,
-        CacheExpiryAuthority.CommittedRecords => EngineExpiryAuthority.CommittedRecords,
+        CacheExpiryAuthority.LocalClock => DeadlineAuthority.LocalClock,
+        CacheExpiryAuthority.CommittedRecords => DeadlineAuthority.CommittedRecords,
         _ => throw new ArgumentOutOfRangeException(nameof(authority)),
     };
 

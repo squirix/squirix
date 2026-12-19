@@ -4,7 +4,10 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
-using Squirix.Server.Core;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -24,18 +27,18 @@ public sealed class OrderedScanTests
     public async Task SeeksWithinNamespaceAcrossBatches(bool keyed, CancellationToken token)
     {
         const string cacheName = "scan";
-        using var payloads = keyed ? PayloadStore.Create(NullLogger<PayloadStore>.Instance) : null;
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), (payloads, true));
+        using var payloads = keyed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, new EntrySizeEstimator<SlotValue>(), (payloads, true));
         for (var number = 259; number >= 0; number--)
         {
             var key = string.Create(CultureInfo.InvariantCulture, $"k{number:D3}");
-            cache.Set(new CacheKey(cacheName, key), new NodeCacheEntry<StoredValue>(StoredValue.FromText("value")), token);
+            cache.Set(new SlotKey(cacheName, key), new SlotEntry<SlotValue>(SlotValue.FromText("value")), token);
         }
 
-        cache.Set(new CacheKey("other", "k001"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("other")), token);
-        _ = cache.Remove(new CacheKey(cacheName, "k000"), token);
-        _ = cache.Remove(new CacheKey(cacheName, "k012"), token);
-        await cache.InsertRecoveryAsync(new CacheKey(cacheName, "k011a"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("restored")), token);
+        cache.Set(new SlotKey("other", "k001"), new SlotEntry<SlotValue>(SlotValue.FromText("other")), token);
+        _ = cache.Remove(new SlotKey(cacheName, "k000"), token);
+        _ = cache.Remove(new SlotKey(cacheName, "k012"), token);
+        await cache.InsertRecoveryAsync(new SlotKey(cacheName, "k011a"), new SlotEntry<SlotValue>(SlotValue.FromText("restored")), token);
 
         var keys = new List<string>();
         await foreach (var key in cache.Inventory.EnumerateScanKeysAsync(cacheName, "k000", token))

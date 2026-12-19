@@ -43,8 +43,8 @@ internal sealed class BinaryTracedRequest : WireMessage
         }
 
         writer.Text(TraceState);
-        if (PayloadMessage is { } body)
-            body.Encode(ref writer);
+        if (PayloadMessage != null)
+            PayloadMessage.Encode(ref writer);
         else
             writer.TailBytes(Payload);
     }

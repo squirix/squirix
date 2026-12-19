@@ -10,6 +10,12 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Index;
+using Squirix.Server.Acorin.Memory;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Acorin.Staging;
 
 namespace Squirix.Server.Acorin;
 
@@ -49,7 +55,7 @@ internal sealed class DiskStore : IDisposable
 
     private readonly LargeValueCache? _largeValueCache;
 
-    private readonly IEngineLogger _logger;
+    private readonly IDiagnosticSink _logger;
 
     private readonly Lock[] _stripes = CreateStripes();
 
@@ -65,7 +71,7 @@ internal sealed class DiskStore : IDisposable
 
     private Writeback _writeback;
 
-    internal DiskStore(IEngineLogger logger, string path, in Options options, LargeValueCache? largeValueCache, ScratchSpace? scratchSpace = null)
+    internal DiskStore(IDiagnosticSink logger, string path, in Options options, LargeValueCache? largeValueCache, ScratchSpace? scratchSpace = null)
     {
         _logger = logger;
         _generation.Stem = Path.GetFullPath(path);
@@ -91,8 +97,8 @@ internal sealed class DiskStore : IDisposable
         _window = new WriteWindow(WriteWindowTuner.MinBytes, ramHeads ? 0 : 8L * buckets);
         _closeWindow = CloseWindow;
         _writeback.NextHint = ChunkBytes;
-        EngineDirectorySymlinkGuard.EnsureNoSymlinksInChain(Path.GetDirectoryName(_generation.Stem)!, null);
-        _ownership = EngineFile.OpenPrivate(_generation.Stem + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        ScratchDirectorySymlinkGuard.EnsureNoSymlinksInChain(Path.GetDirectoryName(_generation.Stem)!, null);
+        _ownership = ScratchFile.OpenPrivate(_generation.Stem + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
         {
             if (!reopen && File.Exists(_generation.Stem + ".generation"))
@@ -206,7 +212,7 @@ internal sealed class DiskStore : IDisposable
             RandomAccess.FlushToDisk(_generation.File);
         }
 
-        IndexCheckpoint.Save(_generation.Path, _generation.File, _generation.Values, _directory.Mask + 1, _hashSeed);
+        Checkpoint.Save(_generation.Path, _generation.File, _generation.Values, _directory.Mask + 1, _hashSeed);
         GenerationPublisher.SyncParent(_generation.Path);
 
         // A later ordinary Flush or Compact still needs the latest directory in the index file.
@@ -218,7 +224,7 @@ internal sealed class DiskStore : IDisposable
         if (File.Exists(pendingManifest + ".lock") || File.Exists(manifest + ".lock"))
             throw new IOException("Acorin generation sidecar belongs to another store.");
 
-        using (var output = EngineFile.OpenPrivate(pendingManifest, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var output = ScratchFile.OpenPrivate(pendingManifest, FileMode.Create, FileAccess.Write, FileShare.None))
         {
             RandomAccess.Write(output, id.ToByteArray(), 0);
             RandomAccess.FlushToDisk(output);
@@ -874,10 +880,10 @@ internal sealed class DiskStore : IDisposable
         internal static (SafeFileHandle Index, SafeFileHandle Values) OpenGeneration(string name, bool reopen)
         {
             var mode = reopen ? FileMode.Open : FileMode.CreateNew;
-            var index = EngineFile.OpenPrivate(name, mode, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
+            var index = ScratchFile.OpenPrivate(name, mode, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
             try
             {
-                var valueFile = EngineFile.OpenPrivate(name + ".values", mode, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
+                var valueFile = ScratchFile.OpenPrivate(name + ".values", mode, FileAccess.ReadWrite, FileShare.Delete, FileOptions.RandomAccess);
                 return (index, valueFile);
             }
             catch
@@ -900,7 +906,7 @@ internal sealed class DiskStore : IDisposable
                 throw new InvalidDataException("Invalid generation identifier");
             RecordReader.ReadExactly(input, bytes, 0);
             var directory = CompactionDirectory(stem);
-            EngineDirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
+            ScratchDirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
             return Path.Join(directory, new Guid(bytes).ToString("N"));
         }
 
@@ -944,7 +950,7 @@ internal sealed class DiskStore : IDisposable
 
         internal static void RestoreGeneration(DiskStore owner, int buckets)
         {
-            IndexCheckpoint.Restore(owner._generation.Path, owner._generation.File, owner._generation.Values, buckets, owner._hashSeed);
+            Checkpoint.Restore(owner._generation.Path, owner._generation.File, owner._generation.Values, buckets, owner._hashSeed);
             var restoredLength = RandomAccess.GetLength(owner._generation.File);
             if (restoredLength < owner._generation.Tail)
                 throw new InvalidDataException("Incomplete directory");
@@ -956,7 +962,7 @@ internal sealed class DiskStore : IDisposable
             HeadTable.LoadHeads(owner, owner._generation.File);
         }
 
-        private static SafeFileHandle CreateFile(string name, FileOptions options) => EngineFile.OpenPrivate(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
+        private static SafeFileHandle CreateFile(string name, FileOptions options) => ScratchFile.OpenPrivate(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
 
         private static void FinishCompaction(DiskStore owner, Generation old, long end, long valueTail, long nextValueHint)
         {
@@ -984,7 +990,7 @@ internal sealed class DiskStore : IDisposable
 
         private static SafeFileHandle CreateCompactionIndex(string path, Func<string, FileOptions, SafeFileHandle>? createTemporary)
         {
-            _ = EngineDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
+            _ = SafeDirectory.CreateDirectory(Path.GetDirectoryName(path)!);
             return (createTemporary ?? CreateFile)(path, FileOptions.RandomAccess);
         }
 
@@ -995,7 +1001,7 @@ internal sealed class DiskStore : IDisposable
             var directory = CompactionDirectory(owner._generation.Stem);
             if (!Directory.Exists(directory))
                 return;
-            EngineDirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
+            ScratchDirectorySymlinkGuard.EnsureRegularDirectory(directory, false, true);
 
             foreach (var entry in Directory.EnumerateFiles(directory))
             {
@@ -1006,7 +1012,7 @@ internal sealed class DiskStore : IDisposable
                 if (!suffix.IsEmpty && suffix is not (".values" or ".commit" or ".commit.pending"))
                     continue;
 
-                var stem = entry[..(entry.Length - suffix.Length)];
+                var stem = entry[..^suffix.Length];
                 if (File.Exists(stem + ".lock") || (string.Equals(stem, owner._generation.CommittedPath, StringComparison.Ordinal) && suffix is not ".commit.pending"))
                     continue;
                 obsolete.Add(entry);
@@ -1051,7 +1057,7 @@ internal sealed class DiskStore : IDisposable
                 pending.Add(path);
             }
 
-            EngineLog.BackingFileDeletionDeferred(owner._logger, path);
+            ScratchDiagnostics.BackingFileDeletionDeferred(owner._logger, path);
         }
 
         private static bool TryDelete(string path)

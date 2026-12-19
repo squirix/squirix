@@ -3,8 +3,9 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
-using Squirix.Server.Core;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using Squirix.Testing;
@@ -44,9 +45,9 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
         const int keyCount = 64;
         const int workers = 8;
         const int iterations = 25_000;
-        var policy = Unsafe.As<int, EngineEvictionPolicy>(ref policyInt);
-        var estimator = new CacheEntrySizeEstimator<string>();
-        var cache = new NodeCache<string>(TimeProvider.System, estimator, new EngineEvictionOptions { Capacity = capacity, Policy = policy });
+        var policy = Unsafe.As<int, ReplacementPolicy>(ref policyInt);
+        var estimator = new EntrySizeEstimator<string>();
+        var cache = new NodeCache<string>(TimeProvider.System, estimator, new AdmissionBounds { Capacity = capacity, Policy = policy });
         var keys = CreateKeys(keyCount);
 
         var jobs = new Task[workers];
@@ -75,7 +76,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
 
         _ = await Assert.That(maxObserved).IsBetween(0, capacity);
         _ = await Assert.That(EntryCountOf(cache)).IsBetween(0, capacity);
-        _ = await Assert.That(BytesOf(cache)).IsEqualTo(await SumOfLiveEntriesAsync(cache, estimator, cancellationToken) + ((policy == EngineEvictionPolicy.Lru ? 52L : 40L) * EntryCountOf(cache)));
+        _ = await Assert.That(BytesOf(cache)).IsEqualTo(await SumOfLiveEntriesAsync(cache, estimator, cancellationToken) + ((policy == ReplacementPolicy.Lru ? 52L : 40L) * EntryCountOf(cache)));
         _ = await Assert.That(EntryCountOf(cache)).IsEqualTo(await CountLiveEntriesAsync(cache, cancellationToken));
     }
 
@@ -94,11 +95,11 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
         const int workersPerRole = 4;
         const int iterations = 10_000;
         var time = new FakeTimeProvider();
-        var estimator = new CacheEntrySizeEstimator<string>();
+        var estimator = new EntrySizeEstimator<string>();
         var cache = new NodeCache<string>(time, estimator);
         var keys = CreateKeys(keyCount);
         for (var i = 0; i < keys.Length; i++)
-            cache.Set(keys[i], new NodeCacheEntry<string>(new string('v', 1 + (i * 13)), expiration: TimeSpan.FromHours(1)), cancellationToken);
+            cache.Set(keys[i], new SlotEntry<string>(new string('v', 1 + (i * 13)), expiration: TimeSpan.FromHours(1)), cancellationToken);
 
         var failures = new int[workersPerRole * 2];
         var jobs = new Task[workersPerRole * 2];
@@ -143,7 +144,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
         return true;
     }
 
-    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(NodeCache<string> stats) => stats.EstimatedBytes;
 
     private static async Task<int> CountLiveEntriesAsync(NodeCache<string> cache, CancellationToken cancellationToken)
     {
@@ -154,16 +155,16 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
         return count;
     }
 
-    private static CacheKey[] CreateKeys(int keyCount)
+    private static SlotKey[] CreateKeys(int keyCount)
     {
-        var keys = new CacheKey[keyCount];
+        var keys = new SlotKey[keyCount];
         for (var i = 0; i < keyCount; i++)
-            keys[i] = new CacheKey("ns", $"k-{i}");
+            keys[i] = new SlotKey("ns", $"k-{i}");
 
         return keys;
     }
 
-    private static int EntryCountOf(ICacheStats stats) => stats.EntryCount;
+    private static int EntryCountOf(NodeCache<string> stats) => stats.EntryCount;
 
     private static void RunMixedLoadWorker(object? state)
     {
@@ -178,7 +179,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
             var key = s.Keys[(i + s.Offset) % s.Keys.Length];
             var phase = (i + s.Offset) % 10;
             if (phase < 6)
-                s.Cache.Set(key, new NodeCacheEntry<string>(new string('v', 1 + (s.Offset * 11) + (i % 7))), s.Ct);
+                s.Cache.Set(key, new SlotEntry<string>(new string('v', 1 + (s.Offset * 11) + (i % 7))), s.Ct);
             else if (phase < 8)
                 _ = s.Cache.Remove(key, s.Ct);
             else if (phase < 9)
@@ -219,7 +220,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
         }
     }
 
-    private static async Task<long> SumOfLiveEntriesAsync(NodeCache<string> cache, CacheEntrySizeEstimator<string> estimator, CancellationToken cancellationToken)
+    private static async Task<long> SumOfLiveEntriesAsync(NodeCache<string> cache, EntrySizeEstimator<string> estimator, CancellationToken cancellationToken)
     {
         long sum = 0;
         await foreach (var (key, entry) in cache.EnumerateLiveAsync(cancellationToken))
@@ -232,7 +233,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
     {
         internal NodeCacheStressState(
             NodeCache<string> cache,
-            CacheKey[] keys,
+            SlotKey[] keys,
             int offset,
             int iterations,
             int[]? failures,
@@ -258,7 +259,7 @@ public sealed class NodeCacheStressTests : ServerUnitTestBase
 
         internal int Iterations { get; }
 
-        internal CacheKey[] Keys { get; }
+        internal SlotKey[] Keys { get; }
 
         internal int Offset { get; }
     }

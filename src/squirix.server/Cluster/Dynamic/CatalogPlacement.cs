@@ -9,11 +9,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Plans bounded equal-weight placement changes against a committed slot map.</summary>
 internal static class CatalogPlacement
 {
-    internal static ImmutableArray<CatalogSlotMove> Plan(
-        CatalogSlotMap map,
-        ImmutableArray<Guid> groups,
-        ReadOnlySpan<CatalogSlotMove> pending,
-        int limit)
+    internal static ImmutableArray<CatalogSlotMove> Plan(CatalogSlotMap map, ImmutableArray<Guid> groups, ReadOnlySpan<CatalogSlotMove> pending, int limit)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         if (groups.IsDefaultOrEmpty)
@@ -62,7 +58,11 @@ internal static class CatalogPlacement
     }
 
     internal static CatalogRangeMove? PlanAvailableRange(
-        CatalogSlotMap map, ImmutableArray<Guid> groups, ImmutableArray<CatalogTransferClaim> pending, int limit, int? diagnosticSlot)
+        CatalogSlotMap map,
+        ImmutableArray<Guid> groups,
+        ImmutableArray<CatalogTransferClaim> pending,
+        int limit,
+        int? diagnosticSlot)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, CatalogTransferRange.MaximumLength);
@@ -148,17 +148,13 @@ internal static class CatalogPlacement
         return equalShare + (position < extra ? 1 : 0);
     }
 
-    private static HashSet<int> ProjectPending(
-        CatalogSlotMap map,
-        Dictionary<Guid, int> loads,
-        ReadOnlySpan<CatalogSlotMove> pending)
+    private static HashSet<int> ProjectPending(CatalogSlotMap map, Dictionary<Guid, int> loads, ReadOnlySpan<CatalogSlotMove> pending)
     {
         var slots = new HashSet<int>(pending.Length);
         foreach (ref readonly var move in pending)
         {
             var owner = map.Find(move.Slot);
-            if (owner.GroupId != move.Source || owner.Epoch != move.Epoch ||
-                move.Target == move.Source || !loads.TryGetValue(move.Target, out var targetLoad) ||
+            if (owner.GroupId != move.Source || owner.Epoch != move.Epoch || move.Target == move.Source || !loads.TryGetValue(move.Target, out var targetLoad) ||
                 !slots.Add(move.Slot))
                 throw new InvalidDataException("Pending placement conflicts with the committed slot map.");
 

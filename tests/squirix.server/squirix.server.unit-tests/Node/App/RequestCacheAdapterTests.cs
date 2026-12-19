@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -24,7 +23,7 @@ public sealed class RequestCacheAdapterTests : ServerUnitTestBase
     [Test]
     public async Task ValueHitReturnsStoredValue(CancellationToken cancellationToken)
     {
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var cache = new RequestCacheAdapter<string>(physical);
         await cache.SetEntryAsync("op", new CacheKey(CacheName, Key), new NodeCacheEntry<string>("v"), cancellationToken);
 

@@ -3,8 +3,9 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
-using Squirix.Server.Core;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -14,7 +15,7 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Acorin;
 
-/// <summary>Under <see cref="EngineExpiryAuthority.LocalClock" /> the cache removes the entries past their deadline that nobody reads, and nothing else.</summary>
+/// <summary>Under <see cref="DeadlineAuthority.LocalClock" /> the cache removes the entries past their deadline that nobody reads, and nothing else.</summary>
 [Immutable]
 public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
 {
@@ -26,13 +27,13 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     public async Task RemovalCanRetryAfterClockFailure(CancellationToken cancellationToken)
     {
         var clock = new FaultingClock();
-        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
-        var key = CacheKey.Default("retry");
-        cache.Set(key, new NodeCacheEntry<string>("original", 1, Start.AddMinutes(1).UtcDateTime), cancellationToken);
-        ICacheStats stats = cache;
+        var cache = new NodeCache<string>(clock, new EntrySizeEstimator<string>());
+        var key = SlotKey.Default("retry");
+        cache.Set(key, new SlotEntry<string>("original", 1, Start.AddMinutes(1).UtcDateTime), cancellationToken);
+        var stats = cache;
         var bytes = stats.EstimatedBytes;
         clock.Fail = true;
-        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(cache, static c => _ = c.Remove(CacheKey.Default("retry"), CancellationToken.None));
+        _ = NodeExceptionAssert.For<InvalidOperationException>().Throws(cache, static c => _ = c.Remove(SlotKey.Default("retry"), CancellationToken.None));
         clock.Fail = false;
 
         _ = await Assert.That((stats.EntryCount, stats.EstimatedBytes)).IsEqualTo((1, bytes));
@@ -46,18 +47,18 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task RemovesExpiredEntriesNobodyReads(CancellationToken cancellationToken)
     {
-        var estimator = new CacheEntrySizeEstimator<object?>();
-        var (cache, clock) = Create(EngineExpiryAuthority.LocalClock, estimator);
+        var estimator = new EntrySizeEstimator<object?>();
+        var (cache, clock) = Create(DeadlineAuthority.LocalClock, estimator);
         foreach (var key in new[] { "a", "b", "c" })
             Set(cache, key, TimeSpan.FromSeconds(5), cancellationToken);
 
-        cache.Set(CacheKey.Default("forever"), new NodeCacheEntry<object?>("v"), cancellationToken);
+        cache.Set(SlotKey.Default("forever"), new SlotEntry<object?>("v"), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(5));
 
-        var removed = cache.ExpiredKeys.RemoveExpired();
+        var removed = cache.RemoveExpired();
 
-        ICacheStats stats = cache;
-        var liveBytes = estimator.EstimateBytes(CacheKey.Default("forever"), new NodeCacheEntry<object?>("v"), false);
+        var stats = cache;
+        var liveBytes = estimator.EstimateBytes(SlotKey.Default("forever"), new SlotEntry<object?>("v"), false);
         _ = await Assert.That(removed).IsEqualTo(3);
         _ = await Assert.That(stats.EntryCount).IsEqualTo(1);
         _ = await Assert.That(stats.EstimatedBytes).IsEqualTo(liveBytes);
@@ -68,18 +69,18 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task KeepsEntriesWhoseDeadlineMovedLater(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.LocalClock);
+        var (cache, clock) = Create(DeadlineAuthority.LocalClock);
         Set(cache, "overwritten", TimeSpan.FromSeconds(5), cancellationToken);
         Set(cache, "touched", TimeSpan.FromSeconds(5), cancellationToken);
         Set(cache, "overwritten", TimeSpan.FromSeconds(60), cancellationToken);
-        _ = cache.Touch(CacheKey.Default("touched"), TimeSpan.FromSeconds(60), cancellationToken);
+        _ = cache.Touch(SlotKey.Default("touched"), TimeSpan.FromSeconds(60), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
 
-        var early = cache.ExpiredKeys.RemoveExpired();
+        var early = cache.RemoveExpired();
         clock.Advance(TimeSpan.FromSeconds(60));
-        var late = cache.ExpiredKeys.RemoveExpired();
+        var late = cache.RemoveExpired();
 
-        ICacheStats stats = cache;
+        var stats = cache;
         _ = await Assert.That((early, late, stats.EntryCount)).IsEqualTo((0, 2, 0));
     }
 
@@ -88,16 +89,16 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task RemovesEntriesWhoseDeadlineMovedEarlier(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.LocalClock);
+        var (cache, clock) = Create(DeadlineAuthority.LocalClock);
         Set(cache, "shortened", TimeSpan.FromHours(1), cancellationToken);
         Set(cache, "shortened", TimeSpan.FromSeconds(5), cancellationToken);
-        cache.Set(CacheKey.Default("bounded"), new NodeCacheEntry<object?>("v"), cancellationToken);
-        _ = cache.Touch(CacheKey.Default("bounded"), TimeSpan.FromSeconds(5), cancellationToken);
+        cache.Set(SlotKey.Default("bounded"), new SlotEntry<object?>("v"), cancellationToken);
+        _ = cache.Touch(SlotKey.Default("bounded"), TimeSpan.FromSeconds(5), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
 
-        var removed = cache.ExpiredKeys.RemoveExpired();
+        var removed = cache.RemoveExpired();
 
-        ICacheStats stats = cache;
+        var stats = cache;
         _ = await Assert.That((removed, stats.EntryCount)).IsEqualTo((2, 0));
     }
 
@@ -106,17 +107,17 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task KeepsEntriesWithoutDeadline(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.LocalClock);
+        var (cache, clock) = Create(DeadlineAuthority.LocalClock);
         Set(cache, "persisted", TimeSpan.FromSeconds(5), cancellationToken);
         Set(cache, "replaced", TimeSpan.FromSeconds(5), cancellationToken);
-        _ = cache.RemoveExpiration(CacheKey.Default("persisted"), cancellationToken);
-        _ = cache.Remove(CacheKey.Default("replaced"), cancellationToken);
-        cache.Set(CacheKey.Default("replaced"), new NodeCacheEntry<object?>("v"), cancellationToken);
+        _ = cache.RemoveExpiration(SlotKey.Default("persisted"), cancellationToken);
+        _ = cache.Remove(SlotKey.Default("replaced"), cancellationToken);
+        cache.Set(SlotKey.Default("replaced"), new SlotEntry<object?>("v"), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
 
-        var removed = cache.ExpiredKeys.RemoveExpired();
+        var removed = cache.RemoveExpired();
 
-        ICacheStats stats = cache;
+        var stats = cache;
         _ = await Assert.That((removed, stats.EntryCount)).IsEqualTo((0, 2));
     }
 
@@ -125,15 +126,15 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task DrainsPastOneBatch(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.LocalClock);
+        var (cache, clock) = Create(DeadlineAuthority.LocalClock);
         for (var i = 0; i < 2049; i++)
             Set(cache, "k" + i.ToString(CultureInfo.InvariantCulture), TimeSpan.FromSeconds(5), cancellationToken);
 
         clock.Advance(TimeSpan.FromSeconds(5));
 
-        var removed = cache.ExpiredKeys.RemoveExpired();
+        var removed = cache.RemoveExpired();
 
-        ICacheStats stats = cache;
+        var stats = cache;
         _ = await Assert.That((removed, stats.EntryCount, stats.EstimatedBytes)).IsEqualTo((2049, 0, 0L));
     }
 
@@ -142,14 +143,14 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task RemovesNothingUnderCommittedRecords(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(DeadlineAuthority.CommittedRecords);
         Set(cache, "a", TimeSpan.FromSeconds(5), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
 
-        var removed = cache.ExpiredKeys.RemoveExpired();
+        var removed = cache.RemoveExpired();
 
-        ICacheStats stats = cache;
-        var listed = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
+        var stats = cache;
+        var listed = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
         _ = await Assert.That((removed, stats.EntryCount, listed.Count)).IsEqualTo((0, 1, 1));
     }
 
@@ -158,14 +159,14 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task ListsExtendedEntryAtNewDeadline(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(DeadlineAuthority.CommittedRecords);
         Set(cache, "a", TimeSpan.FromSeconds(5), cancellationToken);
         Set(cache, "a", TimeSpan.FromSeconds(60), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
-        var early = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true).Count;
+        var early = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true).Count;
         clock.Advance(TimeSpan.FromSeconds(60));
 
-        var late = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
+        var late = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
 
         _ = await Assert.That((early, late.Count)).IsEqualTo((0, 1));
     }
@@ -175,17 +176,17 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task ListsToggledDeadlineOnce(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(DeadlineAuthority.CommittedRecords);
         Set(cache, "toggled", TimeSpan.FromSeconds(10), cancellationToken);
-        cache.Set(CacheKey.Default("toggled"), new NodeCacheEntry<object?>("v"), cancellationToken);
+        cache.Set(SlotKey.Default("toggled"), new SlotEntry<object?>("v"), cancellationToken);
         Set(cache, "toggled", TimeSpan.FromSeconds(60), cancellationToken);
         Set(cache, "moved", TimeSpan.FromSeconds(10), cancellationToken);
         Set(cache, "moved", TimeSpan.FromSeconds(5), cancellationToken);
         Set(cache, "moved", TimeSpan.FromSeconds(60), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(70));
 
-        var first = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
-        var second = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
+        var first = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
+        var second = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
 
         _ = await Assert.That((first.Count, second.Count)).IsEqualTo((2, 2));
     }
@@ -198,10 +199,10 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Arguments(false)]
     public async Task FindsDueEntriesAfterIndexRebuild(bool localClock, CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(localClock ? EngineExpiryAuthority.LocalClock : EngineExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(localClock ? DeadlineAuthority.LocalClock : DeadlineAuthority.CommittedRecords);
         Set(cache, "due", TimeSpan.FromSeconds(30), cancellationToken);
         Set(cache, "later", TimeSpan.FromHours(1), cancellationToken);
-        cache.Set(CacheKey.Default("permanent"), new NodeCacheEntry<object?>("v"), cancellationToken);
+        cache.Set(SlotKey.Default("permanent"), new SlotEntry<object?>("v"), cancellationToken);
         for (var i = 1; i <= 3000; i++)
             Set(cache, "churn", TimeSpan.FromSeconds(3000 - i + 1), cancellationToken);
 
@@ -210,12 +211,12 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
 
         if (localClock)
         {
-            ICacheStats stats = cache;
-            _ = await Assert.That((cache.ExpiredKeys.RemoveExpired(), stats.EntryCount)).IsEqualTo((2, 2));
+            var stats = cache;
+            _ = await Assert.That((cache.RemoveExpired(), stats.EntryCount)).IsEqualTo((2, 2));
             return;
         }
 
-        var listed = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
+        var listed = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
         var names = new string[listed.Count];
         for (var i = 0; i < names.Length; i++)
             names[i] = listed[i].Key;
@@ -229,15 +230,15 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task SkippedKeyWithLaterDeadlineListedOnce(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(DeadlineAuthority.CommittedRecords);
         Set(cache, "a", TimeSpan.FromSeconds(5), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
-        var skipped = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => false).Count;
+        var skipped = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => false).Count;
         Set(cache, "a", TimeSpan.FromSeconds(60), cancellationToken);
-        var before = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true).Count;
+        var before = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true).Count;
         clock.Advance(TimeSpan.FromSeconds(60));
 
-        var after = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true).Count;
+        var after = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true).Count;
 
         _ = await Assert.That((skipped, before, after)).IsEqualTo((0, 0, 1));
     }
@@ -250,26 +251,26 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Arguments(true)]
     public async Task OldDeadlineCannotClaimReusedSlot(bool sameKey, CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.CommittedRecords);
+        var (cache, clock) = Create(DeadlineAuthority.CommittedRecords);
         var replacement = sameKey ? "old" : "new";
         var ttl = TimeSpan.FromSeconds(10);
         Set(cache, "old", ttl, cancellationToken);
-        _ = cache.Remove(CacheKey.Default("old"), cancellationToken);
+        _ = cache.Remove(SlotKey.Default("old"), cancellationToken);
         Set(cache, replacement, ttl, cancellationToken);
         clock.Advance(ttl);
-        var due = cache.ExpiredKeys.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
+        var due = cache.ListExpired(clock.GetUtcNow().UtcDateTime, 10, static _ => true);
         _ = await Assert.That(due.Count).IsEqualTo(1);
-        _ = await Assert.That(due[0]).IsEqualTo(CacheKey.Default(replacement));
+        _ = await Assert.That(due[0]).IsEqualTo(SlotKey.Default(replacement));
 
-        var (local, localClock) = Create(EngineExpiryAuthority.LocalClock);
+        var (local, localClock) = Create(DeadlineAuthority.LocalClock);
         Set(local, "old", ttl, cancellationToken);
-        _ = local.Remove(CacheKey.Default("old"), cancellationToken);
+        _ = local.Remove(SlotKey.Default("old"), cancellationToken);
         Set(local, replacement, ttl + ttl, cancellationToken);
         localClock.Advance(ttl);
-        _ = await Assert.That(local.ExpiredKeys.RemoveExpired()).IsEqualTo(0);
-        _ = await Assert.That(local.GetValue(CacheKey.Default(replacement), cancellationToken).Found).IsTrue();
+        _ = await Assert.That(local.RemoveExpired()).IsEqualTo(0);
+        _ = await Assert.That(local.GetValue(SlotKey.Default(replacement), cancellationToken).Found).IsTrue();
         localClock.Advance(ttl);
-        _ = await Assert.That(local.ExpiredKeys.RemoveExpired()).IsEqualTo(1);
+        _ = await Assert.That(local.RemoveExpired()).IsEqualTo(1);
     }
 
     /// <summary>A replacement that acquires a TTL must not inherit the removed occupant's deferred schedule.</summary>
@@ -277,29 +278,29 @@ public sealed class ExpiredEntryRemovalTests : ServerUnitTestBase
     [Test]
     public async Task ReusedSlotSchedulesItsOwnDeadline(CancellationToken cancellationToken)
     {
-        var (cache, clock) = Create(EngineExpiryAuthority.LocalClock);
-        var oldKey = CacheKey.Default("old");
+        var (cache, clock) = Create(DeadlineAuthority.LocalClock);
+        var oldKey = SlotKey.Default("old");
         Set(cache, oldKey.Key, TimeSpan.FromSeconds(1), cancellationToken);
         _ = await Assert.That(cache.Touch(oldKey, TimeSpan.FromHours(1), cancellationToken)).IsTrue();
         _ = await Assert.That(cache.Remove(oldKey, cancellationToken)).IsTrue();
 
-        var replacement = CacheKey.Default("new");
-        cache.Set(replacement, new NodeCacheEntry<object?>("value"), cancellationToken);
+        var replacement = SlotKey.Default("new");
+        cache.Set(replacement, new SlotEntry<object?>("value"), cancellationToken);
         _ = await Assert.That(cache.Touch(replacement, TimeSpan.FromSeconds(5), cancellationToken)).IsTrue();
         clock.Advance(TimeSpan.FromSeconds(1));
-        _ = await Assert.That(cache.ExpiredKeys.RemoveExpired()).IsEqualTo(0);
+        _ = await Assert.That(cache.RemoveExpired()).IsEqualTo(0);
         clock.Advance(TimeSpan.FromSeconds(4));
-        _ = await Assert.That(cache.ExpiredKeys.RemoveExpired()).IsEqualTo(1);
+        _ = await Assert.That(cache.RemoveExpired()).IsEqualTo(1);
     }
 
-    private static (NodeCache<object?> Cache, FakeTimeProvider Clock) Create(EngineExpiryAuthority expiry, CacheEntrySizeEstimator<object?>? estimator = null)
+    private static (NodeCache<object?> Cache, FakeTimeProvider Clock) Create(DeadlineAuthority expiry, EntrySizeEstimator<object?>? estimator = null)
     {
         var clock = new FakeTimeProvider(Start);
-        return (new NodeCache<object?>(clock, estimator ?? new CacheEntrySizeEstimator<object?>(), expiry: expiry), clock);
+        return (new NodeCache<object?>(clock, estimator ?? new EntrySizeEstimator<object?>(), expiry: expiry), clock);
     }
 
     private static void Set(NodeCache<object?> cache, string key, TimeSpan ttl, CancellationToken cancellationToken) =>
-        cache.Set(CacheKey.Default(key), new NodeCacheEntry<object?>("v", 1, null, ttl), cancellationToken);
+        cache.Set(SlotKey.Default(key), new SlotEntry<object?>("v", 1, null, ttl), cancellationToken);
 
     private sealed class FaultingClock : TimeProvider
     {

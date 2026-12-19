@@ -9,6 +9,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -38,7 +39,7 @@ try
     return await RunAsync(args[0], args[1], stop.Token).ConfigureAwait(false);
 }
 catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
-    or InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException or OperationCanceledException
+    or InvalidOperationException or Win32Exception or TimeoutException or OperationCanceledException
     or ArgumentException or FormatException or InvalidDataException or NullReferenceException)
 {
     await Console.Error.WriteLineAsync($"Performance guard failed: {error.Message}. See the preserved artifact logs.".AsMemory(), CancellationToken.None).ConfigureAwait(false);

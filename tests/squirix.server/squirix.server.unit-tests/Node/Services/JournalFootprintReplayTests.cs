@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Storage.Journaling;
@@ -35,8 +34,7 @@ public sealed class JournalFootprintReplayTests : IsolatedStorageTestBase
     [Test]
     public async Task NumericValuesKeepAccountedBytes(CancellationToken cancellationToken)
     {
-        var estimator = new CacheEntrySizeEstimator<object?>();
-        var written = new NodeCache<object?>(TimeProvider.System, estimator);
+        var written = TestCache.Create<object?>(TimeProvider.System);
         const short shortValue = 4;
         const byte byteValue = 5;
         object?[] values = [7, 3u, shortValue, byteValue, 1.5f, 2.5d, 9L];
@@ -61,7 +59,7 @@ public sealed class JournalFootprintReplayTests : IsolatedStorageTestBase
             await journal.AwaitDurabilityCommitAsync(cancellationToken);
         }
 
-        var recovered = await Kit.RecoverAsync(TimeProvider.System, estimator, cancellationToken);
+        var recovered = await Kit.RecoverAsync<object?>(TimeProvider.System, cancellationToken);
 
         _ = await Assert.That(CountOf(recovered)).IsEqualTo(values.Length);
         _ = await Assert.That(BytesOf(recovered)).IsEqualTo(BytesOf(written));

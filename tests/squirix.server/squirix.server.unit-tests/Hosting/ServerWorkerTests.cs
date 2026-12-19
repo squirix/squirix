@@ -75,6 +75,7 @@ public sealed class ServerWorkerTests
 
         _ = await Assert.That(worker.Applied).IsTrue();
         _ = await Assert.That(store.Disposed).IsTrue();
+        return;
 
         static Task CloseAsync(ServerApplication host)
         {
@@ -131,7 +132,7 @@ public sealed class ServerWorkerTests
     private static ServerApplication BuildApplyingNode(TimeProvider clock, IServerLogger log, TaskCompletionSource<bool> drained)
     {
         var components = new NodeServices();
-        _ = components.Use<TimeProvider>(clock);
+        _ = components.Use(clock);
         _ = components.Own<IServerLoggerFactory>(_ => new FixedLoggerFactory(log));
         _ = components.Own(static _ => new Store());
         _ = components.Own(static provider => new ApplyingWorker(provider.Require<Store>()));

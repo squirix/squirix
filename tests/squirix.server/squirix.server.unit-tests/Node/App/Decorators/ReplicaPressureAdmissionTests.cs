@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -153,7 +152,7 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
         _ = await Assert.That(sink.HasEvent(RejectionsInstrument, ("reason", PressureGate.ReplicaPressureReason))).IsFalse();
     }
 
-    private static MemoryUsageAccounting CreateAccounting() => new(new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
+    private static MemoryUsageAccounting CreateAccounting() => new(TestCache.Create<string>(TimeProvider.System));
 
     private MemoryAdmissionCacheDecorator<string> Create(
         IRequestCache<string> inner,
@@ -164,6 +163,6 @@ public sealed class ReplicaPressureAdmissionTests : DisposableServerUnitTestBase
     {
         var options = new PressureOptions { MaxEstimatedCacheBytes = maxEstimatedCacheBytes, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), accounting, Self, _testMeter);
-        return new MemoryAdmissionCacheDecorator<string>(inner, gate, new CacheEntrySizeEstimator<string>(), hasRecordedOutcome, null, null, hasMemberPressure);
+        return new MemoryAdmissionCacheDecorator<string>(inner, gate, new AdmissionSizeEstimator<string>(), hasRecordedOutcome, null, null, hasMemberPressure);
     }
 }

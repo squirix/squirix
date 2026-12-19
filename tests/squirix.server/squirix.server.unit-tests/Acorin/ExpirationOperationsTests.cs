@@ -2,8 +2,11 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
-using Squirix.Server.Core;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
@@ -23,9 +26,9 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     [Test]
     public async Task ConcurrentTouchOnLiveKeyAlwaysSucceeds(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        var key = CacheKey.Default("touch-race");
-        cache.Set(key, new NodeCacheEntry<string> { Value = "v", Expiration = TimeSpan.FromHours(1), Version = 1 }, cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        var key = SlotKey.Default("touch-race");
+        cache.Set(key, new SlotEntry<string> { Value = "v", Expiration = TimeSpan.FromHours(1), Version = 1 }, cancellationToken);
 
         const int width = 32;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -49,13 +52,13 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     [Arguments(true)]
     public async Task SetAndExpiryMutationKeepOneRevision(bool persist, CancellationToken cancellationToken)
     {
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var store = payloads.BackingStore!;
         var clock = new FakeTimeProvider();
         var now = clock.GetUtcNow().UtcDateTime;
-        var cache = new NodeCache<StoredValue>(clock, null, payloads: payloads);
-        var key = CacheKey.Default("same-key");
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(10)), cancellationToken);
+        var cache = new NodeCache<SlotValue>(clock, null, payloads: payloads);
+        var key = SlotKey.Default("same-key");
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromInteger(10)), cancellationToken);
 
         using var releaseWrite = new ManualResetEventSlim();
         var writeLocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -66,9 +69,8 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
                 releaseWrite.Wait(cancellationToken);
         };
 
-        var next = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(20), 2, now.AddMinutes(1));
-        var write = Task.Factory.StartNew(
-            () => cache.Set(key, next, cancellationToken), cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var next = new SlotEntry<SlotValue>(SlotValue.FromInteger(20), 2, now.AddMinutes(1));
+        var write = Task.Factory.StartNew(() => cache.Set(key, next, cancellationToken), cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         Task<bool>? mutate = null;
         var applied = false;
         var extension = TimeSpan.FromMinutes(2);
@@ -110,21 +112,21 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     public async Task RemoveExpiryClearsOnlyTheExpiryAsync(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1));
-        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
-        cache.Set(CacheKey.Default("k1"), new NodeCacheEntry<string> { Value = "v", ExpiresUtc = clock.GetUtcNow().UtcDateTime.AddMilliseconds(150), Version = 1 }, cancellationToken);
+        var cache = new NodeCache<string>(clock, new EntrySizeEstimator<string>());
+        cache.Set(SlotKey.Default("k1"), new SlotEntry<string> { Value = "v", ExpiresUtc = clock.GetUtcNow().UtcDateTime.AddMilliseconds(150), Version = 1 }, cancellationToken);
 
-        var entryBefore = cache.GetEntry(CacheKey.Default("k1"), cancellationToken);
+        var entryBefore = cache.GetEntry(SlotKey.Default("k1"), cancellationToken);
         _ = await Assert.That(entryBefore).IsNotNull();
         _ = await Assert.That(entryBefore.ExpiresUtc).IsNotNull();
 
-        var ok = cache.RemoveExpiration(CacheKey.Default("k1"), cancellationToken);
+        var ok = cache.RemoveExpiration(SlotKey.Default("k1"), cancellationToken);
         _ = await Assert.That(ok).IsTrue();
 
-        var entryAfter = cache.GetEntry(CacheKey.Default("k1"), cancellationToken);
+        var entryAfter = cache.GetEntry(SlotKey.Default("k1"), cancellationToken);
         _ = await Assert.That(entryAfter).IsNotNull();
         _ = await Assert.That(entryAfter.ExpiresUtc).IsNull();
         clock.Advance(TimeSpan.FromMilliseconds(200));
-        var found = cache.GetValue(CacheKey.Default("k1"), cancellationToken);
+        var found = cache.GetValue(SlotKey.Default("k1"), cancellationToken);
         _ = await Assert.That(found.Found).IsTrue();
         _ = await Assert.That(found.Value).IsEqualTo("v");
     }
@@ -134,11 +136,11 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     [Test]
     public async Task RemoveExpiryNonExpiringFalseKeepsLive(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
-        cache.Set(CacheKey.Default("k"), new NodeCacheEntry<string> { Value = "v", Version = 1 }, cancellationToken);
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
+        cache.Set(SlotKey.Default("k"), new SlotEntry<string> { Value = "v", Version = 1 }, cancellationToken);
 
-        _ = await Assert.That(cache.RemoveExpiration(CacheKey.Default("k"), cancellationToken)).IsFalse();
-        var entry = cache.GetEntry(CacheKey.Default("k"), cancellationToken);
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
+        var entry = cache.GetEntry(SlotKey.Default("k"), cancellationToken);
         _ = await Assert.That(entry).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("v");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
@@ -149,8 +151,8 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     [Test]
     public async Task RemoveExpiryReturnsFalseForMissingKey(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<int>(TimeProvider.System, new CacheEntrySizeEstimator<int>());
-        _ = await Assert.That(cache.RemoveExpiration(CacheKey.Default("missing"), cancellationToken)).IsFalse();
+        var cache = new NodeCache<int>(TimeProvider.System, new EntrySizeEstimator<int>());
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("missing"), cancellationToken)).IsFalse();
     }
 
     /// <summary>Verifies RemoveExpirationAsync removes expiration once and returns false when the key is already persistent.</summary>
@@ -158,19 +160,19 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     [Test]
     public async Task RemoveExpiryReturnsFalseForPersistent(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(TimeProvider.System, new EntrySizeEstimator<string>());
         cache.Set(
-            CacheKey.Default("k"),
-            new NodeCacheEntry<string>
+            SlotKey.Default("k"),
+            new SlotEntry<string>
             {
                 Value = "v",
                 Expiration = TimeSpan.FromMinutes(1),
             },
             cancellationToken);
 
-        _ = await Assert.That(cache.RemoveExpiration(CacheKey.Default("k"), cancellationToken)).IsTrue();
-        _ = await Assert.That(cache.RemoveExpiration(CacheKey.Default("k"), cancellationToken)).IsFalse();
-        var entry = cache.GetEntry(CacheKey.Default("k"), cancellationToken);
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsTrue();
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
+        var entry = cache.GetEntry(SlotKey.Default("k"), cancellationToken);
         _ = await Assert.That(entry).IsNotNull();
         _ = await Assert.That(entry.Value).IsEqualTo("v");
         _ = await Assert.That(entry.ExpiresUtc).IsNull();
@@ -182,11 +184,11 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     public async Task RemoveExpiryWontResurrectExpiredEntry(CancellationToken cancellationToken)
     {
         var timeProvider = new FakeTimeProvider();
-        var cache = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var cache = new NodeCache<string>(timeProvider, new EntrySizeEstimator<string>());
 
         cache.Set(
-            CacheKey.Default("k"),
-            new NodeCacheEntry<string>
+            SlotKey.Default("k"),
+            new SlotEntry<string>
             {
                 Value = "v",
                 Expiration = TimeSpan.FromMilliseconds(10),
@@ -195,8 +197,8 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
 
         timeProvider.Advance(TimeSpan.FromMilliseconds(30));
 
-        _ = await Assert.That(cache.RemoveExpiration(CacheKey.Default("k"), cancellationToken)).IsFalse();
-        var result = cache.GetValue(CacheKey.Default("k"), cancellationToken);
+        _ = await Assert.That(cache.RemoveExpiration(SlotKey.Default("k"), cancellationToken)).IsFalse();
+        var result = cache.GetValue(SlotKey.Default("k"), cancellationToken);
         _ = await Assert.That(result.Found).IsFalse();
     }
 
@@ -210,7 +212,7 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
     [Immutable]
     private sealed class TouchRaceState
     {
-        internal TouchRaceState(NodeCache<string> cache, CacheKey key, Task gate, CancellationToken cancellationToken)
+        internal TouchRaceState(NodeCache<string> cache, SlotKey key, Task gate, CancellationToken cancellationToken)
         {
             Cache = cache;
             Key = key;
@@ -224,6 +226,6 @@ public sealed class ExpirationOperationsTests : ServerUnitTestBase
 
         internal Task Gate { get; }
 
-        internal CacheKey Key { get; }
+        internal SlotKey Key { get; }
     }
 }

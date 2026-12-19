@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -35,9 +34,12 @@ internal static class QuorumReadTestKit
     /// <returns>The decorator.</returns>
     internal static MemoryAdmissionCacheDecorator<StoredValue> CreateAdmission(ReplicatedCache replicated, Meter meter)
     {
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
-        var gate = new PressureGate(new StateEvaluator(options), new MemoryUsageAccounting(new NodeCache<StoredValue>(TimeProvider.System, estimator)), "n1", meter);
+        var evaluator = new StateEvaluator(options);
+        var accounting = new MemoryUsageAccounting(
+            TestCache.CreateStoredValue(TimeProvider.System));
+        var gate = new PressureGate(evaluator, accounting, "n1", meter);
         return CachePipelineRegistration.CreateAdmissionDecorator(replicated, gate, estimator, static (_, _, _) => false);
     }
 
@@ -46,8 +48,9 @@ internal static class QuorumReadTestKit
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The last log index.</returns>
     /// <exception cref="InvalidOperationException">The group log is not open.</exception>
-    internal static async Task<ulong> LastLogIndexAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) =>
-        registry.TryGetLog("n2", out var log) ? (await log.GetStatusAsync(cancellationToken)).LastLogIndex : throw new InvalidOperationException("The group log n2 is not open.");
+    internal static async Task<ulong> LastLogIndexAsync(ReplicaGroupRegistry registry, CancellationToken cancellationToken) => registry.TryGetLog("n2", out var log)
+        ? (await log.GetStatusAsync(cancellationToken)).LastLogIndex
+        : throw new InvalidOperationException("The group log n2 is not open.");
 
     /// <summary>Promotes node n1 to lead group n2 in term 2 and grants it authority, as the election driver does once the leader-term entry commits.</summary>
     /// <param name="registry">The registry of node n1.</param>
@@ -67,18 +70,22 @@ internal static class QuorumReadTestKit
         return authorized ? committers.For("n2") : throw new InvalidOperationException("Node n1 must lead group n2 with authority in term 2.");
     }
 
-    internal static ReplicaGroupCommitters Lead(ReplicaGroupRegistry registry, ScriptedGateway gateway, StubCache cache, ReplicaGroupApplier? applier = null) =>
-        new(
+    internal static ReplicaGroupCommitters Lead(ReplicaGroupRegistry registry, ScriptedGateway gateway, StubCache cache, ReplicaGroupApplier? applier = null)
+    {
+        var replicaLeaderTable = new ReplicaLeaderTable(registry, "n1", OwnerRouters.Locator("n1", "n2", "n3"));
+        return new ReplicaGroupCommitters(
             groupId => CreateElectedCommitter(registry, groupId, gateway, cache, applier ?? new ReplicaGroupApplier(cache, NullLogger.Instance, groupId, "n1")),
-            new ReplicaLeaderTable(registry, "n1", OwnerRouters.Locator("n1", "n2", "n3")),
+            replicaLeaderTable,
             "n1",
             Owners(),
             TimeProvider.System);
+    }
 
     internal static async Task<ReplicaGroupRegistry> OpenAsync(TempDirectory dir, TimeProvider time, CancellationToken cancellationToken)
     {
         await SeededLogs.SeedGroupsAsync(dir, Groups, cancellationToken);
-        var registry = new ReplicaGroupRegistry(dir, Groups, 3, Fingerprint, 1UL, NullLoggerFactory.Instance, new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+        var followerLogOptions = new FollowerLogOptions { TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
+        var registry = new ReplicaGroupRegistry(dir, Groups, 3, Fingerprint, 1UL, NullLoggerFactory.Instance, followerLogOptions)
         {
             Election = ElectionTiming,
             ElectionClock = time,

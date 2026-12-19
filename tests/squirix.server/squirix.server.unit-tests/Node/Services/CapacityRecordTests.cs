@@ -2,7 +2,6 @@ using System;
 using System.Buffers.Binary;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
@@ -28,9 +27,8 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
     {
         const ushort standardVersion = 8;
         const ushort evictionVersion = 9;
-        var options = new EngineEvictionOptions { Capacity = 2 };
-        var leader = Create(options);
-        var follower = Create(options);
+        var leader = Create(2);
+        var follower = Create(2);
         var local = new RequestCacheAdapter<StoredValue>(leader);
         var remote = new RequestCacheAdapter<StoredValue>(follower);
         var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, leader.SelectCapacityVictim);
@@ -77,7 +75,7 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
     public async Task LfuCanDiscardIncomingReplicatedKey(CancellationToken cancellationToken)
     {
         const string scope = "users";
-        var physical = Create(new EngineEvictionOptions { Capacity = 1, Policy = EngineEvictionPolicy.Lfu });
+        var physical = Create(1, EvictionPolicyType.Lfu);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(local, "group", 1, TimeProvider.System, NullLogger.Instance, physical.SelectCapacityVictim);
         var first = new CacheKey(scope, "first");
@@ -101,6 +99,6 @@ public sealed class CapacityRecordTests : ServerUnitTestBase
         _ = await Assert.That(StoredValueProbe.Text(physical.GetValue(first, cancellationToken).Value)).IsEqualTo("replacement");
     }
 
-    private static NodeCache<StoredValue> Create(EngineEvictionOptions options) =>
-        new(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), options, EngineExpiryAuthority.CommittedRecords);
+    private static ICacheOwner<StoredValue> Create(int capacity, EvictionPolicyType policy = EvictionPolicyType.Lru) =>
+        TestCache.CreateStoredValue(TimeProvider.System, capacity: capacity, policy: policy, committedRecords: true);
 }

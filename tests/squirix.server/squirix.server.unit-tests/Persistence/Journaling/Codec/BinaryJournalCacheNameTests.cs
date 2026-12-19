@@ -30,7 +30,7 @@ public sealed class BinaryJournalCacheNameTests
             UnixMs = 123,
             Operation = remove ? JournalOperationKind.Remove : JournalOperationKind.Put,
             Key = new CacheKey(string.Empty, "key"),
-            PutEntryBytes = remove ? default : JournalEntryPayloadKit.EncodePut("value"),
+            PutEntryBytes = remove ? null : JournalEntryPayloadKit.EncodePut("value"),
         };
         var prepared = BinaryJournalCodec.PrepareEncode(record);
         var bytes = BufferKit.ToOwnedBytes(prepared.BodyLength, (record, prepared), static (ctx, body) => _ = BinaryJournalCodec.Encode(ctx.record, body, in ctx.prepared));

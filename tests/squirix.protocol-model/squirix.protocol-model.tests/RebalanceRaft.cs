@@ -94,12 +94,10 @@ internal sealed class RebalanceRaft
         var entry = _logs[Leader][Applied];
         entry.Results[_appliedItems] = entry.Items[_appliedItems]();
         _appliedItems++;
-        if (_appliedItems == entry.Items.Length || publishPartial)
-        {
-            _appliedItems = 0;
-            Applied++;
-        }
-
+        if (_appliedItems != entry.Items.Length && !publishPartial)
+            return true;
+        _appliedItems = 0;
+        Applied++;
         return true;
     }
 

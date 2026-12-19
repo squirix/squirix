@@ -3,7 +3,6 @@ using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -93,7 +92,7 @@ public class ReplicaApplyPassBenchmarks
 
         _host = await JournalBenchmarkHost.CreateAsync("replica-apply-pass-journal", new PersistenceOptions { JournalMaxSegmentMb = 64 }, CancellationToken.None)
             .ConfigureAwait(false);
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System, committedRecords: true);
         _meter = new Meter("replica-apply-pass-bench");
         var appliers = new ReplicaGroupAppliers(_registry, new RequestCacheAdapter<StoredValue>(physical), GroupId, NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(_meter));
         _committers = new ReplicaGroupCommitters([], "n9", new SingleGroupLocator(), TimeProvider.System);

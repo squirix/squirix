@@ -4,7 +4,6 @@ using System.Diagnostics.Metrics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
@@ -45,11 +44,11 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
         await CommitAsync(committer, 5, cancellationToken);
         await gateway.AppendedAsync("n2", 5).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         await gateway.AppendedAsync("n3", 5).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
 
         foreach (var node in new[] { "n2", "n3" })
         {
-            var copy = new FollowerCopy(node, estimator);
+            var copy = new FollowerCopy(node);
             await copy.CatchUpAsync(followers.Logs[node], cancellationToken);
 
             _ = await Assert.That(copy.Applier.AppliedIndex).IsGreaterThan(0UL);
@@ -72,8 +71,8 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
         var gateway = new FollowerLogRoutingGateway(followers.Logs);
         await using var registry = await OpenRegistryAsync(OwnerDir, cancellationToken);
         await using var committer = CreateCommitter(registry, gateway);
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var copy = new FollowerCopy("n2", estimator);
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var copy = new FollowerCopy("n2");
         await CommitAsync(committer, 3, cancellationToken);
         await gateway.AppendedAsync("n2", 3).WaitAsync(HangGuard, TimeProvider.System, cancellationToken);
         await copy.CatchUpAsync(followers.Logs["n2"], cancellationToken);
@@ -115,7 +114,7 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
     private static Task SetLedKeyAsync(MemoryAdmissionCacheDecorator<StoredValue> admission, CancellationToken cancellationToken) =>
         admission.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "led"), Entry("led"), cancellationToken).AsTask();
 
-    private static async Task<long> SumOfLiveEntriesAsync(NodeCache<StoredValue> cache, CacheEntrySizeEstimator<StoredValue> estimator, CancellationToken cancellationToken)
+    private static async Task<long> SumOfLiveEntriesAsync(ICacheOwner<StoredValue> cache, AdmissionSizeEstimator<StoredValue> estimator, CancellationToken cancellationToken)
     {
         long sum = 0;
         await foreach (var (key, entry) in cache.EnumerateLiveAsync(cancellationToken))
@@ -160,16 +159,16 @@ public sealed class ReplicaFollowerMemoryTests : IsolatedStorageTestBase
     /// <summary>The memory of a follower node and the applier that fills it with the committed entries of the group.</summary>
     private sealed class FollowerCopy
     {
-        internal FollowerCopy(string node, CacheEntrySizeEstimator<StoredValue> estimator)
+        internal FollowerCopy(string node)
         {
-            Cache = new NodeCache<StoredValue>(TimeProvider.System, estimator);
+            Cache = TestCache.CreateStoredValue(TimeProvider.System);
             Local = new RequestCacheAdapter<StoredValue>(Cache);
             Applier = new ReplicaGroupApplier(Local, NullLogger.Instance, GroupId, node);
         }
 
         internal ReplicaGroupApplier Applier { get; }
 
-        internal NodeCache<StoredValue> Cache { get; }
+        internal ICacheOwner<StoredValue> Cache { get; }
 
         internal RequestCacheAdapter<StoredValue> Local { get; }
 

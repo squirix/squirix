@@ -2,7 +2,6 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
@@ -257,11 +256,10 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
                 },
                 static (s, ct) => s.Args.Capacity is { } capacity
                     ? ValueTask.FromResult(
-                        s.Self._capacityCache!.Upsert(
+                        s.Self._capacityCache!.TryAddJournaled(
                             s.Args.CacheKey,
                             s.Args.Entry,
                             s.Args.Prepared.EncodedLength,
-                            WriteKind.JournaledTryAdd,
                             ct,
                             capacity.Victim))
                     : s.Self._inner.TryAddEntryAsync(s.Args.OperationId, s.Args.CacheKey, s.Args.Entry, s.Args.Prepared.EncodedLength, ct),
@@ -292,11 +290,10 @@ internal sealed partial class JournalLoggingCacheDecorator<T> : IRequestCache<T>
     {
         if (args.Capacity is { } capacity)
         {
-            _ = _capacityCache!.Upsert(
+            _ = _capacityCache!.SetJournaled(
                 args.CacheKey,
                 args.Entry,
                 args.EncodedLength,
-                WriteKind.JournaledSet,
                 cancellationToken,
                 capacity.Victim);
         }

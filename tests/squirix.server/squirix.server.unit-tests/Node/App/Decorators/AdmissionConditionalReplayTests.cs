@@ -3,7 +3,6 @@ using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -285,7 +284,7 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
 
     private static ValueTask<NodeCacheEntryPeek<string>> FencedAbsentAsync(string cacheName, string key, CancellationToken cancellationToken) => ValueTask.FromResult(default(NodeCacheEntryPeek<string>));
 
-    private static MemoryUsageAccounting CreateAccounting() => new(new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>()));
+    private static MemoryUsageAccounting CreateAccounting() => new(TestCache.Create<string>(TimeProvider.System));
 
     private MemoryAdmissionCacheDecorator<string> Create(
         IRequestCache<string> inner,
@@ -296,6 +295,6 @@ public sealed class AdmissionConditionalReplayTests : DisposableServerUnitTestBa
     {
         var options = new PressureOptions { MaxEstimatedCacheBytes = maxEstimatedCacheBytes, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
         var gate = new PressureGate(new StateEvaluator(options), accounting, Self, _testMeter);
-        return new MemoryAdmissionCacheDecorator<string>(inner, gate, new CacheEntrySizeEstimator<string>(), hasRecordedOutcome, null, readFenced);
+        return new MemoryAdmissionCacheDecorator<string>(inner, gate, new AdmissionSizeEstimator<string>(), hasRecordedOutcome, null, readFenced);
     }
 }

@@ -1,0 +1,14 @@
+using System.Threading;
+
+namespace Squirix.Server.Core;
+
+/// <summary>Observes physical entries, including expired entries, without mutating local state.</summary>
+/// <typeparam name="T">Stored value type.</typeparam>
+internal interface ICacheRawReader<T>
+{
+    /// <summary>Reads an entry without applying lazy expiration.</summary>
+    /// <param name="key">Physical cache key.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The raw entry, or <see langword="null" /> when absent.</returns>
+    NodeCacheEntry<T>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken);
+}

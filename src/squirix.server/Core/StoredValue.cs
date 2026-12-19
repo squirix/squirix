@@ -99,6 +99,16 @@ internal readonly record struct StoredValue
         return new StoredValue(bytes, Unsafe.BitCast<StoredValueKind, long>(StoredValueKind.Json));
     }
 
+    /// <summary>Builds a value from raw bits produced by an identical-layout slot value.</summary>
+    /// <param name="payload">The payload array.</param>
+    /// <param name="integer">The raw integer field.</param>
+    /// <returns>The reconstructed stored value.</returns>
+    internal static StoredValue FromRaw(byte[]? payload, long integer) => new(payload, integer);
+
+    /// <summary>Gets the raw payload array and integer field, for lossless conversion at the engine adapter boundary.</summary>
+    /// <returns>The raw payload array and the raw integer field.</returns>
+    internal (byte[]? Payload, long Integer) RawBits() => (_payload, Integer);
+
     internal StoredValue ReadSlice(StoredValueKind kind, int relativeOffset, int length) =>
         FromPage(kind, _payload!, (int.CreateTruncating(Integer >> 32) & int.MaxValue) + relativeOffset, length);
 }

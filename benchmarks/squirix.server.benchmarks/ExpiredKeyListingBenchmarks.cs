@@ -2,7 +2,6 @@ using System;
 using System.Globalization;
 using System.Threading;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Utils;
 
@@ -18,7 +17,7 @@ public class ExpiredKeyListingBenchmarks
 {
     private const int MaxListed = 1024;
     private static readonly StoredValue SmallText = StoredValue.FromText("v");
-    private NodeCache<StoredValue>? _cache;
+    private ICacheOwner<StoredValue>? _cache;
     private DateTime _listedAt;
 
     /// <summary>Gets or sets the number of keys past their deadline at the time of the listing.</summary>
@@ -39,7 +38,7 @@ public class ExpiredKeyListingBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        _cache = BenchmarkCache.CreateStoredValue(TimeProvider.System, committedRecords: true);
         for (var i = 0; i < Stored; i++)
         {
             var ttl = i < Due ? TimeSpan.FromMinutes(1) : TimeSpan.FromDays(1);

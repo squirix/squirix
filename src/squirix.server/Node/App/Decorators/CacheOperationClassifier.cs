@@ -1,6 +1,5 @@
 using System;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 
@@ -19,7 +18,6 @@ internal static class CacheOperationClassifier
         TimeoutException => CacheOperationResults.DeadlineExceeded,
         OperationCanceledException => CacheOperationResults.Canceled,
         ResourceExhaustedException => CacheOperationResults.ResourceExhausted,
-        EnginePressureException => CacheOperationResults.ResourceExhausted,
         JournalCapacityExceededException => CacheOperationResults.ResourceExhausted,
         ServerCallException { StatusCode: FrameStatus.Cancelled } => CacheOperationResults.Canceled,
         ServerCallException { StatusCode: FrameStatus.DeadlineExceeded } => CacheOperationResults.DeadlineExceeded,
@@ -32,7 +30,7 @@ internal static class CacheOperationClassifier
     /// <param name="exception">The exception thrown by the inner cache.</param>
     /// <returns><see langword="true" /> when the exception gets a result label.</returns>
     internal static bool IsClassifiedException(Exception exception) =>
-        exception is TimeoutException or OperationCanceledException or ResourceExhaustedException or EnginePressureException or JournalCapacityExceededException or ServerCallException or ArgumentException;
+        exception is TimeoutException or OperationCanceledException or ResourceExhaustedException or JournalCapacityExceededException or ServerCallException or ArgumentException;
 
     internal static string ClassifyFoundBool(bool found) => found ? CacheOperationResults.Ok : CacheOperationResults.NotFound;
 

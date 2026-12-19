@@ -4,7 +4,6 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -56,7 +55,7 @@ public sealed class ForgedInternalHostCacheAccessTests : NodeIntegrationTestBase
             TimeProvider.System,
             cancellationToken);
 
-        var stored = cluster["node-a"].GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey("default", key), cancellationToken);
+        var stored = cluster["node-a"].GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey("default", key), cancellationToken);
         _ = await Assert.That(ex.StatusCode).IsNull();
         _ = await Assert.That(stored.Found).IsFalse();
     }

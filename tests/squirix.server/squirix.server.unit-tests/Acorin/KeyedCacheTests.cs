@@ -6,7 +6,12 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
-using Squirix.Server.Core;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Index;
+using Squirix.Server.Acorin.Layout;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Testing;
 using TUnit.Assertions;
@@ -39,13 +44,13 @@ public sealed class KeyedCacheTests
     [Arguments(256)]
     public async Task MutationRetiresOnlyTheVictim(int length, CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, EvictionFor(WritePolicy.Capacity), payloads: storage);
-        var key = new CacheKey("primary", new string('x', length));
-        var other = new CacheKey("other", key.Key);
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, EvictionFor(WritePolicy.Capacity), payloads: storage);
+        var key = new SlotKey("primary", new string('x', length));
+        var other = new SlotKey("other", key.Key);
         var victim = FindVictim(storage.BackingStore!, key, Group(storage.BackingStore!, key));
-        var first = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(1));
-        var second = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(2));
+        var first = new SlotEntry<SlotValue>(SlotValue.FromInteger(1));
+        var second = new SlotEntry<SlotValue>(SlotValue.FromInteger(2));
         cache.Set(other, first, cancellationToken);
         cache.Set(victim, first, cancellationToken);
         _ = await Assert.That(cache.TryAdd(key, first, cancellationToken)).IsTrue();
@@ -57,7 +62,7 @@ public sealed class KeyedCacheTests
         _ = await Assert.That(cache.Touch(key, TimeSpan.FromMinutes(1), cancellationToken)).IsTrue();
         _ = await Assert.That(cache.RemoveExpiration(key, cancellationToken)).IsTrue();
         await AssertPublishedAsync(cache.GetEntry(key, cancellationToken), 2, null);
-        _ = await Assert.That(cache.Update(key, StoredValue.FromInteger(3), cancellationToken)).IsTrue();
+        _ = await Assert.That(cache.Update(key, SlotValue.FromInteger(3), cancellationToken)).IsTrue();
         await AssertPublishedAsync(cache.GetEntry(key, cancellationToken), 3, null);
         _ = await Assert.That(cache.Remove(key, cancellationToken)).IsTrue();
         _ = await Assert.That(HasBackingRecord(storage, key)).IsFalse();
@@ -69,15 +74,15 @@ public sealed class KeyedCacheTests
     [Test]
     public async Task Utf8AndTextReachTheSameRecord(CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
-        ICacheOwner<StoredValue> cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: storage);
         const string key = "café 🐿";
-        var first = new CacheKey("first", key);
-        var second = new CacheKey("second", key);
-        cache.Set(first, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(1)), cancellationToken);
-        cache.Set(second, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(2)), cancellationToken);
+        var first = new SlotKey("first", key);
+        var second = new SlotKey("second", key);
+        cache.Set(first, new SlotEntry<SlotValue>(SlotValue.FromInteger(1)), cancellationToken);
+        cache.Set(second, new SlotEntry<SlotValue>(SlotValue.FromInteger(2)), cancellationToken);
 
-        var utf8 = new Utf8CacheKey(Encoding.UTF8.GetBytes(key), 0);
+        var utf8 = new SlotUtf8Key(Encoding.UTF8.GetBytes(key), 0);
         _ = await Assert.That(cache.GetValueUtf8(first.Namespace, in utf8, cancellationToken).Value.Integer).IsEqualTo(1L);
         _ = await Assert.That(cache.GetValueUtf8(second.Namespace, in utf8, cancellationToken).Value.Integer).IsEqualTo(2L);
         _ = await Assert.That(cache.Remove(first, cancellationToken)).IsTrue();
@@ -90,13 +95,13 @@ public sealed class KeyedCacheTests
     [Test]
     public async Task LongTextAndUtf8LookupsShareDeadline(CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var clock = new FakeTimeProvider();
-        ICacheOwner<StoredValue> cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
-        var key = new CacheKey("lookup", new string('é', 256));
-        var utf8 = new Utf8CacheKey(Encoding.UTF8.GetBytes(key.Key), key.GetHashCode());
+        var cache = new NodeCache<SlotValue>(clock, null, payloads: storage);
+        var key = new SlotKey("lookup", new string('é', 256));
+        var utf8 = new SlotUtf8Key(Encoding.UTF8.GetBytes(key.Key), key.GetHashCode());
         var duration = TimeSpan.FromSeconds(1);
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(7), expiration: duration), cancellationToken);
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromInteger(7), expiration: duration), cancellationToken);
 
         _ = await Assert.That(cache.GetValue(key, cancellationToken).Value.Integer).IsEqualTo(7L);
         _ = await Assert.That(cache.GetValueUtf8(key.Namespace, in utf8, cancellationToken).Value.Integer).IsEqualTo(7L);
@@ -110,12 +115,12 @@ public sealed class KeyedCacheTests
     [Test]
     public async Task ReclamationKeepsNewerDeadline(CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var clock = new FakeTimeProvider();
-        var cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
-        var key = new CacheKey("versions", "large");
-        var removed = new CacheKey("versions", "expired");
-        var first = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[64 << 10]), expiration: TimeSpan.FromSeconds(1));
+        var cache = new NodeCache<SlotValue>(clock, null, payloads: storage);
+        var key = new SlotKey("versions", "large");
+        var removed = new SlotKey("versions", "expired");
+        var first = new SlotEntry<SlotValue>(SlotValue.FromBinary(new byte[64 << 10]), expiration: TimeSpan.FromSeconds(1));
         cache.Set(key, first, cancellationToken);
         cache.Set(removed, first, cancellationToken);
         var backing = storage.BackingStore!;
@@ -123,14 +128,14 @@ public sealed class KeyedCacheTests
         var bytes = new byte[64 << 10];
         bytes[^1] = 99;
         var deadline = clock.GetUtcNow().UtcDateTime.AddMinutes(1);
-        var next = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(bytes), 2, deadline);
+        var next = new SlotEntry<SlotValue>(SlotValue.FromBinary(bytes), 2, deadline);
         var result = backing.Compact(
             0,
             (path, options) =>
             {
                 cache.Set(key, next, cancellationToken);
                 clock.Advance(TimeSpan.FromSeconds(2));
-                _ = cache.ExpiredKeys.RemoveExpired();
+                _ = cache.RemoveExpired();
                 backing.Flush();
                 return File.OpenHandle(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
             },
@@ -163,12 +168,12 @@ public sealed class KeyedCacheTests
     [Arguments(true, false, WritePolicy.Pressure)]
     public async Task IndependentSetsPublish(bool withTtl, bool overwrite, WritePolicy policy, CancellationToken cancellationToken)
     {
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var store = payloads.BackingStore;
         _ = await Assert.That(store).IsNotNull();
         var evict = policy == WritePolicy.Capacity;
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, EvictionFor(policy), payloads: payloads);
-        var first = new CacheKey("parallel", "first");
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, EvictionFor(policy), payloads: payloads);
+        var first = new SlotKey("parallel", "first");
         var firstGroup = Group(store!, first);
         var second = evict ? FindOtherEvictionGroup(store!, first) : FindOtherGroup(store!, firstGroup);
         var (firstVictim, secondVictim) = SelectVictims(store!, first, second, firstGroup, evict);
@@ -182,17 +187,16 @@ public sealed class KeyedCacheTests
         {
             if (group != firstGroup)
                 return;
-
             _ = entered.TrySetResult();
             barrier.Wait(cancellationToken);
         };
 
         Task? secondWrite = null;
-        var firstWrite = StartWriteAsync(() => cache.Set(first, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(11), expiresUtc: deadline), cancellationToken), cancellationToken);
+        var firstWrite = StartWriteAsync(() => cache.Set(first, new SlotEntry<SlotValue>(SlotValue.FromInteger(11), expiresUtc: deadline), cancellationToken), cancellationToken);
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
-            secondWrite = StartWriteAsync(() => cache.Set(second, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(22), expiresUtc: deadline), cancellationToken), cancellationToken);
+            secondWrite = StartWriteAsync(() => cache.Set(second, new SlotEntry<SlotValue>(SlotValue.FromInteger(22), expiresUtc: deadline), cancellationToken), cancellationToken);
             await secondWrite.WaitAsync(TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
             _ = await Assert.That(firstWrite.IsCompleted).IsFalse();
             await AssertPublishedAsync(cache.GetEntry(second, cancellationToken), 22, deadline);
@@ -212,9 +216,10 @@ public sealed class KeyedCacheTests
         if (evict)
         {
             _ = await Assert.That(cache.GetValue(firstVictim, cancellationToken).Found).IsFalse();
-            ICacheStats stats = cache;
-            _ = await Assert.That(stats.EntryCount).IsEqualTo(2);
+            _ = await Assert.That(cache.EntryCount).IsEqualTo(2);
         }
+
+        return;
 
         static Task StartWriteAsync(Action write, CancellationToken cancellationToken)
         {
@@ -227,22 +232,22 @@ public sealed class KeyedCacheTests
     [Test]
     public async Task ListsDeadlinesAcrossGroups(CancellationToken cancellationToken)
     {
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var store = payloads.BackingStore!;
         var clock = new FakeTimeProvider();
-        var cache = new NodeCache<StoredValue>(clock, null, expiry: EngineExpiryAuthority.CommittedRecords, payloads: payloads);
-        var late = new CacheKey("parallel", "first");
+        var cache = new NodeCache<SlotValue>(clock, null, expiry: DeadlineAuthority.CommittedRecords, payloads: payloads);
+        var late = new SlotKey("parallel", "first");
         var early = FindOtherGroup(store, Group(store, late));
-        cache.Set(late, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(1), expiration: TimeSpan.FromSeconds(2)), cancellationToken);
-        cache.Set(early, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(2), expiration: TimeSpan.FromSeconds(1)), cancellationToken);
+        cache.Set(late, new SlotEntry<SlotValue>(SlotValue.FromInteger(1), expiration: TimeSpan.FromSeconds(2)), cancellationToken);
+        cache.Set(early, new SlotEntry<SlotValue>(SlotValue.FromInteger(2), expiration: TimeSpan.FromSeconds(1)), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(3));
         var now = clock.GetUtcNow().UtcDateTime;
 
-        var first = cache.ExpiredKeys.ListExpired(now, 1, static _ => true);
+        var first = cache.ListExpired(now, 1, static _ => true);
         _ = await Assert.That(first.Count).IsEqualTo(1);
         _ = await Assert.That(first[0]).IsEqualTo(early);
 
-        var both = cache.ExpiredKeys.ListExpired(now, 2, static _ => true);
+        var both = cache.ListExpired(now, 2, static _ => true);
         _ = await Assert.That(both.Count).IsEqualTo(2);
         _ = await Assert.That(both[0]).IsEqualTo(early);
         _ = await Assert.That(both[1]).IsEqualTo(late);
@@ -253,10 +258,10 @@ public sealed class KeyedCacheTests
     [Test]
     public async Task ReadKeepsValueAndVersionTogether(CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
-        var key = CacheKey.Default("key");
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(1)), cancellationToken);
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: storage);
+        var key = SlotKey.Default("key");
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromInteger(1)), cancellationToken);
         var context = new ReadContext(cache, key, cancellationToken);
         Parallel.Invoke(context.Write, context.Read);
         var last = cache.GetEntry(key, cancellationToken);
@@ -272,16 +277,16 @@ public sealed class KeyedCacheTests
     [Arguments(131072)]
     public async Task ReadSharesPublishedBytes(int length, CancellationToken cancellationToken)
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: storage);
-        var key = CacheKey.Default("key");
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: storage);
+        var key = SlotKey.Default("key");
         var original = new byte[length];
         original.AsSpan().Fill(71);
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(original)), cancellationToken);
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromBinary(original)), cancellationToken);
 
         var first = cache.GetValue(key, cancellationToken).Value.Memory;
         var second = cache.GetValue(key, cancellationToken).Value.Memory;
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[length])), cancellationToken);
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromBinary(new byte[length])), cancellationToken);
         var replacement = cache.GetValue(key, cancellationToken).Value.Memory;
         _ = cache.Remove(key, cancellationToken);
 
@@ -297,14 +302,14 @@ public sealed class KeyedCacheTests
     [Test]
     public async Task ResidentInsertPublishesCompletedSlot()
     {
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance, 0, true);
-        var slots = new SlotDirectory<StoredValue>();
-        using var index = new KeyedSlotIndex<StoredValue>(storage, slots, new Lock(), TimeProvider.System);
-        var key = CacheKey.Default("resident");
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), 0, true);
+        var slots = new SlotDirectory<SlotValue>();
+        using var index = new KeyedSlotIndex<SlotValue>(storage, slots, new Lock(), TimeProvider.System);
+        var key = SlotKey.Default("resident");
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
-        var entry = new CacheEntryRead<StoredValue>(default, 1, null, null);
+        var entry = new CacheEntryRead<SlotValue>(default, 1, null, null);
         var node = slots.Add(key, key.GetHashCode(), in entry, null, null, out _);
-        var value = index.PrepareValue(in node, key, StoredValue.FromInteger(42), false, out var revision, default);
+        var value = index.PrepareValue(in node, key, SlotValue.FromInteger(42), false, out var revision, default);
         var before = index.Read(in lookup, out _, out _);
 
         node.WriteValue(key, value);
@@ -321,12 +326,12 @@ public sealed class KeyedCacheTests
     public async Task DeferredDeletesRetryWithoutWrites()
     {
         var clock = new FakeTimeProvider();
-        using var storage = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
-        var cache = new NodeCache<StoredValue>(clock, null, payloads: storage);
-        var first = CacheKey.Default("first");
+        using var storage = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var cache = new NodeCache<SlotValue>(clock, null, payloads: storage);
+        var first = SlotKey.Default("first");
         var engine = storage.BackingStore!;
         var second = FindKeyInSameGroup(engine, first);
-        var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("backed"));
+        var value = new SlotEntry<SlotValue>(SlotValue.FromText("backed"));
         cache.Set(first, value, CancellationToken.None);
         cache.Set(second, value, CancellationToken.None);
 
@@ -344,37 +349,37 @@ public sealed class KeyedCacheTests
         _ = await Assert.That(HasBackingRecord(storage, second)).IsFalse();
     }
 
-    private static EngineEvictionOptions? EvictionFor(WritePolicy policy) => policy switch
+    private static AdmissionBounds? EvictionFor(WritePolicy policy) => policy switch
     {
-        WritePolicy.Capacity => new EngineEvictionOptions { Capacity = 1, Policy = EngineEvictionPolicy.Fifo },
-        WritePolicy.Pressure => new EngineEvictionOptions { EvictOnMemoryPressure = true },
+        WritePolicy.Capacity => new AdmissionBounds { Capacity = 1, Policy = ReplacementPolicy.Fifo },
+        WritePolicy.Pressure => new AdmissionBounds { EvictOnMemoryPressure = true },
         _ => null,
     };
 
-    private static bool HasBackingRecord(PayloadStore storage, CacheKey key)
+    private static bool HasBackingRecord(PayloadStore storage, SlotKey key)
     {
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
-        using var encoded = new KeyedSlotIndex<StoredValue>.EncodedKey(in lookup, stackalloc byte[256]);
+        using var encoded = new KeyedSlotIndex<SlotValue>.EncodedKey(in lookup, stackalloc byte[256]);
         return storage.TryReadKeyedHeader(encoded.Bytes, []);
     }
 
-    private static async Task AssertPublishedAsync(NodeCacheEntry<StoredValue>? entry, long value, DateTime? deadline)
+    private static async Task AssertPublishedAsync(SlotEntry<SlotValue>? entry, long value, DateTime? deadline)
     {
         _ = await Assert.That(entry?.Value.Integer).IsEqualTo(value);
         _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(deadline);
     }
 
-    private static void SeedWrites(NodeCache<StoredValue> cache, CacheKey first, CacheKey second, CancellationToken cancellationToken)
+    private static void SeedWrites(NodeCache<SlotValue> cache, SlotKey first, SlotKey second, CancellationToken cancellationToken)
     {
-        cache.Set(first, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(1)), cancellationToken);
-        cache.Set(second, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(2)), cancellationToken);
+        cache.Set(first, new SlotEntry<SlotValue>(SlotValue.FromInteger(1)), cancellationToken);
+        cache.Set(second, new SlotEntry<SlotValue>(SlotValue.FromInteger(2)), cancellationToken);
     }
 
-    private static CacheKey FindOtherGroup(MemoryStore store, int firstGroup)
+    private static SlotKey FindOtherGroup(MemoryStore store, int firstGroup)
     {
         for (var i = 0; i < 256; i++)
         {
-            var key = new CacheKey("parallel", i.ToString(CultureInfo.InvariantCulture));
+            var key = new SlotKey("parallel", i.ToString(CultureInfo.InvariantCulture));
             if (Group(store, key) != firstGroup)
                 return key;
         }
@@ -382,12 +387,12 @@ public sealed class KeyedCacheTests
         throw new InvalidOperationException("No second group found.");
     }
 
-    private static CacheKey FindKeyInSameGroup(MemoryStore store, CacheKey first)
+    private static SlotKey FindKeyInSameGroup(MemoryStore store, SlotKey first)
     {
         var expected = Group(store, first);
         for (var i = 0; i < 4096; i++)
         {
-            var key = new CacheKey(first.Namespace, i.ToString(CultureInfo.InvariantCulture));
+            var key = new SlotKey(first.Namespace, i.ToString(CultureInfo.InvariantCulture));
             if (Group(store, key) == expected)
                 return key;
         }
@@ -395,15 +400,15 @@ public sealed class KeyedCacheTests
         throw new InvalidOperationException("No second key in the retirement group found.");
     }
 
-    private static (CacheKey First, CacheKey Second) SelectVictims(MemoryStore store, CacheKey first, CacheKey second, int pausedGroup, bool evict) =>
+    private static (SlotKey First, SlotKey Second) SelectVictims(MemoryStore store, SlotKey first, SlotKey second, int pausedGroup, bool evict) =>
         evict ? (FindVictim(store, first, pausedGroup), FindVictim(store, second, pausedGroup)) : default;
 
-    private static CacheKey FindVictim(MemoryStore store, CacheKey key, int pausedGroup)
+    private static SlotKey FindVictim(MemoryStore store, SlotKey key, int pausedGroup)
     {
         var targetGroup = Group(store, key);
         for (var i = 0; i < 256; i++)
         {
-            var candidate = new CacheKey(key.Namespace, i.ToString(CultureInfo.InvariantCulture));
+            var candidate = new SlotKey(key.Namespace, i.ToString(CultureInfo.InvariantCulture));
             var group = Group(store, candidate);
             if (group != targetGroup && group != pausedGroup)
                 return candidate;
@@ -412,14 +417,14 @@ public sealed class KeyedCacheTests
         throw new InvalidOperationException("No victim in an independent backing group found.");
     }
 
-    private static CacheKey FindOtherEvictionGroup(MemoryStore store, CacheKey first)
+    private static SlotKey FindOtherEvictionGroup(MemoryStore store, SlotKey first)
     {
         var mask = store.GroupCount - 1;
         var firstGroup = Group(store, first);
         var scope = HashCode.Combine(first.Namespace, string.Empty) & mask;
         for (var i = 0; i < 256; i++)
         {
-            var key = new CacheKey("parallel" + i.ToString(CultureInfo.InvariantCulture), "second");
+            var key = new SlotKey("parallel" + i.ToString(CultureInfo.InvariantCulture), "second");
             if (Group(store, key) != firstGroup && (HashCode.Combine(key.Namespace, string.Empty) & mask) != scope)
                 return key;
         }
@@ -427,20 +432,20 @@ public sealed class KeyedCacheTests
         throw new InvalidOperationException("No independent eviction group found.");
     }
 
-    private static int Group(MemoryStore store, CacheKey key)
+    private static int Group(MemoryStore store, SlotKey key)
     {
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
-        using var encoded = new KeyedSlotIndex<StoredValue>.EncodedKey(in lookup, stackalloc byte[64]);
+        using var encoded = new KeyedSlotIndex<SlotValue>.EncodedKey(in lookup, stackalloc byte[64]);
         return MemoryStore.OwnedRecords.GroupFor(store, encoded.Bytes);
     }
 
     private sealed class ReadContext
     {
-        private readonly NodeCache<StoredValue> _cache;
-        private readonly CacheKey _key;
+        private readonly NodeCache<SlotValue> _cache;
+        private readonly SlotKey _key;
         private readonly CancellationToken _cancellationToken;
 
-        internal ReadContext(NodeCache<StoredValue> cache, CacheKey key, CancellationToken cancellationToken)
+        internal ReadContext(NodeCache<SlotValue> cache, SlotKey key, CancellationToken cancellationToken)
         {
             _cache = cache;
             _key = key;
@@ -450,7 +455,7 @@ public sealed class KeyedCacheTests
         internal void Write()
         {
             for (var version = 2; version <= 1000; version++)
-                _cache.Set(_key, new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(version), version), _cancellationToken);
+                _cache.Set(_key, new SlotEntry<SlotValue>(SlotValue.FromInteger(version), version), _cancellationToken);
         }
 
         internal void Read()

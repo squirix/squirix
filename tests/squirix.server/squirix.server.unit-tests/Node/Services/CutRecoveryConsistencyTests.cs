@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Services;
@@ -160,7 +159,7 @@ public sealed class CutRecoveryConsistencyTests : DisposableServerUnitTestBase
 
     private async Task AssertTailRecoveredAfterSnapshotAsync(PersistenceOptions persistence, Ledger manifestStore, CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<object?>(TimeProvider.System, new CacheEntrySizeEstimator<object?>());
+        var cache = TestCache.Create<object?>(TimeProvider.System);
         var recoveryDependencies = new RecoveryDependencies<object?>(
             persistence,
             manifestStore,
