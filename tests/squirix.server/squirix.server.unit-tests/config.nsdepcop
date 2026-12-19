@@ -34,7 +34,7 @@
   <!-- Hosting fixtures belong to Hosting tests; live-node scenarios belong to integration tests.
        Shared Support must not hide node startup from lower test layers. -->
   <Disallowed
-      From="/^Squirix\.Server\.UnitTests(?:\.(?!Hosting(?:\.|$)).*)?$/"
+      From="/^Squirix\.Server\.UnitTests(?:\.(?!(?:Hosting|Acorin)(?:\.|$)).*)?$/"
       To="Squirix.Server.TestKit.Hosting.*" />
   <Disallowed From="Squirix.Server.UnitTests.Support.*" To="Squirix.Server.Node.Hosting.*" />
 
@@ -156,8 +156,8 @@
        (mirrors Squirix.Server.Acorin rules). -->
   <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Adapters.*" />
   <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Cluster.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Storage.*" />
-  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.Hosting.*" />
+  <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="/^Squirix\.Server\.Storage\.(?!Journaling(?:\.|$)).*$/" />
+  <!-- Acorin hosting tests exercise ServerApplication composition, so Node.Hosting is allowed for this area. -->
   <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.MemoryPressure.*" />
   <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.Services.*" />
   <Disallowed From="Squirix.Server.UnitTests.Acorin.*" To="Squirix.Server.Node.App.*" />

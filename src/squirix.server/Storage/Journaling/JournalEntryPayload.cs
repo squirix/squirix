@@ -25,7 +25,6 @@ internal static class JournalEntryPayload
             if (WriteWithin(prepared, pooledBuffer.AsSpan(0, length)) == length)
                 return new PooledJournalPayload(pooledBuffer, length);
             PayloadBuffer.Release(pooledBuffer);
-            pooledBuffer = null;
             length = prepared.Measure();
             pooledBuffer = PayloadBuffer.Rent(length);
             return prepared.WriteTo(pooledBuffer.AsSpan(0, length)) != length

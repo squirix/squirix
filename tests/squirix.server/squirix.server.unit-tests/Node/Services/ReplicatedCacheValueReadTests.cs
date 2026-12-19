@@ -2,7 +2,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
@@ -46,7 +45,7 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-value-read-deadline");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -71,7 +70,7 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-value-read-expired");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -97,7 +96,7 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-value-read-revived");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -132,7 +131,7 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-value-read-live");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, clock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -160,7 +159,7 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         var decisionClock = new FakeTimeProvider(Start);
         var readerClock = new FakeTimeProvider(Start + Ttl);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(decisionClock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(decisionClock, committedRecords: true);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), local, decisionClock);
         await committer.CommitSetAsync(NewOperationId(), CacheName, Key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), 1, null, Ttl), cancellationToken);
@@ -183,7 +182,7 @@ public sealed class ReplicatedCacheValueReadTests : ServerUnitTestBase
         var clock = new FakeTimeProvider(Start);
         var gateway = new ScriptedGateway();
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         await using var committer = CreateCommitter(registry, gateway, local, clock);
         foreach (var key in keys)

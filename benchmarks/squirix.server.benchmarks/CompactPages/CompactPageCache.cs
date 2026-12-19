@@ -4,7 +4,9 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
+using Squirix.Server.Acorin.Layout;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 
 namespace Squirix.Server.Benchmarks.CompactPages;
 
@@ -74,7 +76,7 @@ internal sealed class CompactPageCache
                     return false;
 
                 var record = Record(handle);
-                value = CompactPageValue.Read(record[(sizeof(int) + key.Length)..]);
+                value = AcorinConversions.ToStoredValue(PackedValue.Read(record[(sizeof(int) + key.Length)..]));
                 return true;
             }
 
@@ -100,7 +102,8 @@ internal sealed class CompactPageCache
 
         private void Set(int hash, ReadOnlySpan<byte> key, in StoredValue value, int slot, int handle)
         {
-            var sizeClass = SizeClass(checked(sizeof(int) + key.Length + CompactPageValue.EncodedLength(in value)));
+            var slotValue = AcorinConversions.ToSlotValue(value);
+            var sizeClass = SizeClass(checked(sizeof(int) + key.Length + PackedValue.EncodedLength(in slotValue)));
             if (handle == 0 || (handle & 63) != sizeClass)
             {
                 if (handle == 0 && _count >= _index.Length - (_index.Length / 4))
@@ -122,7 +125,7 @@ internal sealed class CompactPageCache
             var target = Record(handle);
             BinaryPrimitives.WriteInt32LittleEndian(target, key.Length);
             key.CopyTo(target[sizeof(int)..]);
-            CompactPageValue.Write(target[(sizeof(int) + key.Length)..], in value);
+            PackedValue.Write(target[(sizeof(int) + key.Length)..], in slotValue);
         }
 
         private Span<byte> Record(int handle) => _banks[handle & 63]!.At((handle >>> 6) - 1);

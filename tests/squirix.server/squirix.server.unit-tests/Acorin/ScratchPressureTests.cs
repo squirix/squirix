@@ -3,7 +3,10 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
-using Squirix.Server.Core;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Acorin.Staging;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
@@ -23,7 +26,13 @@ public sealed class ScratchPressureTests
         try
         {
             const long budget = 48L << 20;
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, budget);
+            using var store = MemoryStore.CreateScratch(
+                new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
+                Path.Join(root.FullName, "payloads"),
+                8192,
+                128L << 20,
+                128,
+                budget);
             var largeHash = MemoryStore.OwnedRecords.Hash(store, [0]);
             var large = MemoryStore.ScratchMaintenance.Segment(store, largeHash);
             var (smallKey, smallHash, small) = FindAnotherSegment(store, large);
@@ -53,8 +62,14 @@ public sealed class ScratchPressureTests
     [Test]
     public async Task PressureSearchesPastLiveSegment()
     {
-        using var root = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
-        using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(root.Path, "payloads"), 8192, 128L << 20, 128, 80L << 20);
+        using var root = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var store = MemoryStore.CreateScratch(
+            new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
+            Path.Join(root.Path, "payloads"),
+            8192,
+            128L << 20,
+            128,
+            80L << 20);
         var largeHash = MemoryStore.OwnedRecords.Hash(store, [0]);
         var large = MemoryStore.ScratchMaintenance.Segment(store, largeHash);
         var (smallKey, smallHash, small) = FindAnotherSegment(store, large);
@@ -81,11 +96,11 @@ public sealed class ScratchPressureTests
     public async Task OverwriteWaitsForQuotaReclamation()
     {
         const long budget = 160L << 20;
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), budget);
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: payloads);
         var store = payloads.BackingStore!;
-        var key = CacheKey.Default("key");
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("original")), CancellationToken.None);
+        var key = SlotKey.Default("key");
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("original")), CancellationToken.None);
         var hash = MemoryStore.OwnedRecords.Hash(store, [0]);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
         var overwritten = new byte[4 << 20];
@@ -99,7 +114,7 @@ public sealed class ScratchPressureTests
         var timeout = TimeSpan.FromSeconds(10);
         segment.BeforeScratchCandidateWrite = HoldCandidate;
         var write = Task.Factory.StartNew(
-            () => cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("replacement")), CancellationToken.None),
+            () => cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("replacement")), CancellationToken.None),
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
@@ -115,6 +130,7 @@ public sealed class ScratchPressureTests
 
         _ = await Assert.That(store.AllocatedBackingBytes).IsLessThan(before);
         _ = await Assert.That(cache.GetValue(key, CancellationToken.None).Value.Memory.Span.SequenceEqual("replacement"u8)).IsTrue();
+        return;
 
         void HoldCandidate()
         {
@@ -128,23 +144,24 @@ public sealed class ScratchPressureTests
     [Test]
     public async Task OverwriteRetriesAfterQuotaRace()
     {
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, 160L << 20);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), 160L << 20);
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: payloads);
         var store = payloads.BackingStore!;
-        var key = CacheKey.Default("key");
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("original")), CancellationToken.None);
+        var key = SlotKey.Default("key");
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("original")), CancellationToken.None);
         var hash = MemoryStore.OwnedRecords.Hash(store, [0]);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
         var replacement = new byte[48 << 20];
         replacement[0] = 7;
         store.ResidentWriteLocked = FillAfterPreflight;
 
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(replacement)), CancellationToken.None);
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromBinary(replacement)), CancellationToken.None);
 
         var current = cache.GetValue(key, CancellationToken.None);
         _ = await Assert.That(current.Value.Memory.Length).IsEqualTo(replacement.Length);
         _ = await Assert.That(current.Value.Memory.Span[0]).IsEqualTo(byte.CreateChecked(7));
         _ = await Assert.That(store.AllocatedBackingBytes).IsLessThan(store.ScratchAppendLimit);
+        return;
 
         void FillAfterPreflight(int group)
         {
@@ -161,17 +178,18 @@ public sealed class ScratchPressureTests
     public async Task LiveBytesStillRejectOverQuotaOverwrite()
     {
         const long budget = 160L << 20;
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, payloads: payloads);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), budget);
+        var cache = new NodeCache<SlotValue>(TimeProvider.System, null, payloads: payloads);
         var store = payloads.BackingStore!;
-        var key = CacheKey.Default("key");
-        cache.Set(key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("original")), CancellationToken.None);
+        var key = SlotKey.Default("key");
+        cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("original")), CancellationToken.None);
         var hash = MemoryStore.OwnedRecords.Hash(store, [0]);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
         segment.Set(hash, [0], new byte[36 << 20], 0);
 
-        _ = NodeExceptionAssert.For<EnginePressureException>().Throws((cache, key), static state =>
-            state.cache.Set(state.key, new NodeCacheEntry<StoredValue>(StoredValue.FromText("replacement")), CancellationToken.None));
+        _ = NodeExceptionAssert.For<PressureException>().Throws(
+            (cache, key),
+            static state => state.cache.Set(state.key, new SlotEntry<SlotValue>(SlotValue.FromText("replacement")), CancellationToken.None));
 
         _ = await Assert.That(cache.GetValue(key, CancellationToken.None).Value.Memory.Span.SequenceEqual("original"u8)).IsTrue();
         _ = await Assert.That(store.Get([0], [], 0, out _)).IsEqualTo(36 << 20);
@@ -188,7 +206,8 @@ public sealed class ScratchPressureTests
         var root = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
+            var diagnosticSinkAdapter = new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance);
+            using var store = MemoryStore.CreateScratch(diagnosticSinkAdapter, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
             var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
             var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
             var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
@@ -203,12 +222,7 @@ public sealed class ScratchPressureTests
             try
             {
                 await entered.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
-                var maintenance = Task.Factory.StartNew(() => MemoryStore.ScratchMaintenance.Run(store, 0), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                var blocked = await maintenance.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
-                _ = await Assert.That(blocked.Published).IsTrue();
-                var read = Task.Factory.StartNew(() => store.Get([secondKey], [], 0, out _), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                var size = await read.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
-                _ = await Assert.That(size).IsEqualTo("second"u8.Length);
+                await AssertMaintenancePublishesAsync(store, secondKey, timeout);
             }
             finally
             {
@@ -253,7 +267,8 @@ public sealed class ScratchPressureTests
         var root = Directory.CreateTempSubdirectory();
         try
         {
-            using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
+            var diagnosticSinkAdapter = new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance);
+            using var store = MemoryStore.CreateScratch(diagnosticSinkAdapter, Path.Join(root.FullName, "payloads"), 8192, 128L << 20, 128, 1L << 30);
             var firstHash = MemoryStore.OwnedRecords.Hash(store, [0]);
             var first = MemoryStore.ScratchMaintenance.Segment(store, firstHash);
             var (secondKey, secondHash, second) = FindAnotherSegment(store, first);
@@ -301,6 +316,20 @@ public sealed class ScratchPressureTests
         {
             root.Delete(true);
         }
+    }
+
+    private static async Task AssertMaintenancePublishesAsync(MemoryStore store, byte secondKey, TimeSpan timeout)
+    {
+        var maintenance = Task.Factory.StartNew(
+            () => MemoryStore.ScratchMaintenance.Run(store, 0),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+        var blocked = await maintenance.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+        _ = await Assert.That(blocked.Published).IsTrue();
+        var read = Task.Factory.StartNew(() => store.Get([secondKey], [], 0, out _), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var size = await read.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+        _ = await Assert.That(size).IsEqualTo("second"u8.Length);
     }
 
     private static (byte Key, ulong Hash, DiskStore Store) FindAnotherSegment(MemoryStore store, DiskStore excluded)

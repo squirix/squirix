@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics.Metrics;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
@@ -21,7 +20,7 @@ internal static class CachePipelineRegistration
 {
     internal static NodeServices AddSquirixCachePipeline(this NodeServices services, bool persistenceEnabled = false, bool metricsEnabled = false, bool admitBeforeCommit = false, string? orderedReadCacheName = null)
     {
-        _ = services.Own(static sp => new RequestCacheAdapter<StoredValue>(sp.Require<NodeCache<StoredValue>>()));
+        _ = services.Own(static sp => new RequestCacheAdapter<StoredValue>(sp.Require<ICacheOwner<StoredValue>>()));
 
         AddOwnershipGuardLayer(services, persistenceEnabled, orderedReadCacheName);
         AddCacheDecoratorChain(services, metricsEnabled, admitBeforeCommit);
@@ -65,7 +64,7 @@ internal static class CachePipelineRegistration
     internal static MemoryAdmissionCacheDecorator<StoredValue> CreateAdmissionDecorator(
         IRequestCache<StoredValue> local,
         PressureGate gate,
-        ICacheEntrySizeEstimator<StoredValue> estimator,
+        IAdmissionSizeEstimator<StoredValue> estimator,
         Func<string, string, string, bool>? hasRecordedOutcome)
     {
         var replicated = local as ReplicatedCache;
@@ -111,7 +110,7 @@ internal static class CachePipelineRegistration
             _ = services.Own(static sp => CreateAdmissionDecorator(
                 ResolveLocalCache(sp),
                 sp.Require<PressureGate>(),
-                sp.Require<ICacheEntrySizeEstimator<StoredValue>>(),
+                sp.Require<IAdmissionSizeEstimator<StoredValue>>(),
                 HasRecordedOutcome(sp)));
         }
 

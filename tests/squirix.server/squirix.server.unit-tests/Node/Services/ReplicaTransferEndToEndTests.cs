@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
@@ -146,11 +145,11 @@ public sealed class ReplicaTransferEndToEndTests : ServerUnitTestBase
 
         internal Rig(ReplicaStateHarness harness)
         {
-            Cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+            Cache = TestCache.CreateStoredValue(TimeProvider.System, committedRecords: true);
             Gateway = new RoutedGateway(harness) { FollowerDown = true };
         }
 
-        internal NodeCache<StoredValue> Cache { get; }
+        internal ICacheOwner<StoredValue> Cache { get; }
 
         internal ReplicaGroupCommitter Committer => _committer ?? ThrowNotOpen<ReplicaGroupCommitter>();
 

@@ -4,7 +4,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
@@ -92,7 +91,7 @@ public sealed class Utf8PersistenceTests : NodeIntegrationTestBase
         var response = await mutations.UpdateAsync(parsed, cancellationToken);
 
         _ = await Assert.That(response.Updated).IsTrue();
-        var hit = node.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey(cacheName, key), cancellationToken);
+        var hit = node.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(cacheName, key), cancellationToken);
         _ = await Assert.That(hit.Value.Memory.Span.SequenceEqual(bytes)).IsTrue();
         _ = await Assert.That(Encoding.UTF8.GetString(hit.Value.Bytes)).IsEqualTo(replacement);
     }

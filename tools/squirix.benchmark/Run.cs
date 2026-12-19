@@ -104,12 +104,11 @@ internal static class Run
         for (var bucket = 0; bucket < samples.Length; bucket++)
         {
             rank -= samples[bucket];
-            if (rank <= 0)
-            {
-                var shift = Math.Max(0, (bucket / Subdivisions) - 1);
-                var lower = long.CreateChecked(bucket - (shift * Subdivisions)) << shift;
-                return TimeSpan.FromTicks(lower + ((1L << shift) - 1)).TotalMilliseconds;
-            }
+            if (rank > 0)
+                continue;
+            var shift = Math.Max(0, (bucket / Subdivisions) - 1);
+            var lower = long.CreateChecked(bucket - (shift * Subdivisions)) << shift;
+            return TimeSpan.FromTicks(lower + ((1L << shift) - 1)).TotalMilliseconds;
         }
 
         throw new InvalidOperationException("The latency histogram did not contain the requested percentile.");

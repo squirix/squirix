@@ -2,7 +2,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Serialization.Wire;
@@ -37,7 +36,7 @@ public sealed class EpochExpirationTests : ServerUnitTestBase
     public async Task EpochMappingKeepsEntryExpiredTest(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch.AddDays(1));
-        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
+        var cache = TestCache.Create<string>(clock);
         var entry = new NodeCacheEntry<string>("expired", expiresUtc: DateTime.UnixEpoch);
         cache.Set(CacheKey.Default("direct"), entry, cancellationToken);
         var wire = CacheEntryWire.Parser.ParseFrom(entry.MapToWire().ToByteArray());

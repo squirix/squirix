@@ -1,7 +1,6 @@
 using System;
 using System.Text;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Endpoint;
@@ -31,7 +30,7 @@ public class KeyValidationBenchmarks
         _key = new string('k', KeyLength);
         _asciiKey = Encoding.UTF8.GetBytes(_key);
         _multibyteKey = Encoding.UTF8.GetBytes(new string('中', KeyLength));
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System, committedRecords: true);
         _operations = new InboundEndpointCacheOperations<StoredValue>(new RequestCacheAdapter<StoredValue>(physical));
         _ = _operations.ForCache(CacheName);
     }

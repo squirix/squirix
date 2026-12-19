@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.App;
@@ -33,7 +32,7 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
     {
         const string cacheName = "resp";
         const string key = "k";
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null);
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
         var local = new RequestCacheAdapter<StoredValue>(cache);
         var accounting = IMemoryUsageAccounting.Mock(MockBehavior.Strict);
         _ = accounting.ReadEstimatedBytes().Returns(memberPressure ? 0 : 9600);
@@ -42,7 +41,7 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
         var gate = new PressureGate(pressure, accounting.Object, "node", null);
         var factory = new ReplicaMutationFactory(local, "node", 1UL, TimeProvider.System, NullLogger.Instance)
         {
-            ReplacementAdmission = new ReplacementAdmission<StoredValue>(gate, new CacheEntrySizeEstimator<StoredValue>()),
+            ReplacementAdmission = new ReplacementAdmission<StoredValue>(gate, new AdmissionSizeEstimator<StoredValue>()),
             HasMemberPressure = () => memberPressure,
         };
         var large = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('a', 1024)) };
@@ -69,8 +68,8 @@ public sealed class ReplicaReplacementAdmissionTests : IsolatedStorageTestBase
     [Timeout(30_000)]
     public async Task QueuedReplacementsRespectBudget(bool firstIsSet, CancellationToken cancellationToken)
     {
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var physical = TestCache.CreateStoredValue(TimeProvider.System);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         var original = Entry();
         var replacement = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('b', 512)), Version = 1 };

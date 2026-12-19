@@ -36,11 +36,13 @@ public sealed class CatalogCheckpointSuccessorTests
         partial.ValidateSuccessor(partial with { Revision = 13 });
         var progressed = partial.Transfers[0] with { Cursor = Upper, CursorIndex = 13, Batch = null };
         partial.ValidateSuccessor(partial with { Revision = 13, Transfers = [progressed] });
-        Reject(partial, partial with
-        {
-            Revision = 13,
-            Transfers = [progressed with { Cursor = new HandoffBoundary("ff", "01") }],
-        });
+        Reject(
+            partial,
+            partial with
+            {
+                Revision = 13,
+                Transfers = [progressed with { Cursor = new HandoffBoundary("ff", "01") }],
+            });
 
         var final = Decided(null);
         var target = final.Slots!.Move(0, final.Slots.Find(0), Target, 13);
@@ -96,8 +98,7 @@ public sealed class CatalogCheckpointSuccessorTests
     public void RejectsRetiredMetadataIdentity()
     {
         var original = CatalogMembership.Bootstrap(Manifest(), 1);
-        var members = new CatalogMembership(Cluster, 3, original.Admissions
-            .Add(new CatalogAdmission(Node("delta"), Source, 2)).Add(new CatalogAdmission(Node("echo"), Target, 3)));
+        var members = new CatalogMembership(Cluster, 3, original.Admissions.Add(new CatalogAdmission(Node("delta"), Source, 2)).Add(new CatalogAdmission(Node("echo"), Target, 3)));
         var plan = new CatalogLearnerPlan(Source, Cluster, "delta", "alpha");
         var first = new CatalogLearnerAssignment(plan, 4, new CatalogLearnerProof(Cluster, Source, 2, 4), 5, new CatalogLearnerPromotion(Cluster, Source, 6, 2), 6);
         var voting = new CatalogMetadataVoting(6, 2, ["delta", "bravo", "charlie"], new string('A', 64));
@@ -122,11 +123,14 @@ public sealed class CatalogCheckpointSuccessorTests
 
     private static GenesisManifest Manifest() => new(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
 
-    private static CatalogNodeIdentity Node(string name) =>
-        new(name, Guid.NewGuid(), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    private static CatalogNodeIdentity Node(string name) => new(
+        name,
+        Guid.NewGuid(),
+        new Uri($"https://{name}.example:5100"),
+        new Uri($"https://{name}.example:6100"),
+        new Uri($"rediss://{name}.example:7100"));
 
-    private static void Reject(CatalogCheckpoint checkpoint) =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(checkpoint, static state => state.Validate());
+    private static void Reject(CatalogCheckpoint checkpoint) => _ = NodeExceptionAssert.For<InvalidDataException>().Throws(checkpoint, static state => state.Validate());
 
     private static CatalogCheckpoint Decided(HandoffBoundary? upper)
     {
@@ -138,6 +142,9 @@ public sealed class CatalogCheckpointSuccessorTests
         };
     }
 
-    private static void Reject(CatalogCheckpoint current, CatalogCheckpoint successor) =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws((current, successor), static pair => pair.current.ValidateSuccessor(pair.successor));
+    private static void Reject(CatalogCheckpoint current, CatalogCheckpoint successor) => _ = NodeExceptionAssert.For<InvalidDataException>()
+                                                                                                                 .Throws(
+                                                                                                                      (current, successor),
+                                                                                                                      static pair => pair.current.ValidateSuccessor(
+                                                                                                                          pair.successor));
 }

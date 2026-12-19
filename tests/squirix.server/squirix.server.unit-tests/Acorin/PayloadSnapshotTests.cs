@@ -1,8 +1,9 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
-using Squirix.Server.Core;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
@@ -18,13 +19,13 @@ public sealed class PayloadSnapshotTests
     [Test]
     public async Task ReusesSnapshotUntilReplacement()
     {
-        using var store = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
-        var reference = store.Write(StoredValue.FromText("first"), default);
+        using var store = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
+        var reference = store.Write(SlotValue.FromText("first"), default);
         var first = store.Read(reference);
         var reread = store.Read(reference);
         _ = await Assert.That(first.Memory.Equals(reread.Memory)).IsTrue();
 
-        var updated = store.Write(StoredValue.FromText("second"), reference);
+        var updated = store.Write(SlotValue.FromText("second"), reference);
         var replacement = store.Read(updated);
         _ = await Assert.That(replacement.Memory.Span.SequenceEqual("second"u8)).IsTrue();
         _ = await Assert.That(first.Memory.Span.SequenceEqual("first"u8)).IsTrue();

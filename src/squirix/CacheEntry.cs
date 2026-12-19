@@ -8,11 +8,6 @@ namespace Squirix;
 [Immutable]
 public sealed class CacheEntry<T>
 {
-    /// <summary>Initializes a new instance of the <see cref="CacheEntry{T}" /> class.</summary>
-    public CacheEntry()
-    {
-    }
-
     /// <summary>
     /// Gets the relative expiration, measured from the entry write time. An entry read from the cache does not fill it: its deadline is
     /// reported through <see cref="ExpiresUtc" /> only.

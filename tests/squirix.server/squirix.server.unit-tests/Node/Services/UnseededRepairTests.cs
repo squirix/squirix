@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
@@ -221,7 +220,7 @@ public sealed class UnseededRepairTests : IsolatedStorageTestBase
     private static ReplicaStateTransfers Transfers(ScriptedTransferGateway gateway, ScriptedStatusGateway statuses, CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        var cache = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var cache = TestCache.CreateStoredValue(clock, committedRecords: true);
         for (var i = 1; i <= 3; i++)
             cache.Set(new CacheKey("cache", $"k{i}"), new NodeCacheEntry<StoredValue>(StoredValue.FromText($"v{i}")), cancellationToken);
 

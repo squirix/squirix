@@ -86,16 +86,17 @@ public sealed class ParallelHandoffElectionTests
         _ = await Assert.That(model.Read(1, 0) is { Value: 73 }).IsTrue();
     }
 
-    private static void Advance(ParallelHandoff model, ParallelHandoff.Move move, int phase) => Require(phase switch
-    {
-        1 => model.Transfers.Freeze(move),
-        2 => model.Transfers.Seal(move),
-        3 => model.Transfers.Decide(move, move),
-        4 => model.Transfers.Prepare(move),
-        5 => model.Transfers.Activate(move),
-        6 => model.Transfers.Release(move),
-        _ => throw new ArgumentOutOfRangeException(nameof(phase)),
-    });
+    private static void Advance(ParallelHandoff model, ParallelHandoff.Move move, int phase) => Require(
+        phase switch
+        {
+            1 => model.Transfers.Freeze(move),
+            2 => model.Transfers.Seal(move),
+            3 => model.Transfers.Decide(move, move),
+            4 => model.Transfers.Prepare(move),
+            5 => model.Transfers.Activate(move),
+            6 => model.Transfers.Release(move),
+            _ => throw new ArgumentOutOfRangeException(nameof(phase)),
+        });
 
     private static void Require(bool condition)
     {

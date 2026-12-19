@@ -3,7 +3,6 @@ using System.Diagnostics.Metrics;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -32,8 +31,8 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
     [Test]
     public async Task OversizedObjectUsageRejectedPastLimit(CancellationToken cancellationToken)
     {
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var physical = TestCache.CreateStoredValue(TimeProvider.System);
         var accounting = new MemoryUsageAccounting(physical);
         var options = new PressureOptions
         {
@@ -56,8 +55,8 @@ public sealed class AdmissionObjectEntryTests : DisposableServerUnitTestBase
     [Test]
     public async Task RemoveExpirationSkipsRead(CancellationToken cancellationToken)
     {
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, estimator);
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var physical = TestCache.CreateStoredValue(TimeProvider.System);
         var inner = new RequestCacheAdapter<StoredValue>(physical);
         await inner.SetEntryAsync(UnitMutationOpIds.Default, new CacheKey(CacheName, "a"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("value"), 1, DateTime.UtcNow.AddHours(1)), cancellationToken);
         var options = new PressureOptions { MaxEstimatedCacheBytes = 1, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };

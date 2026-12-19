@@ -5,7 +5,6 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -54,7 +53,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     internal required List<(GroupMemberState First, GroupMemberState Second)> BarrierStates { get; init; }
 
     /// <summary>Gets the cache of the node.</summary>
-    internal required NodeCache<StoredValue> Cache { get; init; }
+    internal required ICacheOwner<StoredValue> Cache { get; init; }
 
     /// <summary>Gets the clock of the receiver and of the cache.</summary>
     internal required FakeTimeProvider Clock { get; init; }
@@ -114,14 +113,12 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
     /// <param name="dir">The node data directory; a complete copy holding two entries is seeded in it when the group has no copy yet.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <param name="options">The receiver options, the defaults when not set.</param>
-    /// <param name="estimator">The estimator of the cache, the typed one when not set.</param>
     /// <param name="decorateSinkCache">Wraps the cache the sink writes through, so a test can refuse a write as the journal quota does; the sink writes straight through when not set.</param>
     /// <returns>The harness, over an empty cache.</returns>
     internal static async Task<ReplicaStateHarness> OpenAsync(
         TempDirectory dir,
         CancellationToken cancellationToken,
         ReplicaTransferOptions? options = null,
-        ICacheEntrySizeEstimator<StoredValue>? estimator = null,
         Func<IRequestCache<StoredValue>, IRequestCache<StoredValue>>? decorateSinkCache = null)
     {
         if (!File.Exists(GroupStoragePaths.GetMetadataPath(dir, GroupId)))
@@ -131,7 +128,7 @@ internal sealed class ReplicaStateHarness : IAsyncDisposable
         var logOptions = new FollowerLogOptions { TimeProvider = clock, ShutdownTimeProvider = TimeProvider.System };
         var registry = new ReplicaGroupRegistry(dir, [GroupId], 3, TransferFixtures.Fingerprint, 1UL, NullLoggerFactory.Instance, logOptions) { ElectionClock = clock };
         await registry.OpenAsync(cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, estimator ?? new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         var meter = new Meter("state-harness");
         var local = new RequestCacheAdapter<StoredValue>(physical);
         var events = new EventRecordingLogger();

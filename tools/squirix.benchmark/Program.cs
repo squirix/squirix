@@ -13,10 +13,9 @@ namespace Squirix.Benchmark;
 internal static class Program
 {
     private const string Usage = "Usage: squirix-bench <endpoint> <cache> <get|set> [operations=10000] [concurrency=16] [--warmup <seconds>]\n" +
-        "       squirix-bench <endpoint> <cache> <get|set> --duration <seconds> [--concurrency <count>] [--warmup <seconds>]\n" +
-        "Output: --format text (default) or --format json.\n" +
-        "        --output <path> writes the report to a new file instead of stdout.\n" +
-        "Native SDK: tcp:// or https://. RESP: redis:// or rediss:// with an explicit port.";
+                                 "       squirix-bench <endpoint> <cache> <get|set> --duration <seconds> [--concurrency <count>] [--warmup <seconds>]\n" +
+                                 "Output: --format text (default) or --format json.\n" + "        --output <path> writes the report to a new file instead of stdout.\n" +
+                                 "Native SDK: tcp:// or https://. RESP: redis:// or rediss:// with an explicit port.";
 
     private static async Task<int> Main(string[] args)
     {
@@ -34,12 +33,14 @@ internal static class Program
         }
 
         using var cancellation = new CancellationTokenSource();
-        ConsoleCancelEventHandler interrupt = (_, signal) =>
+
+        void Interrupt(object? o, ConsoleCancelEventArgs signal)
         {
             signal.Cancel = true;
             _ = cancellation.CancelAsync();
-        };
-        Console.CancelKeyPress += interrupt;
+        }
+
+        Console.CancelKeyPress += Interrupt;
         try
         {
             var token = Environment.GetEnvironmentVariable("SQUIRIX_BENCH_BEARER_TOKEN");
@@ -68,7 +69,7 @@ internal static class Program
         }
         finally
         {
-            Console.CancelKeyPress -= interrupt;
+            Console.CancelKeyPress -= Interrupt;
         }
     }
 
@@ -100,9 +101,10 @@ internal static class Program
         var timed = options.Duration > TimeSpan.Zero;
         var scheme = options.Endpoint.Scheme;
         var tls = string.Equals(scheme, "https", StringComparison.Ordinal) || string.Equals(scheme, "rediss", StringComparison.Ordinal);
+        var protocol = options.Resp ? "resp" : "sdk";
         var report = new Report(
             1,
-            options.Resp ? "resp" : "sdk",
+            protocol,
             tls,
             options.Workload,
             options.WorkerCount,
@@ -117,10 +119,7 @@ internal static class Program
         return JsonSerializer.Serialize(report, ReportJsonContext.Default.Report);
     }
 
-    private static async Task<(long Operations, TimeSpan Elapsed, double P50, double P99)> MeasureNativeAsync(
-        Options options,
-        string? token,
-        CancellationToken cancellationToken)
+    private static async Task<(long Operations, TimeSpan Elapsed, double P50, double P99)> MeasureNativeAsync(Options options, string? token, CancellationToken cancellationToken)
     {
         var client = await SquirixClient.ConnectAsync(
             settings =>
@@ -148,10 +147,7 @@ internal static class Program
         }
     }
 
-    private static async Task<(long Operations, TimeSpan Elapsed, double P50, double P99)> MeasureRespAsync(
-        Options options,
-        string? token,
-        CancellationToken cancellationToken)
+    private static async Task<(long Operations, TimeSpan Elapsed, double P50, double P99)> MeasureRespAsync(Options options, string? token, CancellationToken cancellationToken)
     {
         var endpoint = options.Endpoint;
         var tls = string.Equals(endpoint.Scheme, "rediss", StringComparison.Ordinal);

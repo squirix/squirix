@@ -59,24 +59,22 @@ public sealed class CatalogSlotMapTests
     [Test]
     [Arguments(4095)]
     [Arguments(4097)]
-    public void RejectsOverlapOrGap(int nextStart) =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            nextStart,
-            static start => _ = new CatalogSlotMap(3, [new CatalogSlotRange(0, 4096, Source, 1), new CatalogSlotRange(start, 16384, Target, 1)]));
+    public void RejectsOverlapOrGap(int nextStart) => _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+        nextStart,
+        static start => _ = new CatalogSlotMap(3, [new CatalogSlotRange(0, 4096, Source, 1), new CatalogSlotRange(start, 16384, Target, 1)]));
 
     /// <summary>Rejects a map with trailing unassigned slots.</summary>
     [Test]
-    public void RejectsIncompleteServingMap() =>
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            Source, static group => _ = new CatalogSlotMap(3, [new CatalogSlotRange(0, 16383, group, 1)]));
+    public void RejectsIncompleteServingMap() => _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
+        Source,
+        static group => _ = new CatalogSlotMap(3, [new CatalogSlotRange(0, 16383, group, 1)]));
 
     /// <summary>Rejects proposals based on a stale ownership observation.</summary>
     [Test]
     public void RejectsMoveWithStaleEpoch()
     {
         var map = new CatalogSlotMap(5, [new CatalogSlotRange(0, 16384, Source, 7)]);
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(
-            map, static inner => _ = inner.Move(1, new CatalogSlotRange(0, 16384, Source, 6), Target, 6));
+        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(map, static inner => _ = inner.Move(1, new CatalogSlotRange(0, 16384, Source, 6), Target, 6));
     }
 
     /// <summary>Rejects restored ownership with an older epoch or another owner at the same epoch.</summary>

@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Layout;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.UnitTests.Support;
@@ -20,7 +23,7 @@ namespace Squirix.Server.UnitTests.Acorin;
 [Immutable]
 public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
 {
-    private static readonly CacheKey Key = CacheKey.Default("k");
+    private static readonly SlotKey Key = SlotKey.Default("k");
 
     /// <summary>A conditional add finds the expired entry present and leaves it in place.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
@@ -29,7 +32,7 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
     {
         var (cache, _) = CreateExpired(cancellationToken);
 
-        _ = await Assert.That(cache.TryAdd(Key, new NodeCacheEntry<string>("new"), cancellationToken)).IsFalse();
+        _ = await Assert.That(cache.TryAdd(Key, new SlotEntry<string>("new"), cancellationToken)).IsFalse();
         _ = await Assert.That(cache.GetValue(Key, cancellationToken).Value).IsEqualTo("old");
     }
 
@@ -40,7 +43,7 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
     {
         var (cache, deadline) = CreateExpired(cancellationToken);
 
-        var entries = new List<(CacheKey Key, NodeCacheEntry<string> Entry)>();
+        var entries = new List<(SlotKey Key, SlotEntry<string> Entry)>();
         await foreach (var item in cache.EnumerateLiveAsync(cancellationToken))
             entries.Add(item);
 
@@ -63,8 +66,8 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
 
         _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(deadline);
         _ = await Assert.That(value.Found).IsTrue();
-        _ = await Assert.That(withDeadline).IsEqualTo(new NodeCacheValueRead<string>(true, "old", deadline));
-        ICacheStats stats = cache;
+        _ = await Assert.That(withDeadline).IsEqualTo(new SlotRead<string>(true, "old", deadline));
+        var stats = cache;
         _ = await Assert.That(stats.EntryCount).IsEqualTo(1);
     }
 
@@ -84,9 +87,9 @@ public sealed class CommittedExpiryCacheTests : ServerUnitTestBase
     private static (NodeCache<string> Cache, DateTime Deadline) CreateExpired(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider();
-        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var cache = new NodeCache<string>(clock, new EntrySizeEstimator<string>(), expiry: DeadlineAuthority.CommittedRecords);
         var deadline = clock.GetUtcNow().UtcDateTime.AddSeconds(1);
-        cache.Set(Key, new NodeCacheEntry<string>("old", 1, deadline), cancellationToken);
+        cache.Set(Key, new SlotEntry<string>("old", 1, deadline), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(2));
         return (cache, deadline);
     }

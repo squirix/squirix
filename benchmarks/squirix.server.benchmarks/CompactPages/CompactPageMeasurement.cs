@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Threading;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Benchmarks.CompactPages;
@@ -354,7 +353,7 @@ internal static class CompactPageMeasurement
 
     private sealed class Subject
     {
-        private readonly NodeCache<StoredValue>? _current;
+        private readonly ICacheOwner<StoredValue>? _current;
         private readonly CompactPageCache? _compact;
 
         internal Subject(bool compact, bool binary)
@@ -363,7 +362,7 @@ internal static class CompactPageMeasurement
             if (compact)
                 _compact = new CompactPageCache();
             else
-                _current = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+                _current = BenchmarkCache.CreateStoredValue(TimeProvider.System);
         }
 
         internal StoredValueKind Kind { get; }

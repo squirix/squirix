@@ -4,6 +4,9 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Staging;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
@@ -22,7 +25,7 @@ public sealed class SegmentedScratchTests
     [Test]
     public async Task StalledSegmentDoesNotBlockAnotherSegment()
     {
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var first = routes[0];
@@ -38,8 +41,7 @@ public sealed class SegmentedScratchTests
                 throw new TimeoutException("Timed out waiting to release the stalled segment.");
         };
 
-        var firstWrite = Task.Factory.StartNew(
-            () => store.Set(first.Key, value), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var firstWrite = Task.Factory.StartNew(() => store.Set(first.Key, value), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         var secondWrite = Task.CompletedTask;
         try
         {
@@ -75,7 +77,7 @@ public sealed class SegmentedScratchTests
     public async Task ScratchQuotaIsSharedAcrossSegments()
     {
         const long budget = 128L << 20;
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, budget);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), budget);
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var first = routes[0];
@@ -86,8 +88,7 @@ public sealed class SegmentedScratchTests
         store.Set(first.Key, value);
         var allocated = store.AllocatedBackingBytes;
 
-        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws(
-            (Store: store, second.Key, Value: value), static state => state.Store.Set(state.Key, state.Value));
+        _ = NodeExceptionAssert.For<ScratchCapacityException>().Throws((Store: store, second.Key, Value: value), static state => state.Store.Set(state.Key, state.Value));
 
         _ = await Assert.That(store.AllocatedBackingBytes).IsEqualTo(allocated);
         _ = await Assert.That(allocated > OffloadedBytes && allocated < budget).IsTrue();
@@ -101,7 +102,7 @@ public sealed class SegmentedScratchTests
     [Test]
     public async Task CompactionPreservesSpilledValues()
     {
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var payload = new byte[4096];
@@ -144,8 +145,8 @@ public sealed class SegmentedScratchTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            using var legacy = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.FullName, "legacy"), 8192, 128L << 20, 1024);
-            using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance, scratchRoot: folder.FullName);
+            using var legacy = MemoryStore.CreateScratch(new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance), Path.Join(folder.FullName, "legacy"), 8192, 128L << 20, 1024);
+            using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance), scratchRoot: folder.FullName);
             var segmented = payloads.BackingStore!.LayoutBudget;
             var original = legacy.LayoutBudget;
             _ = await Assert.That(original.ScratchMirrorBytes).IsEqualTo(0L);
@@ -171,8 +172,14 @@ public sealed class SegmentedScratchTests
     [Arguments(128, 8)]
     public async Task RoutesMatchResidentGroups(int maxSets, int expectedSegments)
     {
-        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
-        using var store = MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.Path, "routing"), 8192, 128L << 20, maxSets, 256L << 20);
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
+        using var store = MemoryStore.CreateScratch(
+            new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
+            Path.Join(folder.Path, "routing"),
+            8192,
+            128L << 20,
+            maxSets,
+            256L << 20);
         var expected = new Dictionary<int, DiskStore>();
         var observed = new HashSet<DiskStore>();
         for (var value = 0; value < 1024; value++)
@@ -194,21 +201,20 @@ public sealed class SegmentedScratchTests
     public async Task FullVolumeFaultIsScopedToOneSegment()
     {
         const string failure = "Injected full volume during flush.";
-        using var payloads = PayloadStore.Create(NullLogger<PayloadStore>.Instance);
+        using var payloads = PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance));
         var store = payloads.BackingStore!;
         var routes = FindRoutes(store);
         var first = routes[0];
         var second = routes[1];
         first.Segment.BeforeExtentFlush = static () => throw new IOException(
-            failure, OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace);
+            failure,
+            OperatingSystem.IsWindows() ? ScratchCapacityException.WindowsDiskFull : ScratchCapacityException.UnixNoSpace);
 
         first.Segment.Set(first.Hash, first.Key, new byte[4 << 20], 0);
         var sync = NodeExceptionAssert.For<IOException>().Throws(first.Segment, static segment => segment.Sync());
         _ = await Assert.That(sync.Message).IsEqualTo(failure);
-        _ = NodeExceptionAssert.For<IOException>().Throws(first, static route =>
-            _ = route.Segment.GetUnderResidentStripe(route.Hash, route.Key, [], 0, out _));
-        var rejected = NodeExceptionAssert.For<ScratchCapacityException>().Throws(first, static route =>
-            route.Segment.Set(route.Hash, route.Key, "new"u8, 0));
+        _ = NodeExceptionAssert.For<IOException>().Throws(first, static route => _ = route.Segment.GetUnderResidentStripe(route.Hash, route.Key, [], 0, out _));
+        var rejected = NodeExceptionAssert.For<ScratchCapacityException>().Throws(first, static route => route.Segment.Set(route.Hash, route.Key, "new"u8, 0));
         _ = await Assert.That(rejected.SegmentUnavailable).IsTrue();
 
         _ = await Assert.That(payloads.TryWriteKeyed(first.Key, [], new byte[OffloadedBytes], true, first.Hash)).IsFalse();

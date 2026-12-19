@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
@@ -151,7 +150,7 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
     /// <exception cref="TimeoutException">Some keys did not hold their value within the bound.</exception>
     private static async Task AssertValuesAsync(ITestNodeHost host, Dictionary<string, string> expected, CancellationToken cancellationToken)
     {
-        var local = host.GetRequiredService<NodeCache<StoredValue>>();
+        var local = host.GetRequiredService<ICacheOwner<StoredValue>>();
         try
         {
             await (Local: local, Expected: expected).WaitUntilValueAsync(
@@ -231,7 +230,7 @@ public sealed class WipedNodeTests : NodeIntegrationTestBase
     /// <param name="expected">The expected value of every key.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The keys that are missing or hold another value.</returns>
-    private static List<string> FindMismatches(NodeCache<StoredValue> local, Dictionary<string, string> expected, CancellationToken cancellationToken)
+    private static List<string> FindMismatches(ICacheOwner<StoredValue> local, Dictionary<string, string> expected, CancellationToken cancellationToken)
     {
         var mismatches = new List<string>();
         foreach (var (key, value) in expected)

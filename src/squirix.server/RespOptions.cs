@@ -11,11 +11,6 @@ public sealed class RespOptions
     internal const string DefaultBindAddress = "127.0.0.1";
     internal const int DefaultPort = 6379;
 
-    /// <summary>Initializes a new instance of the <see cref="RespOptions" /> class with the listener enabled on the IPv4 loopback address.</summary>
-    public RespOptions()
-    {
-    }
-
     /// <summary>Gets a value indicating whether the RESP listener starts. The default is enabled.</summary>
     public bool Enabled { get; init; } = true;
 

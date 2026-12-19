@@ -1,6 +1,6 @@
 using System;
 using System.Threading;
-using Squirix.Server.Acorin;
+using Squirix.Server.Core;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
@@ -21,11 +21,11 @@ internal sealed class RecoveryScenarioBuilder : IDisposable
         DataDir = dir;
         Persistence = new PersistenceOptions { DataDir = dir, JournalMaxSegmentMb = 16 };
         Ledger = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        Cache = new NodeCache<object?>(TimeProvider.System, new CacheEntrySizeEstimator<object?>());
+        Cache = TestCache.Create<object?>(TimeProvider.System);
     }
 
     /// <summary>Gets the cache populated by recovery.</summary>
-    internal NodeCache<object?> Cache { get; }
+    internal ICacheOwner<object?> Cache { get; }
 
     /// <summary>Gets the scenario data directory.</summary>
     internal string DataDir { get; }

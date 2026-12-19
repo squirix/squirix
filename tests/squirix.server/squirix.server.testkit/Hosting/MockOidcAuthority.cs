@@ -170,16 +170,13 @@ public sealed class MockOidcAuthority : IAsyncDisposable
     {
         var firstLine = request.IndexOf("\r\n"u8);
         byte[]? payload = null;
-        if (firstLine >= 0)
-        {
-            var start = request[..firstLine];
-            if (start.StartsWith("GET /.well-known/openid-configuration HTTP/1."u8))
-                payload = discovery;
-            else if (start.StartsWith("GET /.well-known/jwks HTTP/1."u8))
-                payload = jwks;
-        }
-
-        return payload;
+        if (firstLine < 0)
+            return payload;
+        var start = request[..firstLine];
+        if (start.StartsWith("GET /.well-known/openid-configuration HTTP/1."u8))
+            return discovery;
+        var startsWith = start.StartsWith("GET /.well-known/jwks HTTP/1."u8);
+        return startsWith ? jwks : payload;
     }
 
     private async Task ServeAsync(byte[] discovery, byte[] jwks, CancellationToken stopping)

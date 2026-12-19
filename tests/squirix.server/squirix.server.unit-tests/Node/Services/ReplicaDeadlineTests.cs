@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -165,7 +164,7 @@ public sealed class ReplicaDeadlineTests : ServerUnitTestBase
 
     private static RequestCacheAdapter<StoredValue> NewCache(TimeProvider clock)
     {
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = TestCache.CreateStoredValue(clock);
         return new RequestCacheAdapter<StoredValue>(physical);
     }
 }

@@ -103,7 +103,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
-        return new(
+        return new ValueTask<bool>(
         _committers.ForKey(cacheName, key).CommitRemoveAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
     }
 
@@ -112,7 +112,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
-        return new(
+        return new ValueTask<bool>(
         _committers.ForKey(cacheName, key).CommitRemoveExpirationAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
     }
 
@@ -127,7 +127,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
 
-        return new(_committers.ForKey(cacheName, key).CommitSetAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+        return new ValueTask(_committers.ForKey(cacheName, key).CommitSetAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
     }
 
     /// <inheritdoc />
@@ -141,7 +141,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
 
-        return new(_committers.ForKey(cacheName, key).CommitReplaceEntryAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+        return new ValueTask<bool>(_committers.ForKey(cacheName, key).CommitReplaceEntryAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
     }
 
     /// <inheritdoc />
@@ -149,7 +149,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
-        return new(_committers.ForKey(cacheName, key).CommitTouchAsync(operationId, cacheName, key, expiration, cancellationToken, request?.LogScope));
+        return new ValueTask<bool>(_committers.ForKey(cacheName, key).CommitTouchAsync(operationId, cacheName, key, expiration, cancellationToken, request?.LogScope));
     }
 
     /// <inheritdoc />

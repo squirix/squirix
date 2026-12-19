@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -53,7 +52,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
         var persistence = new PersistenceOptions { DataDir = Dir, JournalMaxSegmentMb = 1 };
         await ApplyThroughJournalAsync(persistence, clock, records, cancellationToken);
         var recovered = await RecoverAsync(persistence, clock, cancellationToken);
-        var direct = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var direct = TestCache.CreateStoredValue(clock);
         var directCache = new RequestCacheAdapter<StoredValue>(direct);
         foreach (var record in records)
             await ReplicaCacheApplier.ApplyAsync(directCache, in record, cancellationToken);
@@ -87,7 +86,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
             NullLoggerFactory.Instance,
             clock,
             out _);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = TestCache.CreateStoredValue(clock);
         var cache = new JournalLoggingCacheDecorator<StoredValue>(
             new RequestCacheAdapter<StoredValue>(physical),
             journal,
@@ -107,7 +106,7 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
 
     private static async Task<List<ReplicaLogRecord>> PrepareRecordsAsync(FakeTimeProvider clock, CancellationToken cancellationToken)
     {
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = TestCache.CreateStoredValue(clock);
         var cache = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(cache, "g1", 1UL, clock, NullLogger.Instance);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["t"] = "1" }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -118,10 +117,10 @@ public sealed class ReplicaJournalPrecisionTests : IsolatedStorageTestBase
         return records;
     }
 
-    private static async Task<NodeCache<StoredValue>> RecoverAsync(PersistenceOptions persistence, TimeProvider clock, CancellationToken cancellationToken)
+    private static async Task<ICacheOwner<StoredValue>> RecoverAsync(PersistenceOptions persistence, TimeProvider clock, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var cache = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = TestCache.CreateStoredValue(clock);
         var dependencies = new RecoveryDependencies<StoredValue>(
             persistence,
             manifestStore,

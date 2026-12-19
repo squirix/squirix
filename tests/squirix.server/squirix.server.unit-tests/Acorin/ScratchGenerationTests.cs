@@ -4,6 +4,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Staging;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using TUnit.Assertions;
@@ -23,7 +25,7 @@ public sealed class ScratchGenerationTests
     [Test]
     public async Task ReaderAndFlushKeepOldGeneration()
     {
-        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -73,7 +75,7 @@ public sealed class ScratchGenerationTests
     [Test]
     public async Task FailedCandidateWriteReturnsQuota()
     {
-        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -81,8 +83,7 @@ public sealed class ScratchGenerationTests
         var charged = store.AllocatedBackingBytes;
         var candidate = new Candidate();
         segment.BeforeScratchCandidateWrite = static () => throw new IOException("Injected candidate write failure.");
-        var error = NodeExceptionAssert.For<IOException>().Throws(
-            (Store: store, Candidate: candidate), static state => _ = state.Store.Compact(0, state.Candidate.Open, false));
+        var error = NodeExceptionAssert.For<IOException>().Throws((Store: store, Candidate: candidate), static state => _ = state.Store.Compact(0, state.Candidate.Open, false));
         segment.BeforeScratchCandidateWrite = null;
 
         _ = await Assert.That(error.Message).IsEqualTo("Injected candidate write failure.");
@@ -100,7 +101,7 @@ public sealed class ScratchGenerationTests
     public async Task RetiredFlushFailureKeepsNewGeneration()
     {
         const string failure = "Injected retired extent flush failure.";
-        using var folder = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.GetTempPath());
+        using var folder = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.GetTempPath());
         using var store = CreateStore(folder);
         var hash = MemoryStore.OwnedRecords.Hash(store, Key);
         var segment = MemoryStore.ScratchMaintenance.Segment(store, hash);
@@ -135,11 +136,15 @@ public sealed class ScratchGenerationTests
         _ = await Assert.That(disposeError.Message).IsEqualTo(failure);
     }
 
-    private static MemoryStore CreateStore(ScratchDirectory folder) =>
-        MemoryStore.CreateScratch(NullLogger<MemoryStore>.Instance, Path.Join(folder.Path, "engine"), 8192, 68L << 20, 1, 256L << 20);
+    private static MemoryStore CreateStore(ScratchDirectory folder) => MemoryStore.CreateScratch(
+        new DiagnosticSinkAdapter(NullLogger<MemoryStore>.Instance),
+        Path.Join(folder.Path, "engine"),
+        8192,
+        68L << 20,
+        1,
+        256L << 20);
 
-    private static Task<T> RunAsync<T>(Func<T> action) =>
-        Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    private static Task<T> RunAsync<T>(Func<T> action) => Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private static SafeFileHandle OpenCandidate(string path, FileOptions options, BlockingPoint copy)
     {
@@ -147,12 +152,7 @@ public sealed class ScratchGenerationTests
         return File.OpenHandle(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete, options);
     }
 
-    private static async Task VerifyPublishedAsync(
-        MemoryStore store,
-        DiskStore segment,
-        Task<DiskStore.CompactionResult> compaction,
-        ulong hash,
-        string oldExtent)
+    private static async Task VerifyPublishedAsync(MemoryStore store, DiskStore segment, Task<DiskStore.CompactionResult> compaction, ulong hash, string oldExtent)
     {
         var result = await compaction.WaitAsync(Timeout, TimeProvider.System, CancellationToken.None);
         _ = await Assert.That(result.Published).IsTrue();

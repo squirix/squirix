@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -36,7 +35,7 @@ public sealed class MetricsCacheListenerTests : ServerUnitTestBase
     {
         using var meter = new Meter("cache-listener-transition");
         var metrics = new CacheMetrics(meter);
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var cache = new MetricsCacheDecorator<string>(new RequestCacheAdapter<string>(physical), metrics);
         var counts = new List<(string Operation, string Result, string Cache, long Count)>();
         var durations = new List<double>();

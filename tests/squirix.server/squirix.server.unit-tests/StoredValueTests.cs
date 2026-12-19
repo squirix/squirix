@@ -6,10 +6,10 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.Storage.Codecs;
+using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -41,7 +41,7 @@ public sealed class StoredValueTests
             StoredValue.FromDouble(-0d), StoredValue.FromText("é"), StoredValue.FromBinary([0, 255]),
             StoredValue.FromJson(Encoding.UTF8.GetBytes("""{ "n": 2, "n": 1 }""")),
         ];
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
         var key = CacheKey.Default("shared");
         if (packed)
             FillPage(cache, key, cancellationToken);
@@ -73,7 +73,7 @@ public sealed class StoredValueTests
     public async Task ConcurrentReplacementsStayCoherent(bool packed, CancellationToken cancellationToken)
     {
         var key = CacheKey.Default("shared");
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = TestCache.CreateStoredValue(TimeProvider.System);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["kind"] = "text" }.ToFrozenDictionary(StringComparer.Ordinal);
         var text = new NodeCacheEntry<StoredValue>(StoredValue.FromText("one"), 1, DateTime.MaxValue, tags: tags);
         var number = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(long.MinValue), 2);
@@ -143,7 +143,7 @@ public sealed class StoredValueTests
         _ = await Assert.That(BitConverter.DoubleToInt64Bits(value.Double)).IsEqualTo(bits);
     }
 
-    private static void FillPage(NodeCache<StoredValue> cache, CacheKey key, CancellationToken cancellationToken)
+    private static void FillPage(ICacheOwner<StoredValue> cache, CacheKey key, CancellationToken cancellationToken)
     {
         var value = new NodeCacheEntry<StoredValue>(StoredValue.FromText("seed"));
         cache.Set(key, value, cancellationToken);

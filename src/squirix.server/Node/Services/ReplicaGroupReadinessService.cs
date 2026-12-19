@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Composition;
 using Squirix.Server.Errors;
 using Squirix.Server.Logging;
@@ -235,7 +234,7 @@ internal sealed class ReplicaGroupReadinessService : NodeWorkerBase
             // the service so the host fails fast instead of silently running without a verified quorum. A full journal or refused memory
             // would otherwise leave the group unverified without a trace at the default level, so it is warned about when the fault changes.
             ReplicaBootstrapLog.ReplicaVerificationRetry(_log, committer.GroupId, exception);
-            if (exception is JournalCapacityExceededException or ResourceExhaustedException or EnginePressureException && fault.Value != exception.GetType())
+            if (exception is JournalCapacityExceededException or ResourceExhaustedException && fault.Value != exception.GetType())
                 ReplicaBootstrapLog.ReplicaVerificationRefused(_log, committer.GroupId, exception);
 
             fault.Value = exception.GetType();

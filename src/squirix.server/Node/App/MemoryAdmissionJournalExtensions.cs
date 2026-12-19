@@ -1,5 +1,4 @@
 using System;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 
 namespace Squirix.Server.Node.App;
@@ -20,7 +19,7 @@ internal static class MemoryAdmissionJournalExtensions
         CacheKey key,
         NodeCacheEntry<T>? existing,
         NodeCacheEntry<T> proposed,
-        ICacheEntrySizeEstimator<T> estimator,
+        IAdmissionSizeEstimator<T> estimator,
         out bool magnitudeUnknown,
         long? measuredProposedBytes = null)
     {

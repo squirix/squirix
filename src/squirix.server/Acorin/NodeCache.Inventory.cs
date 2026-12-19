@@ -3,32 +3,33 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Core;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Primitives;
 
 namespace Squirix.Server.Acorin;
 
 internal sealed partial class NodeCache<T>
 {
-    public ICacheSlotInventory<T> Inventory { get; }
+    internal InventoryTraversal Inventory { get; }
 
-    private sealed class InventoryTraversal : ICacheSlotInventory<T>
+    internal sealed class InventoryTraversal
     {
         private const int ScanPageSize = 256;
-        private readonly CacheGroup<T>[] _groups;
+        private readonly Group<T>[] _groups;
 
-        internal InventoryTraversal(CacheGroup<T>[] groups)
+        internal InventoryTraversal(Group<T>[] groups)
         {
             _groups = groups;
         }
 
-        public async IAsyncEnumerable<(CacheKey Key, NodeCacheEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
+        internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var group in _groups)
                 await foreach (var entry in group.EnumerateSlotAsync(slot, cancellationToken).ConfigureAwait(false))
                     yield return entry;
         }
 
-        public async IAsyncEnumerable<string> EnumerateScanKeysAsync(string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
+        internal async IAsyncEnumerable<string> EnumerateScanKeysAsync(string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             var scratch = new string[ScanPageSize];
             var next = new List<ScanCandidate>(ScanPageSize);
@@ -68,6 +69,6 @@ internal sealed partial class NodeCache<T>
             next.Sort(static (left, right) => string.CompareOrdinal(left.Key, right.Key));
         }
 
-        private readonly record struct ScanCandidate(string Key, CacheGroup<T> Group);
+        private readonly record struct ScanCandidate(string Key, Group<T> Group);
     }
 }

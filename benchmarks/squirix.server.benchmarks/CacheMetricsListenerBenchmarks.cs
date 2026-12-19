@@ -3,12 +3,10 @@ using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.App.Decorators;
 using Squirix.Server.Node.Observability;
-using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
@@ -34,7 +32,7 @@ public class CacheMetricsListenerBenchmarks
     public async Task SetupAsync()
     {
         _meter = new Meter("Squirix.Benchmarks.CacheMetrics");
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>());
+        var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         await local.SetEntryAsync("setup", new CacheKey("cache", "key"), _entry, CancellationToken.None).ConfigureAwait(false);
         _cache = new MetricsCacheDecorator<StoredValue>(local, new CacheMetrics(_meter));

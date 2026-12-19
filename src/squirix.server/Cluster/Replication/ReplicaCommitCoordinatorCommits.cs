@@ -25,8 +25,8 @@ internal static class ReplicaCommitCoordinatorCommits
 
                 await coordinator.FaultHooks.OnStageAsync(ReplicaCommitStage.FollowerFanOutStarted, mutation, cancellationToken).ConfigureAwait(false);
 
-                return await ReplicaFollowerFanOut.AwaitMajorityAsync(
-                    coordinator.Quorum, coordinator.Pipeline, pending, run, coordinator.CommitIndex, cancellationToken).ConfigureAwait(false);
+                return await ReplicaFollowerFanOut.AwaitMajorityAsync(coordinator.Quorum, coordinator.Pipeline, pending, run, coordinator.CommitIndex, cancellationToken)
+                                                  .ConfigureAwait(false);
             }
             finally
             {
@@ -248,7 +248,10 @@ internal static class ReplicaCommitCoordinatorCommits
         /// An identity is already known, reused with another fingerprint, or repeated in the run, or the capacity is exhausted. Nothing stays reserved.
         /// </exception>
         /// <remarks>Must be called under <see cref="ReplicaCommitCoordinator.OwnedSync" />.</remarks>
-        private (ReplicaCommitOperation Operation, Task<Task<ReadOnlyMemory<byte>>> Starter) ReserveRunLocked(PreparedReplicaMutation[] mutations, TimeSpan timeout, CancellationToken cancellationToken)
+        private (ReplicaCommitOperation Operation, Task<Task<ReadOnlyMemory<byte>>> Starter) ReserveRunLocked(
+            PreparedReplicaMutation[] mutations,
+            TimeSpan timeout,
+            CancellationToken cancellationToken)
         {
             var keys = new ReplicaOperationKey[mutations.Length];
             var seen = new HashSet<ReplicaOperationKey>(keys.Length);

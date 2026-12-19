@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -24,7 +23,7 @@ public sealed class MemoryEvictionServiceTests : ServerUnitTestBase
     [Test]
     public async Task MemorySweepRemovesOnlyEnoughColdEntries(CancellationToken cancellationToken)
     {
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), new EngineEvictionOptions { EvictOnMemoryPressure = true });
+        var cache = TestCache.CreateStoredValue(TimeProvider.System, evictOnMemoryPressure: true);
         ICacheStats stats = cache;
         var local = new RequestCacheAdapter<StoredValue>(cache);
         cache.Set(CacheKey.Default("a"), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(new string('a', 512)) }, cancellationToken);

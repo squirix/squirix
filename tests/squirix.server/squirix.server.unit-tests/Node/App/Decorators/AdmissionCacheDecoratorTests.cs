@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -33,7 +32,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     public async Task ConcurrentRemoveDeletesLocalKeyOnce(CancellationToken cancellationToken)
     {
         const string key = "remove-race";
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var (cache, inner, accounting, _) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var entry = CreateEntry("v");
 
@@ -62,7 +61,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     public async Task ConcurrentSetMissAccountsOneEntry(CancellationToken cancellationToken)
     {
         const string key = "set-race";
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var (cache, inner, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var entry = CreateEntry("v");
         var expectedBytes = EstimateEntryBytes(estimator, CacheName, key, entry);
@@ -81,7 +80,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     public async Task ConcurrentTryAddMissAddsSingleEntry(CancellationToken cancellationToken)
     {
         const string key = "try-add-race";
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var (cache, inner, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var entry = CreateEntry("v");
         var expectedBytes = EstimateEntryBytes(estimator, CacheName, key, entry);
@@ -108,7 +107,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     public async Task ConcurrentUpdateReplacesLocalKeyOnce(CancellationToken cancellationToken)
     {
         const string key = "update-race";
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var (cache, _, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var initial = CreateEntry("a");
         const string updatedValue = "much-longer-value";
@@ -133,7 +132,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     {
         const string key = "remove-expiration-key";
         var timeProvider = new FakeTimeProvider();
-        var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(timeProvider);
         var (cache, _, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var keyValue = new CacheKey(CacheName, key);
         var entry = new NodeCacheEntry<string>
@@ -158,7 +157,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     public async Task ConcurrentSetsLeaveStoredEntryBytes(CancellationToken cancellationToken)
     {
         const string key = "set-set-race";
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var (cache, _, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var small = CreateEntry("a");
         var large = CreateEntry("a much longer value than the other writer stores");
@@ -180,7 +179,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     public async Task SetReplaceAccountsValueDeltaForLocalKey(CancellationToken cancellationToken)
     {
         const string key = "set-replace";
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var (cache, _, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var initial = CreateEntry("a");
         var replacement = CreateEntry("much-longer-value");
@@ -202,7 +201,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     {
         const string key = "touch-key";
         var timeProvider = new FakeTimeProvider();
-        var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(timeProvider);
         var (cache, _, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var keyValue = new CacheKey(CacheName, key);
         var entry = CreateEntry("v");
@@ -223,7 +222,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     {
         const string key = "retouch-key";
         var timeProvider = new FakeTimeProvider();
-        var physical = new NodeCache<string>(timeProvider, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(timeProvider);
         var (cache, _, accounting, _) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var entry = new NodeCacheEntry<string>
         {
@@ -246,7 +245,7 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
     public async Task UpdateAccountsValueDeltaForLocalKey(CancellationToken cancellationToken)
     {
         const string key = "update-replace";
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var (cache, _, accounting, estimator) = CreateLocalOwnerCache(Self, physical, _testMeter);
         var initial = CreateEntry("a");
 
@@ -267,12 +266,12 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
 
     private static NodeCacheEntry<string> CreateEntry(string value) => new() { Value = value, Version = 1 };
 
-    private static (MemoryAdmissionCacheDecorator<string> Cache, RequestCacheAdapter<string> Inner, MemoryUsageAccounting Accounting, CacheEntrySizeEstimator<string> Estimator)
-        CreateLocalOwnerCache(string self, NodeCache<string> physical, Meter meter)
+    private static (MemoryAdmissionCacheDecorator<string> Cache, RequestCacheAdapter<string> Inner, MemoryUsageAccounting Accounting, AdmissionSizeEstimator<string> Estimator)
+        CreateLocalOwnerCache(string self, ICacheOwner<string> physical, Meter meter)
     {
         var inner = new RequestCacheAdapter<string>(physical);
         var accounting = new MemoryUsageAccounting(physical);
-        var estimator = new CacheEntrySizeEstimator<string>();
+        var estimator = new AdmissionSizeEstimator<string>();
         var gate = CreatePermissiveGate(accounting, self, meter);
         var cache = new MemoryAdmissionCacheDecorator<string>(inner, gate, estimator);
         return (cache, inner, accounting, estimator);
@@ -289,10 +288,10 @@ public sealed class AdmissionCacheDecoratorTests : DisposableServerUnitTestBase
         return new PressureGate(new StateEvaluator(options), accounting, nodeId, meter);
     }
 
-    private static long EstimateEntryBytes(CacheEntrySizeEstimator<string> estimator, string cacheName, string key, NodeCacheEntry<string> entry) =>
+    private static long EstimateEntryBytes(AdmissionSizeEstimator<string> estimator, string cacheName, string key, NodeCacheEntry<string> entry) =>
         estimator.EstimateBytes(new CacheKey(cacheName, key), entry, false);
 
-    private static long EstimateExpirationMetadataDelta(CacheEntrySizeEstimator<string> estimator, CacheKey keyValue, NodeCacheEntry<string> entryWithoutExpiration)
+    private static long EstimateExpirationMetadataDelta(AdmissionSizeEstimator<string> estimator, CacheKey keyValue, NodeCacheEntry<string> entryWithoutExpiration)
     {
         var withoutExpiration = estimator.EstimateBytes(keyValue, entryWithoutExpiration, false);
         var withExpiration = estimator.EstimateBytes(

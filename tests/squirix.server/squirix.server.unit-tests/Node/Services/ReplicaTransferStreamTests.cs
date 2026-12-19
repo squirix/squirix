@@ -4,7 +4,6 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -410,10 +409,10 @@ public sealed class ReplicaTransferStreamTests : ServerUnitTestBase
 
     private static ReplicaRpcHeader Header() => new(GroupId, TransferFixtures.Fingerprint, 1UL, 1UL, "n2", "n2");
 
-    private static (NodeCache<StoredValue> Cache, ReplicaGroupEntries Walk, FakeTimeProvider Clock) Leader(int keys, CancellationToken cancellationToken)
+    private static (ICacheOwner<StoredValue> Cache, ReplicaGroupEntries Walk, FakeTimeProvider Clock) Leader(int keys, CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
-        var cache = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var cache = TestCache.CreateStoredValue(clock, committedRecords: true);
         for (var i = 0; i < keys; i++)
             cache.Set(new CacheKey(CacheName, $"key-{i}"), new NodeCacheEntry<StoredValue>(StoredValue.FromText($"v{i}")), cancellationToken);
 

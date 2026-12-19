@@ -3,7 +3,8 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
-using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Staging;
+using Squirix.Server.Logging;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.Utils;
 using TUnit.Assertions;
@@ -30,7 +31,7 @@ public sealed class ScratchDirectoryTests
 
             var creating = NewScratchPath(root.FullName) + ".lease";
             using var owner = CreateLease(creating);
-            using var next = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, root.FullName);
+            using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName);
 
             _ = await Assert.That(File.Exists(abandoned)).IsFalse();
             _ = await Assert.That(File.Exists(creating)).IsTrue();
@@ -57,7 +58,7 @@ public sealed class ScratchDirectoryTests
 
             await WriteGenerationFilesAsync(abandoned);
             var allocationAttempts = 0;
-            using var next = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, root.FullName, AllocateLease);
+            using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName, AllocateLease);
             _ = await Assert.That(allocationAttempts).IsEqualTo(1);
             _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
 
@@ -81,7 +82,7 @@ public sealed class ScratchDirectoryTests
         try
         {
             string path;
-            using (var scratch = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, root.FullName))
+            using (var scratch = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName))
             {
                 path = scratch.Path;
                 await WriteGenerationFilesAsync(path);
@@ -108,7 +109,7 @@ public sealed class ScratchDirectoryTests
         try
         {
             string? unlinked = null;
-            using var next = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, root.FullName, AllocateLease);
+            using var next = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), root.FullName, AllocateLease);
             _ = await Assert.That(unlinked).IsNotNull();
             _ = await Assert.That(Directory.Exists(unlinked![..^".lease".Length])).IsFalse();
             _ = await Assert.That(Directory.Exists(next.Path)).IsTrue();
@@ -154,7 +155,7 @@ public sealed class ScratchDirectoryTests
             _ = Directory.CreateDirectory(Path.Join(target.FullName, "scratch"));
             var alias = Path.Join(root.FullName, "alias");
             _ = Directory.CreateSymbolicLink(alias, target.FullName);
-            using var scratch = ScratchDirectory.Create(NullLogger<ScratchDirectory>.Instance, Path.Join(alias, "scratch"));
+            using var scratch = ScratchDirectory.Create(new DiagnosticSinkAdapter(NullLogger<ScratchDirectory>.Instance), Path.Join(alias, "scratch"));
 
             var expected = Path.Join(target.FullName, "scratch", Path.GetFileName(scratch.Path));
             _ = await Assert.That(Directory.Exists(expected)).IsTrue();

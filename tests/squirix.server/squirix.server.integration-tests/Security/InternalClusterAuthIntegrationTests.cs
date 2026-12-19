@@ -6,7 +6,6 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
@@ -357,7 +356,7 @@ public sealed class InternalClusterAuthIntegrationTests : NodeIntegrationTestBas
         _ = await Assert.That(fenced.FindTrailer("squirix-error-code")).IsEqualTo("ring-fenced");
 
         var receiver = cluster["node-a"];
-        var stored = receiver.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey("default", key), cancellationToken);
+        var stored = receiver.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey("default", key), cancellationToken);
         _ = await Assert.That(stored.Found).IsFalse();
     }
 

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -300,7 +299,7 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     /// <returns>The estimated bytes and the number of entries.</returns>
     private static async Task<(long Bytes, long Entries)> MeasureAsync(ITestNodeHost host, CancellationToken cancellationToken)
     {
-        var estimator = host.GetRequiredService<ICacheEntrySizeEstimator<StoredValue>>();
+        var estimator = host.GetRequiredService<IAdmissionSizeEstimator<StoredValue>>();
         long bytes = 0;
         long entries = 0;
         await foreach (var (key, entry) in host.GetRequiredService<ICacheSnapshotReader<StoredValue>>().EnumerateLiveAsync(cancellationToken))
@@ -420,10 +419,10 @@ public sealed class StateTransferTests : NodeIntegrationTestBase
     {
         var repaired = lag.Cluster[lag.Lagging];
         await (Host: repaired, Key: lag.Keys[^1]).WaitUntilValueAsync(
-            static (state, token) => ValueTask.FromResult(state.Host.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey(CacheName, state.Key), token).Found),
+            static (state, token) => ValueTask.FromResult(state.Host.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey(CacheName, state.Key), token).Found),
             Bound,
             cancellationToken);
-        var cache = repaired.GetRequiredService<NodeCache<StoredValue>>();
+        var cache = repaired.GetRequiredService<ICacheOwner<StoredValue>>();
         var status = await Log(repaired).GetStatusAsync(cancellationToken);
         var metrics = await HttpClient.GetStringAsync(new Uri(lag.Cluster[lag.Survivor].ManagementUri, "/metrics"), cancellationToken);
         var (bytes, entries) = await MeasureAsync(repaired, cancellationToken);

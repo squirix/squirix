@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics.Metrics;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -76,8 +75,8 @@ public sealed class FusedWriteChainTests : IsolatedStorageTestBase
     private MemoryAdmissionCacheDecorator<StoredValue> CreateChain(JournalLoggingCacheDecorator<StoredValue> journal)
     {
         var options = new PressureOptions { MaxEstimatedCacheBytes = 10_000_000_000, HighPressureThresholdPercent = 80, CriticalPressureThresholdPercent = 95 };
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        var accounting = new MemoryUsageAccounting(new NodeCache<StoredValue>(TimeProvider.System, estimator));
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        var accounting = new MemoryUsageAccounting(TestCache.CreateStoredValue(TimeProvider.System));
         var gate = new PressureGate(new StateEvaluator(options), accounting, "node-a", _testMeter);
         return new MemoryAdmissionCacheDecorator<StoredValue>(new JournalPayloadPrepareCacheDecorator<StoredValue>(journal), gate, estimator);
     }

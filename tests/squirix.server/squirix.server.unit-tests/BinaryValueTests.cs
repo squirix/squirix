@@ -2,9 +2,9 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Serialization.Wire;
 using Squirix.Server.Storage.Codecs;
@@ -24,7 +24,7 @@ public sealed class BinaryValueTests : ServerUnitTestBase
     [Test]
     public async Task BinaryAccountingSurvivesRecovery()
     {
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
         var key = new CacheKey("binary", "key");
         var small = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[1]));
         var large = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[65536]));

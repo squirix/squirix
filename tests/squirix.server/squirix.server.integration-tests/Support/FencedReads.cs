@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -38,7 +39,7 @@ internal static class FencedReads
             {
                 try
                 {
-                    state.Read.Value = (await state.Cache.GetEntryAsync(new CacheKey(state.CacheName, state.Key), token))?.Value is { Kind: Core.StoredValueKind.Text } text ? System.Text.Encoding.UTF8.GetString(text.Bytes) : null;
+                    state.Read.Value = (await state.Cache.GetEntryAsync(new CacheKey(state.CacheName, state.Key), token))?.Value is { Kind: StoredValueKind.Text } text ? Encoding.UTF8.GetString(text.Bytes) : null;
                     return true;
                 }
                 catch (ServerCallException exception) when (exception.StatusCode is FrameStatus.Unavailable)

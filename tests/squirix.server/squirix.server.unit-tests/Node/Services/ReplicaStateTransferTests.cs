@@ -7,7 +7,6 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
@@ -142,8 +141,8 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
     public async Task TransferAccountsJsonEntriesLikeAWalk(CancellationToken cancellationToken)
     {
         using var dir = new TempDirectory("squirix-state-transfer-json");
-        var estimator = new CacheEntrySizeEstimator<StoredValue>();
-        await using var harness = await OpenAsync(dir, cancellationToken, estimator: estimator);
+        var estimator = new AdmissionSizeEstimator<StoredValue>();
+        await using var harness = await OpenAsync(dir, cancellationToken);
         var deadline = harness.Clock.GetUtcNow().UtcDateTime.AddHours(1);
         var tree = JsonElement.Parse("""{"a":[1,"x",true,null,{"b":2.5}],"name":"héllo"}""");
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "red" }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -212,7 +211,7 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-state-apply-equal");
         await using var harness = await OpenAsync(dir, cancellationToken);
         var now = harness.Clock.GetUtcNow().UtcDateTime;
-        var physical = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(harness.Clock, committedRecords: true);
         var follower = new RequestCacheAdapter<StoredValue>(physical);
         var factory = new ReplicaMutationFactory(follower, "g1", 1UL, harness.Clock, NullLogger.Instance);
         var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["color"] = "red", ["size"] = "m" }.ToFrozenDictionary(StringComparer.Ordinal);
@@ -284,7 +283,7 @@ public sealed class ReplicaStateTransferTests : ServerUnitTestBase
 
     private static long ReferenceBytes(ReplicaStateHarness harness, DateTime now, CancellationToken cancellationToken)
     {
-        var reference = new NodeCache<StoredValue>(harness.Clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var reference = TestCache.CreateStoredValue(harness.Clock, committedRecords: true);
         reference.Set(new CacheKey(CacheName, "other-1"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("old")), cancellationToken);
         reference.Set(new CacheKey(CacheName, "g-new-1"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v1")), cancellationToken);
         reference.Set(new CacheKey(CacheName, "g-new-2"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v2"), 1, now.AddHours(1)), cancellationToken);

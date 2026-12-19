@@ -54,8 +54,8 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
     {
         _session.ThrowIfDisposed();
         RemoteDistributedCache.ValidateKey(key);
-        return _synchronous is { } cache
-            ? cache.Get(key, _session.LifetimeToken)
+        return _synchronous != null
+            ? _synchronous.Get(key, _session.LifetimeToken)
             : Block(InvokeSyncAsync(() => GetAsync(key, CancellationToken.None)));
     }
 
@@ -77,8 +77,8 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
     {
         _session.ThrowIfDisposed();
         RemoteDistributedCache.ValidateKey(key);
-        if (_synchronous is { } cache)
-            cache.Refresh(key, _session.LifetimeToken);
+        if (_synchronous != null)
+            _synchronous.Refresh(key, _session.LifetimeToken);
         else
             Block(InvokeSyncAsync(() => RefreshAsync(key, CancellationToken.None)));
     }
@@ -101,8 +101,8 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
     {
         _session.ThrowIfDisposed();
         RemoteDistributedCache.ValidateKey(key);
-        if (_synchronous is { } cache)
-            cache.Remove(key, _session.LifetimeToken);
+        if (_synchronous != null)
+            _synchronous.Remove(key, _session.LifetimeToken);
         else
             Block(InvokeSyncAsync(() => RemoveAsync(key, CancellationToken.None)));
     }
@@ -127,10 +127,10 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         RemoteDistributedCache.ValidateKey(key);
         ArgumentNullException.ThrowIfNull(value);
         ArgumentNullException.ThrowIfNull(options);
-        if (_synchronous is { } cache)
+        if (_synchronous != null)
         {
             var (cap, ttl, sliding) = Normalize(options);
-            cache.Set(key, CopyValue(value), cap, ttl, sliding, _session.LifetimeToken);
+            _synchronous.Set(key, CopyValue(value), cap, ttl, sliding, _session.LifetimeToken);
         }
         else
         {

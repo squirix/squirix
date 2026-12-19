@@ -2,7 +2,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
@@ -71,7 +70,7 @@ public class ReplicaMemberPressureBenchmarks
         _registry = new ReplicaGroupRegistry(_dir, ["n1"], 3, Fingerprint, 1, NullLoggerFactory.Instance, logOptions) { ElectionClock = TimeProvider.System };
         await _registry.OpenAsync(CancellationToken.None).ConfigureAwait(false);
 
-        var physical = new NodeCache<StoredValue>(TimeProvider.System, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = BenchmarkCache.CreateStoredValue(TimeProvider.System, committedRecords: true);
         var local = new RequestCacheAdapter<StoredValue>(physical);
         var led = new ReplicaGroupCommitter[1];
         led[0] = new ReplicaGroupCommitter(

@@ -118,7 +118,6 @@ internal static class ReplicaGroupCommitterRepair
                     {
                         // A write can hold the gate for its entire quorum budget. While it waits, the returning follower must still receive heartbeats.
                         lease.Dispose();
-                        lease = null;
                         guard = await pending.ConfigureAwait(false);
                         lease = sender.LeaseIfIdle();
                         if (lease != null)

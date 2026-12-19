@@ -2,7 +2,6 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
@@ -15,7 +14,7 @@ namespace Squirix.Server.Node.App.Decorators;
 [Immutable]
 internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
 {
-    private readonly ICacheEntrySizeEstimator<T> _estimator;
+    private readonly IAdmissionSizeEstimator<T> _estimator;
     private readonly PressureGate _gate;
     private readonly Func<string, string, bool>? _hasMemberPressure;
     private readonly Func<string, string, string, bool>? _hasRecordedOutcome;
@@ -57,7 +56,7 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
     internal MemoryAdmissionCacheDecorator(
         IRequestCache<T> inner,
         PressureGate gate,
-        ICacheEntrySizeEstimator<T> estimator,
+        IAdmissionSizeEstimator<T> estimator,
         Func<string, string, string, bool>? hasRecordedOutcome = null,
         Func<string, string, CancellationToken, ValueTask<NodeCacheEntry<T>?>>? readStored = null,
         Func<string, string, CancellationToken, ValueTask<NodeCacheEntryPeek<T>>>? readFenced = null,
@@ -118,7 +117,7 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
 
     public ValueTask<bool> RemoveExpirationAsync(string operationId, CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
     {
-        return _estimator is CacheEntrySizeEstimator<StoredValue>
+        return _estimator is AdmissionSizeEstimator<StoredValue>
             ? _inner.RemoveExpirationAsync(operationId, cacheKey, cancellationToken, request)
             : RemoveExpirationWithEstimateAsync(operationId, cacheKey, cancellationToken, request);
     }
@@ -143,8 +142,8 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
         var existing = await _readStored(cacheKey, cancellationToken).ConfigureAwait(false);
         if (existing == null)
             return await _inner.TouchAsync(operationId, cacheKey, expiration, cancellationToken, request).ConfigureAwait(false);
-        if (_estimator is CacheEntrySizeEstimator<T>)
-            AdmitGrowth(cacheKey, CacheEntrySizeEstimator<T>.DeadlineIndexGrowthOf(existing), _estimator.HasUnknownPayloadMagnitude(existing, false), AdmissionOperations.Set, operationId);
+        if (_estimator is AdmissionSizeEstimator<T>)
+            AdmitGrowth(cacheKey, AdmissionSizeEstimator<T>.DeadlineIndexGrowthOf(existing), _estimator.HasUnknownPayloadMagnitude(existing, false), AdmissionOperations.Set, operationId);
         else
             Admit(cacheKey, existing, CreateExpirationMetadataReplacement(existing, true), AdmissionOperations.Set, operationId);
 
@@ -261,7 +260,7 @@ internal sealed class MemoryAdmissionCacheDecorator<T> : IRequestCache<T>
     private bool CanSetBeRefused(CacheKey key, NodeCacheEntry<T> proposed, out long? measuredBytes)
     {
         measuredBytes = null;
-        var builtInEstimator = _estimator is CacheEntrySizeEstimator<T>;
+        var builtInEstimator = _estimator is AdmissionSizeEstimator<T>;
 
         var upperBound = MemoryAdmissionJournalExtensions.ComputeNetGrowthForReplace(key, null, proposed, _estimator, out var magnitudeUnknown);
         if (builtInEstimator && proposed.Value is string)

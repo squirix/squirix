@@ -5,7 +5,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.Server.Acorin;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Core;
@@ -102,7 +101,7 @@ public sealed class RespCacheTests
         await ExchangeAsync(stream, RespTestHost.Command("GET", key), "$3\r\nyes\r\n", cancellationToken);
         await WriteOtherKeysAsync(native, cancellationToken);
 
-        var stored = host.Server.Services.GetRequiredService<NodeCache<StoredValue>>().GetValue(new CacheKey("resp", key), cancellationToken);
+        var stored = host.Server.Services.GetRequiredService<ICacheOwner<StoredValue>>().GetValue(new CacheKey("resp", key), cancellationToken);
         _ = await Assert.That(stored.Found).IsTrue();
         await ExchangeAsync(stream, RespTestHost.Command("GET", key), "$3\r\nyes\r\n", cancellationToken);
         await ExchangeAsync(stream, RespTestHost.Command("GET", "cache:🦉:界"), "$-1\r\n", cancellationToken);
@@ -129,7 +128,7 @@ public sealed class RespCacheTests
         _ = await WriteNativeAsync(cache, request.Key, new CacheValue { BinaryValue = original }, cancellationToken);
 
         await WriteOtherKeysAsync(cache, cancellationToken);
-        var physical = host.Server.Services.GetRequiredService<NodeCache<StoredValue>>();
+        var physical = host.Server.Services.GetRequiredService<ICacheOwner<StoredValue>>();
         var stored = physical.GetValue(new CacheKey("resp", request.Key), cancellationToken);
         _ = await Assert.That(stored.Found).IsTrue();
 
@@ -247,11 +246,8 @@ public sealed class RespCacheTests
     private static async Task WriteOtherKeysAsync(RoutedCacheOperations<StoredValue> cache, CancellationToken cancellationToken)
     {
         var fill = Encoding.UTF8.GetBytes("ok");
-        for (var i = 0; i < SlotPageBase.Capacity; i++)
-        {
-            var key = i.ToString(CultureInfo.InvariantCulture);
-            _ = await WriteNativeAsync(cache, key, new CacheValue { BinaryValue = fill }, cancellationToken);
-        }
+        for (var i = 0; i < 1 << 8; i++)
+            _ = await WriteNativeAsync(cache, i.ToString(CultureInfo.InvariantCulture), new CacheValue { BinaryValue = fill }, cancellationToken);
     }
 
     private static ValueTask<SetAsyncResponse> WriteNativeAsync(RoutedCacheOperations<StoredValue> native, string key, CacheValue value, CancellationToken cancellationToken) =>

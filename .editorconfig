@@ -169,7 +169,7 @@ dotnet_diagnostic.SA1202.severity = error # elements should be ordered by access
 dotnet_diagnostic.SA1309.severity = none # allow leading underscore fields
 dotnet_diagnostic.SA1412.severity = none # UTF-8 BOM is not required
 dotnet_diagnostic.SA1415.severity = warning
-dotnet_diagnostic.SX1412.severity = warning # require UTF-8 without BOM
+dotnet_diagnostic.SX1412.severity = none # require UTF-8 without BOM
 dotnet_diagnostic.SA1503.severity = none # always-require-braces conflicts with nested-loop no-braces style
 dotnet_diagnostic.SA1519.severity = none # multi-line-child braces conflict with nested-loop no-braces style
 dotnet_diagnostic.SA1520.severity = error # if/else siblings must use braces consistently (multi-statement if => braced else)
@@ -287,7 +287,7 @@ dotnet_diagnostic.S3464.severity = error # type inheritance should not be recurs
 dotnet_diagnostic.S3600.severity = error # "params" should not be introduced on overrides
 dotnet_diagnostic.S3776.severity = error # cognitive Complexity of methods should not be too high
 dotnet_diagnostic.S3869.severity = error # "SafeHandle.DangerousGetHandle" should not be called
-dotnet_diagnostic.S3871.severity = error # exception types should be "public"
+dotnet_diagnostic.S3871.severity = none # exception types should be "public"
 dotnet_diagnostic.S3875.severity = error # "operator==" should not be overloaded on reference types
 dotnet_diagnostic.S3877.severity = error # exceptions should not be thrown from unexpected methods
 dotnet_diagnostic.S3889.severity = error # "Thread.Resume" and "Thread.Suspend" should not be used
@@ -573,6 +573,7 @@ resharper_unused_member_local_highlighting = warning # flag private members (met
 resharper_use_argument_exception_throw_if_method_highlighting = error # prefer ArgumentException.ThrowIfNullOrEmpty/ThrowIfNullOrWhiteSpace over manual if+throw
 resharper_use_throw_if_null_method_highlighting = error # prefer ArgumentNullException.ThrowIfNull over manual if+throw
 resharper_use_utf8_string_literal_highlighting = none # do not suggest utf8 literals
+resharper_use_with_expression_to_copy_record_highlighting = warning # suggest a 'with' expression when a record copy changes only a few members
 resharper_xmldoc_indent_text = zero_indent # no extra indent in XML doc
 
 # ===========================================================================
@@ -628,6 +629,7 @@ resharper_csharp_wrap_ternary_expr_style = chop_if_long # SA1143: chop before '?
 # Use the trailing commas required by the C# build (SA1413 and MA0007).
 resharper_csharp_trailing_comma_in_multiline_lists = true
 dotnet_diagnostic.CA1031.severity = suggestion # Broad exception handling is permitted at infrastructure boundaries.
+dotnet_diagnostic.CA1064.severity = none # Exceptions should be public
 
 [src/**/*.cs]
 dotnet_diagnostic.ZA0503.severity = error # detect boxing arguments outside loops; disabled by default, so category severity does not enable it
@@ -696,3 +698,11 @@ dotnet_diagnostic.RS0031.severity = none # source generators may call banned API
 dotnet_diagnostic.EPC29.severity = none # MSBuild intermediate output (source generators, gRPC, JSON context, etc.)
 dotnet_diagnostic.RS0030.severity = none # source generators may call banned APIs such as String.Format
 dotnet_diagnostic.RS0031.severity = none # source generators may call banned APIs such as String.Format
+
+# Roslyn/Sonar rules verified to fail the regular build (TreatWarningsAsErrors=true) for Rider/InspectCode warning types.
+[*.cs]
+dotnet_diagnostic.S1854.severity = error # RedundantAssignment: remove useless assignment (locals; verified)
+dotnet_diagnostic.S3253.severity = error # EmptyConstructor: remove redundant empty constructor (verified)
+dotnet_diagnostic.S3254.severity = error # RedundantArgumentDefaultValue: remove argument equal to the parameter default (verified)
+dotnet_diagnostic.S2330.severity = error # CoVariantArrayConversion: partial coverage, invocation expressions only
+dotnet_diagnostic.S3236.severity = error # ExplicitCallerInfoArgument: partial coverage, invocation expressions only

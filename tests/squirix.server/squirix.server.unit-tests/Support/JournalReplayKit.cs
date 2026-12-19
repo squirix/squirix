@@ -1,7 +1,7 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -100,7 +100,7 @@ internal sealed class JournalReplayKit
             NullLoggerFactory.Instance,
             clock,
             out _);
-        var physical = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(clock);
         var cache = new JournalLoggingCacheDecorator<string>(
             new RequestCacheAdapter<string>(physical),
             journal,
@@ -131,7 +131,7 @@ internal sealed class JournalReplayKit
     /// <param name="clock">The clock of the recovered cache.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal Task<NodeCache<string>> RecoverAsync(TimeProvider clock, CancellationToken cancellationToken) =>
+    internal Task<ICacheOwner<string>> RecoverAsync(TimeProvider clock, CancellationToken cancellationToken) =>
         RecoverAsync(clock, CacheExpiryAuthority.LocalClock, cancellationToken);
 
     /// <summary>Recovers the journal into a fresh cache with the given expiry authority throughout.</summary>
@@ -139,18 +139,11 @@ internal sealed class JournalReplayKit
     /// <param name="expiry">Who decides expiry in the recovery and the recovered cache.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal async Task<NodeCache<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
+    internal async Task<ICacheOwner<string>> RecoverAsync(TimeProvider clock, CacheExpiryAuthority expiry, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var engineExpiry = expiry == CacheExpiryAuthority.CommittedRecords ? EngineExpiryAuthority.CommittedRecords : EngineExpiryAuthority.LocalClock;
-        var cache = new NodeCache<string>(clock, new CacheEntrySizeEstimator<string>(), expiry: engineExpiry);
-        var dependencies = new RecoveryDependencies<string>(
-            Persistence,
-            manifestStore,
-            cache,
-            new AsyncManualResetEvent(true),
-            StoreFactory.CreateReader(),
-            clock)
+        var cache = TestCache.Create<string>(clock, committedRecords: expiry == CacheExpiryAuthority.CommittedRecords);
+        var dependencies = new RecoveryDependencies<string>(Persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock)
         {
             Expiry = expiry,
         };
@@ -161,20 +154,23 @@ internal sealed class JournalReplayKit
     /// <summary>Recovers the journal into a fresh cache of any value type.</summary>
     /// <typeparam name="T">The cache value type.</typeparam>
     /// <param name="clock">The clock of the recovered cache.</param>
-    /// <param name="estimator">The estimator the recovered cache records entry sizes with.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     /// <returns>The recovered cache.</returns>
-    internal async Task<NodeCache<T>> RecoverAsync<T>(TimeProvider clock, ICacheEntrySizeEstimator<T> estimator, CancellationToken cancellationToken)
+    internal async Task<ICacheOwner<T>> RecoverAsync<T>(TimeProvider clock, CancellationToken cancellationToken)
     {
         using var manifestStore = new Ledger(Persistence, NullLogger<Ledger>.Instance, NoOpRetentionFailureMetrics.Instance);
-        var cache = new NodeCache<T>(clock, estimator);
-        var dependencies = new RecoveryDependencies<T>(
-            Persistence,
-            manifestStore,
-            cache,
-            new AsyncManualResetEvent(true),
-            StoreFactory.CreateReader(),
-            clock);
+        ICacheOwner<T> cache;
+        if (typeof(T) == typeof(StoredValue))
+        {
+            var adapter = TestCache.CreateStoredValue(clock);
+            cache = Unsafe.As<ICacheOwner<StoredValue>, ICacheOwner<T>>(ref adapter);
+        }
+        else
+        {
+            cache = TestCache.Create<T>(clock);
+        }
+
+        var dependencies = new RecoveryDependencies<T>(Persistence, manifestStore, cache, new AsyncManualResetEvent(true), StoreFactory.CreateReader(), clock);
         await new RecoveryService<T>(new RecoveryOptions { BlockOnStart = true }, NullLogger<RecoveryService<T>>.Instance, dependencies).StartAsync(cancellationToken);
         return cache;
     }
@@ -270,7 +266,7 @@ internal sealed class JournalReplayKit
     [Immutable]
     internal sealed class Session : IAsyncDisposable
     {
-        internal Session(Ledger manifestStore, IJournalCoordinator journal, NodeCache<string> physical, JournalLoggingCacheDecorator<string> cache, FakeTimeProvider clock)
+        internal Session(Ledger manifestStore, IJournalCoordinator journal, ICacheOwner<string> physical, JournalLoggingCacheDecorator<string> cache, FakeTimeProvider clock)
         {
             ManifestStore = manifestStore;
             Journal = journal;
@@ -292,7 +288,7 @@ internal sealed class JournalReplayKit
         internal Ledger ManifestStore { get; }
 
         /// <summary>Gets the memory the decorator applies to.</summary>
-        internal NodeCache<string> Physical { get; }
+        internal ICacheOwner<string> Physical { get; }
 
         /// <inheritdoc />
         public async ValueTask DisposeAsync()

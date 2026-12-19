@@ -3,7 +3,6 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Services;
@@ -34,7 +33,7 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
     public async Task CaptureCarriesTagsAndSkipsExpired(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new NodeCache<StoredValue>(time, new CacheEntrySizeEstimator<StoredValue>());
+        var cache = TestCache.CreateStoredValue(time);
         cache.Set(new CacheKey("ns", "tagged"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("v"), tags: Tags), cancellationToken);
         cache.Set(new CacheKey("ns", "expiring"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("e"), 1, time.GetUtcNow().UtcDateTime.AddSeconds(1), tags: Tags), cancellationToken);
 
@@ -54,7 +53,7 @@ public sealed class SnapshotCaptureBridgeTests : ServerUnitTestBase
     public async Task CommittedCaptureKeepsExpired(CancellationToken cancellationToken)
     {
         var time = new FakeTimeProvider();
-        var cache = new NodeCache<StoredValue>(time, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var cache = TestCache.CreateStoredValue(time, committedRecords: true);
         var deadline = time.GetUtcNow().UtcDateTime.AddSeconds(1);
         cache.Set(new CacheKey("ns", "expiring"), new NodeCacheEntry<StoredValue>(StoredValue.FromText("e"), 1, deadline), cancellationToken);
 

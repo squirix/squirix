@@ -64,7 +64,6 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     private readonly IServerLogger _log;
     private readonly FollowerLogMirror _mirror;
 
-    private ulong _commitHint;
     private ulong _lastLogIndex;
 
     /// <summary>
@@ -73,7 +72,6 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// </summary>
     private int _lifecycle;
 
-    private long _logLength;
     private GroupLogMetadata _meta;
 
     /// <summary>
@@ -131,15 +129,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     FollowerLogAckRegistry IFollowerLogDurability.Acks => _acks;
 
     /// <inheritdoc />
-    [SuppressMessage(
-        "Major Code Smell",
-        "S2292:Trivial properties should be auto-implemented",
-        Justification = "An explicit interface implementation cannot be auto-implemented; the state stays private to the log and its gate.")]
-    ulong IFollowerLogState.CommitHint
-    {
-        get => _commitHint;
-        set => _commitHint = value;
-    }
+    ulong IFollowerLogState.CommitHint { get; set; }
 
     /// <inheritdoc />
     GroupLogDurability IFollowerLogDurability.Durability => _durability;
@@ -173,15 +163,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     }
 
     /// <inheritdoc />
-    [SuppressMessage(
-        "Major Code Smell",
-        "S2292:Trivial properties should be auto-implemented",
-        Justification = "An explicit interface implementation cannot be auto-implemented; the state stays private to the log and its gate.")]
-    long IFollowerLogDurability.LogLength
-    {
-        get => _logLength;
-        set => _logLength = value;
-    }
+    long IFollowerLogDurability.LogLength { get; set; }
 
     /// <inheritdoc />
     [SuppressMessage(

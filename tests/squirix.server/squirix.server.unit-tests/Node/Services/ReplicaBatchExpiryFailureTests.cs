@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -164,7 +163,7 @@ public sealed class ReplicaBatchExpiryFailureTests : ServerUnitTestBase
         using var dir = new TempDirectory("squirix-batch-expiry-faulting");
         var clock = new FakeTimeProvider(Start);
         await using var registry = await OpenRegistryAsync(dir, cancellationToken);
-        var physical = new NodeCache<StoredValue>(clock, new CacheEntrySizeEstimator<StoredValue>(), expiry: EngineExpiryAuthority.CommittedRecords);
+        var physical = TestCache.CreateStoredValue(clock, committedRecords: true);
         var failure = new InvalidOperationException("The read of the key failed.");
         await using var committer = CreateCommitter(registry, new ScriptedGateway(), new FaultingReadCache(new RequestCacheAdapter<StoredValue>(physical), "bad", failure), clock);
         foreach (var key in new[] { "a", "b" })

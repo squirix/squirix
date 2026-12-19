@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Frozen;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Attributes;
-using Squirix.Server.Core;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Testing;
@@ -20,9 +22,9 @@ namespace Squirix.Server.UnitTests.Acorin;
 [Immutable]
 public sealed class NodeCacheFootprintTests : ServerUnitTestBase
 {
-    private static readonly CacheEntrySizeEstimator<string> Estimator = new();
-    private static readonly CacheKey KeyA = new("ns", "a");
-    private static readonly CacheKey KeyB = new("ns", "b");
+    private static readonly EntrySizeEstimator<string> Estimator = new();
+    private static readonly SlotKey KeyA = new("ns", "a");
+    private static readonly SlotKey KeyB = new("ns", "b");
     private static readonly DateTimeOffset Start = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     /// <summary>An add records the estimate of the entry; a refused add changes nothing.</summary>
@@ -99,7 +101,7 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     public async Task CommittedExpiryKeepsEstimateUntilRemoved(CancellationToken cancellationToken)
     {
         var clock = new FakeTimeProvider(Start);
-        var cache = Create(clock, null, EngineExpiryAuthority.CommittedRecords);
+        var cache = Create(clock, null, DeadlineAuthority.CommittedRecords);
         var entry = Entry("short lived", Start.UtcDateTime.AddMinutes(1));
         cache.Set(KeyA, entry, cancellationToken);
         clock.Advance(TimeSpan.FromMinutes(2));
@@ -117,7 +119,7 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     [Test]
     public async Task EvictionReleasesEstimate(CancellationToken cancellationToken)
     {
-        var cache = Create(new FakeTimeProvider(Start), new EngineEvictionOptions { Capacity = 1, Policy = EngineEvictionPolicy.Fifo });
+        var cache = Create(new FakeTimeProvider(Start), new AdmissionBounds { Capacity = 1, Policy = ReplacementPolicy.Fifo });
         var newest = Entry("newest value");
         cache.Set(KeyA, Entry("a much longer value that goes first"), cancellationToken);
 
@@ -211,9 +213,11 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     public async Task SetEstimatorFailureLeavesCacheUntouched(CancellationToken cancellationToken)
     {
         var armed = false;
-        var estimator = ICacheEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
-        _ = estimator.EstimateBytes(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<bool>())
+        var estimator = IEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
+        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<SlotEntry<string>>(), Arg.Any<bool>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
+        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<string?>(), Arg.Any<long>(), Arg.Any<DateTime?>(), Arg.Any<TimeSpan?>(), Arg.Any<FrozenDictionary<string, string>?>(), Arg.Any<bool>())
+                     .Returns((_, _, _, _, _, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
         var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object);
         cache.Set(KeyA, Entry("stored"), cancellationToken);
         armed = true;
@@ -232,12 +236,16 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     public async Task UpdateEstimatorFailureKeepsEntry(CancellationToken cancellationToken)
     {
         var armed = false;
-        var estimator = ICacheEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
-        _ = estimator.EstimateBytes(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<bool>())
+        var estimator = IEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
+        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<SlotEntry<string>>(), Arg.Any<bool>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
+        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<string?>(), Arg.Any<long>(), Arg.Any<DateTime?>(), Arg.Any<TimeSpan?>(), Arg.Any<FrozenDictionary<string, string>?>(), Arg.Any<bool>())
+                     .Returns((_, _, _, _, _, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
         _ = estimator.MeasureValue(Arg.Any<string?>()).Returns(0L);
-        _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<long>())
+        _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<SlotKey>(), Arg.Any<SlotEntry<string>>(), Arg.Any<long>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
+        _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<SlotKey>(), Arg.Any<string?>(), Arg.Any<long>(), Arg.Any<DateTime?>(), Arg.Any<TimeSpan?>(), Arg.Any<FrozenDictionary<string, string>?>(), Arg.Any<long>())
+                     .Returns((_, _, _, _, _, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
         var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object);
         cache.Set(KeyA, Entry("stored"), cancellationToken);
         armed = true;
@@ -257,13 +265,17 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     public async Task EstimatorFailureKeepsEvictionOrder(bool touch, CancellationToken cancellationToken)
     {
         var armed = false;
-        var estimator = ICacheEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
-        _ = estimator.EstimateBytes(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<bool>())
+        var estimator = IEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
+        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<SlotEntry<string>>(), Arg.Any<bool>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
+        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<string?>(), Arg.Any<long>(), Arg.Any<DateTime?>(), Arg.Any<TimeSpan?>(), Arg.Any<FrozenDictionary<string, string>?>(), Arg.Any<bool>())
+                     .Returns((_, _, _, _, _, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
         _ = estimator.MeasureValue(Arg.Any<string?>()).Returns(0L);
-        _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<long>())
+        _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<SlotKey>(), Arg.Any<SlotEntry<string>>(), Arg.Any<long>())
                      .Returns((_, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
-        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object, new EngineEvictionOptions { Capacity = 2, Policy = EngineEvictionPolicy.Lru });
+        _ = estimator.EstimateBytesForMeasuredValue(Arg.Any<SlotKey>(), Arg.Any<string?>(), Arg.Any<long>(), Arg.Any<DateTime?>(), Arg.Any<TimeSpan?>(), Arg.Any<FrozenDictionary<string, string>?>(), Arg.Any<long>())
+                     .Returns((_, _, _, _, _, _, _) => armed ? throw new InvalidOperationException("estimator failure") : 100L);
+        var cache = new NodeCache<string>(new FakeTimeProvider(Start), estimator.Object, new AdmissionBounds { Capacity = 2, Policy = ReplacementPolicy.Lru });
         cache.Set(KeyA, Entry("oldest"), cancellationToken);
         cache.Set(KeyB, Entry("newest"), cancellationToken);
         armed = true;
@@ -273,10 +285,10 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
             : NodeExceptionAssert.For<InvalidOperationException>().Throws(cache, static c => _ = c.Update(KeyA, "updated", CancellationToken.None));
 
         armed = false;
-        cache.Set(new CacheKey("ns", "c"), Entry("third"), cancellationToken);
+        cache.Set(new SlotKey("ns", "c"), Entry("third"), cancellationToken);
 
-        _ = await Assert.That(cache.RawReader.GetEntryRaw(KeyA, cancellationToken)).IsNull();
-        _ = await Assert.That(cache.RawReader.GetEntryRaw(KeyB, cancellationToken)?.Value).IsEqualTo("newest");
+        _ = await Assert.That(cache.GetEntryRaw(KeyA, cancellationToken)).IsNull();
+        _ = await Assert.That(cache.GetEntryRaw(KeyB, cancellationToken)?.Value).IsEqualTo("newest");
     }
 
     /// <summary>Promoting a uniform page to per-slot charges and versions preserves its other occupants and clears a recycled slot.</summary>
@@ -285,13 +297,15 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
     public async Task ReusePreservesChargesAndVersions(CancellationToken cancellationToken)
     {
         const long large = 1L << 40;
-        var estimator = ICacheEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
-        _ = estimator.EstimateBytes(Arg.Any<CacheKey>(), Arg.Any<NodeCacheEntry<string>>(), Arg.Any<bool>())
+        var estimator = IEntrySizeEstimator<string>.Mock(MockBehavior.Strict);
+        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<SlotEntry<string>>(), Arg.Any<bool>())
                      .Returns(static (_, entry, _) => string.Equals(entry.Value, "large", StringComparison.Ordinal) ? large : 7L);
+        _ = estimator.EstimateBytes(Arg.Any<SlotKey>(), Arg.Any<string?>(), Arg.Any<long>(), Arg.Any<DateTime?>(), Arg.Any<TimeSpan?>(), Arg.Any<FrozenDictionary<string, string>?>(), Arg.Any<bool>())
+                     .Returns(static (_, value, _, _, _, _, _) => string.Equals(value, "large", StringComparison.Ordinal) ? large : 7L);
         var cache = new NodeCache<string>(TimeProvider.System, estimator.Object);
         cache.Set(KeyA, Entry("first"), cancellationToken);
         cache.Set(KeyB, Entry("second"), cancellationToken);
-        cache.Set(KeyB, new NodeCacheEntry<string>("large", long.MaxValue), cancellationToken);
+        cache.Set(KeyB, new SlotEntry<string>("large", long.MaxValue), cancellationToken);
         _ = await Assert.That(cache.GetEntry(KeyA, cancellationToken)?.Version).IsEqualTo(1L);
         _ = await Assert.That(cache.GetEntry(KeyB, cancellationToken)?.Version).IsEqualTo(long.MaxValue);
         _ = await Assert.That(BytesOf(cache)).IsEqualTo(large + 7);
@@ -302,14 +316,14 @@ public sealed class NodeCacheFootprintTests : ServerUnitTestBase
         _ = await Assert.That(BytesOf(cache)).IsEqualTo(14L);
     }
 
-    private static long BytesOf(ICacheStats stats) => stats.EstimatedBytes;
+    private static long BytesOf(NodeCache<string> stats) => stats.EstimatedBytes;
 
-    private static int CountOf(ICacheStats stats) => stats.EntryCount;
+    private static int CountOf(NodeCache<string> stats) => stats.EntryCount;
 
-    private static long Cost(CacheKey key, NodeCacheEntry<string> entry) => Estimator.EstimateBytes(key, entry, false);
+    private static long Cost(SlotKey key, SlotEntry<string> entry) => Estimator.EstimateBytes(key, entry, false);
 
-    private static NodeCache<string> Create(TimeProvider clock, EngineEvictionOptions? eviction = null, EngineExpiryAuthority expiry = EngineExpiryAuthority.LocalClock) =>
+    private static NodeCache<string> Create(TimeProvider clock, AdmissionBounds? eviction = null, DeadlineAuthority expiry = DeadlineAuthority.LocalClock) =>
         new(clock, Estimator, eviction, expiry);
 
-    private static NodeCacheEntry<string> Entry(string value, DateTime? expiresUtc = null) => new(value, 1, expiresUtc);
+    private static SlotEntry<string> Entry(string value, DateTime? expiresUtc = null) => new(value, 1, expiresUtc);
 }

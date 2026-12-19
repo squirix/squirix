@@ -1,7 +1,6 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Acorin;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
@@ -258,7 +257,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
             NullLoggerFactory.Instance,
             TimeProvider.System,
             out _);
-        var physical = new NodeCache<string>(TimeProvider.System, new CacheEntrySizeEstimator<string>());
+        var physical = TestCache.Create<string>(TimeProvider.System);
         var calls = new InnerCalls();
         var inner = CreateInner(physical, calls);
         var executor = new DurableMutationExecutor(journal, NullLogger<DurableMutationExecutor>.Instance);
@@ -270,7 +269,7 @@ public sealed class JournalLoggingCacheDecoratorTests : ServerUnitTestBase
     /// <param name="physical">The physical cache the inner client cache reads and writes.</param>
     /// <param name="calls">Receives the counted calls.</param>
     /// <returns>The inner cache.</returns>
-    private static IRequestCache<string> CreateInner(NodeCache<string> physical, InnerCalls calls)
+    private static IRequestCache<string> CreateInner(ICacheOwner<string> physical, InnerCalls calls)
     {
         var client = new RequestCacheAdapter<string>(physical);
         var inner = TestDoubles.CreateCacheWithEntryWriteOverloads<string>();
