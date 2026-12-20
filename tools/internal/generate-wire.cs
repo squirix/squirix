@@ -67,7 +67,7 @@ string[] replication =
     "ReplicaTransferEnd UInt64:EntryCount UInt32:EntriesCrc32C",
     "ReplicaTransferAbort",
     "TransferReplicaStateResponse UInt64:Term Bool:Success String:RefusalCode Bool:More",
-    "ReplicaVoteRequest ?EnvelopeHeader:Header UInt64:LastLogIndex UInt64:LastLogTerm OptionalTrailingBytes:EffectiveVoting",
+    "ReplicaVoteRequest ?EnvelopeHeader:Header UInt64:LastLogIndex UInt64:LastLogTerm ?Bytes:TransferIntent OptionalTrailingBytes:EffectiveVoting",
     "ReplicaVoteResponse UInt64:Term Bool:Granted String:RefusalCode",
 ];
 string[] cacheValueMembers =

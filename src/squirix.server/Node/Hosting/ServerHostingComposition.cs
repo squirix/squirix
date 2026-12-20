@@ -242,7 +242,13 @@ internal static class ServerHostingComposition
             sp.Find<ReplicaGroupRegistry>(),
             sp.Find<IReplicaMembership>(),
             sp.Find<ReplicaTransferReceiver>(),
-            sp.Find<ICriticalMemoryPressureReader>()));
+            sp.Find<ICriticalMemoryPressureReader>())
+        {
+            VoluntaryTransfer = sp.Find<CatalogHostState>() is { } catalog
+                ? (group, source, target, term, intent) => RangeLeadershipDriver.Authorize(
+                    catalog.Current, group, source, target, term, intent)
+                : null,
+        });
         _ = services.Own(static sp => new ReplicaRpcGateway(sp.Require<IServerClientPool>()));
         _ = services.Own<IReplicaRpcGateway>(static sp => sp.Require<ReplicaRpcGateway>());
         _ = services.Own<IReplicaVoteGateway>(static sp => sp.Require<ReplicaRpcGateway>());

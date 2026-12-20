@@ -29,6 +29,7 @@ internal readonly record struct RangeGroupLifecycle(
             return state;
 
         if (state.Ranges == null || state.Revision != expectedRevision || index <= expectedRevision ||
+            state.Ranges.Metadata.Placement.Pins(group) ||
             HoldsBootstrapShare(state, group) || IsDraining(state, group) || RangeDecisionLedger.Uses(state, group))
             throw new InvalidDataException("Stale or conflicting group drain.");
 
@@ -187,7 +188,7 @@ internal readonly record struct RangeGroupLifecycle(
 
     internal static bool Referenced(CatalogCheckpoint state, Guid group)
     {
-        if (HoldsBootstrapShare(state, group))
+        if (HoldsBootstrapShare(state, group) || state.Ranges?.Metadata.Placement.Pins(group) == true)
             return true;
 
         var ranges = state.Ranges!;

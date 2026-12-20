@@ -44,6 +44,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         {
             Header = MapHeader(in header),
             Target = target,
+            TransferIntent = header.TransferIntent == Guid.Empty ? (ReadOnlyMemory<byte>?)null : header.TransferIntent.ToByteArray(true),
             EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
         };
         _ = await lease.Client.SendAsync(PeerOperation.TransferLeadership, request, ReplicaVoteResponse.Parser, lease.Token).ConfigureAwait(false);
@@ -128,6 +129,7 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
             },
             LastLogIndex = lastLogIndex,
             LastLogTerm = lastLogTerm,
+            TransferIntent = header.TransferIntent == Guid.Empty ? (ReadOnlyMemory<byte>?)null : header.TransferIntent.ToByteArray(true),
             EffectiveVoting = header.EffectiveVoting is { } voting ? ReplicaVotingRecordCodec.Encode(voting) : default,
         };
     }

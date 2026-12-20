@@ -96,6 +96,12 @@ public sealed class RangePlacementBudgetTests
         state = state with { Groups = ready };
         var learner = new CatalogLearnerPlan(Guid.NewGuid(), existing.GroupId, "d", "c");
         _ = await Assert.That(budget.AllowsLearner(state, learner)).IsTrue();
+        foreach (int i in new[] { 0, 1, 2, 3 })
+        {
+            var constrained = Replace(budget, i, budget.Hosts[i] with { Reserved = new(60, 0, 0, 0, 0) });
+            _ = await Assert.That(constrained.FitsExisting(state)).IsTrue();
+            _ = await Assert.That(constrained.AllowsLearner(state, learner)).IsFalse();
+        }
         var invalid = Replace(budget, 3, budget.Hosts[3] with { Domain = "b" });
         _ = await Assert.That(invalid.AllowsLearner(state, learner)).IsFalse();
         state = state with { Groups = ready.AssignLearner(learner, state.Membership!, 5) };

@@ -76,6 +76,8 @@ public sealed class RangeVolumeHostingTests
         var planner = provider.All<INodeService>().OfType<RangePlacementWorker>().Single();
         _ = await Assert.That(ReferenceEquals(provider.Require<IRangeObservationPeer>(),
             provider.Require<RangeObservationExchange>())).IsTrue();
+        var relocation = provider.All<INodeService>().OfType<RangeRelocationWorker>().Single();
+        await relocation.ReconcileAsync(token);
         await planner.ObserveAsync(token);
         _ = await Assert.That(planner.Latest).IsNull();
         var worker = provider.All<INodeService>().OfType<RangeTelemetryWorker>().Single();

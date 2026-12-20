@@ -13,12 +13,16 @@ internal sealed class LeadershipTransferRequest : WireMessage
 
     internal ReadOnlyMemory<byte> EffectiveVoting { get; init; }
 
+    internal ReadOnlyMemory<byte>? TransferIntent { get; init; }
+
     internal override void Encode(ref WireWriter writer)
     {
         Header.Encode(ref writer);
         writer.Text(Target);
-        if (!EffectiveVoting.IsEmpty)
+        if (!EffectiveVoting.IsEmpty || TransferIntent != null)
             writer.Bytes(EffectiveVoting);
+        if (TransferIntent is { } intent)
+            writer.Bytes(intent);
     }
 
     private static LeadershipTransferRequest Read(ref WireReader reader) => new()
@@ -26,5 +30,6 @@ internal sealed class LeadershipTransferRequest : WireMessage
         Header = EnvelopeHeader.Read(ref reader),
         Target = reader.Text(),
         EffectiveVoting = reader.Remaining == 0 ? ReadOnlyMemory<byte>.Empty : reader.Bytes(out _),
+        TransferIntent = reader.Remaining == 0 ? (ReadOnlyMemory<byte>?)null : reader.Bytes(out _),
     };
 }

@@ -12,6 +12,15 @@ internal readonly record struct RangePlacementQueue(
     [property: JsonRequired] ulong CompletedAt,
     [property: JsonRequired] ulong CompletedAcceptedAt)
 {
+    internal bool Pins(Guid group) =>
+        Pending is { Kind: RangePlacementKind.Leader or RangePlacementKind.Replica } intent && group == intent.Group;
+
+    [JsonInclude]
+    public RangeLeadershipOutcome? Leadership { get; init; }
+
+    [JsonInclude]
+    public CatalogLearnerPromotion? Promotion { get; init; }
+
     // Restart the full interval when leadership changes or a new completion is observed.
     // Never replay local timestamps on another machine.
     internal bool Blocked(TimeProvider clock, long recoveredAt) =>
@@ -19,11 +28,33 @@ internal readonly record struct RangePlacementQueue(
 
     internal void Validate(CatalogCheckpoint checkpoint, RangeCatalogPolicy policy)
     {
-        if ((Pending == null) != (AcceptedAt == 0) || (Completed == null) != (CompletedAt == 0) ||
+        if ((Pending != null && Pins(Pending.Group) &&
+                (RangeGroupLifecycle.IsDraining(checkpoint, Pending.Group) || RangeDecisionLedger.Uses(checkpoint, Pending.Group))) ||
+            (Completed?.Kind == RangePlacementKind.Leader) != (Leadership != null) ||
+            (Leadership != null && !Leadership.Matches(Completed!)) ||
+            (Promotion != null && (Completed?.Kind != RangePlacementKind.Replica ||
+                Promotion.OperationId != Completed.Id || Promotion.GroupId != Completed.Group ||
+                !Recorded(checkpoint.Groups?.FindPlacement(Completed.Group), Promotion))) ||
+            (Pending == null) != (AcceptedAt == 0) || (Completed == null) != (CompletedAt == 0) ||
             (Completed == null) != (CompletedAcceptedAt == 0) || CompletedAt > checkpoint.Revision ||
             (Pending != null && (AcceptedAt <= CompletedAt || Pending.Id == Completed?.Id || !Valid(Pending, AcceptedAt))) ||
             (Completed != null && (CompletedAt <= CompletedAcceptedAt || !Valid(Completed, CompletedAcceptedAt))))
             throw new InvalidDataException("Invalid placement intent or cooldown.");
+
+        static bool Recorded(CatalogGroupPlacement? placement, CatalogLearnerPromotion promoted)
+        {
+            if (placement == null)
+                return false;
+            if (placement.Learner?.Promotion == promoted)
+                return true;
+            foreach (var previous in placement.PriorLearners)
+            {
+                if (previous.Promotion == promoted)
+                    return true;
+            }
+
+            return false;
+        }
 
         bool Valid(RangePlacementIntent intent, ulong at) =>
             intent.HasShape() && intent.MapRevision < at && intent.PolicyRevision < at &&
@@ -35,7 +66,8 @@ internal readonly record struct RangePlacementQueue(
     {
         if (next.CompletedAt < CompletedAt ||
             (next.CompletedAt <= previous &&
-                (next.CompletedAt != CompletedAt || next.CompletedAcceptedAt != CompletedAcceptedAt || next.Completed != Completed)) ||
+                (next.CompletedAt != CompletedAt || next.CompletedAcceptedAt != CompletedAcceptedAt || next.Completed != Completed ||
+                 next.Leadership != Leadership || next.Promotion != Promotion)) ||
             (next.AcceptedAt != 0 && next.AcceptedAt <= previous && (next.Pending != Pending || next.AcceptedAt != AcceptedAt)) ||
             (Pending != null && next.CompletedAt <= previous && (Pending != next.Pending || AcceptedAt != next.AcceptedAt)) ||
             (next.CompletedAt > previous && next.CompletedAcceptedAt <= previous &&
@@ -46,9 +78,16 @@ internal readonly record struct RangePlacementQueue(
 }
 
 internal sealed record RangePlacementIntentCommand(
-    ulong ExpectedRevision, RangePlacementIntent Intent, bool Complete = false, ulong AfterCooldown = 0)
+    ulong ExpectedRevision, RangePlacementIntent Intent, bool Complete = false, ulong AfterCooldown = 0,
+    bool AssignReplica = false, CatalogLearnerPromotion? Promoted = null, RangeLeadershipOutcome? Leadership = null)
 {
-    internal bool HasShape() => ExpectedRevision != 0 && Intent?.HasShape() == true && (!Complete || AfterCooldown == 0);
+    internal bool HasShape() => ExpectedRevision != 0 && Intent?.HasShape() == true &&
+        (!(Complete || AssignReplica) || AfterCooldown == 0) &&
+        ((Complete && Intent.Kind == RangePlacementKind.Leader) == (Leadership != null)) &&
+        (Leadership == null || Leadership.Matches(Intent)) &&
+        (!AssignReplica || (!Complete && Intent.Kind == RangePlacementKind.Replica)) &&
+        (Promoted == null || (Complete && Intent.Kind == RangePlacementKind.Replica &&
+            Promoted.GroupId == Intent.Group && Promoted.OperationId == Intent.Id));
 
     internal CatalogCheckpoint Apply(CatalogCheckpoint state, ulong index)
     {
@@ -56,13 +95,29 @@ internal sealed record RangePlacementIntentCommand(
             return state;
 
         var queue = ranges.Metadata.Placement;
+        if (AssignReplica)
+        {
+            if (RangeReplicaRelocationState.Resolve(state, Intent) != RangeReplicaRelocationState.Step.Assign)
+                return state;
+
+            var groups = state.Groups!.AssignLearner(RangeReplicaRelocationState.Plan(Intent), state.Membership!, index);
+            return state with { Revision = index, Groups = groups };
+        }
+
         if (Complete)
         {
             // Recovery may close the exact pending work even after an operator pause or policy change.
-            if (queue.Pending != Intent)
+            if (queue.Pending != Intent ||
+                (Intent.Kind == RangePlacementKind.Leader && Leadership?.Current(state, Intent) != true) ||
+                (Intent.Kind == RangePlacementKind.Replica &&
+                !RangeReplicaRelocationState.CanClose(state, Intent, Promoted)))
                 return state;
 
-            queue = new RangePlacementQueue(null, 0, Intent, index, queue.AcceptedAt);
+            queue = new RangePlacementQueue(null, 0, Intent, index, queue.AcceptedAt)
+            {
+                Leadership = Leadership,
+                Promotion = Promoted,
+            };
         }
         else
         {

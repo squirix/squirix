@@ -90,4 +90,7 @@ internal enum PeerOperation : byte
 
     /// <summary>Reads a bounded, already sampled placement window from an admitted host.</summary>
     RangeObservation = 29,
+
+    /// <summary>Probes a pending voluntary election at a quorum-confirmed data leader.</summary>
+    RangeLeadership = 30,
 }

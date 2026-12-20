@@ -245,6 +245,10 @@ internal sealed record RangePlacementBudget(
                 var replacement = placement.EffectiveVoters.Replace(pending.ReplacedNodeId, pending.CandidateNodeId);
                 if (!Charge(pending.CandidateNodeId, false) || !HasSpread(replacement))
                     return false;
+                // Every current voter can become the sender after an election. Reserve a
+                // snapshot on each and a staging copy beside the new learner's own data.
+                if (admission && (!Copy(placement.Plan.GroupId) || !Stage(pending.CandidateNodeId)))
+                    return false;
 
                 var preferred = replacement.Contains(placement.Plan.PreferredLeader) ? placement.Plan.PreferredLeader : replacement[0];
                 if (placement.PreferredVoter != preferred && !ReserveLeadership(preferred))
@@ -309,12 +313,17 @@ internal sealed record RangePlacementBudget(
 
             foreach (var voter in placement.EffectiveVoters)
             {
-                copies[voter] = copies.GetValueOrDefault(voter) + 1;
-                if (!hosts[voter].Fits(replicas[voter], retained.GetValueOrDefault(voter), copies[voter], admission: true))
+                if (!Stage(voter))
                     return false;
             }
 
             return true;
+        }
+
+        bool Stage(string node)
+        {
+            copies[node] = copies.GetValueOrDefault(node) + 1;
+            return hosts[node].Fits(replicas[node], retained.GetValueOrDefault(node), copies[node], admission: true);
         }
 
         bool ReserveLeadership(string node)
@@ -329,7 +338,7 @@ internal sealed record RangePlacementBudget(
                 return false;
 
             retained[node] = retained.GetValueOrDefault(node) + 1;
-            return host.Fits(replicas.GetValueOrDefault(node), retained[node], admission: admission);
+            return host.Fits(replicas.GetValueOrDefault(node), retained[node], copies.GetValueOrDefault(node), admission);
         }
 
         bool Charge(string node, bool preferred)

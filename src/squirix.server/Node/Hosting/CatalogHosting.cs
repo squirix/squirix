@@ -226,6 +226,14 @@ internal static class CatalogHosting
                 sp.Require<TopologyOptions>(), peers.RangePeers(catalog, committers));
         });
 
+        if (manifest.Version == GenesisManifest.RangeVersion)
+        {
+            _ = services.RunService(sp => new RangeRelocationWorker(sp.Require<ReplicaGroupCommitters>(),
+                new CatalogHandoffPeerClient(localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(),
+                    sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
+                sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
+        }
+
         _ = services.RunService(static sp => new CatalogLearnerSyncService(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupCommitters>(),

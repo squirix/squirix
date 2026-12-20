@@ -578,11 +578,45 @@ internal sealed class ReplicaGroupState
     {
         private readonly ReplicaGroupState _state;
         private ulong _acceptedTransferTerm;
-        private (string Source, ReplicaVotingRecord? Voting)? _pendingTransfer;
+        private ulong _fencedOfferTerm;
+        private (string Source, ReplicaVotingRecord? Voting, RangeVoluntaryTransfer? Request)? _pendingTransfer;
+        private RangeVoluntaryTransfer? _offer;
 
         internal TransferState(ReplicaGroupState state)
         {
             _state = state;
+        }
+
+        internal bool TryOffer(RangeVoluntaryTransfer request)
+        {
+            lock (_state._sync)
+            {
+                if (!_state._driven || !_state._hasAuthority || _state._role != ReplicaGroupRole.Leader ||
+                    _state._term != request.Term || _state._highestObservedTerm != request.Term ||
+                    _state.ApplyBlock.IsBlocked || _state.ReplicaCount < 3 || _fencedOfferTerm >= request.Term)
+                    return false;
+
+                if (Volatile.Read(ref _offer) is { } queued && queued.Term == request.Term)
+                    return queued.IntentId == request.IntentId;
+
+                Volatile.Write(ref _offer, request);
+            }
+
+            _state._wake.Notify();
+            return true;
+        }
+
+        internal RangeVoluntaryTransfer? TakeOffer() =>
+            Volatile.Read(ref _offer) == null ? null : Interlocked.Exchange(ref _offer, null);
+
+        internal void CloseOffers(ulong term)
+        {
+            lock (_state._sync)
+            {
+                // Discard a retry that raced the drain. A slow target that never passed the fence can still retry.
+                _fencedOfferTerm = Math.Max(_fencedOfferTerm, term);
+                Volatile.Write(ref _offer, null);
+            }
         }
 
         internal ulong StopForTransfer()
@@ -595,7 +629,7 @@ internal sealed class ReplicaGroupState
             }
         }
 
-        internal bool AcceptTransfer(string source, ulong term, ReplicaVotingRecord? voting = null)
+        internal bool AcceptTransfer(string source, ulong term, ReplicaVotingRecord? voting = null, RangeVoluntaryTransfer? request = null)
         {
             lock (_state._sync)
             {
@@ -604,23 +638,28 @@ internal sealed class ReplicaGroupState
                     return false;
 
                 _acceptedTransferTerm = term;
-                _pendingTransfer = (source, voting);
+                _pendingTransfer = (source, voting, request);
             }
 
             _state._wake.Notify();
             return true;
         }
 
-        internal string? TakeTransfer(ulong durableTerm, ReplicaVotingRecord? voting = null)
+        internal string? TakeTransfer(ulong durableTerm, ReplicaVotingRecord? voting = null) =>
+            TakeTransfer(durableTerm, voting, out _);
+
+        internal string? TakeTransfer(ulong durableTerm, ReplicaVotingRecord? voting, out RangeVoluntaryTransfer? request)
         {
+            request = null;
             lock (_state._sync)
             {
                 // A step that read the log before the append must leave the newer hint for the next step.
                 if (durableTerm < _acceptedTransferTerm || _state._term < _acceptedTransferTerm)
                     return null;
 
-                var (source, acceptedVoting) = _pendingTransfer.GetValueOrDefault();
+                var (source, acceptedVoting, acceptedRequest) = _pendingTransfer.GetValueOrDefault();
                 _pendingTransfer = null;
+                request = acceptedRequest;
                 var valid = source != null && _acceptedTransferTerm == durableTerm && FollowsSourceLocked(source, durableTerm) &&
                             ReplicaVotingRecord.Matches(voting, acceptedVoting);
                 return valid ? source : null;

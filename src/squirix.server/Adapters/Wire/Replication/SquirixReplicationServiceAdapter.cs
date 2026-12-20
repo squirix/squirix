@@ -73,6 +73,8 @@ internal sealed class SquirixReplicationServiceAdapter
 
     internal bool TransferEnabled { private get; init; } = LeadershipTransfer.Enabled;
 
+    internal RangeVoluntaryTransfer.Authorize? VoluntaryTransfer { private get; init; }
+
     /// <summary>Builds the follower append batch from a wire request.</summary>
     /// <param name="request">The append request.</param>
     /// <param name="header">Validated replication envelope identity.</param>
@@ -175,18 +177,27 @@ internal sealed class SquirixReplicationServiceAdapter
         if (RefusesVotes(h.GroupId) || !string.Equals(request.Target, _nodeId, StringComparison.Ordinal) || string.Equals(h.SenderNodeId, _nodeId, StringComparison.Ordinal))
             return StubVoteRefusal();
 
-        if (!await CanTransferAsync(h, _nodeId, h.Term, context.RequestAborted).ConfigureAwait(false))
-            return StubVoteRefusal();
-
         ReplicaVotingRecord? voting = null;
         if (!request.EffectiveVoting.IsEmpty && !ReplicaVotingRecordCodec.TryDecode(request.EffectiveVoting.Span, out voting))
+            return StubVoteRefusal();
+
+        RangeVoluntaryTransfer? offer = null;
+        if (request.TransferIntent is { } intent)
+        {
+            if (h.SenderNodeId != h.LeaderNodeId || voting == null ||
+                VoluntaryOffer(h, _nodeId, h.Term, intent, voting) is not { } valid)
+                return StubVoteRefusal();
+
+            offer = valid;
+        }
+        else if (!await CanTransferAsync(h, _nodeId, h.Term, context.RequestAborted).ConfigureAwait(false))
             return StubVoteRefusal();
 
         var header = new ReplicaRpcHeader(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, h.Term, h.LeaderNodeId, h.SenderNodeId)
         {
             EffectiveVoting = voting,
         };
-        var accepted = await _follower.AcceptTransferAsync(header, context.RequestAborted).ConfigureAwait(false);
+        var accepted = await _follower.AcceptTransferAsync(header, context.RequestAborted, offer).ConfigureAwait(false);
         return new ReplicaVoteResponse { Granted = accepted };
     }
 
@@ -198,9 +209,17 @@ internal sealed class SquirixReplicationServiceAdapter
 
         // Graceful leadership transfer ADR, D4: the authenticated candidate forwards a hint it accepted from the retiring leader.
         // Under the crash-fault model, voters trust that candidate and independently check their known leader, term and configuration.
-        var transferred = transfer && h.Term > 1 && !string.Equals(h.SenderNodeId, h.LeaderNodeId, StringComparison.Ordinal) &&
-                          await CanTransferAsync(h, h.SenderNodeId, h.Term - 1, context.RequestAborted).ConfigureAwait(false);
-        var result = await _follower.PreVoteAsync(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, Ballot(h, request), context.RequestAborted, transferred ? h.LeaderNodeId : null)
+        var ballot = Ballot(h, request);
+        bool transferred = transfer && h.Term > 1 && !string.Equals(h.SenderNodeId, h.LeaderNodeId, StringComparison.Ordinal);
+        if (request.TransferIntent is { } intent)
+        {
+            if (!transferred || ballot.EffectiveVoting == null ||
+                VoluntaryOffer(h, h.SenderNodeId, h.Term - 1, intent, ballot.EffectiveVoting) == null)
+                return StubVoteRefusal();
+        }
+        else
+            transferred = transferred && await CanTransferAsync(h, h.SenderNodeId, h.Term - 1, context.RequestAborted).ConfigureAwait(false);
+        var result = await _follower.PreVoteAsync(h.GroupId, h.TopologyFingerprint, h.ConfigurationGeneration, ballot, context.RequestAborted, transferred ? h.LeaderNodeId : null)
                                     .ConfigureAwait(false);
         return MapVote(in result);
     }
@@ -208,7 +227,7 @@ internal sealed class SquirixReplicationServiceAdapter
     internal async Task<ReplicaVoteResponse> RequestVoteAsync(ReplicaVoteRequest request, PeerCallContext context)
     {
         var header = EnsureHeader(request.Header, context, false);
-        if (RefusesVotes(header.GroupId))
+        if (RefusesVotes(header.GroupId) || request.TransferIntent != null)
             return StubVoteRefusal();
 
         var result = await _follower.RequestVoteAsync(header.GroupId, header.TopologyFingerprint, header.ConfigurationGeneration, Ballot(header, request), context.RequestAborted)
@@ -269,6 +288,18 @@ internal sealed class SquirixReplicationServiceAdapter
         Granted = false,
         RefusalCode = RefusalCodes.NotReady,
     };
+
+    private RangeVoluntaryTransfer? VoluntaryOffer(
+        EnvelopeHeader header, string target, ulong term, ReadOnlyMemory<byte> intent, ReplicaVotingRecord voting)
+    {
+        if (!_dynamic || !TopologyIdentityMatches(header) || VoluntaryTransfer == null || intent.Length != 16 ||
+            voting.IsJoint || !voting.CanVote(header.LeaderNodeId) || !voting.CanVote(target))
+            return null;
+
+        var offer = new RangeVoluntaryTransfer(header.GroupId, header.LeaderNodeId, target, term, voting.Index,
+            new Guid(intent.Span, true), VoluntaryTransfer);
+        return offer.Authorized ? offer : null;
+    }
 
     private async ValueTask<bool> CanTransferAsync(EnvelopeHeader header, string candidate, ulong sourceTerm, CancellationToken token) =>
         TopologyIdentityMatches(header) && (TransferEnabled ||

@@ -278,7 +278,8 @@ internal sealed class ReplicaFollower
                voting.CanVote(candidate) && await log.GetTermAtAsync(voting.Index + 1, token).ConfigureAwait(false) == sourceTerm;
     }
 
-    internal async Task<bool> AcceptTransferAsync(ReplicaRpcHeader header, CancellationToken cancellationToken)
+    internal async Task<bool> AcceptTransferAsync(
+        ReplicaRpcHeader header, CancellationToken cancellationToken, RangeVoluntaryTransfer? request = null)
     {
         if (!TryGetLog(header.GroupId, out var log) || !_members.IsMember(header.GroupId, header.SenderNodeId))
             return false;
@@ -287,7 +288,8 @@ internal sealed class ReplicaFollower
         return ReplicaVotingRecord.Matches(status.VotingConfiguration, header.EffectiveVoting) &&
                MayAnswerBallot(header.GroupId, header.SenderNodeId, in status) &&
                !status.IsTopologyMismatch(header.TopologyFingerprint, header.ConfigurationGeneration) && status.CurrentTerm == header.Term && status.MemberState == GroupMemberState.Complete && status.Readiness == FollowerLogReadiness.Ready &&
-               _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term, status.VotingConfiguration);
+               (request == null || request.Authorized) &&
+               _groups.StateFor(header.GroupId).Transfers.AcceptTransfer(header.SenderNodeId, header.Term, status.VotingConfiguration, request);
     }
 
     /// <summary>Completes a copy that holds an offer before the log serves the call of a member, and refuses the call while the copy is not complete.</summary>

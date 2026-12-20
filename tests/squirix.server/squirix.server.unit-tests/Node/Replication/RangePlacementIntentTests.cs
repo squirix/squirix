@@ -14,12 +14,13 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Node.Replication;
 
 /// <summary>Replays placement log records and checkpoint replacement without granting authority.</summary>
-public sealed class RangePlacementIntentTests
+public sealed partial class RangePlacementIntentTests
 {
     private static readonly Guid Group = Guid.NewGuid();
     private static readonly Guid Range = Guid.NewGuid();
+    private static readonly RangeLeadershipOutcome Winner = new(RangeLeadershipResult.Elected, "bravo", 3, 1);
     private static readonly RangePlacementIntent Move = new(
-        Guid.NewGuid(), 1, 4, RangePlacementKind.Leader, Group, Range, "bravo", 0, Guid.Empty, "alpha", 9200, 9500, 7500, 10, 0, 30);
+        Guid.NewGuid(), 1, 4, RangePlacementKind.Leader, Group, Range, "bravo", 0, Guid.Empty, "alpha", 9200, 9500, 7500, 10, 0, 30, LeaderTerm: 2);
 
     /// <summary>A new coordinator sees pending work first and restarts the entire uncertain cooldown.</summary>
     [Test]
@@ -39,13 +40,14 @@ public sealed class RangePlacementIntentTests
 
         var next = Move with { Id = Guid.NewGuid() };
         var conflict = Replay(restored, genesis, new(restored.Revision, next));
-        var mismatch = Replay(conflict, genesis, new(conflict.Revision, Move with { Settled = 7000 }, Complete: true));
+        var mismatch = Replay(conflict, genesis, new(conflict.Revision, Move with { Settled = 7000 }, Complete: true, Leadership: Winner));
         _ = await Assert.That(mismatch.Ranges!.Metadata.Placement).IsEqualTo(queue);
-        var completed = Restore(Replay(mismatch, genesis, new(mismatch.Revision, Move, Complete: true)));
+        var completed = Restore(Replay(mismatch, genesis, new(mismatch.Revision, Move, Complete: true, Leadership: Winner)));
         accepted.ValidateSuccessor(completed);
         queue = completed.Ranges!.Metadata.Placement;
         _ = await Assert.That(queue.Pending).IsNull();
         _ = await Assert.That(queue.Completed).IsEqualTo(Move);
+        _ = await Assert.That(queue.Leadership).IsEqualTo(Winner);
         _ = await Assert.That(queue.CompletedAt).IsEqualTo(completed.Revision);
         var recovered = clock.GetTimestamp();
         clock.Advance(TimeSpan.FromSeconds(29));
@@ -84,7 +86,7 @@ public sealed class RangePlacementIntentTests
         _ = await Assert.That(foreign.Ranges!.Metadata.Placement.Pending).IsNull();
         var accepted = Replay(state, genesis, new(state.Revision, Move));
         var paused = WithPolicy(accepted with { Revision = 6 }, policy with { Revision = 6, Paused = true, Execution = default });
-        var closed = Restore(Replay(paused, genesis, new(paused.Revision, Move, Complete: true)));
+        var closed = Restore(Replay(paused, genesis, new(paused.Revision, Move, Complete: true, Leadership: Winner)));
         _ = await Assert.That(closed.Ranges!.Metadata.Placement.Completed).IsEqualTo(Move);
     }
 
@@ -97,7 +99,7 @@ public sealed class RangePlacementIntentTests
         var refused = Replay(missing, genesis, new(missing.Revision, Move));
         _ = await Assert.That(refused.Ranges!.Metadata.Placement.Pending).IsNull();
         var accepted = Replay(state, genesis, new(state.Revision, Move));
-        var completed = Replay(WithBudget(accepted, null), genesis, new(accepted.Revision, Move, Complete: true));
+        var completed = Replay(WithBudget(accepted, null), genesis, new(accepted.Revision, Move, Complete: true, Leadership: Winner));
         _ = await Assert.That(completed.Ranges!.Metadata.Placement.Completed).IsEqualTo(Move);
     }
 

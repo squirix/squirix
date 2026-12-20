@@ -33,6 +33,25 @@ internal sealed class CatalogLearnerProofObserver
         _clock = clock;
     }
 
+    internal async Task<CatalogLearnerPromotion?> ObserveRelocationAsync(CatalogGroupPlacement placement, CancellationToken token)
+    {
+        var header = Header(placement.StorageId);
+        var voters = RangeReplicaRelocation.FinalVoters(placement);
+        var reads = new Task<ReplicaMemberStatus?>[voters.Length];
+        for (int i = 0; i < voters.Length; i++)
+            reads[i] = ReadAsync(voters[i], header, token);
+
+        var replies = await Task.WhenAll(reads).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        for (int i = 0; i < replies.Length; i++)
+        {
+            if (replies[i] is { } status && !MatchesTopology(in status, in header))
+                replies[i] = null;
+        }
+
+        return RangeReplicaRelocation.Confirm(placement, replies);
+    }
+
     internal async Task<LeaderRoute?> ObserveLeaderAsync(CatalogGroupPlacement placement, CancellationToken token)
     {
         var header = Header(placement.StorageId);

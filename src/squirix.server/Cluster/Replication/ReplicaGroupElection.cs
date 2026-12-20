@@ -148,7 +148,9 @@ internal sealed class ReplicaGroupElection
         return true switch
         {
             _ when _state.HighestObservedTerm > status.CurrentTerm => await FollowAsync(_state.HighestObservedTerm, cancellationToken).ConfigureAwait(false),
-            _ when _state.Transfers.TakeTransfer(status.CurrentTerm, status.VotingConfiguration) is { } source => (await CampaignAsync(status, cancellationToken, source).ConfigureAwait(false)) with { TransferSourceTerm = status.CurrentTerm },
+            _ when _state.Transfers.TakeTransfer(status.CurrentTerm, status.VotingConfiguration, out var request) is { } source &&
+                (request == null || request.Authorized) =>
+                (await CampaignAsync(status, cancellationToken, source, request?.IntentId ?? Guid.Empty).ConfigureAwait(false)) with { TransferSourceTerm = status.CurrentTerm },
             _ when TimeLeft() > TimeSpan.Zero => new ElectionOutcome(ElectionEvent.None, status.CurrentTerm),
             _ => await CampaignAsync(status, cancellationToken).ConfigureAwait(false),
         };
@@ -173,7 +175,8 @@ internal sealed class ReplicaGroupElection
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="source">The retired leader for this campaign, when triggered by a transfer.</param>
     /// <returns>The outcome of the campaign.</returns>
-    private async Task<ElectionOutcome> CampaignAsync(FollowerLogStatus status, CancellationToken cancellationToken, string? source = null)
+    private async Task<ElectionOutcome> CampaignAsync(
+        FollowerLogStatus status, CancellationToken cancellationToken, string? source = null, Guid intent = default)
     {
         if (!EffectiveMembership.CanCampaignIn(in status, _header.SenderNodeId))
             return Lose(ElectionEvent.PreVoteLost, status.CurrentTerm);
@@ -213,7 +216,7 @@ internal sealed class ReplicaGroupElection
         var term = Math.Max(status.CurrentTerm + 1, 2UL);
         _state.BecomePreCandidate();
         var (highest, hasQuorum) = await EffectiveMembership.RunAsync(
-            this, true, _header with { Term = term, TransferSource = source }, status, cancellationToken).ConfigureAwait(false);
+            this, true, _header with { Term = term, TransferSource = source, TransferIntent = intent }, status, cancellationToken).ConfigureAwait(false);
         return true switch
         {
             _ when highest > status.CurrentTerm => await FollowAsync(highest, cancellationToken).ConfigureAwait(false),
@@ -269,7 +272,9 @@ internal sealed class ReplicaGroupElection
         if (exit != LeaderExit.None)
             return await LeaveAsync(term, exit, cancellationToken).ConfigureAwait(false);
 
-        if (_preferStartupLeader && _state.HasAuthority && await StartupTransfer.RunIfReadyAsync(this, term, cancellationToken).ConfigureAwait(false) is { } transfer)
+        var offer = _state.Transfers.TakeOffer();
+        if ((offer != null || _preferStartupLeader) && _state.HasAuthority &&
+            await TargetedTransfer.RunIfReadyAsync(this, term, cancellationToken, offer).ConfigureAwait(false) is { } transfer)
             return transfer;
 
         await _leadership.HeartbeatAsync(GroupId, cancellationToken).ConfigureAwait(false);
@@ -539,7 +544,7 @@ internal sealed class ReplicaGroupElection
 
             // The own vote is durable by now, so the term stays; a node that cannot apply what it won does not promote.
             _ when hasQuorum && _state.ApplyBlock.IsBlocked => Lose(ElectionEvent.Denied, term, FailoverDenial.ApplyBlocked),
-            _ when hasQuorum => await LeadAsync(term, cancellationToken, StartupTransfer.CanOffer(this, in current)).ConfigureAwait(false),
+            _ when hasQuorum => await LeadAsync(term, cancellationToken, TargetedTransfer.CanOffer(this, in current)).ConfigureAwait(false),
             _ => Lose(ElectionEvent.VoteLost, term),
         };
     }
@@ -604,7 +609,7 @@ internal sealed class ReplicaGroupElection
         }
     }
 
-    private static class StartupTransfer
+    private static class TargetedTransfer
     {
         internal static bool CanOffer(ReplicaGroupElection election, in FollowerLogStatus status) =>
             election._state.RestoreStartupPreference &&
@@ -614,11 +619,17 @@ internal sealed class ReplicaGroupElection
             status is { LastLogIndex: 1, LastLogTerm: 1, VotingConfiguration: { Index: 1, Term: 1, IsJoint: false } voting } &&
             voting.CanVote(preferred);
 
-        internal static async Task<ElectionOutcome?> RunIfReadyAsync(ReplicaGroupElection election, ulong term, CancellationToken token)
+        internal static async Task<ElectionOutcome?> RunIfReadyAsync(
+            ReplicaGroupElection election, ulong term, CancellationToken token, RangeVoluntaryTransfer? offer)
         {
-            var preferred = election._state.PreferredInitialLeader!;
-            var slot = Array.IndexOf(election._members, preferred);
-            if (slot < 0 || !election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout))
+            if (offer != null && (offer.GroupId != election.GroupId || offer.Source != election._header.SenderNodeId ||
+                offer.Term != term || !offer.Authorized))
+                return null;
+
+            var preferred = offer?.Target ?? election._state.PreferredInitialLeader!;
+            var startupSlot = offer == null ? Array.IndexOf(election._members, preferred) : -1;
+            if (offer == null && (startupSlot < 0 ||
+                !election._state.ElectableContacts.CanStand(startupSlot, election._state.Options.ElectionTimeout)))
                 return null;
 
             using var timeout = new CancellationTokenSource(election._state.Options.VoteRpcTimeout, election._state.Clock);
@@ -627,21 +638,39 @@ internal sealed class ReplicaGroupElection
             {
                 var status = await election._log.GetStatusAsync(budget.Token).ConfigureAwait(false);
                 var voting = status.VotingConfiguration;
-                if (status.CurrentTerm != term || voting is not { Index: 1, Term: 1, IsJoint: false } ||
-                    voting.Members.IndexOf(preferred) != slot)
+                if (status.CurrentTerm != term || voting is not { IsJoint: false } ||
+                    (offer == null ? voting is not { Index: 1, Term: 1 } || voting.Members.IndexOf(preferred) != startupSlot :
+                        voting.Index != offer.Configuration))
                 {
-                    election._preferStartupLeader = false;
+                    if (offer == null)
+                        election._preferStartupLeader = false;
                     return null;
                 }
 
-                if (!await election._leadership.FenceTransferAsync(election.GroupId, term, budget.Token, (voting, slot)).ConfigureAwait(false))
+                int slot = voting.Members.IndexOf(preferred);
+                if (slot < 0 || !voting.CanVote(preferred) || !voting.CanVote(election._header.SenderNodeId) ||
+                    !election._state.ElectableContacts.CanStand(slot, election._state.Options.ElectionTimeout) ||
+                    (offer != null && (status.CommitIndex < voting.Index ||
+                        election._leadership.MatchIndex(election.GroupId, slot) is not { } matched || matched < status.LastLogIndex)))
                     return null;
 
+                if (!await election._leadership.FenceTransferAsync(election.GroupId, term, budget.Token, (voting, slot), offer).ConfigureAwait(false))
+                    return null;
+
+                if (offer != null)
+                    election._state.Transfers.CloseOffers(term);
                 election._preferStartupLeader = false;
                 var outcome = await election.StepDownAsync(term, true, budget.Token).ConfigureAwait(false);
-                if (outcome.Event == ElectionEvent.SteppedDown && election._state.HighestObservedTerm == term)
+                if (outcome.Event == ElectionEvent.SteppedDown && election._state.HighestObservedTerm == term &&
+                    (offer == null || offer.Authorized))
                 {
-                    var hint = election._header with { Term = term, LeaderNodeId = election._header.SenderNodeId, EffectiveVoting = voting };
+                    var hint = election._header with
+                    {
+                        Term = term,
+                        LeaderNodeId = election._header.SenderNodeId,
+                        EffectiveVoting = voting,
+                        TransferIntent = offer?.IntentId ?? Guid.Empty,
+                    };
                     await election._votes.SendTransferAsync(preferred, hint, budget.Token).ConfigureAwait(false);
                 }
 

@@ -12,6 +12,8 @@ internal sealed class RangePlacementFrame
     private readonly Dictionary<string, RangeObservation> _samples = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Host> _hosts = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, string> _leaders = [];
+    private readonly Dictionary<Guid, ulong> _terms = [];
+    private readonly Dictionary<Guid, (long Common, long Maximum)> _growth = [];
     private readonly Dictionary<string, long> _work = new(StringComparer.Ordinal);
     private readonly Dictionary<(Guid Group, Guid Range), RangeDemand> _rows = [];
     private readonly Dictionary<string, int> _pressure = new(StringComparer.Ordinal);
@@ -22,6 +24,8 @@ internal sealed class RangePlacementFrame
 
     internal string? Leader(Guid group) => _leaders.GetValueOrDefault(group);
 
+    internal ulong LeaderTerm(Guid group) => _terms[group];
+
     internal bool TryLoad(CatalogCheckpoint state, RangeObservation[] windows)
     {
         if (state.Ranges?.Metadata.Budget is not { } budget || windows.Length != budget.Hosts.Length ||
@@ -30,6 +34,21 @@ internal sealed class RangePlacementFrame
 
         foreach (var limit in budget.Hosts)
             _limits.Add(limit.NodeId, limit);
+        var retained = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var placement in state.Groups.Placements)
+        {
+            foreach (var prior in placement.PriorLearners)
+                Retain(prior.Plan.ReplacedNodeId);
+            if (placement.Learner is { Promotion: not null } promoted)
+                Retain(promoted.Plan.ReplacedNodeId);
+            if (RangeGroupLifecycle.IsRetired(state, placement.Plan.GroupId))
+            {
+                foreach (var voter in placement.EffectiveVoters)
+                    Retain(voter);
+            }
+        }
+
+        void Retain(string node) => retained[node] = checked(retained.GetValueOrDefault(node) + 1);
         foreach (var sample in windows)
         {
             if (!_limits.TryGetValue(sample.Node, out var limit) || !_samples.TryAdd(sample.Node, sample) ||
@@ -50,8 +69,12 @@ internal sealed class RangePlacementFrame
                     replica.TransferBytes != 0 || replica.NetworkBytes < 0 || replica.DiskBytes < 0)
                     return false;
                 lag = Math.Max(lag, Divide(replica.LagTicks, TimeSpan.TicksPerMillisecond));
-                if (replica.LeaderId == sample.Node && !_leaders.TryAdd(replica.GroupId, sample.Node))
-                    return false;
+                if (replica.LeaderId == sample.Node)
+                {
+                    if (!_leaders.TryAdd(replica.GroupId, sample.Node))
+                        return false;
+                    _terms.Add(replica.GroupId, replica.Term);
+                }
             }
 
             foreach (var row in sample.Demand.Rows)
@@ -66,11 +89,13 @@ internal sealed class RangePlacementFrame
             }
 
             _work.Add(sample.Node, work);
-            var before = Add(limit.Reserved, new RangePlacementResources(resources.ResidentBytes,
-                checked(resources.BackedBytes + (limit.PerReplica.Disk * resources.Groups.Length)),
+            int copies = checked(resources.Groups.Length + retained.GetValueOrDefault(sample.Node));
+            var before = Add(limit.Reserved, new RangePlacementResources(
+                Math.Max(resources.ResidentBytes, checked(limit.PerReplica.Memory * copies)),
+                checked(resources.BackedBytes + (limit.PerReplica.Disk * copies)),
                 Rate(resources.CpuTicks, resources.WindowTicks), Rate(checked(resources.NetworkBytes + client), resources.WindowTicks),
                 resources.FlushTicks));
-            if (!TryPressure(before, limit.Capacity, out int used))
+            if (!TryWorkingPressure(before, limit.Capacity, out int used))
                 return false;
             _pressure.Add(sample.Node, used);
             _hosts.Add(sample.Node, new Host(sample.Node, limit.Capacity, before, before, before, default, lag));
@@ -92,6 +117,30 @@ internal sealed class RangePlacementFrame
         }
 
         return true;
+    }
+
+    // Compare every option and no action at the same horizon. Credit only growth
+    // corroborated on every voter. Already resident bytes remain on the old host.
+    internal void IncludeGrowth(CatalogCheckpoint state, RangePlacementHistory history)
+    {
+        foreach (var placement in state.Groups!.Placements)
+        {
+            var group = placement.Plan.GroupId;
+            if (Leader(group) == null)
+                continue;
+            long common = long.MaxValue;
+            long maximum = 0;
+            foreach (string voter in placement.EffectiveVoters)
+            {
+                long growth = history.Growth(voter, group);
+                common = Math.Min(common, growth);
+                maximum = Math.Max(maximum, growth);
+                var host = _hosts[voter];
+                var demand = Add(host.Before, new(growth, 0, 0, 0, 0));
+                _hosts[voter] = host with { Before = demand, Peak = demand, Settled = demand };
+            }
+            _growth.Add(group, (common, maximum));
+        }
     }
 
     internal bool CanLead(string node, Guid group)
@@ -158,7 +207,8 @@ internal sealed class RangePlacementFrame
     internal bool TrySize(string source, Guid group, Guid? range, TimeProvider clock, out long bytes)
     {
         bytes = 0;
-        if (!_samples[source].TryStorage(group, range, clock, out var estimate) || !estimate.StableMembership)
+        if (!_samples[source].TryStorage(group, range, clock, out var estimate) || !estimate.StableMembership ||
+            estimate.ResidentBytes < 0 || estimate.BackedBytes < 0)
             return false;
         bytes = checked(estimate.ResidentBytes + estimate.BackedBytes);
         return bytes >= 0;
@@ -181,6 +231,40 @@ internal sealed class RangePlacementFrame
         }
 
         return Rate(bytes, sample.Resources.WindowTicks);
+    }
+
+    internal Host[] ProjectReplica(string source, string destination, RangePlacementResources shift,
+        ReadOnlySpan<string> voters, long bytes, long mutations, Guid group, out Cost cost)
+    {
+        const long Horizon = RangePlacementHistory.HorizonSeconds;
+        var (common, growth) = _growth.GetValueOrDefault(group);
+        var hosts = Project(source, destination, shift, voters, [destination], bytes,
+            Math.Max(mutations, Divide(growth, Horizon)), out cost);
+        if (Movement(RangePlacementKind.Replica, cost, out long elapsed) != Rejection.None)
+            return hosts;
+
+        // The removed voter still receives writes through catch-up. Only growth after
+        // that point can be avoided. The learner needs a full copy plus all growth.
+        long avoided = Scale(common, Math.Max(0, (Horizon * 1000) - elapsed), Horizon * 1000);
+        for (int i = 0; i < hosts.Length; i++)
+        {
+            var host = hosts[i];
+            if (host.Node == source)
+                hosts[i] = host with { Settled = Subtract(host.Settled, new(avoided, 0, 0, 0, 0)) };
+            if (host.Node == destination)
+            {
+                var unit = _limits[destination].PerReplica;
+                var extra = new RangePlacementResources(checked(Math.Max(0, unit.Memory - bytes) + growth),
+                    checked(unit.Disk + growth), 0, 0, 0);
+                hosts[i] = host with { Peak = Add(host.Peak, extra), Settled = Add(host.Settled, extra) };
+            }
+            var peak = hosts[i].Peak;
+            var recovery = _limits[host.Node].PerReplica;
+            if (peak.Memory + ((Int128)2 * recovery.Memory) > host.Capacity.Memory ||
+                peak.Disk + ((Int128)2 * recovery.Disk) > host.Capacity.Disk)
+                return [];
+        }
+        return hosts;
     }
 
     internal Host[] Project(string source, string destination, RangePlacementResources shift,

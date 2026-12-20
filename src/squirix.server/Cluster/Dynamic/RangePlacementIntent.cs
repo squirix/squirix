@@ -31,7 +31,7 @@ internal readonly record struct RangePlacementExecution(bool Leader, bool Replic
 internal sealed record RangePlacementIntent(
     Guid Id, ulong PolicyRevision, ulong MapRevision, RangePlacementKind Kind, Guid Group, Guid Range,
     string Target, ulong Boundary, Guid Neighbor, string SourceNode,
-    int Before, int Peak, int Settled, long Milliseconds, long ReplicatedBytes, int CooldownSeconds)
+    int Before, int Peak, int Settled, long Milliseconds, long ReplicatedBytes, int CooldownSeconds, ulong LeaderTerm = 0)
 {
     internal bool HasShape()
     {
@@ -46,7 +46,8 @@ internal sealed record RangePlacementIntent(
 
         return Kind switch
         {
-            RangePlacementKind.Leader or RangePlacementKind.Replica => SourceNode.Length > 0 && Target.Length > 0 && Target != SourceNode,
+            RangePlacementKind.Leader => LeaderTerm != 0 && SourceNode.Length > 0 && Target.Length > 0 && Target != SourceNode,
+            RangePlacementKind.Replica => SourceNode.Length > 0 && Target.Length > 0 && Target != SourceNode,
             RangePlacementKind.Merge => Target.Length == 0 || (Guid.TryParseExact(Target, "N", out var owner) && owner == Group),
             RangePlacementKind.Transfer or RangePlacementKind.SplitAndMove or RangePlacementKind.Colocate =>
                 Guid.TryParseExact(Target, "N", out var target) && target != Guid.Empty && target != Group,

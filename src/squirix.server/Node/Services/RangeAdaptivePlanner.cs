@@ -33,6 +33,7 @@ internal sealed class RangeAdaptivePlanner
             if (status != RangePlacementHistory.Result.Accepted)
                 return new(state.Revision, coordinatorTerm, status, null, 0, 0, rejects);
 
+            frame.IncludeGrowth(state, _history);
             var cut = new Cut(state, frame, rejects, _clock);
             var routes = state.Ranges!.Routes.AsSpan().ToArray();
             Array.Sort(routes, static (a, b) => a.Start.CompareTo(b.Start));
@@ -97,7 +98,8 @@ internal sealed class RangeAdaptivePlanner
             var score = winner.Score;
             return new RangePlacementIntent(Guid.Empty, _policy.Revision, _state.Ranges!.Revision, option.Action,
                 option.Group, option.Range, option.Target, option.Boundary, winner.Neighbor, winner.Source,
-                score.Before, score.Peak, score.Settled, score.Milliseconds, option.Cost.ReplicatedBytes, 120);
+                score.Before, score.Peak, score.Settled, score.Milliseconds, option.Cost.ReplicatedBytes,
+                RangePlacementHistory.HorizonSeconds, option.Action == RangePlacementKind.Leader ? _frame.LeaderTerm(option.Group) : 0);
         }
 
         internal void Hot(RangeRoute route, int noise)
@@ -198,9 +200,19 @@ internal sealed class RangeAdaptivePlanner
 
         private void Replicas(Guid group, string leader, ReadOnlySpan<string> voters, int noise)
         {
+            if (voters.Length == _budget.Hosts.Length)
+                return;
+            long bytes = 0;
             foreach (var voter in voters)
             {
-                if (leader == voter || !_frame.TrySize(voter, group, null, _clock, out var bytes))
+                if (!_frame.TrySize(voter, group, null, _clock, out var physical))
+                    return;
+                bytes = Math.Max(bytes, physical);
+            }
+
+            foreach (var voter in voters)
+            {
+                if (leader == voter)
                     continue;
 
                 foreach (var host in _budget.Hosts)
@@ -209,8 +221,8 @@ internal sealed class RangeAdaptivePlanner
                         !_budget.AllowsLearner(_state, new CatalogLearnerPlan(Guid.AllBitsSet, group, host.NodeId, voter)))
                         continue;
                     var shift = _frame.Replication(voter, group);
-                    var hosts = _frame.Project(voter, host.NodeId, shift, voters, [host.NodeId],
-                        bytes, _frame.Mutations(leader, group, null), out var cost);
+                    var hosts = _frame.ProjectReplica(voter, host.NodeId, shift, voters,
+                        bytes, _frame.Mutations(leader, group, null), group, out var cost);
                     Consider(new(RangePlacementKind.Replica, group, Guid.Empty, host.NodeId, 0,
                         hosts, cost, 0, true), noise, voter);
                 }

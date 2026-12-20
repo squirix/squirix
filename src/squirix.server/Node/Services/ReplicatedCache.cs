@@ -356,13 +356,16 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// <exception cref="ServerCallException">The tombstone could not commit: Unavailable with the expiration-pending detail.</exception>
     private async Task<NodeCacheEntry<StoredValue>?> ExpireAsync(string cacheName, string key, CancellationToken cancellationToken, ClusterDirectHint? direct)
     {
-        var committer = _committers.ForKey(cacheName, key);
-        if (direct?.Range != null && !committer.HasRangeAuthority(cacheName, key, direct))
+        // A routed request must preserve its ownership redirect. An expired local lookup,
+        // however, has already read the entry even if authority is lost before selecting the writer.
+        var committer = direct?.Range != null ? _committers.ForKey(cacheName, key) : null;
+        if (committer != null && !committer.HasRangeAuthority(cacheName, key, direct))
             throw ServerOpContract.SlotTransferInProgress();
 
         NodeCacheEntry<StoredValue>? entry;
         try
         {
+            committer ??= _committers.ForKey(cacheName, key);
             entry = await committer.ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

@@ -67,7 +67,7 @@ internal static class RangeDecisionLedger
                 metadata = metadata with { Policy = command.Policy.Value };
                 break;
             case RangeCatalogAction.Drain:
-                if (Uses(state, command.Group) || RangeGroupLifecycle.HoldsBootstrapShare(state, command.Group))
+                if (metadata.Placement.Pins(command.Group) || Uses(state, command.Group) || RangeGroupLifecycle.HoldsBootstrapShare(state, command.Group))
                     return state;
                 return RangeGroupLifecycle.Drain(state, command.Group, command.ExpectedRevision, index);
             case RangeCatalogAction.Retire:
@@ -243,7 +243,8 @@ internal static class RangeDecisionLedger
 
         if (command.Action == RangeCatalogAction.Reserve)
         {
-            if (RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) || RangeGrantLedger.Uses(metadata, change.Successors[0].Owner) ||
+            if (metadata.Placement.Pins(change.Parents[0].Owner) || metadata.Placement.Pins(change.Successors[0].Owner) ||
+                RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) || RangeGrantLedger.Uses(metadata, change.Successors[0].Owner) ||
                 RangeGrantLedger.Find(metadata, change.Attempt) != null)
                 return state;
 

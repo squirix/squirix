@@ -226,7 +226,8 @@ internal static class ElectionTestDoubles
         internal Action? DuringRetirement { get; set; }
 
         public Task<bool> FenceTransferAsync(
-            string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null)
+            string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null,
+            RangeVoluntaryTransfer? voluntary = null)
         {
             if (startup is not { } candidate)
                 return RetireAsync(groupId, cancellationToken).WaitAsync(cancellationToken);

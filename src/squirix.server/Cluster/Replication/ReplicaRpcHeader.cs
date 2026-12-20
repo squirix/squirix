@@ -21,6 +21,7 @@ internal readonly record struct ReplicaRpcHeader(
     string SenderNodeId)
 {
     internal string? TransferSource { get; init; }
+    internal Guid TransferIntent { get; init; }
     internal ReplicaVotingRecord? EffectiveVoting { get; init; }
     internal ReadOnlyMemory<byte> EffectiveVotingBytes { get; init; }
 }

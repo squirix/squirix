@@ -339,6 +339,16 @@ internal sealed class NativePeerEndpoint
             return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
         }
 
+        if (frame.Operation == PeerOperation.RangeLeadership)
+        {
+            if (_services.Find<IHandoffPeerHandler>() is not IRangeLeadershipHandler handler)
+                return new BinaryResponse(FrameStatus.Unimplemented);
+
+            var input = RangeLeadershipFrame.Parser.ParseFrom(body.Span);
+            var output = await handler.ExecuteLeadershipAsync(peer, input, cancellationToken).ConfigureAwait(false);
+            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
+        }
+
         if (frame.Operation == PeerOperation.RangeObservation)
         {
             if (_services.Find<IRangeObservationPeer>() is not { } handler)

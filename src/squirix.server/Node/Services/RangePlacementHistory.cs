@@ -7,6 +7,8 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Single coordinator's consecutive, distinct sampling windows. Never persists local timestamps.</summary>
 internal sealed class RangePlacementHistory
 {
+    internal const int HorizonSeconds = 120;
+    private readonly Dictionary<(string Node, Guid Group), Trend> _trends = [];
     private readonly Dictionary<string, long> _sequences = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, (string Leader, ulong Term)> _terms = [];
     private readonly Dictionary<Guid, Streak> _ranges = [];
@@ -43,11 +45,14 @@ internal sealed class RangePlacementHistory
 
     internal Streak For(Guid range) => _ranges.GetValueOrDefault(range);
 
+    internal long Growth(string node, Guid group) => _trends.GetValueOrDefault((node, group)).Growth;
+
     internal Result Reset()
     {
         _sequences.Clear();
         _terms.Clear();
         _ranges.Clear();
+        _trends.Clear();
         return Result.Missing;
     }
 
@@ -140,6 +145,9 @@ internal sealed class RangePlacementHistory
         if (restart)
             Reset();
 
+        foreach (var host in windows)
+            TrackGrowth(host, clock);
+
         foreach (var route in map.Routes)
         {
             if (!leaders.ContainsKey(route.Owner))
@@ -162,4 +170,49 @@ internal sealed class RangePlacementHistory
             _terms.Add(pair.Key, pair.Value);
         return Result.Accepted;
     }
+
+    // Forecast only repeatable growth over two distinct sweeps. Never project a decrease.
+    // A group cannot be credited with more than the concurrent growth of its host's RSS.
+    private void TrackGrowth(RangeObservation host, TimeProvider clock)
+    {
+        long total = 0;
+        long ceiling = 0;
+        foreach (var replica in host.Resources.Groups)
+        {
+            var key = (host.Node, replica.GroupId);
+            if (!host.TryStorage(replica.GroupId, null, clock, out var item) || !item.StableMembership ||
+                item.ResidentBytes < 0 || item.ResidentBytes > host.Resources.ResidentBytes)
+            {
+                _ = _trends.Remove(key);
+                continue;
+            }
+
+            var next = new Trend(item.Started, item.ResidentBytes, host.Resources.ResidentBytes, 0, 0);
+            if (_trends.TryGetValue(key, out var prior) && item.Started > prior.Started)
+            {
+                long elapsed = Math.Max(host.Resources.WindowTicks, clock.GetElapsedTime(prior.Started, item.Started).Ticks);
+                long delta = Math.Min(next.Bytes - prior.Bytes, next.Resident - prior.Resident);
+                if (delta > 0 && elapsed <= RangeSamplingPolicy.MaximumAge.Ticks)
+                {
+                    long growth = RangePlacementFrame.Scale(delta, HorizonSeconds * TimeSpan.TicksPerSecond, elapsed);
+                    next = next with { Previous = growth, Growth = Math.Min(growth, prior.Previous) };
+                    total = checked(total + next.Growth);
+                    ceiling = Math.Max(ceiling, RangePlacementFrame.Scale(next.Resident - prior.Resident,
+                        HorizonSeconds * TimeSpan.TicksPerSecond, elapsed));
+                }
+            }
+            _trends[key] = next;
+        }
+
+        if (total <= ceiling)
+            return;
+        foreach (var replica in host.Resources.Groups)
+        {
+            var key = (host.Node, replica.GroupId);
+            if (_trends.TryGetValue(key, out var trend))
+                _trends[key] = trend with { Growth = RangePlacementFrame.Scale(trend.Growth, ceiling, total) };
+        }
+    }
+
+    private readonly record struct Trend(long Started, long Bytes, long Resident, long Previous, long Growth);
 }

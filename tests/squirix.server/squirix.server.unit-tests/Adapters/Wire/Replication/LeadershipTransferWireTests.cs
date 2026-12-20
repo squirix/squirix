@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Adapters.Wire.Replication;
@@ -12,6 +13,64 @@ namespace Squirix.Server.UnitTests.Adapters.Wire.Replication;
 /// <summary>Exercises authenticated transfer requests against a seeded replica and its durable term.</summary>
 public sealed class LeadershipTransferWireTests : ServerUnitTestBase
 {
+    /// <summary>A voluntary hint is independent of graceful shutdown and bound to its live catalog intent.</summary>
+    /// <param name="graceful">Whether graceful shutdown is separately enabled.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task VoluntaryHintRequiresItsOwnAuthorization(bool graceful, CancellationToken token)
+    {
+        var intent = Guid.NewGuid();
+        bool active = false;
+        bool Authorized(string group, string source, string target, ulong term, Guid id) =>
+            active && group == "group" && source == "node-a" && target == "node" && term == 7 && id == intent;
+        await using var follower = await SquirixReplicationFollowerAdapterTests.CreateFollowerScopeAsync(
+            "group", true, null, null, token, graceful, dynamic: true, voluntary: Authorized);
+        var h = follower.Header;
+        _ = await Assert.That(follower.Registry.TryGetLog(h.GroupId, out var log)).IsTrue();
+        var voting = ReplicaVotingConfiguration.Stable(3);
+        var record = new ReplicaVotingRecord(1, h.Term, [h.SenderNodeId, "node", "node-b"], in voting);
+        var bytes = ReplicaVotingRecordCodec.Encode(record);
+        var initial = new FollowerLogAppendRequest(h.SenderNodeId, h.Term, 0, 0, 0, new FollowerLogEntry[] { new(1, h.Term, bytes) });
+        _ = await Assert.That((await log!.AppendAsync(initial, token)).Success).IsTrue();
+        var state = follower.Registry.StateFor(h.GroupId);
+        state.SetElectionDriven(true);
+        state.BecomeFollower(h.Term, false);
+        state.ApplyBlock.Assess();
+        state.ObserveLeaderContact(h.SenderNodeId, h.Term);
+        _ = await Assert.That(await AcceptAsync(intent)).IsFalse();
+        active = true;
+        _ = await Assert.That(await AcceptAsync(Guid.NewGuid())).IsFalse();
+        _ = await Assert.That(await AcceptAsync(intent)).IsTrue();
+        _ = await Assert.That(await AcceptAsync(intent)).IsFalse();
+        _ = await Assert.That(state.Transfers.TakeTransfer(h.Term, record, out var received)).IsEqualTo("node-a");
+        active = false;
+        _ = await Assert.That(received!.Authorized).IsFalse();
+        var ballot = new ReplicaVoteRequest { Header = h, TransferIntent = intent.ToByteArray(true), EffectiveVoting = bytes };
+        var encoded = new byte[ballot.CalculateSize()];
+        ballot.WriteTo(encoded);
+        var parsed = ReplicaVoteRequest.Parser.ParseFrom(encoded, 0, encoded.Length);
+        _ = await Assert.That(new Guid(parsed.TransferIntent!.Value.Span, true)).IsEqualTo(intent);
+        _ = await Assert.That(parsed.EffectiveVoting.Span.SequenceEqual(bytes)).IsTrue();
+        return;
+
+        async Task<bool> AcceptAsync(Guid id)
+        {
+            var hint = new LeadershipTransferRequest
+            {
+                Header = h,
+                Target = "node",
+                EffectiveVoting = bytes,
+                TransferIntent = id.ToByteArray(true),
+            };
+            var payload = new byte[hint.CalculateSize()];
+            hint.WriteTo(payload);
+            var request = LeadershipTransferRequest.Parser.ParseFrom(payload, 0, payload.Length);
+            return (await follower.Adapter.TransferLeadershipAsync(request, follower.Context)).Granted;
+        }
+    }
+
     /// <summary>Rejected topology and destination claims do not consume a subsequent valid attempt.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -78,6 +137,7 @@ public sealed class LeadershipTransferWireTests : ServerUnitTestBase
         var bytes = new byte[hint.CalculateSize()];
         hint.WriteTo(bytes);
         var parsed = LeadershipTransferRequest.Parser.ParseFrom(bytes, 0, bytes.Length);
+        _ = await Assert.That(parsed.TransferIntent).IsNull();
         _ = await Assert.That((await follower.Adapter.TransferLeadershipAsync(parsed, follower.Context)).Granted).IsTrue();
     }
 

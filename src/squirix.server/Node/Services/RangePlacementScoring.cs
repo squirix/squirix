@@ -69,6 +69,15 @@ internal static class RangePlacementScoring
         }
     }
 
+    // Pressure is relative to sustainable space. Peak admission below still uses the full
+    // physical limits, so the high watermark can trigger before the recovery reserve is touched.
+    internal static bool TryWorkingPressure(RangePlacementResources demand, RangePlacementResources capacity, out int pressure) =>
+        TryPressure(demand, capacity with
+        {
+            Memory = (long)((Int128)capacity.Memory * 4 / 5),
+            Disk = (long)((Int128)capacity.Disk * 4 / 5),
+        }, out pressure);
+
     internal static Rejection Evaluate(RangeCatalogPolicy policy, Candidate candidate, int noise, out Score score)
     {
         score = default;
@@ -106,9 +115,10 @@ internal static class RangePlacementScoring
                 continue;
             }
 
-            _ = TryPressure(host.Before, host.Capacity, out int initial);
-            _ = TryPressure(host.Peak, host.Capacity, out int transient);
-            _ = TryPressure(host.Settled, host.Capacity, out int final);
+            if (!TryWorkingPressure(host.Before, host.Capacity, out int initial) ||
+                !TryWorkingPressure(host.Peak, host.Capacity, out int transient) ||
+                !TryWorkingPressure(host.Settled, host.Capacity, out int final))
+                return Rejection.Invalid;
             before = Math.Max(before, initial);
             peak = Math.Max(peak, transient);
             settled = Math.Max(settled, final);
@@ -183,7 +193,7 @@ internal static class RangePlacementScoring
         total.Memory >= demand.Memory && total.Disk >= demand.Disk && total.Cpu >= demand.Cpu &&
         total.Network >= demand.Network && total.Flush >= demand.Flush;
 
-    private static Rejection Movement(RangePlacementKind action, Cost cost, out long milliseconds)
+    internal static Rejection Movement(RangePlacementKind action, Cost cost, out long milliseconds)
     {
         milliseconds = 0;
         if (action is RangePlacementKind.Leader or RangePlacementKind.Merge)

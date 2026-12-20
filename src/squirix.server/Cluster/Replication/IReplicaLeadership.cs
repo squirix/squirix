@@ -22,9 +22,11 @@ internal interface IReplicaLeadership
     /// <param name="term">The retiring leader term.</param>
     /// <param name="cancellationToken">The remaining handoff budget.</param>
     /// <param name="startup">The founding configuration and candidate slot for the first-tenure transfer, when required.</param>
+    /// <param name="voluntary">A catalog request requiring the named candidate and configuration instead of startup preference.</param>
     /// <returns>Whether admission for this tenure is fenced.</returns>
     Task<bool> FenceTransferAsync(
-        string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null) => Task.FromResult(false);
+        string groupId, ulong term, CancellationToken cancellationToken, (ReplicaVotingRecord Voting, int Slot)? startup = null,
+        RangeVoluntaryTransfer? voluntary = null) => Task.FromResult(false);
 
     /// <summary>Leads a group in a won term and commits its leader-term entry.</summary>
     /// <param name="groupId">Replica group identifier.</param>

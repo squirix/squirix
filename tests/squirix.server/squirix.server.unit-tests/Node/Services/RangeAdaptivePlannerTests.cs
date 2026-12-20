@@ -76,6 +76,7 @@ public sealed class RangeAdaptivePlannerTests
             _ = await Assert.That(choice).IsNotNull();
             _ = await Assert.That(choice!.Kind).IsEqualTo(RangePlacementKind.Leader);
             _ = await Assert.That(choice.Group).IsEqualTo(Group);
+            _ = await Assert.That(choice.LeaderTerm).IsEqualTo(7UL);
             _ = await Assert.That(choice.SourceNode).IsEqualTo("a");
             _ = await Assert.That(choice.Target).IsEqualTo("b");
             _ = await Assert.That(choice.Before).IsEqualTo(9000);
@@ -139,6 +140,69 @@ public sealed class RangeAdaptivePlannerTests
         _ = await Assert.That(choice.ReplicatedBytes).IsEqualTo(0L);
     }
 
+    /// <summary>A learner absorbs future growth only. The removed copy and catch-up writes stay charged.</summary>
+    [Test]
+    public async Task ProjectsGrowthOnlyBeyondCatchUpOnAFreeHost()
+    {
+        var trace = new Trace(spare: true);
+        _ = await Assert.That(trace.Observe(trace.MemoryWindow())).IsNull();
+        _ = await Assert.That(trace.Observe(trace.MemoryWindow())).IsNull();
+        var choice = trace.Observe(trace.MemoryWindow());
+        _ = await Assert.That(choice).IsNotNull();
+        _ = await Assert.That(choice!.Kind).IsEqualTo(RangePlacementKind.Replica);
+        _ = await Assert.That(choice.SourceNode).IsEqualTo("b");
+        _ = await Assert.That(choice.Target).IsEqualTo("d");
+        _ = await Assert.That(choice.ReplicatedBytes).IsEqualTo(24L << 20);
+        _ = await Assert.That(choice.Before).IsEqualTo(9083);
+        _ = await Assert.That(choice.Peak).IsGreaterThan(choice.Before);
+        // 672 MiB of measured RSS / (80% of 1 GiB), plus ongoing writes until promotion.
+        _ = await Assert.That(choice.Settled).IsGreaterThan(8203);
+        _ = await Assert.That(choice.Settled).IsLessThan(choice.Before - 500);
+        _ = await Assert.That((choice with { Id = Id(22) }).HasShape()).IsTrue();
+    }
+
+    /// <summary>No spare voter, insufficient overlapping space or no proven growth means no memory relief.</summary>
+    [Test]
+    [Arguments(false, false, true)]
+    [Arguments(true, true, true)]
+    [Arguments(true, false, false)]
+    public async Task RejectsFutileMemoryMoves(bool spare, bool tight, bool growing)
+    {
+        var trace = new Trace(spare: spare);
+        for (int i = 0; i < 4; i++)
+        {
+            var report = trace.Report(trace.MemoryWindow(tight, growing));
+            _ = await Assert.That(report.Status).IsEqualTo(RangePlacementHistory.Result.Accepted);
+            _ = await Assert.That(report.Choice).IsNull();
+            if (i >= 2 && tight)
+                _ = await Assert.That(report.Rejections.ContainsKey(RangePlacementScoring.Rejection.Peak)).IsTrue();
+        }
+    }
+
+    /// <summary>A flat voter or catch-up beyond the horizon removes the apparent gain.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RequiresCorroboratedGrowthBeyondCatchUp(bool slow)
+    {
+        var trace = new Trace(spare: true);
+        for (int i = 0; i < 3; i++)
+        {
+            var windows = trace.MemoryWindow();
+            var sample = windows[2];
+            var storage = sample.Storage![0];
+            windows[2] = sample with
+            {
+                Storage = [slow ? storage with { BackedBytes = 120L << 20 } : storage with { ResidentBytes = 12L << 20 }],
+            };
+            var report = trace.Report(windows);
+            _ = await Assert.That(report.Status).IsEqualTo(RangePlacementHistory.Result.Accepted);
+            _ = await Assert.That(report.Choice).IsNull();
+            if (i == 2)
+                _ = await Assert.That(report.Examined).IsGreaterThan(0);
+        }
+    }
+
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
     private sealed class Trace
@@ -147,13 +211,15 @@ public sealed class RangeAdaptivePlannerTests
         private readonly RangeAdaptivePlanner _planner;
         private long _sequence;
 
-        internal Trace(bool coldPair = false, bool observeOnly = true, bool leader = false)
+        internal Trace(bool coldPair = false, bool observeOnly = true, bool leader = false, bool spare = false)
         {
             var a = Node("a", 10);
             var b = Node("b", 11);
             var c = Node("c", 12);
-            var membership = new CatalogMembership(Id(1), 1,
-                [new(a, Guid.Empty, 1), new(b, Guid.Empty, 1), new(c, Guid.Empty, 1)], rangeFormat: true);
+            var d = Node("d", 13);
+            var membership = new CatalogMembership(Id(1), spare ? 4UL : 1UL, spare
+                ? [new(a, Guid.Empty, 1), new(b, Guid.Empty, 1), new(c, Guid.Empty, 1), new(d, Id(14), 4)]
+                : [new(a, Guid.Empty, 1), new(b, Guid.Empty, 1), new(c, Guid.Empty, 1)], rangeFormat: true);
             var plan = new CatalogGroupPlan(Id(4), Group, "a", ["a", "b", "c"]);
             var placement = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Group, plan.OperationId, 2, 2, 1), 3);
             var policy = new RangeCatalogPolicy(1, 1, observeOnly, false, 4000, 8000, 1)
@@ -162,7 +228,8 @@ public sealed class RangeAdaptivePlannerTests
             };
             var metadata = new RangeCatalogMetadata(policy, [], [], [])
             {
-                Budget = new RangePlacementBudget(1, 3, 32, 3, 2, [Host(a), Host(b), Host(c)]),
+                Budget = new RangePlacementBudget(1, 3, 32, 3, 2, spare
+                    ? [Host(a), Host(b), Host(c), Host(d)] : [Host(a), Host(b), Host(c)]),
             };
             const ulong Midpoint = 1UL << 63;
             State = new CatalogCheckpoint(Id(1), 4, null, membership)
@@ -185,6 +252,51 @@ public sealed class RangeAdaptivePlannerTests
 
         internal RangeAdaptivePlanner.Report Report(RangeObservation[] windows, ulong term = 2) =>
             _planner.Observe(State, term, windows);
+
+        internal RangeObservation[] MemoryWindow(bool tight = false, bool growing = true)
+        {
+            var windows = Next();
+            long delta = growing ? (_sequence - 1) * 6 : 0;
+            for (int i = 0; i < windows.Length; i++)
+            {
+                var sample = windows[i];
+                var host = sample.Resources with
+                {
+                    CpuTicks = TimeSpan.TicksPerSecond,
+                    ResidentBytes = ((i == 1 ? 660 : 100) + delta) << 20,
+                };
+                var demand = sample.Demand;
+                if (i == 0)
+                {
+                    var writes = demand.Rows[0] with
+                    {
+                        Reads = 0,
+                        Writes = 100,
+                        ClientBytes = 6L << 20,
+                        ReplicaBytes = 6L << 20,
+                        Bins = [new(42, 42, 0, 100, 6L << 20, 63000)],
+                    };
+                    demand = demand with { Rows = [writes] };
+                }
+                windows[i] = sample with
+                {
+                    Resources = host,
+                    Demand = demand,
+                    Storage = [new(Group, Range, 100, (12 + delta) << 20, 0) { Started = demand.Started }],
+                };
+            }
+            if (State.Membership!.Contains("d"))
+            {
+                var learner = windows[2] with
+                {
+                    Node = "d",
+                    Storage = [],
+                    Resources = windows[2].Resources with { Groups = [], ResidentBytes = (tight ? 710L : 100L) << 20 },
+                };
+                return [.. windows, learner];
+            }
+            return windows;
+        }
 
         internal RangeObservation[] NetworkWindow(bool catalogBusy)
         {

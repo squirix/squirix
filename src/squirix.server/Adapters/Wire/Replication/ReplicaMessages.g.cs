@@ -411,15 +411,18 @@ internal sealed class ReplicaVoteRequest : WireMessage
     internal EnvelopeHeader? Header { get; set; }
     internal ulong LastLogIndex { get; set; }
     internal ulong LastLogTerm { get; set; }
+    internal ReadOnlyMemory<byte>? TransferIntent { get; set; }
     internal ReadOnlyMemory<byte> EffectiveVoting { get; set; }
 
     internal override void Encode(ref WireWriter writer)
     {
-        writer.Byte((byte)((Header != null ? 1 : 0)));
+        writer.Byte((byte)((Header != null ? 1 : 0) | (TransferIntent != null ? 2 : 0)));
         if (Header != null)
             Header.Encode(ref writer);
         writer.Unsigned(LastLogIndex);
         writer.Unsigned(LastLogTerm);
+        if (TransferIntent != null)
+            writer.Bytes(TransferIntent.GetValueOrDefault());
         if (!EffectiveVoting.IsEmpty)
             writer.Bytes(EffectiveVoting);
     }
@@ -427,11 +430,13 @@ internal sealed class ReplicaVoteRequest : WireMessage
     internal static ReplicaVoteRequest Read(ref WireReader reader)
     {
         var message = new ReplicaVoteRequest();
-        var flags = reader.Flags(1);
+        var flags = reader.Flags(3);
         if ((flags & 1) != 0)
             message.Header = EnvelopeHeader.Read(ref reader);
         message.LastLogIndex = reader.Unsigned();
         message.LastLogTerm = reader.Unsigned();
+        if ((flags & 2) != 0)
+            message.TransferIntent = reader.Bytes(out _);
         if (reader.Remaining != 0)
             message.EffectiveVoting = reader.Bytes(out _);
         return message;

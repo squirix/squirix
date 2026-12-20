@@ -316,6 +316,7 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="transferEnabled">Whether to use the transfer protocol with the configured topology digest.</param>
     /// <param name="dynamic">Whether the group belongs to a dynamic cluster.</param>
+    /// <param name="voluntary">Current authorization of a voluntary leadership transfer.</param>
     /// <returns>The follower scope owning the adapter and its storage.</returns>
     internal static async Task<FollowerScope> CreateFollowerScopeAsync(
         string groupId,
@@ -324,7 +325,8 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
         ICriticalMemoryPressureReader? memoryPressure,
         CancellationToken cancellationToken,
         bool transferEnabled = false,
-        bool dynamic = false)
+        bool dynamic = false,
+        RangeVoluntaryTransfer.Authorize? voluntary = null)
     {
         var topology = CreateTopology(votesEnabled);
         var mtls = new MtlsOptions { InternalListenPort = 6001 };
@@ -340,7 +342,11 @@ public sealed class SquirixReplicationFollowerAdapterTests : ServerUnitTestBase
             ExplicitMetadataGenesis = dynamic,
         };
         await registry.OpenAsync(cancellationToken);
-        var adapter = new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, material, TimeProvider.System), registry, members ?? TestDoubles.CreateReplicaMembers(), null, memoryPressure) { TransferEnabled = transferEnabled };
+        var adapter = new SquirixReplicationServiceAdapter(topology, mtls, ReplicationPeers.Create(topology, material, TimeProvider.System), registry, members ?? TestDoubles.CreateReplicaMembers(), null, memoryPressure)
+        {
+            TransferEnabled = transferEnabled,
+            VoluntaryTransfer = voluntary,
+        };
         var header = new EnvelopeHeader
         {
             SchemaVersion = EnvelopeSchema.Version,

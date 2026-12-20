@@ -25,6 +25,7 @@ internal static class RangeGrantLedger
     {
         if (state.Ranges is not { Revision: > 0 } ranges ||
             ranges.Metadata.NamespaceQuota is not { Limit: > 0 } quota || units > quota.Limit ||
+            ranges.Metadata.Placement.Pins(donor) || ranges.Metadata.Placement.Pins(recipient) ||
             RangeDecisionLedger.Uses(state, donor) || RangeDecisionLedger.Uses(state, recipient) ||
             Find(ranges.Metadata, attempt) != null)
             return null;
@@ -89,7 +90,8 @@ internal static class RangeGrantLedger
         var prior = Find(metadata, intent.Attempt);
         if (command.Result is not { } result)
         {
-            if (prior != null || RangeDecisionLedger.Uses(state, intent.Donor) || RangeDecisionLedger.Uses(state, intent.Recipient) ||
+            if (prior != null || metadata.Placement.Pins(intent.Donor) || metadata.Placement.Pins(intent.Recipient) ||
+                RangeDecisionLedger.Uses(state, intent.Donor) || RangeDecisionLedger.Uses(state, intent.Recipient) ||
                 Revision(metadata, intent.Cache, intent.Donor) != intent.DonorRevision ||
                 Revision(metadata, intent.Cache, intent.Recipient) != intent.RecipientRevision)
                 return state;
