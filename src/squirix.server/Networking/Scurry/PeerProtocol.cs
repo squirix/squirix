@@ -37,6 +37,7 @@ internal static class PeerProtocol
         PeerOperation.RequestVote => (ReplicationPrefix + nameof(PeerOperation.RequestVote), null),
         PeerOperation.SlotHandoff => (ReplicationPrefix + nameof(PeerOperation.SlotHandoff), null),
         PeerOperation.RangeGrant => (ReplicationPrefix + nameof(PeerOperation.RangeGrant), null),
+        PeerOperation.RangeObservation => (ReplicationPrefix + nameof(PeerOperation.RangeObservation), null),
         PeerOperation.RangeGeometry => (ReplicationPrefix + nameof(PeerOperation.RangeGeometry), null),
         PeerOperation.RangeRetirement => (ReplicationPrefix + nameof(PeerOperation.RangeRetirement), null),
         PeerOperation.RespForward => (OwnerPrefix + nameof(PeerOperation.RespForward), null),

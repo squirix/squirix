@@ -11,7 +11,7 @@ internal static class RangeCatalogCodec
 {
     internal const ushort Version = 4;
     private const int Header = 4 + 1 + 1 + sizeof(int);
-    private const int Width = 16 + 16 + sizeof(ulong) + (2 * RangeBoundaryCodec.FiniteSize);
+    internal const int Width = 16 + 16 + sizeof(ulong) + (2 * RangeBoundaryCodec.FiniteSize);
 
     internal static byte[] Pack(RangeCatalogState state, ReadOnlySpan<byte> membership, int maximum)
     {

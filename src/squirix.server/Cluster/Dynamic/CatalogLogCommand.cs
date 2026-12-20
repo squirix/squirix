@@ -22,6 +22,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="LearnerPromotion">The final committed configuration of the assigned learner.</param>
 /// <param name="Transfer">The conditional transition for a slot transfer.</param>
 /// <param name="Range">The version 2 range transition and expected catalog revision.</param>
+/// <param name="Intent">The version 2 placement queue transition.</param>
 [Immutable]
 internal sealed record CatalogLogCommand(
     int Version,
@@ -39,17 +40,20 @@ internal sealed record CatalogLogCommand(
     CatalogLearnerProof? LearnerProof = null,
     CatalogLearnerPromotion? LearnerPromotion = null,
     CatalogTransferCommand? Transfer = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RangeCatalogCommand? Range = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RangeCatalogCommand? Range = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RangePlacementIntentCommand? Intent = null)
 {
     internal const int CurrentVersion = 1;
     internal const int RangeVersion = 2;
     internal const string GroupId = "cluster-catalog";
 
     internal bool HasShape() => (Operation == CatalogOperation.Range || Range == null) &&
+        (Operation == CatalogOperation.PlacementIntent || Intent == null) &&
         (Version != RangeVersion || Operation is not (CatalogOperation.PublishSlots or CatalogOperation.Transfer)) &&
         (Operation == CatalogOperation.Transfer || Transfer == null) && Operation switch
     {
         CatalogOperation.Range => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Range?.HasShape() == true,
+        CatalogOperation.PlacementIntent => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Intent?.HasShape() == true,
         CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
         CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
         CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, InitialOwners.IsDefault: true, Learner: null, LearnerProof: null, LearnerPromotion: null },

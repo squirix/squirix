@@ -73,6 +73,11 @@ public sealed class RangeVolumeHostingTests
         var sampler = provider.Require<RangeResourceSampler>();
         var catalog = provider.Require<CatalogHostState>();
         var telemetry = provider.Require<RangeTelemetry>();
+        var planner = provider.All<INodeService>().OfType<RangePlacementWorker>().Single();
+        _ = await Assert.That(ReferenceEquals(provider.Require<IRangeObservationPeer>(),
+            provider.Require<RangeObservationExchange>())).IsTrue();
+        await planner.ObserveAsync(token);
+        _ = await Assert.That(planner.Latest).IsNull();
         var worker = provider.All<INodeService>().OfType<RangeTelemetryWorker>().Single();
         _ = await Assert.That(catalog.Manifest.ClusterId).IsEqualTo(manifest.ClusterId);
         _ = await Assert.That(ReferenceEquals(provider.Require<IRangeDemandMeter>(), telemetry)).IsTrue();

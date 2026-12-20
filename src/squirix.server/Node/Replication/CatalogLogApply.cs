@@ -68,6 +68,7 @@ internal static class CatalogLogApply
                 CatalogOperation.GroupReady => MarkReady(state, membership, command),
                 CatalogOperation.PublishSlots => PublishSlots(state, command),
                 CatalogOperation.Range => RangeDecisionLedger.Apply(state, command.Range!, command.Index, command.Term),
+                CatalogOperation.PlacementIntent => command.Intent!.Apply(state, command.Index),
                 CatalogOperation.AssignLearner when RangeDecisionLedger.Uses(state, command.Learner!.GroupId) ||
                     RangeGroupLifecycle.IsDraining(state, command.Learner.GroupId) => state,
                 CatalogOperation.AssignLearner when CatalogTransferLedger.Uses(state.Transfers, command.Learner!.GroupId) => state,

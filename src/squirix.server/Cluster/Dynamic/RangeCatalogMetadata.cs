@@ -7,7 +7,11 @@ using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
-internal readonly record struct RangeCatalogPolicy(int Version, ulong Revision, bool ObserveOnly, bool Paused, int Low, int High, int Concurrency);
+internal readonly record struct RangeCatalogPolicy(int Version, ulong Revision, bool ObserveOnly, bool Paused, int Low, int High, int Concurrency)
+{
+    [JsonRequired]
+    public RangePlacementExecution Execution { get; init; }
+}
 
 internal readonly record struct RangeCatalogOverlay(
     Guid Parent, ulong Epoch, Guid Source, Guid Target, Guid Plan, Guid Attempt, ulong SourceConfig, ulong TargetConfig,
@@ -44,9 +48,13 @@ internal sealed record RangeCatalogMetadata(
     [JsonRequired]
     public ImmutableArray<RangeGrantDecision> GrantDecisions { get; init; } = [];
 
+    [JsonRequired]
+    public RangePlacementQueue Placement { get; init; } = new();
+
     internal void Validate(CatalogCheckpoint checkpoint, Dictionary<Guid, RangeRoute> active)
     {
         Budget?.Validate();
+        Placement.Validate(checkpoint, Policy);
         NamespaceQuota?.Validate();
         if (Policy.Version != 1 || Policy.Revision == 0 || Policy.Revision > checkpoint.Revision ||
             Policy.Low <= 0 || Policy.High >= 10000 || Policy.Low >= Policy.High || Policy.Concurrency is < 1 or > 4 ||

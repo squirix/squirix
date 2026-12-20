@@ -448,6 +448,14 @@ internal static class ServerHostingComposition
             {
                 _ = services.Own(static sp => new RangeTelemetry(sp.Require<TimeProvider>()));
                 _ = services.Own<IRangeDemandMeter>(static sp => sp.Require<RangeTelemetry>());
+                _ = services.Own(static sp => new RangeObservationExchange(sp.Require<CatalogHostState>(),
+                    sp.Require<ReplicaGroupRegistry>(), sp.Require<RangeTelemetry>(),
+                    sp.Require<IServerClientPool>(), sp.Require<TimeProvider>()));
+                _ = services.Own<IRangeObservationPeer>(static sp => sp.Require<RangeObservationExchange>());
+                _ = services.Own(static sp => new RangeAdaptivePlanner(sp.Require<TimeProvider>()));
+                _ = services.RunService(static sp => new RangePlacementWorker(sp.Require<TimeProvider>(),
+                    sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupRegistry>(),
+                    sp.Require<RangeObservationExchange>(), sp.Require<RangeAdaptivePlanner>()));
                 _ = services.Own(static sp => new RangeResourceSampler(sp.Require<TimeProvider>(),
                     sp.Find<ReplicaGroupRegistry>(), sp.Find<IReplicaStatusSource>(),
                     sp.Find<IReplicaRpcGateway>(), sp.Require<PayloadStore>(), sp.Require<CatalogHostState>()));

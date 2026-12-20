@@ -339,6 +339,18 @@ internal sealed class NativePeerEndpoint
             return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
         }
 
+        if (frame.Operation == PeerOperation.RangeObservation)
+        {
+            if (_services.Find<IRangeObservationPeer>() is not { } handler)
+                return new BinaryResponse(FrameStatus.Unimplemented);
+
+            var input = RangeObservationFrame.Parser.ParseFrom(body.Span);
+            if (!input.Payload.IsEmpty)
+                return new BinaryResponse(FrameStatus.InvalidArgument);
+            var output = handler.Observe(peer, input, cancellationToken);
+            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
+        }
+
         if (frame.Operation == PeerOperation.RangeGrant)
         {
             if (_services.Find<IHandoffPeerHandler>() is not IRangeGrantHandler handler)

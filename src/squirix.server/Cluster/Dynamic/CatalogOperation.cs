@@ -38,4 +38,7 @@ internal enum CatalogOperation
 
     /// <summary>Applies an exact range catalog transition.</summary>
     Range = 12,
+
+    /// <summary>Records a placement plan or closes its one pending slot without granting serving authority.</summary>
+    PlacementIntent = 13,
 }

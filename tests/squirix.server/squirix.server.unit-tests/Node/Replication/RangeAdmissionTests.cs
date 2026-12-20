@@ -84,6 +84,7 @@ public sealed class RangeAdmissionTests
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
         {
             Budget = manifest.PlacementBudget,
+            NamespaceQuota = RangeNamespaceQuota.From(manifest),
         };
         var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 2, null, members) { Ranges = new RangeCatalogState(0, [], metadata) };
         var reply = new CatalogJoinReply(CatalogJoinStatus.Accepted, admission, manifest, CatalogCheckpointStore.Pack(checkpoint))
@@ -96,6 +97,8 @@ public sealed class RangeAdmissionTests
         var response = await CatalogJoinWire.ReadReplyAsync(wire, token);
         await RejectAsync(store.CompleteAsync(response with { Agreement = null }, token), token);
         await RejectAsync(store.CompleteAsync(response with { Checkpoint = null }, token), token);
+        var missingQuota = checkpoint with { Ranges = new RangeCatalogState(0, [], metadata with { NamespaceQuota = null }) };
+        await RejectAsync(store.CompleteAsync(response with { Checkpoint = CatalogCheckpointStore.Pack(missingQuota) }, token), token);
         _ = await Assert.That(await store.ReadReceiptAsync(token)).IsNull();
         var latest = response with { Checkpoint = CatalogCheckpointStore.Pack(checkpoint with { Revision = 3 }) };
         var receipt = await store.CompleteAsync(latest, token);
