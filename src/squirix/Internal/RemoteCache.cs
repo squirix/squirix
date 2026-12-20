@@ -334,16 +334,10 @@ internal sealed class RemoteCache<T> : ICache<T>
                 throw new ArgumentOutOfRangeException(nameof(keys));
 
             var request = new AtomicRemoveRequest { CacheName = _cacheName };
-            var slot = -1;
             for (var i = 0; i < keys.Count; i++)
             {
                 var key = keys[i];
                 KeyInputValidator.Validate(key, nameof(keys));
-                var next = RedisHashSlot.GetSlot(key);
-                if (slot != -1 && slot != next)
-                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, AtomicSlotContract.CrossSlotDetail));
-
-                slot = next;
                 request.Keys.Add(key);
             }
 
@@ -351,7 +345,8 @@ internal sealed class RemoteCache<T> : ICache<T>
                 request.Keys[0],
                 static (client, change, options) => client.CallAsync(BinaryOperation.AtomicRemove, change, AtomicRemoveResponse.Parser, in options),
                 request,
-                token).ConfigureAwait(false);
+                token,
+                atomicKeys: request.Keys).ConfigureAwait(false);
             return int.CreateChecked(result.Removed);
         }
 

@@ -3,6 +3,7 @@ using System.Text;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Errors;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Transport.Wire;
 
@@ -59,6 +60,11 @@ internal sealed class CatalogOwnerLocator : INodeLocator, ISlotEpochAuthority
 
     internal static string ResolveOwner(CatalogCheckpoint? current, string cacheName, string key)
     {
+        if (current?.Ranges != null)
+            return NativeRangeAuthority.TryResolve(current, cacheName, key, out var owner)
+                ? owner.Placement.StorageId
+                : throw ServerOpContract.NoLeaderAuthority();
+
         if (current is not { Slots: not null, Groups: { } groups } catalog)
             throw ServerOpContract.NoLeaderAuthority();
 

@@ -146,7 +146,7 @@ internal sealed class OwnerRouter
             return DirectRoute.ExecuteAsync(
                 this,
                 ClusterDirectAuthority.EnsureLocalAsync(canonicalName, key, groupId, hint, cancellationToken),
-                (groupId, request?.RequiredLocalGroup, hint.Term),
+                (groupId, request?.RequiredLocalGroup, hint, canonicalName, key),
                 state,
                 local,
                 cancellationToken);
@@ -498,7 +498,7 @@ internal sealed class OwnerRouter
         internal static async ValueTask<TResponse> ExecuteAsync<TState, TResponse>(
             OwnerRouter router,
             ValueTask authority,
-            (string Group, string? Expected, ulong Term) target,
+            (string Group, string? Expected, ClusterDirectHint Hint, string Cache, string Key) target,
             TState input,
             Func<TState, CancellationToken, ValueTask<TResponse>> execute,
             CancellationToken token)
@@ -507,8 +507,12 @@ internal sealed class OwnerRouter
             if (target.Expected != null && !string.Equals(target.Expected, target.Group, StringComparison.Ordinal))
                 throw ServerOpContract.SlotTransferInProgress();
 
+            if (target.Hint.Range != null && (!string.Equals(target.Hint.GroupId, target.Group, StringComparison.Ordinal) ||
+                !string.Equals(router._ownershipResolver.GetOwner(target.Cache, target.Key), target.Group, StringComparison.Ordinal)))
+                throw ServerOpContract.SlotTransferInProgress();
+
             var current = router.ResolveNow(target.Group);
-            return router.IsSelf(in current) && current.Term == target.Term
+            return router.IsSelf(in current) && current.Term == target.Hint.Term
                 ? await execute(input, token).ConfigureAwait(false)
                 : throw router.RefuseInternal(target.Group, in current);
         }

@@ -10,8 +10,9 @@ using Squirix.Transport.Wire;
 namespace Squirix.Internal.Cluster.Transport;
 
 /// <summary>A validated, complete catalog and the data leader hints that were available when it was read.</summary>
-internal sealed class NativeClusterTopology
+internal sealed partial class NativeClusterTopology
 {
+    private readonly RangeView? _view;
     private readonly ClusterTopologyRange[] _ranges;
     private readonly FrozenDictionary<string, Group> _groups;
     private readonly FrozenDictionary<string, Uri> _nodes;
@@ -23,7 +24,8 @@ internal sealed class NativeClusterTopology
         ClusterTopologyRange[] ranges,
         FrozenDictionary<string, Group> groups,
         FrozenDictionary<string, Uri> nodes,
-        FrozenSet<Uri> endpoints)
+        FrozenSet<Uri> endpoints,
+        RangeView? view = null)
     {
         Cluster = cluster;
         Revision = revision;
@@ -31,6 +33,7 @@ internal sealed class NativeClusterTopology
         _groups = groups;
         _nodes = nodes;
         _endpoints = endpoints;
+        _view = view;
     }
 
     internal Guid Cluster { get; }
@@ -39,11 +42,16 @@ internal sealed class NativeClusterTopology
 
     internal static NativeClusterTopology Parse(ClusterTopologyResponse response)
     {
-        if (response.Version != 1 || !Guid.TryParseExact(response.ClusterId, "N", out var cluster) || cluster == Guid.Empty || response.Revision == 0)
+        if (response.Version is not (1 or 2) || !Guid.TryParseExact(response.ClusterId, "N", out var cluster) || cluster == Guid.Empty || response.Revision == 0)
             throw InvalidTopology();
 
         var nodes = ReadNodes(response.Nodes);
         var groups = ReadGroups(response.Groups, nodes);
+        if (response.Version == 2)
+            return new NativeClusterTopology(
+                cluster, response.Revision, [], groups.ToFrozenDictionary(StringComparer.Ordinal), nodes.ToFrozenDictionary(StringComparer.Ordinal),
+                nodes.Values.ToFrozenSet(), RangeView.Parse(response, cluster, groups));
+
         var ranges = new ClusterTopologyRange[response.Ranges.Count];
         response.Ranges.CopyTo(ranges);
         uint next = 0;
@@ -72,6 +80,7 @@ internal sealed class NativeClusterTopology
         var groups = new HashSet<string>(StringComparer.Ordinal);
         foreach (var range in _ranges)
             _ = groups.Add(range.GroupId);
+        _view?.AddServingGroups(groups);
 
         var ordered = new string[groups.Count];
         groups.CopyTo(ordered);
@@ -132,41 +141,64 @@ internal sealed class NativeClusterTopology
         {
             [route.Hint.GroupId] = group with { Leader = route.Address, Term = route.Hint.Term },
         };
-        return new NativeClusterTopology(Cluster, Revision, _ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints);
+        return new NativeClusterTopology(Cluster, Revision, _ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints, _view);
     }
 
     internal bool CanReplace(NativeClusterTopology prior)
     {
-        if (prior.Cluster != Cluster || Revision < prior.Revision)
+        if (prior.Cluster != Cluster || Revision < prior.Revision || IsRange != prior.IsRange)
             return false;
 
         foreach (var (id, group) in prior._groups)
         {
-            if (_groups.TryGetValue(id, out var known) && known.Term != 0 && known.Term < group.Term)
+            if (!_groups.TryGetValue(id, out var known))
+                continue;
+
+            if ((known.Term != 0 && known.Term < group.Term) ||
+                (IsRange && (known.Configuration < group.Configuration ||
+                    (known.Configuration == group.Configuration && !known.Voters.SetEquals(group.Voters)) ||
+                    (known.Term == group.Term && known.Leader != null && group.Leader != null && known.Leader != group.Leader))))
                 return false;
         }
 
-        return (Revision != prior.Revision || HasSameMembers(prior)) && KeepsSlotOrder(prior);
+        return (Revision != prior.Revision || HasSameMembers(prior)) &&
+            (_view == null ? KeepsSlotOrder(prior) : _view.CanReplace(prior._view!, Revision == prior.Revision));
     }
 
     internal NativeClusterTopology RetainTermBounds(NativeClusterTopology? prior)
     {
-        if (prior == null)
+        if (prior == null || prior.Cluster != Cluster || prior.IsRange != IsRange)
             return this;
 
         Dictionary<string, Group>? groups = null;
         foreach (var (id, group) in _groups)
         {
-            if (group.Leader != null || !prior._groups.TryGetValue(id, out var previous) || previous.Term <= group.Term)
+            if ((!IsRange && group.Leader != null) || !prior._groups.TryGetValue(id, out var previous) || previous.Term <= group.Term)
                 continue;
 
             groups ??= new Dictionary<string, Group>(_groups, StringComparer.Ordinal);
-            groups[id] = group with { Term = previous.Term };
+            // A lagging observer of one group must not suppress a newer map or another group's leader.
+            // Retain a known endpoint only for exactly the same voter incarnation and configuration.
+            Uri? retained = null;
+            if (group.Leader != null && previous.Leader != null && group.Configuration == previous.Configuration)
+            {
+                foreach (var voter in group.Voters)
+                {
+                    if (_nodes[voter] == previous.Leader && prior._nodes.GetValueOrDefault(voter) == previous.Leader &&
+                        _view!.Incarnations[voter] == prior._view!.Incarnations.GetValueOrDefault(voter))
+                    {
+                        retained = previous.Leader;
+                        break;
+                    }
+                }
+            }
+
+            groups[id] = group with { Term = previous.Term, Leader = retained };
         }
 
         return groups == null
             ? this
-            : new NativeClusterTopology(Cluster, Revision, _ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints);
+            : new NativeClusterTopology(Cluster, Revision, _ranges, groups.ToFrozenDictionary(StringComparer.Ordinal), _nodes, _endpoints, _view);
     }
 
     private static Dictionary<string, Uri> ReadNodes(List<ClusterTopologyNode> entries)
@@ -196,7 +228,7 @@ internal sealed class NativeClusterTopology
             var leading = group.LeaderTerm >= 2 && voters.Contains(leader);
             if (!Guid.TryParseExact(group.GroupId, "N", out var id) || id == Guid.Empty || voters.Count < 3 ||
                 (!leading && (leader.Length != 0 || group.LeaderTerm != 0)) ||
-                !groups.TryAdd(group.GroupId, new Group(leading ? nodes[leader] : null, group.LeaderTerm, voters)))
+                !groups.TryAdd(group.GroupId, new Group(leading ? nodes[leader] : null, group.LeaderTerm, voters, group.Configuration)))
                 throw InvalidTopology();
         }
 
@@ -230,7 +262,7 @@ internal sealed class NativeClusterTopology
 
         foreach (var (id, group) in prior._groups)
         {
-            if (!_groups.TryGetValue(id, out var known) || !known.Voters.SetEquals(group.Voters))
+            if (!_groups.TryGetValue(id, out var known) || known.Configuration != group.Configuration || !known.Voters.SetEquals(group.Voters))
                 return false;
         }
 
@@ -270,5 +302,5 @@ internal sealed class NativeClusterTopology
         return _ranges[low];
     }
 
-    private sealed record Group(Uri? Leader, ulong Term, HashSet<string> Voters);
+    private sealed record Group(Uri? Leader, ulong Term, HashSet<string> Voters, ulong Configuration);
 }

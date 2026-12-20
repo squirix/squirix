@@ -7,7 +7,7 @@ namespace Squirix.Core;
 internal static class KeyInputValidator
 {
     /// <summary>Maximum allowed length for a cache key in UTF-16 code units.</summary>
-    internal const int MaxLength = RedisHashSlot.MaxKeyLength;
+    internal const int MaxLength = RangePartitioner.MaxKeyLength;
 
     private const string TooLongMessage = "Cache key exceeds the maximum length of 1024 characters.";
 
@@ -49,7 +49,7 @@ internal static class KeyInputValidator
     /// <param name="key">The key to validate.</param>
     /// <param name="error">The failure reason when validation fails.</param>
     /// <returns><see langword="true" /> if the key is valid; otherwise <see langword="false" />.</returns>
-    private static bool TryValidate(string? key, out CacheKeyValidationError error)
+    internal static bool TryValidate(string? key, out CacheKeyValidationError error)
     {
         if (string.IsNullOrEmpty(key) || IsWhiteSpaceOnly(key))
         {

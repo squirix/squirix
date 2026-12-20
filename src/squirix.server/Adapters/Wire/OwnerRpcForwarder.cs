@@ -172,7 +172,7 @@ internal sealed class OwnerRpcForwarder
 
     private bool PreventsReplay<TRequest>(TRequest request, ICacheRequestContext? context) =>
         (!_mutationReplay || context is { Forwarded: false, ReportUnknownMutationOutcome: true }) &&
-        request is not (GetEntryAsyncRequest or GetExpirationAsyncRequest or GetValueAsyncRequest or GetDistributedAsyncRequest);
+        request is not (GetEntryAsyncRequest or GetExpirationAsyncRequest or GetValueAsyncRequest);
 
     private async Task<TResponse> ForwardAsync<TRequest, TResponse>(
         string owner,

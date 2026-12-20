@@ -4,5 +4,5 @@ namespace Squirix.Transport.Wire;
 internal static class AtomicSlotContract
 {
     internal const int MaximumKeys = 32;
-    internal const string CrossSlotDetail = "Atomic operations require all keys to be in one Redis slot.";
+    internal const string CrossSlotDetail = "Atomic operations require all keys to be in one stable routing interval.";
 }

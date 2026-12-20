@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.TestKit;
@@ -14,6 +15,22 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Verifies the stored distributed expiration policy and the owner's initial upsert decision.</summary>
 public sealed class DistributedCachePolicyTests : ServerUnitTestBase
 {
+    [Test]
+    public async Task CompactReceiptProvesRefreshButCannotProveGetBytes()
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var get = new ReplicaDistributedAccessRequest(id, "cache", "key", false);
+        var refresh = new ReplicaDistributedAccessRequest(id, "cache", "key", true);
+        get.Replay(ReplicaOutcomeCodec.Applied);
+        refresh.Replay(ReplicaOutcomeCodec.Applied);
+        _ = await Assert.That(get.ReplayBeforePrepare).IsTrue();
+        _ = await Assert.That(get.IsCompleted).IsTrue();
+        var failure = await Assert.That(get.Failure).IsTypeOf<SquirixException>();
+        _ = await Assert.That(failure?.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+        _ = await Assert.That(get.Payload).IsNull();
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(refresh.OutcomeOrThrow())).IsTrue();
+    }
+
     /// <summary>An explicit Unix epoch cap and empty payload have an unambiguous representation.</summary>
     [Test]
     public async Task EmptyPayloadKeepsExplicitEpochCap()

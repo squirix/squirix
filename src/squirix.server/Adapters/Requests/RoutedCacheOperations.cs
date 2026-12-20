@@ -74,7 +74,7 @@ internal sealed class RoutedCacheOperations<T>
             static (s, owner, budget, ct) => s.Adapter._forwarder.GetDistributedAsync(owner, s.Request, ct, budget, s.Context),
             static async (s, ct) =>
             {
-                var payload = await s.Adapter.AccessDistributedLocalAsync(string.Empty, s.Request.CacheName, s.Request.Key, false, ct, s.Context).ConfigureAwait(false);
+                var payload = await s.Adapter.AccessDistributedLocalAsync(s.Request.OperationId, s.Request.CacheName, s.Request.Key, false, ct, s.Context).ConfigureAwait(false);
                 return payload is { } bytes ? new GetDistributedAsyncResponse { Found = true, Value = bytes } : new GetDistributedAsyncResponse();
             },
             cancellationToken,

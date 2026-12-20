@@ -5,7 +5,6 @@ using System.IO;
 using System.Text;
 using Squirix.Core;
 using Squirix.Networking.Scurry;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Internal;
 
@@ -17,7 +16,7 @@ namespace Squirix.Internal;
 /// <param name="AfterKey">Exclusive lower key boundary in the selected group.</param>
 internal readonly record struct NativeScanCursor(Guid Cluster, ulong Revision, string CacheName, int Group, string AfterKey)
 {
-    private const byte Version = 1;
+    private const byte Version = 2;
     private const int MaximumTokenBytes = 4096;
 
     internal static NativeScanCursor Parse(string cursor)
@@ -42,7 +41,7 @@ internal readonly record struct NativeScanCursor(Guid Cluster, ulong Revision, s
             if (after.Length != 0)
                 KeyInputValidator.Validate(after, nameof(cursor));
 
-            return revision != 0 && group < RedisHashSlot.Count && reader.Remaining == 0
+            return revision != 0 && reader.Remaining == 0
                 ? new NativeScanCursor(cluster, revision, cacheName, group, after)
                 : throw Invalid(nameof(cursor));
         }

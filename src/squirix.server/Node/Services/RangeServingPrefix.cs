@@ -47,30 +47,35 @@ internal sealed class RangeServingPrefix
 
     internal RangeTransferReplay ForkReplay() => _replay.Fork();
 
-    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key) =>
-        CoversCore(cluster, applied, configuration, term, cache, key, physical: false);
+    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key, ClusterDirectHint? direct = null) =>
+        CoversCore(cluster, applied, configuration, term, cache, key, physical: false, direct);
 
     // A geometry barrier suspends serving without transferring the physical data to a different group.
     // Only the replica snapshot sender and installer may walk that data while the barrier is active.
     internal bool CoversPhysical(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key) =>
         CoversCore(cluster, applied, configuration, term, cache, key, physical: true);
 
-    private bool CoversCore(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key, bool physical)
+    private bool CoversCore(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key, bool physical,
+        ClusterDirectHint? direct = null)
     {
         if (cluster != _image.Cluster || applied != _image.Applied.Index || _image.Applied.Term != term ||
             configuration != _image.Configuration || string.IsNullOrEmpty(key))
             return false;
 
+        if (direct is { } hint && (hint.Range is not { } stamp || stamp.Cluster != cluster ||
+            stamp.Configuration != configuration || hint.Term != term))
+            return false;
+
         foreach (var grant in _image.Grants)
         {
             if (grant.Cache == cache)
-                return Owns(cache, key, physical);
+                return Owns(cache, key, physical, direct);
         }
 
         return false;
     }
 
-    private bool Owns(string cache, string key, bool physical)
+    private bool Owns(string cache, string key, bool physical, ClusterDirectHint? direct)
     {
         var hash = RangePartitioner.Hash(key);
         if (!physical && _replay.GeometryBlocks(hash, (UInt128)hash + 1))
@@ -81,13 +86,17 @@ internal sealed class RangeServingPrefix
             if (record.Step == RangeTransferStep.Publish && transfer.Through != null &&
                 hash >= transfer.Start && hash < transfer.End && !_replay.IsClosed(transfer) &&
                 Inside(transfer, hash, cache, key))
-                return true;
+                return direct == null || (direct is { Range: { } overlay } expected && overlay.Attempt == transfer.Attempt &&
+                    overlay.RangeId == transfer.Parent.Id && expected.Epoch == transfer.Parent.Epoch);
         }
 
         foreach (var route in _image.Owned)
         {
             if (hash < route.Start || hash >= route.End)
                 continue;
+
+            if (direct is { } hint && (hint.Range is not { } stamp || stamp.Attempt != Guid.Empty || stamp.RangeId != route.Id || hint.Epoch != route.Epoch))
+                return false;
 
             foreach (var record in _replay.Participants)
             {

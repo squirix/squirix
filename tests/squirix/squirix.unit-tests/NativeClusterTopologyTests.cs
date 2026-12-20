@@ -17,7 +17,7 @@ using TUnit.Core;
 namespace Squirix.UnitTests;
 
 /// <summary>Protects versioned point routing from inconsistent cluster, epoch and term changes.</summary>
-public sealed class NativeClusterTopologyTests
+public sealed partial class NativeClusterTopologyTests
 {
     private const string Cluster = "00000000000000000000000000000001";
     private const string Source = "00000000000000000000000000000002";

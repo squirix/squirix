@@ -23,25 +23,30 @@ internal sealed class ClusterNativeRedirect : WireMessage
 
     internal override void Encode(ref WireWriter writer)
     {
-        writer.Byte(1);
-        writer.UInt32(Slot);
+        writer.Byte(Hint.Range == null ? (byte)1 : (byte)2);
+        if (Hint.Range == null)
+            writer.UInt32(Slot);
         writer.Text(Hint.GroupId);
         writer.Unsigned(Hint.Epoch);
         writer.Unsigned(Hint.Term);
         writer.Boolean(Hint.Asking);
+        Hint.Range?.Encode(ref writer);
         writer.Text(Address);
     }
 
     private static ClusterNativeRedirect Read(ref WireReader reader)
     {
-        if (reader.Byte() != 1)
+        var version = reader.Byte();
+        if (version is not (1 or 2))
             throw new InvalidDataException("Unsupported native cluster redirect version.");
 
-        var slot = reader.UInt32();
+        var slot = version == 1 ? reader.UInt32() : 0U;
         var hint = new ClusterDirectHint(reader.Text(), reader.Unsigned(), reader.Unsigned(), reader.Boolean());
+        if (version == 2)
+            hint = hint with { Range = NativeRangeStamp.Read(ref reader, hint.Asking) };
         var address = reader.Text();
         var valid = slot < RedisHashSlot.Count && hint.Epoch != 0 && hint.Term >= 2 &&
-            Guid.TryParseExact(hint.GroupId, "N", out _) && Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
+            Guid.TryParseExact(hint.GroupId, "N", out var group) && group != Guid.Empty && Uri.TryCreate(address, UriKind.Absolute, out var uri) &&
             string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal) && uri.UserInfo.Length == 0 &&
             uri.AbsolutePath.Length == 1 && uri.Query.Length == 0 && uri.Fragment.Length == 0;
         return valid

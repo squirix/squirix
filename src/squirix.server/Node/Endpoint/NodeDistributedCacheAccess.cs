@@ -49,8 +49,7 @@ internal sealed class NodeDistributedCacheAccess : IDistributedCacheAccess
             if (_local is not ReplicatedCache replicated)
                 return await AccessSingleAsync(cacheKey, refresh, request?.LogScope, cancellationToken).ConfigureAwait(false);
 
-            if (refresh)
-                operationId = RpcMutationContracts.RequireOperationId(operationId);
+            operationId = RpcMutationContracts.RequireOperationId(operationId);
             return await replicated.AccessDistributedAsync(operationId, cacheKey, refresh, cancellationToken, request).ConfigureAwait(false);
         }
     }

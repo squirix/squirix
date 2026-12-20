@@ -91,8 +91,10 @@ internal static class BinaryClientProtocol
     }
 
     internal static bool RequiresConfirmedOutcome(BinaryOperation operation, bool supportsReplay, bool clusterDirect) =>
+        // A direct distributed read can commit a sliding renewal. Standalone reads keep their ordinary timeout.
+        operation == BinaryOperation.GetDistributed ? clusterDirect :
         (!supportsReplay || clusterDirect) && operation is not (BinaryOperation.GetEntry or BinaryOperation.GetValue or BinaryOperation.GetExpiration or
-            BinaryOperation.GetDistributed or BinaryOperation.ClusterTopology or BinaryOperation.ClusterScan);
+            BinaryOperation.ClusterTopology or BinaryOperation.ClusterScan);
 
     internal static bool IsOutcomeUnconfirmed(SquirixTransportException? failure) =>
         failure == null ||

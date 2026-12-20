@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Core;
 using Squirix.Internal.Cluster.Transport;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Internal;
 
@@ -50,8 +49,7 @@ internal static class RemoteBatch
         var groups = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         for (var index = 0; index < items.Length; index++)
         {
-            var slot = RedisHashSlot.GetSlot(items[index].Key);
-            var destination = topology?.GroupFor(slot) ?? string.Empty;
+            var destination = topology?.GroupFor(items[index].Key) ?? string.Empty;
             if (!groups.TryGetValue(destination, out var group))
             {
                 group = [];

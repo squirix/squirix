@@ -2,6 +2,7 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -20,17 +21,19 @@ internal readonly struct ReplicaReadLookup
     private readonly string _key;
     private readonly ReplicaGroupCommitter? _leader;
     private readonly ReplicaGroupCommitPipeline? _pipeline;
+    private readonly ClusterDirectHint? _direct;
     private readonly ReplicaSourceHandoffSlot? _generation;
     private readonly RangeServingPrefix? _range;
     private readonly int _slot;
 
-    internal ReplicaReadLookup(IRequestCache<StoredValue> inner, string cacheName, string key, ReplicaGroupCommitter? leader)
+    internal ReplicaReadLookup(IRequestCache<StoredValue> inner, string cacheName, string key, ReplicaGroupCommitter? leader, ClusterDirectHint? direct = null)
     {
         _inner = inner;
         _cacheName = cacheName;
         _key = key;
         _leader = leader;
         _pipeline = leader?.RunningPipeline;
+        _direct = direct;
         _range = leader?.Applier.RangePrefix;
         if (leader?.Applier.SourceAuthority is { } authority)
         {
@@ -84,7 +87,7 @@ internal readonly struct ReplicaReadLookup
             authority.RequireServing(_cacheName, _key);
         }
 
-        if (_leader == null || !ReferenceEquals(_range, _leader.Applier.RangePrefix) || !_leader.HasRangeAuthority(_cacheName, _key) ||
+        if (_leader == null || !ReferenceEquals(_range, _leader.Applier.RangePrefix) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
             _pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
             _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term)
             throw ServerOpContract.ReadQuorumUnconfirmed();

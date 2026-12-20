@@ -49,7 +49,7 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
             throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid scan page.");
 
         var current = RequireRevision(request);
-        if (current.Groups?.HasProof(group) != true)
+        if (current.Groups?.HasProof(group) != true || RangeGroupLifecycle.IsRetired(current, group))
             throw new ServerCallException(FrameStatus.InvalidArgument, "Unknown scan data group.");
 
         var leader = _committers.FindAuthorized(request.GroupId) ?? ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.NoLeaderAuthority());
@@ -73,7 +73,8 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
         var current = _catalog.Current ?? ThrowHelper.Throw<CatalogCheckpoint>(ServerOpContract.NoLeaderAuthority());
         var revision = request.Revision;
         var sameCluster = Guid.TryParseExact(request.ClusterId, "N", out var cluster) && cluster == current.ClusterId;
-        return (sameCluster, current.Revision < revision || current.Slots == null, revision == 0 || revision == current.Revision, current.Transfers.IsEmpty) switch
+        var unavailable = current.Revision < revision || (current.Slots == null && current.Ranges is not { Revision: > 0 });
+        return (sameCluster, unavailable, revision == 0 || revision == current.Revision, !NativeRangeAuthority.HasPendingChanges(current)) switch
         {
             (false, _, _, _) => ThrowHelper.Throw<CatalogCheckpoint>(new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail)),
             (true, true, _, _) => ThrowHelper.Throw<CatalogCheckpoint>(ServerOpContract.NoLeaderAuthority()),

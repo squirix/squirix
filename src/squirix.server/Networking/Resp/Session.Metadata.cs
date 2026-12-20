@@ -25,6 +25,7 @@ internal sealed partial class Session
         private static readonly byte[] AllClusterInfo = [.. ClusterServer, .. "\r\n"u8, .. ReplicationInfo, .. "\r\n"u8, .. ClusterEnabled];
 
         private static readonly Response ClusterDown = Response.Encoded([.. "-CLUSTERDOWN The cluster has no committed serving map\r\n"u8]);
+        private static readonly Response NoSlots = Response.Encoded([.. "-ERR Redis Cluster discovery is unavailable for range routing\r\n"u8]);
         private static readonly byte[] ReadyInfo = [.. "cluster_state:ok\r\n"u8];
 
         private readonly long _id;
@@ -41,6 +42,8 @@ internal sealed partial class Session
 
         internal bool IsDynamic => _topology != null;
 
+        private bool SupportsSlots => _topology is { UsesRangeMap: false };
+
         internal ReadOnlyMemory<byte> Name { private get; set; }
 
         internal static Response Cluster(RequestReader request) => request.Count switch
@@ -56,16 +59,19 @@ internal sealed partial class Session
 
         internal Response Info(RequestReader request) => request.Count switch
         {
-            1 => Response.Bulk(IsDynamic ? AllClusterInfo : AllInfo),
-            2 when request.IsCommand(1, "server"u8) => Response.Bulk(IsDynamic ? ClusterServer : ServerInfo),
+            1 => Response.Bulk(SupportsSlots ? AllClusterInfo : AllInfo),
+            2 when request.IsCommand(1, "server"u8) => Response.Bulk(SupportsSlots ? ClusterServer : ServerInfo),
             2 when request.IsCommand(1, "replication"u8) => Response.Bulk(ReplicationInfo),
-            2 when request.IsCommand(1, "cluster"u8) => Response.Bulk(IsDynamic ? ClusterEnabled : ClusterInfo),
+            2 when request.IsCommand(1, "cluster"u8) => Response.Bulk(SupportsSlots ? ClusterEnabled : ClusterInfo),
             2 => Response.Bulk(ReadOnlyMemory<byte>.Empty),
             _ => Response.Arity,
         };
 
         internal async ValueTask<Response> ClusterAsync(RequestReader request, bool resp3, CancellationToken token)
         {
+            if (!SupportsSlots)
+                return NoSlots;
+
             if (request.Count < 2 || request.IsCommand(1, "KEYSLOT"u8))
                 return Cluster(request);
 
@@ -75,6 +81,8 @@ internal sealed partial class Session
             var topology = await _topology!.ReadAsync(token).ConfigureAwait(false);
             if (topology == null)
                 return ClusterDown;
+            if (topology.Version == 2)
+                return NoSlots;
 
             var replies = new ClusterDiscoveryReplies(topology);
             if (request.IsCommand(1, "SLOTS"u8))
@@ -102,6 +110,9 @@ internal sealed partial class Session
 
         internal Response Asking(int arguments)
         {
+            if (!SupportsSlots)
+                return NoSlots;
+
             if (arguments != 1)
                 return Response.Arity;
 

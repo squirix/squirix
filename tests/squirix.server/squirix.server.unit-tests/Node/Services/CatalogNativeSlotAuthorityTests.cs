@@ -117,6 +117,124 @@ public sealed class CatalogNativeSlotAuthorityTests
         NodeAsyncAssert.ThrowsAsync<ServerCallException>(
             authority.EnsureLocalAsync("default", Key, Target.StorageId, hint, token), TimeSpan.FromSeconds(2), TimeProvider.System, token);
 
+    /// <summary>Equal hashes use the exact namespace boundary, with the final decision made at the owner.</summary>
+    [Test]
+    public async Task RedirectRechecksPublishedRangeTuple(CancellationToken token)
+    {
+        var route = new RangeRoute(Id(41), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
+        var overlay = new RangeCatalogOverlay(route.Id, route.Epoch, Source.GroupId, Target.GroupId, Id(42), Id(43),
+            1, 1, 8, 3, 4, 5, new string('a', 64), "default", Key);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [overlay], []);
+        var view = CreateView() with { Slots = null, Transfers = [], Ranges = new RangeCatalogState(7, [route], metadata) };
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "default", Key)).IsEqualTo(Target.StorageId);
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "z", Key)).IsEqualTo(Source.StorageId);
+
+        var fallback = new ClusterDirectHint(Source.StorageId, 5, 6)
+        {
+            Range = new(view.ClusterId, route.Id, 1, Guid.Empty, RangePartitioner.Hash(Key)),
+        };
+        bool change = false;
+        var authority = new CatalogNativeSlotAuthority(
+            () => view,
+            new FakeLeaderTable("n1", default) { Served = false },
+            (_, _) =>
+            {
+                if (change)
+                    view = view with { Revision = 10, Ranges = view.Ranges! with { Metadata = metadata with { Overlays = [] } } };
+                return Task.FromResult<LeaderRoute?>(new LeaderRoute("n4", 7));
+            });
+        var error = await RefusalAsync(authority, fallback, token);
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
+        var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(error.Error.Trailers[0].Binary);
+        var hint = redirect.Hint;
+        _ = await Assert.That(hint.Range!.Attempt).IsEqualTo(overlay.Attempt);
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, hint)).IsTrue();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "z", Key, hint)).IsFalse();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key,
+            hint with { Range = hint.Range with { Configuration = 2 } })).IsFalse();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key,
+            hint with { Range = hint.Range with { Attempt = Id(44) } })).IsFalse();
+        change = true;
+        var stale = await RefusalAsync(authority, fallback, token);
+        _ = await Assert.That(stale.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, hint)).IsFalse();
+        var clear = fallback with { Range = fallback.Range with { ClearRevision = view.Revision } };
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, clear)).IsTrue();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view with { Revision = 11 }, "default", Key, clear)).IsFalse();
+    }
+
+    [Test]
+    public async Task AtomicProofChecksWireAnchorAndOnePublishedDescriptor()
+    {
+        var parent = new RangeRoute(Id(51), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
+        var view = CreateView() with { Slots = null, Transfers = [], Ranges = new RangeCatalogState(7, [parent], metadata) };
+        var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha"], range: true);
+        var hash = RangePartitioner.Hash("omega");
+        var stamp = new NativeRangeStamp(view.ClusterId, parent.Id, 1, Guid.Empty, hash);
+        var hint = new ClusterDirectHint(Source.StorageId, 5, 6) { Range = stamp };
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "omega", hint)).IsTrue();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "alpha", hint)).IsFalse();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(view, "default", keys, "absent", hint)).IsFalse();
+
+        var boundary = Math.Max(hash, RangePartitioner.Hash("alpha"));
+        var left = new RangeRoute(Id(52), 0, boundary, Source.GroupId, 6);
+        var right = new RangeRoute(Id(53), boundary, parent.End, Source.GroupId, 6);
+        var split = view with { Ranges = new RangeCatalogState(8, [left, right], metadata) };
+        var current = hint with { Epoch = 6, Range = stamp with { RangeId = hash == boundary ? right.Id : left.Id } };
+        _ = await Assert.That(NativeRangeAuthority.Matches(split, "default", "omega", current)).IsTrue();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(split, "default", keys, "omega", current)).IsFalse();
+        _ = await Assert.That(ReplicaAtomicRemove.MatchesNative(split, "default", keys, "omega", hint)).IsFalse();
+    }
+
+    /// <summary>A stale client cannot submit a suffix-only atomic removal during a parent transfer.</summary>
+    [Test]
+    public async Task AtomicSuffixRefusedFromReservationUntilFinalPublication()
+    {
+        var keys = ReplicaAtomicRemove.ValidateKeys(["alpha", "omega"], range: true);
+        var hash = RangePartitioner.Hash("omega");
+        var otherHash = RangePartitioner.Hash("alpha");
+        var cut = Math.Min(hash, otherHash);
+        var sibling = new RangeRoute(Id(60), 0, cut, Source.GroupId, 5);
+        var parent = new RangeRoute(Id(61), cut, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
+        var change = new RangeChange(Id(62), Id(63), 1, 1, [parent], [parent with { Id = Id(64), Owner = Target.GroupId, Epoch = 6 }])
+        {
+            Through = HandoffBoundary.FromKey("a", cut == hash ? "omega"u8 : "alpha"u8),
+        };
+        var reservation = new RangeDecision(change, 8);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
+        var view = CreateView() with { Revision = 12, Slots = null, Transfers = [], Ranges = new RangeCatalogState(7, [sibling, parent], metadata) };
+        var hint = new ClusterDirectHint(Source.StorageId, 5, 6)
+        {
+            Range = new(view.ClusterId, parent.Id, 1, Guid.Empty, hash),
+        };
+        _ = await Assert.That(Allowed(metadata)).IsTrue();
+        _ = await Assert.That(Allowed(metadata with { Decisions = [reservation] })).IsFalse();
+
+        var released = reservation with
+        {
+            Decision = 9, DecisionTerm = 3, Barrier = new HandoffLogPosition(3, 3), Ready = new HandoffLogPosition(4, 3),
+            Digest = new string('a', 64), Applied = new HandoffLogPosition(5, 3), Published = 10, PublicationTerm = 3,
+            Cleanup = new HandoffLogPosition(6, 3), Released = 11,
+        };
+        var partial = metadata with { Decisions = [released], Overlays = [RangeBatchLedger.Overlay(released)] };
+        var published = view with { Ranges = view.Ranges! with { Metadata = partial } };
+        foreach (var key in keys)
+            _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(published, "default", key)).IsEqualTo(Source.StorageId);
+        _ = await Assert.That(Allowed(partial)).IsFalse();
+
+        var independent = change with
+        {
+            Parents = [sibling], Successors = [sibling with { Id = Id(65), Owner = Target.GroupId, Epoch = 6 }], Through = null,
+        };
+        _ = await Assert.That(Allowed(metadata with { Decisions = [new RangeDecision(independent, 8)] })).IsTrue();
+        var aborted = reservation with { Decision = 9, DecisionTerm = 3, Aborted = true, Released = 10, Cleanup = new HandoffLogPosition(6, 3) };
+        _ = await Assert.That(Allowed(metadata with { Decisions = [aborted] })).IsTrue();
+
+        bool Allowed(RangeCatalogMetadata current) => ReplicaAtomicRemove.MatchesNative(
+            view with { Ranges = view.Ranges! with { Metadata = current } }, "default", keys, "omega", hint);
+    }
+
     private static CatalogCheckpoint CreateView()
     {
         var members = new CatalogMembership(Id(20), 2, [Member("n1", 1), Member("n2", 2), Member("n3", 3), Member("n4", 4)]);

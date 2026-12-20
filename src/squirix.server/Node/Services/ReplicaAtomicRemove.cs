@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
@@ -19,6 +20,40 @@ namespace Squirix.Server.Node.Services;
 internal static class ReplicaAtomicRemove
 {
     internal const string Kind = "atomic-remove";
+
+    internal static bool MatchesNative(CatalogCheckpoint? state, string cache, string[] keys, string? anchor, ClusterDirectHint hint)
+    {
+        if (state?.Ranges is not { } ranges || hint.Range is not { } stamp || stamp.Attempt != Guid.Empty || hint.Asking || anchor == null)
+            return false;
+
+        // A reservation can fence the parent before the first publication. A published prefix then
+        // survives release of its individual batch until the final ownership change.
+        foreach (var decision in ranges.Metadata.Decisions)
+        {
+            if (decision.Released != 0)
+                continue;
+
+            foreach (var parent in decision.Change.Parents)
+                if (parent.Id == stamp.RangeId)
+                    return false;
+        }
+
+        foreach (var overlay in ranges.Metadata.Overlays)
+            if (overlay.Parent == stamp.RangeId)
+                return false;
+
+        var anchorSeen = false;
+        foreach (var key in keys)
+        {
+            var first = key == anchor;
+            if (!NativeRangeAuthority.Matches(state, cache, key, hint, requireHash: first))
+                return false;
+
+            anchorSeen |= first;
+        }
+
+        return anchorSeen;
+    }
 
     internal static string[] ValidateKeys(IReadOnlyList<string> keys, bool range = false)
     {
@@ -138,5 +173,6 @@ internal static class ReplicaAtomicRemove
         string[] Keys,
         ReadOnlyMemory<byte> Encoded,
         byte[] Fingerprint,
-        INodeLocator Owners);
+        INodeLocator Owners,
+        string? DirectAnchor = null);
 }

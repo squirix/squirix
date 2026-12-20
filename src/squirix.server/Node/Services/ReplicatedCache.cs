@@ -53,9 +53,9 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
 
-        var fence = await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var fence = await FenceReadAsync(cacheName, key, cancellationToken, request?.ClusterDirectHint).ConfigureAwait(false);
         var entry = await fence.GetEntryAsync(cancellationToken).ConfigureAwait(false);
-        return fence.IsExpired(entry?.ExpiresUtc, _committers.Clock) ? await ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false) : entry;
+        return fence.IsExpired(entry?.ExpiresUtc, _committers.Clock) ? await ExpireAsync(cacheName, key, cancellationToken, request?.ClusterDirectHint).ConfigureAwait(false) : entry;
     }
 
     /// <inheritdoc />
@@ -70,12 +70,12 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
 
-        var fence = await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var fence = await FenceReadAsync(cacheName, key, cancellationToken, request?.ClusterDirectHint).ConfigureAwait(false);
         var read = await fence.GetValueWithDeadlineAsync(cancellationToken).ConfigureAwait(false);
         if (!fence.IsExpired(read.ExpiresUtc, _committers.Clock))
             return new NodeCacheValueResult<StoredValue>(read.Found, read.Value);
 
-        var entry = await ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var entry = await ExpireAsync(cacheName, key, cancellationToken, request?.ClusterDirectHint).ConfigureAwait(false);
         return entry == null ? default : new NodeCacheValueResult<StoredValue>(true, entry.Value);
     }
 
@@ -89,12 +89,12 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
 
-        var fence = await FenceReadAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var fence = await FenceReadAsync(cacheName, key, cancellationToken, request?.ClusterDirectHint).ConfigureAwait(false);
         var read = await fence.GetValueWithDeadlineAsync(cancellationToken).ConfigureAwait(false);
         if (!fence.IsExpired(read.ExpiresUtc, _committers.Clock))
             return read;
 
-        var entry = await ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+        var entry = await ExpireAsync(cacheName, key, cancellationToken, request?.ClusterDirectHint).ConfigureAwait(false);
         return entry == null ? default : new NodeCacheValueRead<StoredValue>(true, entry.Value, entry.ExpiresUtc);
     }
 
@@ -104,7 +104,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
         return new ValueTask<bool>(
-        _committers.ForKey(cacheName, key).CommitRemoveAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
+        _committers.ForKey(cacheName, key).CommitRemoveAsync(operationId, cacheName, key, cancellationToken, request?.LogScope, request?.ClusterDirectHint));
     }
 
     /// <inheritdoc />
@@ -113,7 +113,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
         return new ValueTask<bool>(
-        _committers.ForKey(cacheName, key).CommitRemoveExpirationAsync(operationId, cacheName, key, cancellationToken, request?.LogScope));
+        _committers.ForKey(cacheName, key).CommitRemoveExpirationAsync(operationId, cacheName, key, cancellationToken, request?.LogScope, request?.ClusterDirectHint));
     }
 
     /// <inheritdoc />
@@ -127,7 +127,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
 
-        return new ValueTask(_committers.ForKey(cacheName, key).CommitSetAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+        return new ValueTask(_committers.ForKey(cacheName, key).CommitSetAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope, request?.ClusterDirectHint));
     }
 
     /// <inheritdoc />
@@ -141,7 +141,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
 
-        return new ValueTask<bool>(_committers.ForKey(cacheName, key).CommitReplaceEntryAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope));
+        return new ValueTask<bool>(_committers.ForKey(cacheName, key).CommitReplaceEntryAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope, request?.ClusterDirectHint));
     }
 
     /// <inheritdoc />
@@ -149,7 +149,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     {
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
-        return new ValueTask<bool>(_committers.ForKey(cacheName, key).CommitTouchAsync(operationId, cacheName, key, expiration, cancellationToken, request?.LogScope));
+        return new ValueTask<bool>(_committers.ForKey(cacheName, key).CommitTouchAsync(operationId, cacheName, key, expiration, cancellationToken, request?.LogScope, request?.ClusterDirectHint));
     }
 
     /// <inheritdoc />
@@ -166,7 +166,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 
         var committer = _committers.ForKey(cacheName, key);
         var live = await ExistingForAddAsync(committer, operationId, cacheName, key, cancellationToken).ConfigureAwait(false);
-        return live == null && await committer.CommitTryAddAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope).ConfigureAwait(false);
+        return live == null && await committer.CommitTryAddAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope, request?.ClusterDirectHint).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -183,7 +183,7 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
 
         var committer = _committers.ForKey(cacheName, key);
         var live = await ExistingForAddAsync(committer, operationId, cacheName, key, cancellationToken).ConfigureAwait(false);
-        if (live == null && await committer.CommitTryAddAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope).ConfigureAwait(false))
+        if (live == null && await committer.CommitTryAddAsync(operationId, cacheName, key, entry, cancellationToken, request?.LogScope, request?.ClusterDirectHint).ConfigureAwait(false))
             return new NodeCacheAddOrGetResult<StoredValue>(true, default);
 
         var observed = live == null
@@ -205,12 +205,13 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var key = cacheKey.Key;
 
         var committer = _committers.ForKey(cacheName, key);
-        if (await PeekEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false) != null ||
+        if (committer.Registry.EntryPolicy.RangeCluster.HasValue ||
+            await PeekEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false) != null ||
             committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
-            return await committer.CommitUpdateAsync(operationId, cacheName, key, in value, cancellationToken, request?.LogScope).ConfigureAwait(false);
+            return await committer.CommitUpdateAsync(operationId, cacheName, key, in value, cancellationToken, request?.LogScope, request?.ClusterDirectHint).ConfigureAwait(false);
         var confirmed = await PeekFencedEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         return (confirmed.Live != null || confirmed.ExpiryPending || committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId)) &&
-               await committer.CommitUpdateAsync(operationId, cacheName, key, in value, cancellationToken, request?.LogScope).ConfigureAwait(false);
+               await committer.CommitUpdateAsync(operationId, cacheName, key, in value, cancellationToken, request?.LogScope, request?.ClusterDirectHint).ConfigureAwait(false);
     }
 
     /// <summary>Reads an adapter entry, serializing sliding access through the group commit gate.</summary>
@@ -230,12 +231,22 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         var cacheName = cacheKey.Namespace;
         var key = cacheKey.Key;
         var committer = _committers.ForKey(cacheName, key);
-        if (refresh && committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
-            return await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope).ConfigureAwait(false);
+        if (refresh && (committer.Registry.EntryPolicy.RangeCluster.HasValue || committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId)))
+            return await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope, request?.ClusterDirectHint).ConfigureAwait(false);
 
         var entry = await GetEntryAsync(cacheKey, cancellationToken, request).ConfigureAwait(false);
+        // A previous renewal can be retained after replacement, deletion or transfer. Its receipt
+        // proves the effect, not the original bytes. Check it even on the read-only fast paths.
+        if (!refresh && (committer.Registry.EntryPolicy.RangeCluster.HasValue ||
+            committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId)))
+        {
+            var read = new ReplicaDistributedAccessRequest(operationId, cacheName, key, false) { DirectHint = request?.ClusterDirectHint };
+            if (committer.TryReplayRetained(read))
+                _ = read.OutcomeOrThrow();
+        }
+
         if (refresh && committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
-            return await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope).ConfigureAwait(false);
+            return await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope, request?.ClusterDirectHint).ConfigureAwait(false);
 
         if (entry == null)
             return null;
@@ -245,11 +256,11 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         if (policy.SlidingTicks == null)
             return readOnlyResult;
         if (committer.Registry.EntryPolicy.IsDynamic)
-            return await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope).ConfigureAwait(false);
+            return await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope, request?.ClusterDirectHint).ConfigureAwait(false);
 
         var (_, renewTo, expired) = DistributedCacheAccess.Decide(entry, committer.Clock.GetUtcNow().UtcDateTime);
         return expired || renewTo != null
-            ? await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope).ConfigureAwait(false)
+            ? await committer.CommitDistributedAccessAsync(operationId, cacheName, key, refresh, cancellationToken, request?.LogScope, request?.ClusterDirectHint).ConfigureAwait(false)
             : readOnlyResult;
     }
 
@@ -297,22 +308,23 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// <param name="cacheName">Target cache name.</param>
     /// <param name="key">Target key.</param>
     /// <param name="cancellationToken">Cancellation token for this read.</param>
+    /// <param name="direct">Native routing proof retained until lookup.</param>
     /// <returns>A lookup bound to the source generation and leadership observed before confirming the read.</returns>
-    internal ValueTask<ReplicaReadLookup> FenceReadAsync(string cacheName, string key, CancellationToken cancellationToken) =>
-        !_quorumReads && _committers.OwnSeeded
+    internal ValueTask<ReplicaReadLookup> FenceReadAsync(string cacheName, string key, CancellationToken cancellationToken, ClusterDirectHint? direct = null) =>
+        !_quorumReads && direct?.Range == null && _committers.OwnSeeded
             ? ValueTask.FromResult(new ReplicaReadLookup(_inner, cacheName, key, null))
-            : ConfirmFenceAsync(cacheName, key, cancellationToken);
+            : ConfirmFenceAsync(cacheName, key, cancellationToken, direct);
 
-    private async ValueTask<ReplicaReadLookup> ConfirmFenceAsync(string cacheName, string key, CancellationToken cancellationToken)
+    private async ValueTask<ReplicaReadLookup> ConfirmFenceAsync(string cacheName, string key, CancellationToken cancellationToken, ClusterDirectHint? direct)
     {
-        if (!_quorumReads)
+        if (!_quorumReads && direct?.Range == null)
         {
             await _committers.EnsureSeededAsync(cancellationToken).ConfigureAwait(false);
             return new ReplicaReadLookup(_inner, cacheName, key, null);
         }
 
         var committer = _committers.ForKey(cacheName, key);
-        var fence = new ReplicaReadLookup(_inner, cacheName, key, committer);
+        var fence = new ReplicaReadLookup(_inner, cacheName, key, committer, direct);
         await committer.ConfirmReadAsync(cancellationToken).ConfigureAwait(false);
         return fence;
     }
@@ -326,7 +338,8 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     {
         // A no-op can answer without appending only after the read fence. The fence can apply a
         // previously committed operation ID, in which case the committer must replay its outcome.
-        if (await PeekEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false) == null ||
+        if (committer.Registry.EntryPolicy.RangeCluster.HasValue ||
+            await PeekEntryAsync(cacheName, key, cancellationToken).ConfigureAwait(false) == null ||
             committer.Registry.HasRecordedOutcome(committer.GroupId, cacheName, operationId))
             return null;
 
@@ -338,14 +351,19 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
     /// <param name="cacheName">Target cache name.</param>
     /// <param name="key">Target key.</param>
     /// <param name="cancellationToken">Cancellation token for this read.</param>
+    /// <param name="direct">Native routing proof for this read.</param>
     /// <returns><see langword="null" /> once the tombstone is committed; the entry when the leader finds it live and its deadline has not passed since.</returns>
     /// <exception cref="ServerCallException">The tombstone could not commit: Unavailable with the expiration-pending detail.</exception>
-    private async Task<NodeCacheEntry<StoredValue>?> ExpireAsync(string cacheName, string key, CancellationToken cancellationToken)
+    private async Task<NodeCacheEntry<StoredValue>?> ExpireAsync(string cacheName, string key, CancellationToken cancellationToken, ClusterDirectHint? direct)
     {
+        var committer = _committers.ForKey(cacheName, key);
+        if (direct?.Range != null && !committer.HasRangeAuthority(cacheName, key, direct))
+            throw ServerOpContract.SlotTransferInProgress();
+
         NodeCacheEntry<StoredValue>? entry;
         try
         {
-            entry = await _committers.ForKey(cacheName, key).ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
+            entry = await committer.ExpireAsync(cacheName, key, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -358,6 +376,9 @@ internal sealed class ReplicatedCache : IRequestCache<StoredValue>
         }
 
         // A live answer waits for its batch, so the deadline may pass meanwhile: such an entry is neither live nor tombstoned yet.
+        if (direct?.Range != null && !committer.HasRangeAuthority(cacheName, key, direct))
+            throw ServerOpContract.SlotTransferInProgress();
+
         return IsExpired(entry?.ExpiresUtc)
             ? throw ServerOpContract.ExpirationPending(new InvalidOperationException("The entry passed its deadline while the batch that found it live was committing."))
             : entry;

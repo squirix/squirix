@@ -114,7 +114,7 @@ internal static class ReplicaGroupCommitterBatches
                 switch (lookup)
                 {
                     case GroupIdempotencyLookup.Found:
-                        request.Succeed(record.OutcomePayload);
+                        request.Replay(record.OutcomePayload);
                         break;
                     case GroupIdempotencyLookup.Mismatch:
                         request.Fail(new ServerOpIdMismatchException());
@@ -189,6 +189,14 @@ internal static class ReplicaGroupCommitterBatches
         /// <returns>An asynchronous operation; every write of the batch is decided when it completes.</returns>
         private async Task CommitEntriesAsync(ReplicaCommitCoordinator coordinator, List<(ReplicaCommitRequestBase Request, PreparedReplicaMutation Mutation)> entries)
         {
+            // Preparing a later entry can span an election or publication. Reject the entire unsubmitted run
+            // on a changed proof, since removing one prepared item would leave a hole in the log indices.
+            foreach (var (candidate, _) in entries)
+            {
+                if (candidate.DirectHint?.Range != null && !candidate.HasRangeAuthority(committer))
+                    throw ServerOpContract.SlotTransferInProgress();
+            }
+
             committer.CountCommitRound(entries.Count);
             if (entries.Count == 1)
             {
@@ -275,7 +283,7 @@ internal static class ReplicaGroupCommitterBatches
                 else if (log != null && log.Idempotency.Lookup(mutation.OperationScope, mutation.OperationId, mutation.OperationFingerprint.Span, out var record) ==
                     GroupIdempotencyLookup.Found)
                 {
-                    request.Succeed(record.OutcomePayload);
+                    request.Replay(record.OutcomePayload);
                     continue;
                 }
 

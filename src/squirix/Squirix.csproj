@@ -39,6 +39,7 @@
         <Compile Include="..\shared\Squirix\Transport\Wire\PreviewSlotHash.cs" Link="Transport\Wire\PreviewSlotHash.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterNativeRedirect.cs" Link="Networking\Scurry\ClusterNativeRedirect.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterDirectHint.cs" Link="Networking\Scurry\ClusterDirectHint.cs"/>
+        <Compile Include="..\shared\Squirix\Networking\Scurry\NativeRangeStamp.cs" Link="Networking\Scurry\NativeRangeStamp.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\ClusterScanContract.cs" Link="Transport\Wire\ClusterScanContract.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\AtomicSlotContract.cs" Link="Transport\Wire\AtomicSlotContract.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterDirectCall.cs" Link="Networking\Scurry\ClusterDirectCall.cs"/>

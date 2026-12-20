@@ -40,13 +40,7 @@ internal sealed class ReplicaStateCommitRequest<TState> : ReplicaCommitRequestBa
         if (_arguments is not ReplicaAtomicRemove.Request removal)
             return base.HasRangeAuthority(committer);
 
-        foreach (var key in removal.Keys)
-        {
-            if (!committer.HasRangeAuthority(Scope, key))
-                return false;
-        }
-
-        return true;
+        return committer.HasRangeAuthority(Scope, Key, DirectHint, removal);
     }
 
     protected override byte[] Fingerprint() => _fingerprint(_arguments);

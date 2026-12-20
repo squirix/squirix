@@ -68,12 +68,31 @@ public sealed class RegistrationTests
         _ = await Assert.That(ReferenceEquals(cache, provider.GetRequiredService<IDistributedCache>())).IsTrue();
     }
 
+    /// <summary>A single cluster seed must use the same authenticated routing path for sync and async calls.</summary>
+    [Test]
+    public async Task SingleSeedCannotDowngradeToPlaintext()
+    {
+        var settings = new SquirixCacheOptions();
+        settings.ClientOptions.ClusterRoutingEnabled = true;
+        settings.ClientOptions.Endpoints.Add(new Uri("tcp://localhost:7443"));
+        var failure = ExceptionAssert.For<OptionsValidationException>().Throws(
+            settings,
+            static options =>
+            {
+                using IDisposable cache = new SquirixDistributedCache(Options.Create(options));
+            });
+        _ = await Assert.That(failure.OptionsType).IsEqualTo(typeof(SquirixCacheOptions));
+    }
+
     /// <summary>Synchronous calls preserve input and disposal errors.</summary>
     [Test]
     [SuppressMessage("Usage", "MA0045", Justification = "This test exercises the synchronous interface methods.")]
-    public async Task SyncCallsPreserveUnderlyingErrors()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SyncCallsPreserveUnderlyingErrors(bool cluster)
     {
         var options = new SquirixCacheOptions();
+        options.ClientOptions.ClusterRoutingEnabled = cluster;
         options.ClientOptions.Endpoints.Add(new Uri("https://localhost:7443"));
         await using var cache = new SquirixDistributedCache(Options.Create(options));
         var invalid = ExceptionAssert.For<ArgumentException>().Throws(cache, static provider => _ = provider.Get(" "));

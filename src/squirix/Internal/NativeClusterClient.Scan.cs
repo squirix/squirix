@@ -88,14 +88,18 @@ internal sealed partial class NativeClusterClient
 
         private static bool IsValidPage(ClusterScanResponse page, NativeClusterTopology view, string group, string after, int limit)
         {
-            if (page.Revision != view.Revision || page.Keys.Count > limit || (page.More && string.CompareOrdinal(page.AfterKey, after) <= 0))
+            if (page.Revision != view.Revision)
+                throw ChangedScanRevision();
+
+            if (page.Keys.Count > limit || (page.More && string.CompareOrdinal(page.AfterKey, after) <= 0) ||
+                (page.AfterKey.Length != 0 && !Core.KeyInputValidator.TryValidate(page.AfterKey, out _)))
                 return false;
 
             var previous = after;
             foreach (var key in CollectionsMarshal.AsSpan(page.Keys))
             {
-                if (string.CompareOrdinal(key, previous) <= 0 || string.CompareOrdinal(key, page.AfterKey) > 0 ||
-                    !string.Equals(group, view.GroupFor(RedisHashSlot.GetSlot(key)), StringComparison.Ordinal))
+                if (!Core.KeyInputValidator.TryValidate(key, out _) || string.CompareOrdinal(key, previous) <= 0 || string.CompareOrdinal(key, page.AfterKey) > 0 ||
+                    !view.MayServe(key, group))
                     return false;
 
                 previous = key;
@@ -123,7 +127,7 @@ internal sealed partial class NativeClusterClient
 
             var revision = await FenceScanAsync(view, cacheName, previous?.Revision ?? 0, budget, token).ConfigureAwait(false);
             if (revision != view.Revision)
-                view = await _client.RefreshAsync(view, budget, token).ConfigureAwait(false);
+                view = await _client.RefreshAsync(view, budget, token, minimumRevision: revision).ConfigureAwait(false);
 
             return revision == view.Revision ? view : throw NoRoute();
         }
@@ -153,7 +157,7 @@ internal sealed partial class NativeClusterClient
             if (current?.Revision != view.Revision)
                 throw ChangedScanRevision();
 
-            var route = current.RouteFor(RedisHashSlot.GetSlot(key));
+            var route = current.RouteFor(key);
             if (route == null || !string.Equals(route.Value.Hint.GroupId, group, StringComparison.Ordinal))
                 throw ChangedScanRevision();
 
@@ -162,7 +166,11 @@ internal sealed partial class NativeClusterClient
                 // Removing through a newer owner would change the scope of a partly completed clear.
                 // Keep this attempt on its group and do not retry ambiguous writes.
                 var budget = BeginBudget();
+                if (view.IsRange)
+                    _ = await FenceScanAsync(view, cacheName, view.Revision, budget, token).ConfigureAwait(false);
                 var selected = route.Value;
+                if (selected.Hint.Range is { } stamp)
+                    selected = selected with { Hint = selected.Hint with { Range = stamp with { ClearRevision = view.Revision } } };
                 var result = await _client.SendToEndpointAsync(
                     in selected,
                     static (client, request, options) => client.RemoveAsync(request, in options),
@@ -223,7 +231,7 @@ internal sealed partial class NativeClusterClient
             }
             catch (SquirixTransportException error) when (error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded)
             {
-                var latest = await _client.RefreshAsync(view, budget, token).ConfigureAwait(false);
+                var latest = await _client.RefreshAsync(view, budget, token, failedGroup: group).ConfigureAwait(false);
                 return latest.Revision == view.Revision
                     ? await SendScanAsync(latest.LeaderFor(group) ?? NoScanLeader(), request, in budget, token).ConfigureAwait(false)
                     : throw ChangedScanRevision();

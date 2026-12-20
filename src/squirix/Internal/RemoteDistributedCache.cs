@@ -31,10 +31,10 @@ internal sealed class RemoteDistributedCache : IAsyncDisposable
 
     internal static void ValidateKey(string key) => KeyInputValidator.Validate(key, nameof(key));
 
-    internal static async Task<RemoteDistributedCache> ConnectAsync(Uri[] endpoints, Func<CancellationToken, ValueTask<string>>? tokenProvider, string cacheName, CancellationToken cancellationToken, SslClientAuthenticationOptions? tlsOptions = null)
+    internal static async Task<RemoteDistributedCache> ConnectAsync(Uri[] endpoints, Func<CancellationToken, ValueTask<string>>? tokenProvider, string cacheName, CancellationToken cancellationToken, SslClientAuthenticationOptions? tlsOptions = null, bool clusterRoutingEnabled = false)
     {
         var name = ValidateCacheName(cacheName);
-        var session = await RemoteClientSessionFactory.ConnectAsync(endpoints, tokenProvider, null, tlsOptions, cancellationToken).ConfigureAwait(false);
+        var session = await RemoteClientSessionFactory.ConnectAsync(endpoints, tokenProvider, null, tlsOptions, cancellationToken, clusterRoutingEnabled).ConfigureAwait(false);
         return session.OpenDistributedCache(name);
     }
 

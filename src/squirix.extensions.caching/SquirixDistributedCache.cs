@@ -178,10 +178,11 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
             var name = RemoteDistributedCache.ValidateCacheName(options.CacheName);
             var endpoints = GetValidatedEndpoints(options);
             var tokenProvider = options.ClientOptions.BearerTokenProvider;
+            var cluster = options.ClientOptions.ClusterRoutingEnabled;
             var session = new DistributedCacheSession<RemoteDistributedCache>(
-                token => RemoteDistributedCache.ConnectAsync(endpoints, tokenProvider, name, token, tlsOptions),
+                token => RemoteDistributedCache.ConnectAsync(endpoints, tokenProvider, name, token, tlsOptions, cluster),
                 TimeProvider.System);
-            var synchronous = endpoints.Length == 1 ? RemoteDistributedCache.CreateSynchronous(endpoints[0], tokenProvider, name, tlsOptions) : null;
+            var synchronous = !cluster && endpoints.Length == 1 ? RemoteDistributedCache.CreateSynchronous(endpoints[0], tokenProvider, name, tlsOptions) : null;
             return (session, synchronous);
         }
         catch (ArgumentException ex)
@@ -200,6 +201,8 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         {
             if (endpoint is not { IsAbsoluteUri: true } || endpoint.Scheme is not ("https" or "tcp") || endpoint.Port < 1)
                 throw new ArgumentException("Squirix endpoints must be absolute TCP or HTTPS URIs with a port.", nameof(options));
+            if (options.ClientOptions.ClusterRoutingEnabled && endpoint.Scheme != Uri.UriSchemeHttps)
+                throw new ArgumentException("Native cluster discovery requires HTTPS endpoints.", nameof(options));
         }
 
         return endpoints;

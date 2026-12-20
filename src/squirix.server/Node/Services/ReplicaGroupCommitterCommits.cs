@@ -54,6 +54,7 @@ internal static class ReplicaGroupCommitterCommits
         /// <param name="decode">Decodes the committed outcome.</param>
         /// <param name="cancellationToken">Cancellation token for queueing only; the commit itself is budget-bounded.</param>
         /// <param name="scope">Explicit request log correlation fields.</param>
+        /// <param name="direct">Native routing proof retained while the request waits for the commit gate.</param>
         /// <returns>The decoded outcome of the committed write.</returns>
         /// <exception cref="ServerOpIdMismatchException">The operation identifier is reused with another request.</exception>
         /// <exception cref="SquirixException">The outcome of the operation is unknown, or the write is refused retryably.</exception>
@@ -68,9 +69,11 @@ internal static class ReplicaGroupCommitterCommits
             ReplicaCommitRequestBase request,
             Func<ReadOnlyMemory<byte>, TResult> decode,
             CancellationToken cancellationToken,
-            object? scope = null)
+            object? scope = null,
+            ClusterDirectHint? direct = null)
         {
             request.LogScope = scope;
+            request.DirectHint = direct;
             try
             {
                 committer.ThrowIfDisposed();

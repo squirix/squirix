@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Core;
+using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -403,7 +404,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await Assert.That(conflict.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
     }
 
-    /// <summary>A new leader reads the replacement on a repeated Get while Refresh preserves mutation replay.</summary>
+    /// <summary>A new leader preserves renewal receipts and returns replacement bytes only for a new Get.</summary>
     /// <param name="refresh">Whether to exercise the payload-free refresh outcome.</param>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -452,7 +453,10 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         var newOwner = cluster[leaderId];
         using var replacementChannel = CreateBinaryChannel(newOwner.Uri);
         var replacementClient = new CacheWireClient(replacementChannel);
-        var replay = await AccessRpcAsync(replacementClient, operationId, key, refresh, cancellationToken);
+        if (!refresh)
+            await AssertUnknownGetAsync(replacementClient, key, operationId, cancellationToken);
+
+        var replay = await AccessRpcAsync(replacementClient, refresh ? operationId : Guid.NewGuid().ToString("N"), key, refresh, cancellationToken);
         _ = await Assert.That(replay != null).IsEqualTo(!refresh);
         if (!refresh)
             _ = await Assert.That(replay.GetValueOrDefault().Span.SequenceEqual(replacement)).IsTrue();
@@ -497,7 +501,9 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         seed.Entry = seed.Entry!.Value with { ExpiresUtc = DateTimeOffset.FromUnixTimeMilliseconds(cap).AddMinutes(-1).UtcDateTime };
         _ = await client.SetEntryAsync(seed, cancellationToken: cancellationToken);
         var beforeGet = (await log.GetStatusAsync(cancellationToken)).LastLogIndex;
-        var read = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), key, false, cancellationToken);
+        var readId = Guid.NewGuid().ToString("N");
+        var read = await AccessRpcAsync(client, readId, key, false, cancellationToken);
+        await AssertUnknownGetAsync(client, key, readId, cancellationToken);
         var getEntries = await log.GetCommittedEntriesAsync(beforeGet, 2, cancellationToken);
         _ = await Assert.That(read.GetValueOrDefault().Length).IsEqualTo(bytes.Length);
         _ = await Assert.That(getEntries.Count).IsEqualTo(1);
@@ -777,9 +783,8 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         var state = WipedCluster.Log(repaired, "node-a").Idempotency;
         var fingerprint = ReplicaOperationFingerprints.DistributedAccess(operationId, CacheName, key.Key, refresh);
         var lookup = state.Lookup(CacheName, operationId, fingerprint, out var outcome);
-        _ = await Assert.That(lookup).IsEqualTo(refresh ? GroupIdempotencyLookup.Found : GroupIdempotencyLookup.Miss);
-        if (refresh)
-            _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(outcome.OutcomePayload)).IsTrue();
+        _ = await Assert.That(lookup).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(outcome.OutcomePayload)).IsTrue();
         foreach (var result in state.ExportResolved(out _))
             _ = await Assert.That(result.OutcomePayload.Length).IsEqualTo(5);
     }
@@ -787,9 +792,15 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
     private static async Task AssertReplayAfterRemovalAsync(CacheWireClient client, string key, string operationId, bool refresh, CancellationToken cancellationToken)
     {
         _ = await client.RemoveAsync(new RemoveAsyncRequest { CacheName = CacheName, Key = key, OperationId = Guid.NewGuid().ToString("N") }, cancellationToken: cancellationToken);
-        var afterRemoval = await AccessRpcAsync(client, operationId, key, refresh, cancellationToken);
-        _ = await Assert.That(afterRemoval).IsNull();
-        _ = await Assert.That(await AccessRpcAsync(client, operationId, key, !refresh, cancellationToken)).IsNull();
+        if (refresh)
+            _ = await Assert.That(await AccessRpcAsync(client, operationId, key, true, cancellationToken)).IsNull();
+        else
+            await AssertUnknownGetAsync(client, key, operationId, cancellationToken);
+
+        var conflict = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            AccessRpcAsync(client, operationId, key, !refresh, cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
+        _ = await Assert.That(conflict.StatusCode).IsEqualTo(FrameStatus.FailedPrecondition);
+        _ = await Assert.That(await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), key, true, cancellationToken)).IsNull();
         var missing = await AccessRpcAsync(client, Guid.NewGuid().ToString("N"), key, false, cancellationToken);
         _ = await Assert.That(missing).IsNull();
     }
@@ -824,6 +835,14 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
         _ = await Assert.That(rejection.StatusCode).IsEqualTo(FrameStatus.InvalidArgument);
     }
 
+    private static async Task AssertUnknownGetAsync(CacheWireClient client, string key, string operationId, CancellationToken token)
+    {
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            AccessRpcAsync(client, operationId, key, false, token), TimeSpan.FromSeconds(30), TimeProvider.System, token);
+        _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(error.Message).IsEqualTo(ServerOpContract.CommitOutcomeUnknownDetail);
+    }
+
     private static async Task<ReadOnlyMemory<byte>?> AccessRpcAsync(CacheWireClient client, string operationId, string key, bool refresh, CancellationToken cancellationToken)
     {
         if (refresh)
@@ -834,7 +853,7 @@ public sealed class BinaryTransportTests : NodeIntegrationTestBase
             return null;
         }
 
-        var response = await client.GetDistributedAsync(new GetDistributedAsyncRequest { CacheName = CacheName, Key = key }, cancellationToken: cancellationToken);
+        var response = await client.GetDistributedAsync(new GetDistributedAsyncRequest { CacheName = CacheName, Key = key, OperationId = operationId }, cancellationToken: cancellationToken);
         return response.Found ? response.Value : default(ReadOnlyMemory<byte>?);
     }
 

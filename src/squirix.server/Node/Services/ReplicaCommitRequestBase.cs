@@ -65,6 +65,8 @@ internal abstract class ReplicaCommitRequestBase
     /// <summary>Gets or sets the explicit log scope supplied with the write.</summary>
     internal object? LogScope { get; set; }
 
+    internal ClusterDirectHint? DirectHint { get; set; }
+
     /// <summary>Gets or sets the queue link, accessed only under the owning queue lock.</summary>
     internal LinkedListNode<ReplicaCommitRequestBase>? QueueNode { get; set; }
 
@@ -202,7 +204,9 @@ internal abstract class ReplicaCommitRequestBase
             : GroupIdempotencyLookup.Unresolved;
     }
 
-    internal virtual bool HasRangeAuthority(ReplicaGroupCommitter committer) => committer.HasRangeAuthority(Scope, Key);
+    internal virtual void Replay(ReadOnlyMemory<byte> outcome) => Succeed(outcome);
+
+    internal virtual bool HasRangeAuthority(ReplicaGroupCommitter committer) => committer.HasRangeAuthority(Scope, Key, DirectHint);
 
     protected abstract byte[] Fingerprint();
 

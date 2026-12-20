@@ -124,7 +124,7 @@ internal sealed class ReplicaCommitBatchFormer
     /// <returns><see langword="true" /> when the batch can take another write.</returns>
     private async Task<bool> DecideAsync(ReplicaCommitRequestBase candidate, bool queued, ulong index, CancellationToken cancellationToken)
     {
-        if (!_committer.HasRangeAuthority(candidate.Scope, candidate.Key) ||
+        if (!candidate.HasRangeAuthority(_committer) ||
             _committer.Applier.SourceAuthority?.Blocks(candidate.Scope, candidate.Key) == true)
         {
             candidate.Fail(ServerOpContract.SlotTransferInProgress());
