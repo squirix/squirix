@@ -193,6 +193,16 @@ public sealed partial class RangeParticipantTests
                 var state = await participant.ApplyAsync(record, token);
                 _ = await Assert.That(state.Covers(Cluster, record.Position.Index, 1, 2, "cache", "gone")).IsEqualTo(record == publish);
                 _ = await log.AdvanceAppliedAsync(record.Position.Index, token);
+                var reserved = RangeReceiptBudget.Of([receipt]);
+                _ = await Assert.That(state.Used).IsEqualTo(reserved);
+                _ = await Assert.That(state.Retained.Count).IsEqualTo(record == chunk || record == seal ? 0 : 1);
+                if (record == seal)
+                {
+                    var replayed = await Create().RestoreAsync(log, seal.Position.Index, token);
+                    _ = await Assert.That(replayed!.Used).IsEqualTo(reserved);
+                    _ = await Assert.That(replayed.Retained.Count).IsEqualTo(0);
+                }
+
                 if (record != publish)
                     _ = await Assert.That(participant.Capture(record.Position.Index).IsEmpty).IsTrue();
             }

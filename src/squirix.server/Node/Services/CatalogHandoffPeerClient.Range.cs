@@ -28,6 +28,8 @@ internal sealed partial class CatalogHandoffPeerClient
                     Record = command, Term = leader.Frame.Term, Precopy = precopy,
                 };
                 var receipt = await ContactRangeAsync(leader.Node, request, token).ConfigureAwait(false);
+                if (receipt?.Action == RangePeerAction.StageTooLarge)
+                    throw new RangeExportLimitException();
                 return receipt?.Record ?? throw ServerOpContract.CommitOutcomeUnknown();
             },
             (command, token) => (committers.FindAuthorized(CatalogLogCommand.GroupId) ??
@@ -44,6 +46,7 @@ internal sealed partial class CatalogHandoffPeerClient
                     (request, ct) => ContactRangeAsync(leader.Node, request, ct), token, limit).ConfigureAwait(false);
             })
         {
+            GrantAsync = (proof, token) => AdvanceGrantAsync(catalog, proof, token),
             GeometryAsync = (proof, token) => AdvanceGeometryAsync(catalog, proof, token),
             RetirementAsync = (group, revision, token) => ProveRetirementAsync(catalog, group, revision, token),
             PlanAsync = async (id, maximumKeys, byteBudget, token) =>
@@ -115,6 +118,9 @@ internal sealed partial class CatalogHandoffPeerClient
     private static bool Matches(RangePeerFrame request, RangePeerFrame reply) =>
         reply.Term != 0 && (request.Term == 0 || reply.Term == request.Term) && reply.Group == request.Group &&
         reply.Identity == request.Identity && (reply.Action == request.Action ||
+            (request.Action == RangePeerAction.Append && reply.Action == RangePeerAction.StageTooLarge &&
+                request.Record is { Step: RangeTransferStep.Chunk, Sequence: 0 } && reply.Record == null &&
+                reply.Bytes.IsEmpty && reply.Length == 0 && !reply.Precopy) ||
             (request.Action == RangePeerAction.Export && reply.Action == RangePeerAction.ExportTooLarge &&
                 request.Part == 0 && reply.Bytes.IsEmpty && reply.Length == 0 && !reply.Precopy)) &&
         reply.Part == request.Part && reply.Session == request.Session &&

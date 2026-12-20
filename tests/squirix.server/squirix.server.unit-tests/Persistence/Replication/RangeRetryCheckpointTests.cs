@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Storage.Replication;
@@ -13,6 +14,31 @@ public sealed class RangeRetryCheckpointTests
 {
     private const string Operation = "00000000000a70008000000000000000";
     private static readonly UInt128 End = (UInt128)1 << 64;
+
+    /// <summary>AR34: measure the very same wire bytes for local writes and a multi-chunk imported receipt.</summary>
+    [Test]
+    public async Task ReservesCompleteReceiptBeforeReadingItsLastChunk()
+    {
+        var first = Receipt();
+        RangeRejectionFloor[] floors = [new(0, End, -1)];
+        var packed = RangeRetryCheckpoint.Pack(floors, [first]);
+        _ = await Assert.That(RangeRetryCheckpoint.TryPack(floors, [first], packed.Length - 1)).IsNull();
+        _ = await Assert.That(RangeRetryCheckpoint.TryPack(floors, [first], packed.Length)).IsNotNull();
+        var bytes = new byte[9 + packed.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, 1);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(5), packed.Length);
+        packed.CopyTo(bytes, 9);
+        _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes.AsSpan(0, bytes.Length - 4), out var pending)).IsTrue();
+        var retained = RangeReceiptBudget.Of([first]);
+        _ = await Assert.That(pending).IsEqualTo(retained);
+        var batch = retained.Add(pending).Add(new(1, RangeRetryCheckpoint.Measure(in first)));
+        _ = await Assert.That(batch.Fits(retained.Bytes * 3, 3)).IsTrue();
+        _ = await Assert.That(batch.Fits((retained.Bytes * 3) - 1, 3)).IsFalse();
+        _ = await Assert.That(batch.Fits(retained.Bytes * 3, 2)).IsFalse();
+        _ = await Assert.That(retained.FitsImports(1, pending, maximum: 3)).IsTrue();
+        _ = await Assert.That(retained.FitsImports(1, pending, maximum: 2)).IsFalse();
+        _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(bytes.AsSpan(0, 9), out _)).IsFalse();
+    }
 
     /// <summary>A split intersects an empty interval and merge retains distinct historical fences.</summary>
     [Test]

@@ -10,6 +10,7 @@ internal sealed partial class RangeTransferReplay
 {
     private readonly Dictionary<Guid, RangeTransferRecord> _latest = [];
     private readonly Dictionary<Guid, ulong> _pins = [];
+    private Dictionary<Guid, RangeReceiptBudget>? _incoming;
     private readonly Guid _cluster;
     private readonly Guid _group;
     private readonly ulong _configuration;
@@ -25,6 +26,24 @@ internal sealed partial class RangeTransferReplay
     }
 
     internal Dictionary<Guid, RangeTransferRecord>.ValueCollection Participants => _latest.Values;
+
+    internal RangeReceiptBudget Incoming
+    {
+        get
+        {
+            var total = default(RangeReceiptBudget);
+            if (_incoming != null)
+            {
+                foreach (var reservation in _incoming.Values)
+                    total = total.Add(reservation);
+            }
+
+            return total;
+        }
+    }
+
+    internal void ReserveReceipts(Guid attempt, RangeReceiptBudget reservation) =>
+        (_incoming ??= []).Add(attempt, reservation);
 
     internal HandoffLogPosition Last { get; private set; }
 
@@ -79,6 +98,8 @@ internal sealed partial class RangeTransferReplay
     private RangeTransferReplay Copy(ulong configuration)
     {
         var copy = new RangeTransferReplay(_cluster, _group, configuration) { Last = Last };
+        if (_incoming is { Count: > 0 })
+            copy._incoming = new(_incoming);
         foreach (var item in _latest)
             copy._latest.Add(item.Key, item.Value);
         foreach (var pin in _pins)
@@ -162,6 +183,9 @@ internal sealed partial class RangeTransferReplay
 
         if (record.Step == RangeTransferStep.Chunk)
             record = record with { Sequence = checked(count + 1), Digest = ReplicaTargetStageDigest.Extend(digest, record.Digest), Chunk = default };
+
+        if (record.Step is RangeTransferStep.Activate or RangeTransferStep.Abort)
+            _ = _incoming?.Remove(intent.Attempt);
 
         if (record.Step is RangeTransferStep.Publish or RangeTransferStep.Abort or RangeTransferStep.Retire or RangeTransferStep.ReleaseFence)
             _ = _pins.Remove(intent.Attempt);

@@ -71,10 +71,13 @@ public sealed class RangeTransferPayloadTests
         var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
         var receipt = new GroupIdempotencyRecord("cache", "00000000000a70008000000000000000", "identity"u8.ToArray(),
             "gone"u8.ToArray(), GroupRecordKind.Expiration, DateTime.UnixEpoch, DateTime.UnixEpoch, 4, 1) { RoutingKey = "gone"u8.ToArray() };
+        var grant = new RangeGrantState("cache", 1, 10, 5, 5, 1, []);
         var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [receipt], [freeze.Encode()])
         {
-            Grants = [new("cache", 1, 10, 5, 5, 1, [])],
+            Quota = new(10, 5),
+            Grants = [grant with { Keys = grant.Keys.Add("kept") }],
         };
+        image = RangeOccupiedCharges.Source(image, freeze);
         var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7,
             FollowerLogReadiness.Ready, GroupMemberState.Complete)
         {
@@ -120,7 +123,7 @@ public sealed class RangeTransferPayloadTests
         var result = await payload.ActivateAsync(manifest, activate, stream, current => current == activate, token);
         _ = await Assert.That(result.Receipts[0].Kind).IsEqualTo(GroupRecordKind.Expiration);
         _ = await Assert.That(result.Floors[0].Issued).IsEqualTo(4L);
-        _ = await Assert.That(result.SourceGrants[0].Charged).IsEqualTo(1);
+        _ = await Assert.That(result.SourceGrants[0].Units).IsEqualTo(1);
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(gone, token)).IsNull();
         var retire = activate with { Position = new(8, 2), Step = RangeTransferStep.Retire, Publication = new(17, 3) };
         await payload.RetireAsync(retire, current => current == retire, token);
@@ -134,7 +137,7 @@ public sealed class RangeTransferPayloadTests
         var recovered = await RangeTransferPayload.ReadMetadataAsync(manifest, activate, stream, token);
         _ = await Assert.That(recovered.Receipts[0].OperationId).IsEqualTo(result.Receipts[0].OperationId);
         _ = await Assert.That(recovered.Floors[0]).IsEqualTo(result.Floors[0]);
-        _ = await Assert.That(recovered.SourceGrants[0].Charged).IsEqualTo(result.SourceGrants[0].Charged);
+        _ = await Assert.That(recovered.SourceGrants[0]).IsEqualTo(result.SourceGrants[0]);
         _ = await Assert.That(async () =>
         {
             _ = await RangeTransferPayload.ReadMetadataAsync(manifest, activate with { Step = RangeTransferStep.Seal }, stream, token);

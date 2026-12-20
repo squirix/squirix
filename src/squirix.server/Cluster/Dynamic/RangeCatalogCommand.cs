@@ -18,6 +18,7 @@ internal enum RangeCatalogAction
     Retire,
     Policy,
     EnrollHost,
+    Grant,
 }
 
 internal sealed record RangeChange(
@@ -50,7 +51,7 @@ internal sealed record RangeCatalogCommand(
     Guid Group = default, RangeGroupLifecycleProof? Retirement = null, RangeCatalogPolicy? Policy = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Owners = default,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Ids = default,
-    RangePlacementBudgetHost? Host = null)
+    RangePlacementBudgetHost? Host = null, RangeGrantIntent? Grant = null, RangeGrantResult? Result = null)
 {
     internal bool HasShape()
     {
@@ -60,6 +61,9 @@ internal sealed record RangeCatalogCommand(
         var empty = new RangeCatalogCommand(Action, ExpectedRevision);
         return Action switch
         {
+            RangeCatalogAction.Grant => Grant != null && RangeGrantLedger.Valid(Grant) &&
+                (Result == null || (Result.Value.Attempt == Grant.Attempt && Result.Value.Position.IsValid())) &&
+                this == (empty with { Grant = Grant, Result = Result }),
             RangeCatalogAction.Initial => !Owners.IsDefaultOrEmpty && !Ids.IsDefaultOrEmpty && Ids.Length == Owners.Length &&
                 this == (empty with { Owners = Owners, Ids = Ids }),
             RangeCatalogAction.EnrollHost => Host is { EnrolledAt: 0 } && this == (empty with { Host = Host }),

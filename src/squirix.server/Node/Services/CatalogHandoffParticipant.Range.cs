@@ -71,7 +71,15 @@ internal sealed partial class CatalogHandoffParticipant
                     return null;
             }
 
-            record = await leader.CommitRangeTransferAsync(request.Record!, token, pipeline.Term).ConfigureAwait(false);
+            try
+            {
+                record = await leader.CommitRangeTransferAsync(request.Record!, token, pipeline.Term).ConfigureAwait(false);
+            }
+            catch (RangeExportLimitException) when (request.Record is { Step: RangeTransferStep.Chunk, Sequence: 0 })
+            {
+                action = RangePeerAction.StageTooLarge;
+                record = null;
+            }
         }
         else if (request.Action == RangePeerAction.Export)
         {

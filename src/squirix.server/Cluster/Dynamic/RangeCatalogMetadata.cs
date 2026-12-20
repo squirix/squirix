@@ -41,6 +41,9 @@ internal sealed record RangeCatalogMetadata(
     [JsonRequired]
     public ImmutableArray<RangeDecision> Decisions { get; init; } = [];
 
+    [JsonRequired]
+    public ImmutableArray<RangeGrantDecision> GrantDecisions { get; init; } = [];
+
     internal void Validate(CatalogCheckpoint checkpoint, Dictionary<Guid, RangeRoute> active)
     {
         Budget?.Validate();

@@ -127,6 +127,19 @@ public sealed class RangePeerFrameTests
         }
     }
 
+    /// <summary>Stage refusal is a reply, never a request to modify the target journal.</summary>
+    [Test]
+    public async Task StageRefusalCannotBeReplayedAsAnAppend()
+    {
+        var frame = new RangePeerFrame
+        {
+            Action = RangePeerAction.StageTooLarge, Group = Identity.Target, Identity = Identity, Term = 5,
+        };
+        var parsed = RangePeerFrame.Parser.ParseFrom(frame.ToByteArray());
+        _ = await Assert.That(parsed.Action).IsEqualTo(RangePeerAction.StageTooLarge);
+        _ = await Assert.That(parsed.IsRequest()).IsFalse();
+    }
+
     /// <summary>No export may splice a later term, another session or a changed source barrier.</summary>
     /// <param name="failure">The injected reply mismatch or zero for a complete stream.</param>
     /// <param name="token">Test cancellation.</param>

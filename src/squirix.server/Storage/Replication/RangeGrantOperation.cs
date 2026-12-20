@@ -21,5 +21,7 @@ internal sealed record RangeGrantOperation(
     HandoffLogPosition? Settlement,
     HandoffLogPosition Applied)
 {
+    internal HandoffLogPosition? Refusal { get; init; }
+
     internal bool Settled => Settlement != null || (Aborted && Debit == null);
 }

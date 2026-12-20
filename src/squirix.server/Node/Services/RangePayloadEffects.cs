@@ -25,9 +25,9 @@ internal static class RangePayloadEffects
                 image = quota.Materialize(image, source.Cache);
         }
 
-        var policies = CheckPolicies(image, payload.SourceGrants, activation);
+        var policies = CheckPolicies(image, payload.SourceGrants);
         image = RangeOccupiedCharges.Credit(image, activation, payload);
-        var floors = MergeFloors(image.Floors, payload.Floors, interval);
+        var floors = MergeFloors(image.Floors, payload.Floors, interval, replay);
         var receipts = new List<GroupIdempotencyRecord>(image.Receipts);
         var imports = new List<RangeReceiptImport>(image.Imports);
         var known = new Dictionary<(string, string), int>();
@@ -106,7 +106,7 @@ internal static class RangePayloadEffects
     }
 
     private static HashSet<string> CheckPolicies(
-        RangeGroupImage image, RangeGrantState[] source, RangeTransferRecord activation)
+        RangeGroupImage image, RangeFreezeGrant[] source)
     {
         var local = new Dictionary<string, RangeGrantState>(StringComparer.Ordinal);
         foreach (var grant in image.Grants)
@@ -117,14 +117,9 @@ internal static class RangePayloadEffects
         {
             if (!policies.Add(grant.Cache) || !local.TryGetValue(grant.Cache, out var target) ||
                 grant.Configuration == 0 || target.Configuration != grant.Configuration ||
-                (grant.Capacity <= 0 && image.Quota?.Limit != 0) || target.Capacity != grant.Capacity)
+                (grant.Capacity <= 0 && image.Quota?.Limit != 0) || target.Capacity != grant.Capacity ||
+                grant.Units < 0 || grant.Units > grant.Capacity || (grant.Units != 0 && image.Quota is not { Limit: > 0 }))
                 throw new InvalidDataException("Source and target namespace policies differ.");
-
-            foreach (var move in grant.History)
-            {
-                if (!move.Settled || !activation.Freeze.Follows(move.Applied))
-                    throw new InvalidDataException("The source grant has not settled before the freeze.");
-            }
         }
 
         return policies;
@@ -137,17 +132,17 @@ internal static class RangePayloadEffects
         left.OutcomePayload.Span.SequenceEqual(right.OutcomePayload.Span);
 
     private static RangeRejectionFloor[] MergeFloors(
-        RangeRejectionFloor[] local, RangeRejectionFloor[] incoming, RangeTransferIdentity interval)
+        RangeRejectionFloor[] local, RangeRejectionFloor[] incoming, RangeTransferIdentity interval, RangeTransferReplay replay)
     {
         if (!RangeRejectionFloor.Covers(incoming, interval.Start, interval.End) ||
             incoming[0].Start != interval.Start || incoming[^1].End != interval.End)
             throw new InvalidDataException("Incomplete source retry floor coverage.");
 
-        // A tuple cursor can bisect a collision bucket. A second batch touching that bucket
-        // must agree with the first because the local floor is indexed by hash, not by namespace.
+        // A tuple cursor can bisect a hash bucket whose two participants collected independently.
         var start = interval.After == null ? interval.Start : RangePartitioner.HashUtf8(Convert.FromHexString(interval.After.Key));
         var end = interval.Through == null ? interval.End : (UInt128)RangePartitioner.HashUtf8(Convert.FromHexString(interval.Through.Key)) + 1;
         incoming = RangeRejectionFloor.Slice(incoming, start, end);
+        bool continuing = interval.After != null && HasPredecessor(replay, interval);
         var result = new List<RangeRejectionFloor>();
         int cursor = 0;
         foreach (var prior in local)
@@ -163,12 +158,30 @@ internal static class RangePayloadEffects
             if (prior.Start < start)
                 result.Add(prior with { End = start });
 
+            if (continuing && prior.Start <= start && incoming[0].Issued != prior.Issued)
+            {
+                // Only this one overlapping hash has two local cutoffs. Preserve both neighbors.
+                var next = (UInt128)start + 1;
+                if (prior.End != next)
+                    throw new InvalidDataException("A previous publication extends beyond the transfer cursor.");
+                var shared = incoming[0];
+                if (shared.End > next)
+                {
+                    var split = new RangeRejectionFloor[incoming.Length + 1];
+                    incoming.CopyTo(split, 1);
+                    split[1] = shared with { Start = checked((ulong)next) };
+                    incoming = split;
+                }
+
+                incoming[0] = shared with { End = next, Issued = Math.Max(shared.Issued, prior.Issued) };
+            }
+
             while (cursor < incoming.Length && incoming[cursor].End <= prior.Start)
                 cursor++;
             for (int i = cursor; i < incoming.Length && incoming[i].Start < prior.End; i++)
             {
                 if (incoming[i].Issued < prior.Issued ||
-                    (interval.After != null && prior.Start <= start && i == 0 && incoming[i].Issued != prior.Issued))
+                    (!continuing && interval.After != null && prior.Start <= start && i == 0 && incoming[i].Issued != prior.Issued))
                     throw new InvalidDataException("Transfer would lower an existing rejection floor.");
             }
         }
@@ -181,5 +194,20 @@ internal static class RangePayloadEffects
         }
 
         return [.. result];
+    }
+
+    private static bool HasPredecessor(RangeTransferReplay replay, RangeTransferIdentity interval)
+    {
+        foreach (var record in replay.Participants)
+        {
+            if (record.Step == RangeTransferStep.Publish && record.Identity.Parent == interval.Parent &&
+                record.Identity.Plan == interval.Plan && record.Identity.Target == interval.Target &&
+                record.Identity.TargetConfiguration == interval.TargetConfiguration &&
+                record.Identity.SourceConfiguration == interval.SourceConfiguration &&
+                record.Identity.Through == interval.After && !replay.IsClosed(interval))
+                return true;
+        }
+
+        return false;
     }
 }

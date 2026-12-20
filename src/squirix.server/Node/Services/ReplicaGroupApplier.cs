@@ -493,6 +493,15 @@ internal sealed class ReplicaGroupApplier
                 throw new InvalidDataException("A range mutation needs a recovered participant.");
             next = await participant.ApplyMutationAsync(new FollowerLogEntry(index, term, payload), _local, outcomes, token).ConfigureAwait(false);
         }
+        else if (RangeGrantRecord.HasMarker(payload.Span))
+        {
+            var item = RangeGrantRecord.Decode(payload.Span);
+            if (item.Position != position || item.Cluster != cluster || item.Group != ReplicaGroup ||
+                _pendingRangeBase == null || _pendingRangeBase.Image.Applied.Index != AppliedIndex ||
+                RangeParticipant is not RangeParticipant participant)
+                throw new InvalidDataException("Grant was committed outside its owning prefix.");
+            next = participant.ApplyGrant(item);
+        }
         else if (RangeRetryRecord.HasMarker(payload.Span))
         {
             var item = RangeRetryRecord.Decode(payload.Span);

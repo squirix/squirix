@@ -32,7 +32,7 @@ internal static class RangeCharges
             return null;
 
         if (victim is not { } target || target.Namespace != key.Namespace || !grant.Keys.Contains(target.Key))
-            throw Exhausted();
+            throw Exhausted(grant.Charged == quota.Limit);
         return target;
     }
 
@@ -92,6 +92,10 @@ internal static class RangeCharges
         throw new InvalidDataException("Missing namespace grant.");
     }
 
-    private static ServerCallException Exhausted() =>
-        new(FrameStatus.ResourceExhausted, "range_namespace_grant_exhausted");
+    // A full local share is not proof that other groups have no spare capacity.
+    private static ServerCallException Exhausted(bool provenFull) =>
+        new(FrameStatus.ResourceExhausted, provenFull ? "range_namespace_capacity_exhausted" : "range_namespace_grant_exhausted")
+        {
+            RefusedBeforeAppend = true,
+        };
 }

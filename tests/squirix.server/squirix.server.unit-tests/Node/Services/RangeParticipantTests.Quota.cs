@@ -110,8 +110,14 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(() => RangeCharges.Select(applied with { Quota = null }, incoming, fixture.Owner.InspectGrant))
             .Throws<ServerCallException>();
         var empty = applied with { Quota = new RangeQuotaShare(1, 0), Grants = [] };
-        _ = await Assert.That(() => RangeCharges.Select(empty, incoming, static (_, _) => (false, null)))
+        var local = await Assert.That(() => RangeCharges.Select(empty, incoming, static (_, _) => (false, null)))
             .Throws<ServerCallException>();
+        _ = await Assert.That(local!.Message).IsEqualTo("range_namespace_grant_exhausted");
+        _ = await Assert.That(local.RefusedBeforeAppend).IsTrue();
+        var full = await Assert.That(() => RangeCharges.Select(applied, incoming, static (_, _) => (false, null)))
+            .Throws<ServerCallException>();
+        _ = await Assert.That(full!.Message).IsEqualTo("range_namespace_capacity_exhausted");
+        _ = await Assert.That(full.RefusedBeforeAppend).IsTrue();
         foreach (CacheKey? candidate in new CacheKey?[] { null, new("other", first.Key), new("cache", "unknown") })
         {
             var wrong = fixture.Factory((_, _) => (false, candidate));
@@ -123,6 +129,10 @@ public sealed partial class RangeParticipantTests
         var next = fixture.Set(factory, incoming, 3);
         var record = QuotaRecord(next);
         _ = await Assert.That(record.EvictedKey).IsEqualTo(first.Key);
+        _ = await Assert.That(() => fixture.Participant.PrepareMutation(record with { EvictedKey = null }))
+            .Throws<InvalidDataException>();
+        _ = await Assert.That(() => fixture.Participant.PrepareMutation(record with { EvictedKey = "unknown" }))
+            .Throws<InvalidDataException>();
         _ = await Assert.That(() => RangeCharges.Apply(applied, record with { EvictedKey = null }, ReplicaEffectKind.Upsert))
             .Throws<InvalidDataException>();
         _ = await Assert.That(() => RangeCharges.Apply(applied, record with { EvictedKey = "unknown" }, ReplicaEffectKind.Upsert))

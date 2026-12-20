@@ -49,7 +49,7 @@ internal static class RangeOccupiedCharges
         var remaining = new HashSet<string>(payload.Entries.Keys, StringComparer.Ordinal);
         foreach (var source in payload.SourceGrants)
         {
-            var units = Debit(source, record);
+            var units = source.Units;
             if (!payload.Entries.TryGetValue(source.Cache, out var entries))
             {
                 if (units != 0)

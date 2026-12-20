@@ -26,9 +26,11 @@ public sealed class RangeHandoffDriverTests
 
     /// <summary>A frozen copy that outgrew its reservation reopens only after a catalog abort and participant cleanup.</summary>
     [Test]
-    public async Task OverflowAfterFreezeAbortsAndReleases(CancellationToken token)
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OverflowAfterFreezeAbortsAndReleases(bool target, CancellationToken token)
     {
-        var run = new Run { OverLimit = true };
+        var run = new Run { OverLimit = !target, StageFull = target };
         _ = await Assert.That(await run.StepAsync(token)).IsTrue();
         _ = await Assert.That(await run.StepAsync(token)).IsTrue();
         _ = await Assert.That(run.Decision.Aborted).IsTrue();
@@ -153,6 +155,8 @@ public sealed class RangeHandoffDriverTests
 
         internal bool OverLimit { get; init; }
 
+        internal bool StageFull { get; init; }
+
         internal byte[] Bytes { get; } = new byte[HandoffFields.ImageChunkBytes + 1];
 
         internal Task<bool> StepAsync(CancellationToken token)
@@ -176,6 +180,8 @@ public sealed class RangeHandoffDriverTests
         private Task<RangeTransferRecord> AppendAsync(RangeTransferRecord command, bool precopy, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (StageFull && command.Step == RangeTransferStep.Chunk)
+                throw new RangeExportLimitException();
             var log = command.Group == Source ? _source : _target;
             var stamp = new HandoffLogPosition(Math.Max(log.Last.Index, 2UL) + 1, 3);
             var committed = command with

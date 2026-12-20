@@ -17,6 +17,7 @@ internal sealed class RangeHandoffWorker
     private readonly RangeHandoffDriver _driver;
     private readonly RangeHandoffDriver.Peers _peers;
     private int _geometryCursor;
+    private int _grantCursor;
     private int _retirementCursor;
 
     internal RangeHandoffWorker(TimeProvider clock, string localNode, int concurrency, RangeHandoffDriver.Peers peers)
@@ -80,6 +81,7 @@ internal sealed class RangeHandoffWorker
         var token = lifetime.Token;
         var active = new List<Task<bool>>(_maximum);
         bool preferGeometry = true;
+        bool preferGrant = true;
         bool preferRetirement = true;
         try
         {
@@ -101,6 +103,17 @@ internal sealed class RangeHandoffWorker
 
                 _scheduler.Observe(progress, pressure() | (retry ? HandoffPressure.Quorum : HandoffPressure.None));
                 var work = Pending(catalog);
+                var grant = !retry && preferGrant ? NextGrant(catalog, active.Count == 0) : null;
+                if (active.Count == 0 && grant != null)
+                {
+                    active.Add(TryAdvanceAsync(catalog, work, token, grant: grant));
+                    preferGrant = false;
+                }
+                else if (!retry && active.Count == 0)
+                {
+                    preferGrant = true;
+                }
+
                 var retirement = !retry && preferRetirement ? NextRetirement(catalog, active.Count == 0) : null;
                 if (active.Count == 0 && retirement is { } group)
                 {
@@ -119,7 +132,7 @@ internal sealed class RangeHandoffWorker
                     preferGeometry = false;
                 }
 
-                while (retirement == null && preferRetirement && geometry == null && !retry && active.Count < Math.Min(work.Count, _maximum))
+                while (grant == null && retirement == null && preferRetirement && geometry == null && !retry && active.Count < Math.Min(work.Count, _maximum))
                 {
                     preferGeometry = true;
                     var step = TryAdvanceAsync(catalog, work, token);
@@ -185,6 +198,26 @@ internal sealed class RangeHandoffWorker
         return null;
     }
 
+    private RangeGrantDecision? NextGrant(CatalogCheckpoint catalog, bool take)
+    {
+        if (_peers.GrantAsync == null || catalog.Ranges == null)
+            return null;
+
+        var records = catalog.Ranges.Metadata.GrantDecisions;
+        for (int i = 0; i < records.Length; i++)
+        {
+            int index = (_grantCursor + i) % records.Length;
+            var decision = records[index];
+            if (decision.Released != null)
+                continue;
+            if (take)
+                _grantCursor = index + 1;
+            return decision;
+        }
+
+        return null;
+    }
+
     private Guid? NextRetirement(CatalogCheckpoint catalog, bool take)
     {
         if (_peers.RetirementAsync == null || catalog.Ranges == null)
@@ -207,10 +240,12 @@ internal sealed class RangeHandoffWorker
     }
 
     private async Task<bool> TryAdvanceAsync(CatalogCheckpoint catalog, IReadOnlyList<RangeBatchScheduler.Work> work,
-        CancellationToken token, RangeDecision? geometry = null, Guid? retirement = null)
+        CancellationToken token, RangeDecision? geometry = null, Guid? retirement = null, RangeGrantDecision? grant = null)
     {
         try
         {
+            if (grant != null)
+                return await RangeGrantDriver.AdvanceAsync(catalog, grant, _peers, token).ConfigureAwait(false);
             if (retirement is { } group)
                 return await RangeRetirementDriver.AdvanceAsync(catalog, group, _peers, token).ConfigureAwait(false);
             if (geometry != null)

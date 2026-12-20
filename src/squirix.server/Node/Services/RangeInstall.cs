@@ -38,7 +38,7 @@ internal sealed class RangeInstall
             return true;
 
         var replay = _prefix.ForkReplay();
-        if (replay.BlocksTransfer(image.Applied.Index))
+        if (replay.BlocksTransfer(image.Applied.Index) || !RangeGrantEffects.MatchesCatalog(image, catalog))
             return false;
 
         // Apply can precede catalog publication. Compare the same physical coverage

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Errors;
@@ -32,6 +33,7 @@ internal sealed class ReplicaCommitBatchFormer
     private long _bytes;
     private long _chargedBytes;
     private int _chargedRecords;
+    private RangeReceiptBudget _rangeReceipts;
     private HashSet<(string Scope, string Key)>? _keys;
     private HashSet<(string Scope, string OperationId)>? _operations;
     private List<ReplicaCommitRequestBase>? _taken;
@@ -46,6 +48,8 @@ internal sealed class ReplicaCommitBatchFormer
         _committer = committer;
         _factory = factory;
         _log = committer.Registry.TryGetLog(committer.GroupId, out var log) ? log : null;
+        if (committer.Registry.EntryPolicy.RangeCluster.HasValue)
+            _rangeReceipts = committer.Applier.ServingRangePrefix?.Used ?? default;
     }
 
     private enum Admission
@@ -153,6 +157,24 @@ internal sealed class ReplicaCommitBatchFormer
         var more = !ended;
         if (mutation != null)
         {
+            if (mutation.RangeReceiptBytes > 0)
+            {
+                var total = _rangeReceipts.Add(new(1, mutation.RangeReceiptBytes));
+                if (!total.Fits())
+                {
+                    if (queued)
+                        Return(candidate);
+                    else
+                        candidate.Fail(new ServerCallException(FrameStatus.ResourceExhausted, "Range receipt capacity exhausted.")
+                        {
+                            RefusedBeforeAppend = true,
+                        });
+                    return false;
+                }
+
+                _rangeReceipts = total;
+            }
+
             if (!TryAdd(candidate, mutation))
             {
                 Return(candidate);

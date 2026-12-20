@@ -11,7 +11,7 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Group grant section of a v13 snapshot. Reconcile cross-log positions with the catalog before reusing disputed units.</summary>
 internal static class RangeGrantCheckpoint
 {
-    private const byte Version = 1;
+    private const byte Version = 2;
     private const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
 
     internal static byte[] Pack(Guid group, HandoffLogPosition applied, RangeGrantState[] grants)
@@ -62,6 +62,7 @@ internal static class RangeGrantCheckpoint
                 writer.Boolean(move.Aborted);
                 WriteOptionalPosition(ref writer, move.Settlement);
                 WritePosition(ref writer, move.Applied);
+                WriteOptionalPosition(ref writer, move.Refusal);
                 Require(writer.Written <= Limit);
             }
         }
@@ -103,7 +104,10 @@ internal static class RangeGrantCheckpoint
                         ReadGuid(ref reader), ReadGuid(ref reader), reader.Unsigned(), ReadGuid(ref reader), reader.Unsigned(),
                         int.CreateChecked(reader.Unsigned()), reader.Boolean() ? reader.Text() : null, ReadPosition(ref reader),
                         ReadOptionalPosition(ref reader), ReadOptionalPosition(ref reader), ReadOptionalPosition(ref reader),
-                        ReadOptionalPosition(ref reader), reader.Boolean(), ReadOptionalPosition(ref reader), ReadPosition(ref reader)));
+                        ReadOptionalPosition(ref reader), reader.Boolean(), ReadOptionalPosition(ref reader), ReadPosition(ref reader))
+                    {
+                        Refusal = ReadOptionalPosition(ref reader),
+                    });
                 }
 
                 grants.Add(new RangeGrantState(cache, configuration, capacity, initial, effective, charged, [.. history]) { Occupied = [.. occupied] });
@@ -131,6 +135,8 @@ internal static class RangeGrantCheckpoint
                     (grant.Capacity > 0 || (grant.Capacity == 0 && grant.History.Length == 0)) &&
                     grant.Initial >= 0 && grant.Initial <= grant.Capacity &&
                     grant.Charged >= 0 && grant.Charged <= grant.Effective);
+            _ = RangeOccupiedMove.Validate(grant, applied);
+            int occupied = 0;
             long balance = grant.Initial;
             RangeGrantOperation? previous = null;
             ulong revision = 0;
@@ -142,17 +148,19 @@ internal static class RangeGrantCheckpoint
                         move.DonorRevision < ulong.MaxValue && move.RecipientRevision < ulong.MaxValue &&
                         (donor ? move.DonorRevision : move.RecipientRevision) == revision &&
                         move.Units > 0 && move.Units <= grant.Capacity && move.Reservation.IsValid() && Within(move.Applied, applied));
-                if (previous != null)
-                    Require(previous.Settled && move.Applied.Follows(previous.Applied) && move.Reservation.Follows(previous.Decision!.Value));
-
                 ValidateProofs(move, donor);
-                if (donor)
+                // Interleave occupied and unused movements at their local log positions. A later
+                // incoming key must never be able to fund an earlier debit on this group.
+                var start = donor ? move.Refusal ?? move.Debit ?? move.Applied :
+                    move.Aborted ? move.Applied : move.Settlement ?? move.Applied;
+                if (previous != null)
+                    Require(previous.Settled && start.Follows(previous.Applied) && move.Reservation.Follows(previous.Decision!.Value));
+                ApplyOccupiedBefore(start);
+                if (donor && move.Refusal == null)
                 {
                     Require(balance >= move.Units);
                     if (move.Debit != null && !(move.Aborted && move.Settled))
                         balance -= move.Units;
-                    if (!move.Settled && move.Debit == null && move.Key == null)
-                        Require(grant.Charged <= balance - move.Units);
                 }
                 else if (move.Settled && !move.Aborted)
                 {
@@ -160,19 +168,51 @@ internal static class RangeGrantCheckpoint
                     Require(balance <= grant.Capacity);
                 }
 
+                if (occupied < grant.Occupied.Length)
+                    Require(grant.Occupied[occupied].Position.Follows(move.Applied));
                 previous = move;
                 revision++;
             }
 
-            balance += RangeOccupiedMove.Validate(grant, applied);
+            ApplyOccupiedBefore(null);
             Require(balance == grant.Effective && balance <= grant.Capacity);
+
+            void ApplyOccupiedBefore(HandoffLogPosition? before)
+            {
+                while (occupied < grant.Occupied.Length)
+                {
+                    var item = grant.Occupied[occupied];
+                    if (before is { } stop && !stop.Follows(item.Position))
+                        break;
+
+                    Require(previous == null || item.Position.Follows(previous.Applied));
+                    balance += item.Step == RangeTransferStep.Freeze ? -item.Units : item.Units;
+                    Require(balance >= 0 && balance <= grant.Capacity);
+                    occupied++;
+                }
+            }
         }
     }
 
     private static void ValidateProofs(RangeGrantOperation move, bool donor)
     {
+        if (move.Refusal is { } refusal)
+            Require(donor && move.Key == null && move.Debit == null && move.Settlement == null &&
+                refusal.IsValid() && (move.Decision == null ? move.Applied == refusal : move.Aborted && move.Applied.Follows(refusal)));
+
         if (move.Key == null)
-            Require(move.Freeze == null && move.Seal == null);
+        {
+            Require(move.Freeze == null && move.Seal == null && move.Donor != Guid.Empty && move.Recipient != Guid.Empty);
+            if (move.Refusal == null)
+            {
+                Require(!move.Aborted && move.Debit != null);
+                if (donor)
+                    Require(move.Decision == null ? move.Applied == move.Debit :
+                        move.Settlement != null && move.Applied.Follows(move.Debit!.Value));
+                else
+                    Require(move.Settlement == move.Applied && move.Decision != null);
+            }
+        }
         else
             Require(move.Units == 1 && move.Donor != Guid.Empty && move.Recipient != Guid.Empty &&
                     !string.IsNullOrWhiteSpace(move.Key) && move.Key.Length <= 1024);

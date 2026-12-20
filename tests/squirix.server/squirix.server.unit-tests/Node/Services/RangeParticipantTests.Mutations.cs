@@ -140,6 +140,15 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(RangeMutationAuthority.Resolve(held, null, anchor)).IsNotNull();
         _ = await Assert.That(RangeMutationAuthority.Resolve(held, null, atomic)).IsNull();
         _ = await Assert.That(RangeMutationAuthority.Resolve(held, null, anchor with { EvictedKey = "omega" })).IsNull();
+        var expiration = anchor with
+        {
+            KeyPayload = "omega"u8.ToArray(),
+            OperationScope = ReplicaExpirationOperationId.OperationScope,
+            RecordKind = GroupRecordKinds.Expiration,
+            MutationKind = ReplicaMutationKinds.Expire,
+        };
+        _ = await Assert.That(RangeMutationAuthority.Resolve(held, null, expiration)).IsNull();
+        _ = await Assert.That(() => RangeMutationAuthority.Prepare(held, null, expiration)).Throws<ServerCallException>();
         _ = await Assert.That(() => RangeMutationAuthority.Prepare(held, null, atomic)).Throws<ServerCallException>();
     }
 

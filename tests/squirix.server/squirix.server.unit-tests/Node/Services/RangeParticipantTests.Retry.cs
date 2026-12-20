@@ -194,6 +194,56 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(next.Receipts[0].OperationId).IsEqualTo(later.OperationId);
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PublishedReceiptsFreeTheNextImportWithoutChangingNeighborFloors(bool sourceCollectedLater)
+    {
+        var partial = Identity with { Through = HandoffBoundary.FromKey("cache", "gone"u8) };
+        var seal = new RangeTransferRecord(partial, new(2, 2), RangeTransferStep.Seal, new(90, 8), 0,
+            ReplicaTargetStageDigest.Empty, Seal: new(2, 2));
+        var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(80, 4) };
+        var publish = activation with { Position = new(4, 2), Step = RangeTransferStep.Publish, Publication = new(81, 4) };
+        var mutation = Removal(2);
+        var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true) with { LogIndex = 87, Term = 8 };
+        var hash = RangePartitioner.Hash("gone");
+        var image = Image(Target) with
+        {
+            Applied = publish.Position,
+            History = [seal.Encode(), activation.Encode(), publish.Encode()],
+            Floors = [new(0, (UInt128)hash + 1, -1)],
+            Receipts = [receipt],
+            Imports = [new(0, partial.Attempt, Source.GroupId, activation.Position)],
+        };
+        var budget = RangeReceiptBudget.Of(image.Receipts);
+        var replay = image.Restore();
+        var item = new RangeRetryRecord(Cluster, Target.GroupId, 1, new(5, 2), receipt.ResolvedUtc!.Value.Ticks, partial.Attempt);
+        _ = await Assert.That(budget.FitsImports(image.Imports.Length, default, maximum: 1)).IsFalse();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, item.CutoffUtcTicks)).IsFalse();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, item.CutoffUtcTicks - 1, partial.Attempt)).IsFalse();
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, item.CutoffUtcTicks, partial.Attempt)).IsTrue();
+        _ = await Assert.That(() => RangeRetryCollection.Apply(image, replay, item with { PreviousBatch = Guid.NewGuid() }, null))
+            .Throws<InvalidDataException>();
+        var decoded = RangeRetryRecord.Decode(item.Encode());
+        var recovered = RangeGroupImage.Unpack(RangeRetryCollection.Apply(image, replay, decoded, null).Pack());
+        _ = await Assert.That(budget.FitsImports(recovered.Imports.Length, default, maximum: 1)).IsTrue();
+        _ = await Assert.That(recovered.Receipts.Length).IsEqualTo(0);
+        _ = await Assert.That(RangeRejectionFloor.Allows(recovered.Floors, hash, receipt.OperationId)).IsFalse();
+        _ = await Assert.That(RangeRejectionFloor.Allows(recovered.Floors, hash - 1, receipt.OperationId)).IsTrue();
+
+        var tail = partial with { Attempt = Guid.NewGuid(), After = partial.Through, Through = null };
+        var ready = seal with { Identity = tail, Position = new(6, 2), Seal = new(6, 2), Freeze = new(95, 8) };
+        var apply = ready with { Position = new(7, 2), Step = RangeTransferStep.Activate, Decision = new(90, 4) };
+        var prefix = recovered with { Applied = apply.Position, History = [.. recovered.History, ready.Encode(), apply.Encode()] };
+        var issued = recovered.Floors[^1].Issued;
+        var incoming = sourceCollectedLater ? issued + 1 : -1;
+        var merged = RangePayloadEffects.Import(prefix, apply, new([], [new(0, Parent.End, incoming)], []));
+        _ = await Assert.That(merged.Floors.Length).IsEqualTo(3);
+        _ = await Assert.That(merged.Floors[0]).IsEqualTo(new RangeRejectionFloor(0, hash, -1));
+        _ = await Assert.That(merged.Floors[1]).IsEqualTo(new RangeRejectionFloor(hash, (UInt128)hash + 1, Math.Max(issued, incoming)));
+        _ = await Assert.That(merged.Floors[2]).IsEqualTo(new RangeRejectionFloor(hash + 1, Parent.End, incoming));
+    }
+
     /// <summary>AR17. A frozen prefix and a retired partial batch both retain the shared collision bucket.</summary>
     [Test]
     [Arguments(false)]
@@ -222,5 +272,14 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(replay.Pins(image.Applied.Index)).IsEqualTo(!retired);
         _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, item.CutoffUtcTicks)).IsFalse();
         _ = await Assert.That(() => RangeRetryCollection.Apply(image, replay, item, null)).Throws<InvalidDataException>();
+        if (retired)
+        {
+            var next = RangeRetryCollection.Apply(image, replay, item with { PreviousBatch = Identity.Attempt }, null);
+            var hash = RangePartitioner.Hash("gone");
+            _ = await Assert.That(next.Receipts.Length).IsEqualTo(0);
+            _ = await Assert.That(RangeRejectionFloor.Allows(next.Floors, hash, receipt.OperationId)).IsFalse();
+            _ = await Assert.That(RangeRejectionFloor.Allows(next.Floors, hash - 1, receipt.OperationId)).IsTrue();
+            _ = await Assert.That(RangeRejectionFloor.Allows(next.Floors, hash + 1, receipt.OperationId)).IsTrue();
+        }
     }
 }

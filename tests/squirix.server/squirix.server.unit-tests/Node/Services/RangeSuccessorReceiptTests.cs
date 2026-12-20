@@ -109,7 +109,7 @@ public sealed class RangeSuccessorReceiptTests
         };
 
     private static RangeTransferPayloadResult Payload(RangeTransferRecord record, GroupIdempotencyRecord receipt) =>
-        new([receipt], [new(record.Identity.Start, record.Identity.End, 4)], [new("cache", 1, 20, 18, 18, 5, [])]);
+        new([receipt], [new(record.Identity.Start, record.Identity.End, 4)], [new("cache", 1, 20, 0)]);
 
     private static GroupIdempotencyRecord Receipt(string key, string operation) =>
         new("cache", operation, "increment"u8.ToArray(), "42"u8.ToArray(),

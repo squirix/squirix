@@ -86,4 +86,5 @@ internal enum PeerOperation : byte
 
     /// <summary>Delegates one already authenticated RESP data command to its range leader.</summary>
     RespForward = 27,
+    RangeGrant = 28,
 }

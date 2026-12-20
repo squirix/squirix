@@ -12,6 +12,28 @@ namespace Squirix.Server.UnitTests.Node.Services;
 public sealed partial class RangeParticipantTests
 {
     [Test]
+    public async Task EmptyActivationCannotCreditAnOccupiedUnitDuringRecovery()
+    {
+        var seal = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Seal, Cut, 0,
+            ReplicaTargetStageDigest.Empty, Seal: new(2, 2));
+        var activate = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(8, 3) };
+        var grant = new RangeGrantState("cache", 1, 1, 0, 0, 0, []);
+        var snapshot = Image(Target) with
+        {
+            Applied = activate.Position, History = [seal.Encode(), activate.Encode()],
+            Quota = new(1, 0), Grants = [grant],
+        };
+        var restored = RangeGroupImage.Unpack(snapshot.Pack());
+        _ = await Assert.That(restored.Grants[0].Effective).IsEqualTo(0);
+
+        // The balance alone reconciles. Only the matching activation proves no key was transferred.
+        var credit = new RangeOccupiedMove(Identity.Attempt, activate.Position, RangeTransferStep.Activate, 1);
+        var bytes = RangeGrantCheckpoint.Pack(restored.Group, restored.Applied, [grant with { Effective = 1, Occupied = [credit] }]);
+        var inconsistent = restored with { Grants = RangeGrantCheckpoint.Unpack(restored.Group, restored.Applied, bytes) };
+        _ = await Assert.That(() => inconsistent.Restore()).Throws<InvalidDataException>();
+    }
+
+    [Test]
     [Arguments(1)]
     [Arguments(3)]
     [Arguments(101)]
@@ -51,7 +73,7 @@ public sealed partial class RangeParticipantTests
             Applied = activate.Position, History = [chunk.Encode(), seal.Encode(), activate.Encode()],
             Quota = new(limit, 0), Grants = [],
         };
-        var payload = new RangeTransferPayloadResult([], recovered.Floors, recovered.Grants);
+        var payload = new RangeTransferPayloadResult([], recovered.Floors, [RangeFreezeGrant.Project(recovered.Grants[0], Freeze)]);
         _ = await Assert.That(() => RangePayloadEffects.Import(target, activate, payload)).Throws<InvalidDataException>();
         payload.Entries.Add("cache", ["tenant{tag}"]);
         var credited = RangePayloadEffects.Import(target, activate, payload);

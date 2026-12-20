@@ -15,6 +15,11 @@ internal readonly record struct RangeQuotaShare(int Limit, int Initial)
         {
             if (grant.Capacity != Limit || grant.Initial != Initial || grant.Configuration != 1 || grant.Keys.Count < grant.Charged)
                 throw new InvalidDataException("Grant differs from the durable namespace policy.");
+
+            // Occupied units must be bound to the handoff WAL through Occupied, never a second credit in History.
+            foreach (var move in grant.History)
+                if (move.Key != null)
+                    throw new InvalidDataException("An occupied grant requires a committed handoff.");
         }
     }
 

@@ -32,6 +32,8 @@ internal sealed class RangeHandoffDriver
         Func<CatalogLogCommand, CancellationToken, Task<CatalogCheckpoint>> DecideAsync,
         Func<RangeTransferRecord, CancellationToken, Task<Stream>> ExportAsync)
     {
+        internal Func<RangeGrantDecision, CancellationToken, Task<RangeGrantResult>>? GrantAsync { get; init; }
+
         internal Func<RangeDecision, CancellationToken, Task<RangeGeometryRecord>>? GeometryAsync { get; init; }
 
         internal Func<Guid, ulong, CancellationToken, Task<RangeGroupLifecycleProof>>? RetirementAsync { get; init; }

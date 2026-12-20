@@ -14,18 +14,43 @@ internal sealed class RangeServingPrefix
     private readonly RangeTransferReplay _replay;
 
     internal RangeServingPrefix(RangeGroupImage image, RangeTransferReplay? replay = null)
+        : this(image, replay, RangeReceiptBudget.Of(image.Receipts))
+    {
+    }
+
+    private RangeServingPrefix(RangeGroupImage image, RangeTransferReplay? replay, RangeReceiptBudget retained)
     {
         _image = image;
         _replay = replay ?? image.Restore();
+        Retained = retained;
         ControlPrefix = this;
     }
+
+    internal RangeReceiptBudget Retained { get; }
+
+    internal RangeReceiptBudget Used => Retained.Add(_replay.Incoming);
+
+    internal bool TryReserve(ReadOnlySpan<byte> firstChunk, out RangeReceiptBudget reservation)
+    {
+        var pending = _replay.Incoming;
+        return RangeRetryCheckpoint.TryMeasureImport(firstChunk, out reservation) &&
+            reservation.FitsImports(_image.Imports.Length, pending) && Retained.Add(pending).Add(reservation).Fits();
+    }
+
+    internal RangeServingPrefix AfterTransfer(RangeGroupImage image, RangeTransferReplay replay) =>
+        ReferenceEquals(image.Receipts, _image.Receipts) ? new(image, replay, Retained) : new(image, replay);
 
     // Only validated data mutations may inherit the preceding control boundary. They cannot
     // change frozen keys, their receipts, grants or floors. Never use this for serving reads.
     internal RangeServingPrefix ControlPrefix { get; private init; }
 
-    internal RangeServingPrefix AfterMutation(RangeGroupImage image, RangeTransferReplay replay) =>
-        new(image, replay) { ControlPrefix = this.ControlPrefix };
+    internal RangeServingPrefix AfterMutation(RangeGroupImage image, RangeTransferReplay replay)
+    {
+        var retained = Retained;
+        if (image.Receipts.Length > _image.Receipts.Length)
+            retained = retained.Add(new(1, RangeRetryCheckpoint.Measure(in image.Receipts[^1])));
+        return new RangeServingPrefix(image, replay, retained) { ControlPrefix = this.ControlPrefix };
+    }
 
     internal RangeGroupImage Image => _image;
 

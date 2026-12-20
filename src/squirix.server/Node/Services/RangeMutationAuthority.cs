@@ -72,6 +72,13 @@ internal static class RangeMutationAuthority
                 throw ServerOpContract.CommitOutcomeUnknown();
         }
 
+        // Validate the same charge transition that ordered replay will apply before it can enter Raft.
+        if (prefix.Image.Quota is { Limit: > 0 })
+        {
+            var effect = ReplicaCacheApplier.Resolve(in record, out _, out _);
+            _ = RangeCharges.Apply(prefix.Image, in record, effect);
+        }
+
         return codec.Encode(record);
     }
 }

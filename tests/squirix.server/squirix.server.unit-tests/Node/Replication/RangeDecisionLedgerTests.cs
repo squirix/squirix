@@ -1,8 +1,11 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
@@ -136,6 +139,101 @@ public sealed class RangeDecisionLedgerTests
         active.ValidateSuccessor(returned);
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GrantReservationsFenceReconfigurationAndDuplicateCredit(bool refused)
+    {
+        var before = Create();
+        var ranges = before.Ranges!;
+        before = before with { Ranges = ranges with { Metadata = ranges.Metadata with { NamespaceQuota = new(3, 2) } } };
+        var intent = new RangeGrantIntent(Id(60), "orders", Source, Target, 1, 1, 1, 0, 0);
+        var reserve = RangeGrantLedger.Propose(before, "orders", Source, Target, 1, intent.Attempt)!;
+        _ = await Assert.That(reserve.Grant).IsEqualTo(intent);
+        var pending = Apply(before, reserve);
+        Reject(pending, reserve with { ExpectedRevision = pending.Revision });
+        Reject(pending, new(RangeCatalogAction.Reserve, pending.Revision, Split));
+        Reject(pending, reserve with { ExpectedRevision = pending.Revision, Result = new(intent.Attempt, Target, new(80, 4), false) });
+        var decided = Apply(pending, reserve with
+        {
+            ExpectedRevision = pending.Revision,
+            Result = new(intent.Attempt, Source, new(71, 4), refused),
+        });
+        var credit = reserve with { ExpectedRevision = decided.Revision, Result = new(intent.Attempt, Target, new(80, 4), false) };
+        if (refused)
+            Reject(decided, credit);
+        else
+            decided = Apply(decided, credit);
+        Reject(decided, credit with { ExpectedRevision = decided.Revision });
+        _ = await Assert.That(RangeDecisionLedger.Uses(decided, Source)).IsTrue();
+        var closed = Apply(decided, reserve with
+        {
+            ExpectedRevision = decided.Revision,
+            Result = new(intent.Attempt, Source, new(72, 5), refused),
+        });
+        before.ValidateSuccessor(closed);
+        _ = await Assert.That(RangeDecisionLedger.Uses(closed, Source)).IsFalse();
+        _ = await Assert.That(RangeDecisionLedger.Uses(closed, Target)).IsFalse();
+        Reject(closed, reserve with { ExpectedRevision = closed.Revision, Grant = intent with { Attempt = Id(61) } });
+        var next = intent with { Attempt = Id(62), DonorRevision = 1, RecipientRevision = refused ? 0UL : 1UL };
+        var proposal = RangeGrantLedger.Propose(closed, "orders", Source, Target, 1, next.Attempt)!;
+        _ = await Assert.That(proposal.Grant).IsEqualTo(next);
+        _ = Apply(closed, proposal);
+    }
+
+    [Test]
+    public async Task GrantDriverRecoversFromStaleRepliesAcrossTenures()
+    {
+        var before = Create();
+        var ranges = before.Ranges!;
+        before = before with { Ranges = ranges with { Metadata = ranges.Metadata with { NamespaceQuota = new(3, 2) } } };
+        var attempt = Id(75);
+        var state = Apply(before, RangeGrantLedger.Propose(before, "orders", Source, Target, 1, attempt)!);
+        var reply = new RangeGrantResult(Id(76), Source, new(71, 4), false);
+        var peers = new RangeHandoffDriver.Peers(
+            (_, _, _) => throw new InvalidOperationException(),
+            (_, _, _) => throw new InvalidOperationException(),
+            (command, _) => Task.FromResult(state = Apply(state, command.Range!)),
+            (_, _) => throw new InvalidOperationException())
+        {
+            GrantAsync = (_, _) => Task.FromResult(reply),
+        };
+
+        Task<bool> Advance(RangeGrantDecision proof) => RangeGrantDriver.AdvanceAsync(state, proof, peers, default);
+        RangeGrantDecision Current() => RangeGrantLedger.Find(state.Ranges!.Metadata, attempt)!;
+        var reserved = Current();
+        var request = new RangeGrantFrame
+        {
+            Cluster = state.ClusterId, Group = Source, Attempt = attempt,
+            Reservation = reserved.Reservation.Index, Decision = 0, CreditedAt = 0,
+        };
+        var original = RangeGrantFrame.Parser.ParseFrom(request.ToByteArray());
+        _ = await Assert.That(original.Find(state)).IsEqualTo(reserved);
+        _ = await Assert.That(await Advance(reserved)).IsFalse();
+        reply = reply with { Attempt = attempt };
+        var response = new RangeGrantFrame
+        {
+            Cluster = state.ClusterId, Group = Source, Attempt = attempt, Reservation = reserved.Reservation.Index,
+            Decision = 0, CreditedAt = 0, Term = 5, Record = reply,
+        };
+        _ = await Assert.That(RangeGrantFrame.Parser.ParseFrom(response.ToByteArray()).Record).IsEqualTo(reply);
+        _ = await Assert.That(await Advance(reserved)).IsTrue();
+        _ = await Assert.That(original.Find(state)).IsNull();
+        _ = await Assert.That(await Advance(reserved)).IsFalse();
+        _ = await Assert.That(await Advance(Current())).IsFalse();
+        reply = new(attempt, Target, new(53, 6), false);
+        _ = await Assert.That(await Advance(Current())).IsTrue();
+        // The donor is the expected group again, but the original debit request must stay stale.
+        _ = await Assert.That(original.Find(state)).IsNull();
+        reply = new(attempt, Source, new(71, 4), false);
+        _ = await Assert.That(await Advance(Current())).IsFalse();
+        reply = reply with { Position = new(72, 5) };
+        _ = await Assert.That(await Advance(Current())).IsTrue();
+        _ = await Assert.That(await Advance(Current())).IsFalse();
+        _ = await Assert.That(state.Revision).IsEqualTo(17UL);
+        before.ValidateSuccessor(state);
+    }
+
     private static CatalogCheckpoint Apply(CatalogCheckpoint before, RangeCatalogCommand command)
     {
         var next = RangeDecisionLedger.Apply(before, command, before.Revision + 1, 3);
@@ -155,11 +253,28 @@ public sealed class RangeDecisionLedgerTests
             throw new InvalidDataException($"Rejected {command.Action} changed the durable catalog at {state.Revision}.");
     }
 
-    private static CatalogCheckpoint Create()
+    [Test]
+    public async Task DrainPreservesCapacityForUnseenNamespaces()
+    {
+        var founder = RangeGroupAllocation.InitialGroupId(Id(1), 0);
+        var empty = RangeGroupAllocation.InitialGroupId(Id(1), 1);
+        var before = Create(founder);
+        var ranges = before.Ranges!;
+        var metadata = ranges.Metadata with { NamespaceQuota = new(1, 3) };
+        before = before with { Ranges = ranges with { Metadata = metadata } };
+        before.Validate();
+        Reject(before, new(RangeCatalogAction.Drain, before.Revision, Group: founder));
+        _ = await Assert.That(RangeGroupLifecycle.Referenced(before, founder)).IsTrue();
+        var other = Create(empty) with { Ranges = before.Ranges };
+        var next = Apply(other, new(RangeCatalogAction.Drain, other.Revision, Group: empty));
+        _ = await Assert.That(RangeGroupLifecycle.IsDraining(next, empty)).IsTrue();
+    }
+
+    private static CatalogCheckpoint Create(Guid? second = null)
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Id(1), [Node("alpha", 31), Node("bravo", 32), Node("charlie", 33)]);
         var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
-        var groups = new CatalogGroupDirectory([Placement(Source, Id(8), 2), Placement(Target, Id(9), 4)], membership, 13);
+        var groups = new CatalogGroupDirectory([Placement(Source, Id(8), 2), Placement(second ?? Target, Id(9), 4)], membership, 13);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
         return new CatalogCheckpoint(Id(1), 13, null, membership)
         {

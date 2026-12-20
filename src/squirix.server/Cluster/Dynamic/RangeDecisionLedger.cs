@@ -16,6 +16,9 @@ internal static class RangeDecisionLedger
         if (state.Ranges == null)
             return false;
 
+        if (RangeGrantLedger.Uses(state.Ranges.Metadata, group))
+            return true;
+
         foreach (var overlay in state.Ranges.Metadata.Overlays)
         {
             if (overlay.Source == group || overlay.Target == group)
@@ -42,6 +45,8 @@ internal static class RangeDecisionLedger
         var metadata = ranges.Metadata;
         switch (command.Action)
         {
+            case RangeCatalogAction.Grant:
+                return RangeGrantLedger.Apply(state, command, new(index, term));
             case RangeCatalogAction.Initial:
                 if (ranges.Revision != 0)
                     return state;
@@ -62,7 +67,7 @@ internal static class RangeDecisionLedger
                 metadata = metadata with { Policy = command.Policy.Value };
                 break;
             case RangeCatalogAction.Drain:
-                if (Uses(state, command.Group))
+                if (Uses(state, command.Group) || RangeGroupLifecycle.HoldsBootstrapShare(state, command.Group))
                     return state;
                 return RangeGroupLifecycle.Drain(state, command.Group, command.ExpectedRevision, index);
             case RangeCatalogAction.Retire:
@@ -132,11 +137,13 @@ internal static class RangeDecisionLedger
             }
         }
 
+        RangeGrantLedger.Validate(checkpoint, attempts, proofs);
         RangeBatchLedger.Validate(ranges);
     }
 
     internal static void ValidateSuccessor(RangeCatalogState previous, RangeCatalogState next, ulong before, Guid cluster)
     {
+        RangeGrantLedger.ValidateSuccessor(previous.Metadata, next.Metadata, before);
         ValidatePublications(previous, next, before, cluster);
         var old = previous.Metadata.Decisions;
         var current = next.Metadata.Decisions;
@@ -236,6 +243,10 @@ internal static class RangeDecisionLedger
 
         if (command.Action == RangeCatalogAction.Reserve)
         {
+            if (RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) || RangeGrantLedger.Uses(metadata, change.Successors[0].Owner) ||
+                RangeGrantLedger.Find(metadata, change.Attempt) != null)
+                return state;
+
             if (found >= 0 || !TryReplace(state, change, index, out _))
                 return state;
             if (!RangeBatchLedger.CanContinue(metadata, change) ||
@@ -379,7 +390,7 @@ internal static class RangeDecisionLedger
                Configuration(state, source) == change.SourceConfiguration && Configuration(state, target) == change.TargetConfiguration;
     }
 
-    private static ulong Configuration(CatalogCheckpoint state, Guid group)
+    internal static ulong Configuration(CatalogCheckpoint state, Guid group)
     {
         var placement = state.Groups?.FindPlacement(group);
         return placement?.Learner is { Promotion: null } ? 0 :

@@ -187,6 +187,8 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         {
             if (baseline.Quota != QuotaFor(_catalog(), _group) || baseline.Cluster != _cluster || baseline.Group != _group || baseline.Applied.Index > appliedIndex)
                 throw new InvalidDataException("The captured participant exceeds the durable cache boundary.");
+            if (!RangeGrantEffects.MatchesCatalog(baseline, _catalog()))
+                throw new ReplicaUnseededException("Waiting for the grant decisions in the recovered snapshot.");
             _current = new RangeServingPrefix(baseline);
             foreach (var frame in baseline.History)
             {
@@ -210,6 +212,13 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             if (RangeMutationCodec.HasMarker(entry.PayloadSpan))
             {
                 _ = await ApplyMutationAsync(entry, null, null, token).ConfigureAwait(false);
+            }
+            else if (RangeGrantRecord.HasMarker(entry.PayloadSpan))
+            {
+                var item = RangeGrantRecord.Decode(entry.PayloadSpan);
+                if (item.Position != position)
+                    throw new InvalidDataException("Grant recovery position mismatch.");
+                _ = ApplyGrant(item, recovering: true);
             }
             else if (RangeRetryRecord.HasMarker(entry.PayloadSpan))
             {
@@ -377,6 +386,14 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         var replay = current.ForkReplay();
         var frame = record.Encode();
         replay.Append(frame, record.Position);
+        if (record is { Step: RangeTransferStep.Chunk, Sequence: 0 })
+        {
+            // Until activation the retained WAL is the durable reservation, including after election.
+            if (!current.TryReserve(record.Chunk.Span, out var reservation))
+                throw new InvalidDataException("A committed stage exceeds the retained receipt budget.");
+            replay.ReserveReceipts(record.Identity.Attempt, reservation);
+        }
+
         var image = WithInitial(current.Image, _catalog()) with { Applied = record.Position };
         if (record.Step == RangeTransferStep.Freeze && !image.Owned.AsSpan().Contains(record.Identity.Parent))
             throw new InvalidDataException("Source does not hold the frozen generation.");
@@ -417,7 +434,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             image = Add(image, proof.Change.Successors[0]);
         }
 
-        var next = new RangeServingPrefix(image, replay);
+        var next = current.AfterTransfer(image, replay);
         Volatile.Write(ref _current, next);
         return next;
 

@@ -415,6 +415,13 @@ internal static class ReplicaGroupCommitterCommits
             using var catchUp = await committer.CatchUpGate.LockAsync(token).ConfigureAwait(false);
             using var guard = await committer.Gate.LockAsync(token).ConfigureAwait(false);
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, token).ConfigureAwait(false);
+            // A full target may have no client traffic to trigger collection between batches.
+            // Keep the new stamp and every authority check after the optional replicated collection.
+            if (participant is RangeParticipant local && (command.Step == RangeTransferStep.Freeze ||
+                command is { Step: RangeTransferStep.Chunk, Sequence: 0 }) &&
+                (!expectedTerm.HasValue || expectedTerm == committer.Tenure!.Term) && participant.Authorizes(command))
+                await local.CollectRetriesAsync(committer, coordinator, factory, command.Identity).ConfigureAwait(false);
+
             var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
             var configuration = command.Group == command.Identity.Target ? command.Identity.TargetConfiguration : command.Identity.SourceConfiguration;
             if ((expectedTerm.HasValue && expectedTerm != stamp.Term) ||
@@ -433,6 +440,8 @@ internal static class ReplicaGroupCommitterCommits
             var pending = PreviewRangeProposal(prefix, entry.PayloadSpan, stamp);
             if (!participant.Authorizes(stamped))
                 throw ServerOpContract.SlotTransferInProgress();
+            if (stamped is { Step: RangeTransferStep.Chunk, Sequence: 0 } && !prefix.TryReserve(stamped.Chunk.Span, out _))
+                throw new RangeExportLimitException();
 
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
             if (committer.Applier.RangePrefix is not { } applied || !applied.Matches(cluster, command.Group, configuration, stamp) ||

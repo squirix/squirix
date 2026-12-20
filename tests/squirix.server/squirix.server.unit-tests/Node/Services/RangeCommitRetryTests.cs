@@ -36,7 +36,7 @@ public sealed class RangeCommitRetryTests
         var receipt = new GroupIdempotencyRecord("cache", Operation, Fingerprint, "outcome"u8.ToArray(),
             GroupRecordKind.UserMutation, Now.UtcDateTime, Now.UtcDateTime, 89, 8) { RoutingKey = "same"u8.ToArray() };
         var payload = new RangeTransferPayloadResult([receipt], [new(0, Parent.End, Now.ToUnixTimeMilliseconds())],
-            [new("cache", 1, 20, 18, 18, 5, [])]);
+            [new("cache", 1, 20, 0)]);
         var imported = RangePayloadEffects.Import(image, activation, payload);
         var recovered = RangeGroupImage.Unpack(imported.Pack());
         var request = Request("same", Fingerprint);

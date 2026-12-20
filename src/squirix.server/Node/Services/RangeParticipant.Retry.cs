@@ -14,8 +14,11 @@ internal sealed partial class RangeParticipant
 {
     // Accessed only by the leader under the group commit gate. This throttle is not replicated state.
     private long _lastRetryInspection;
+    private long _lastContinuationInspection;
+    private Guid _lastContinuationAttempt;
 
-    internal async ValueTask CollectRetriesAsync(ReplicaGroupCommitter committer, ReplicaCommitCoordinator coordinator, ReplicaMutationFactory factory)
+    internal async ValueTask CollectRetriesAsync(ReplicaGroupCommitter committer, ReplicaCommitCoordinator coordinator, ReplicaMutationFactory factory,
+        RangeTransferIdentity? continuation = null)
     {
         if (committer.RunningPipeline is not { VotingConfiguration: { IsJoint: false } voting, ExpiryQuorum: { } quorum } pipeline ||
             committer.Election?.ReadRoute() is not { HasAuthority: true } view || view.Term != pipeline.Term ||
@@ -25,12 +28,44 @@ internal sealed partial class RangeParticipant
             return;
 
         var now = committer.Clock.GetUtcNow().UtcDateTime;
-        if (now.Ticks - _lastRetryInspection is >= 0 and < TimeSpan.TicksPerSecond)
-            return;
-        _lastRetryInspection = now.Ticks;
+        if (continuation is { After: not null })
+        {
+            // A busy writer cannot consume the inspection window for a partial transfer.
+            if (_lastContinuationAttempt == continuation.Attempt &&
+                now.Ticks - _lastContinuationInspection is >= 0 and < TimeSpan.TicksPerSecond)
+                return;
+            _lastContinuationAttempt = continuation.Attempt;
+            _lastContinuationInspection = now.Ticks;
+        }
+        else
+        {
+            if (now.Ticks - _lastRetryInspection is >= 0 and < TimeSpan.TicksPerSecond)
+                return;
+            _lastRetryInspection = now.Ticks;
+        }
         long evidence = now.Ticks - PolicyOptions.RfIdempotencyClockSkewAllowance.Ticks;
         long cutoff = evidence - PolicyOptions.RfIdempotencyRetentionTicks;
-        if (cutoff < DateTime.UnixEpoch.Ticks || !RangeRetryCollection.HasEligible(prefix.Image, prefix.ForkReplay(), cutoff))
+        var replay = prefix.ForkReplay();
+        Guid previous = Guid.Empty;
+        if (continuation is { After: not null } next)
+        {
+            foreach (var prior in replay.Participants)
+            {
+                if (prior.Step is RangeTransferStep.Publish or RangeTransferStep.Retire &&
+                    prior.Identity.Parent == next.Parent && prior.Identity.Plan == next.Plan &&
+                    prior.Identity.SourceConfiguration == next.SourceConfiguration &&
+                    prior.Identity.TargetConfiguration == next.TargetConfiguration &&
+                    prior.Identity.Target == next.Target && prior.Identity.Through == next.After &&
+                    RangeHandoffProof.Find(_catalog(), prior.Identity) is { Released: > 0 } proof &&
+                    RangeHandoffProof.Matches(proof, prior, false))
+                {
+                    previous = prior.Identity.Attempt;
+                    break;
+                }
+            }
+        }
+
+        if (cutoff < DateTime.UnixEpoch.Ticks || !RangeRetryCollection.HasEligible(prefix.Image, replay, cutoff, previous))
             return;
 
         try
@@ -44,7 +79,7 @@ internal sealed partial class RangeParticipant
         }
 
         var position = new HandoffLogPosition(prefix.Image.Applied.Index + 1, view.Term);
-        var item = new RangeRetryRecord(_cluster, _group, voting.Index, position, cutoff);
+        var item = new RangeRetryRecord(_cluster, _group, voting.Index, position, cutoff, previous);
         var entry = new FollowerLogEntry(position.Index, position.Term, item.Encode());
         _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
         if (committer.Applier.RangePrefix is not { } applied || !applied.Matches(_cluster, _group, voting.Index, position))

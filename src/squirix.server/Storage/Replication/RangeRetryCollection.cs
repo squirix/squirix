@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Squirix.Networking.Scurry;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Storage.Replication;
@@ -8,14 +9,16 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>Collects anchored receipts and advances only their original rejection intervals.</summary>
 internal static class RangeRetryCollection
 {
-    internal static bool HasEligible(RangeGroupImage image, RangeTransferReplay replay, long cutoff)
+    internal static bool HasEligible(RangeGroupImage image, RangeTransferReplay replay, long cutoff, Guid previousBatch = default)
     {
         if (!replay.Matches(image) || replay.Pins(image.Applied.Index))
             return false;
 
+        var cut = Boundary(image, replay, previousBatch);
+        var floors = BoundFloors(image, cut);
         foreach (var receipt in image.Receipts)
         {
-            if (EligibleFloor(image, replay, receipt, cutoff, out _) >= 0)
+            if (EligibleFloor(image, replay, receipt, cutoff, cut, floors, out _) >= 0)
                 return true;
         }
 
@@ -29,13 +32,16 @@ internal static class RangeRetryCollection
             !replay.Matches(image) || replay.Pins(image.Applied.Index))
             throw new InvalidDataException("Receipt collection requires an unpinned predecessor in this group configuration.");
 
-        var floors = (RangeRejectionFloor[])image.Floors.Clone();
+        var cut = Boundary(image, replay, item.PreviousBatch);
+        var floors = BoundFloors(image, cut);
+        if (ReferenceEquals(image.Floors, floors))
+            floors = (RangeRejectionFloor[])floors.Clone();
         var receipts = new List<GroupIdempotencyRecord>();
         var indices = new int[image.Receipts.Length];
         for (int i = 0; i < image.Receipts.Length; i++)
         {
             var receipt = image.Receipts[i];
-            int interval = EligibleFloor(image, replay, receipt, item.CutoffUtcTicks, out long issued);
+            int interval = EligibleFloor(image, replay, receipt, item.CutoffUtcTicks, cut, floors, out long issued);
             if (interval < 0)
             {
                 indices[i] = receipts.Count;
@@ -72,7 +78,56 @@ internal static class RangeRetryCollection
         return next;
     }
 
-    private static int EligibleFloor(RangeGroupImage image, RangeTransferReplay replay, GroupIdempotencyRecord receipt, long cutoff, out long issued)
+    private static Cut? Boundary(RangeGroupImage image, RangeTransferReplay replay, Guid previous)
+    {
+        if (previous == Guid.Empty)
+            return null;
+
+        var record = replay.Latest(previous);
+        if (record == null || record.Step is not (RangeTransferStep.Publish or RangeTransferStep.Retire) ||
+            record.Identity.Through is not { } cursor || record.Group != image.Group)
+            throw new InvalidDataException("A continuation requires its completed local batch.");
+
+        foreach (var later in replay.Participants)
+        {
+            if (later.Identity.Parent == record.Identity.Parent && later.Position.Index > record.Position.Index &&
+                later.Step is RangeTransferStep.Publish or RangeTransferStep.Retire)
+                throw new InvalidDataException("Receipt collection names a superseded batch boundary.");
+        }
+
+        var key = Convert.FromHexString(cursor.Key);
+        return new Cut(record.Identity, RangePartitioner.HashUtf8(key), Convert.FromHexString(cursor.Namespace), key);
+    }
+
+    // Both groups can retain different tuples of the same hash. Never extend a new cutoff
+    // across the cursor into a neighboring hash or across an older interval boundary.
+    private static RangeRejectionFloor[] BoundFloors(RangeGroupImage image, Cut? cut)
+    {
+        if (cut is not { } boundary)
+            return image.Floors;
+
+        var result = new List<RangeRejectionFloor>(image.Floors.Length + 2);
+        ulong hash = boundary.Hash;
+        foreach (var floor in image.Floors)
+        {
+            if (hash < floor.Start || hash >= floor.End)
+            {
+                result.Add(floor);
+                continue;
+            }
+
+            if (floor.Start < hash)
+                result.Add(floor with { End = hash });
+            result.Add(floor with { Start = hash, End = (UInt128)hash + 1 });
+            if ((UInt128)hash + 1 < floor.End)
+                result.Add(floor with { Start = hash + 1 });
+        }
+
+        return [.. result];
+    }
+
+    private static int EligibleFloor(RangeGroupImage image, RangeTransferReplay replay, GroupIdempotencyRecord receipt,
+        long cutoff, Cut? cut, RangeRejectionFloor[] floors, out long issued)
     {
         issued = OperationFloors.Issued(receipt.OperationId);
         if (issued < 0 || issued > (cutoff - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond ||
@@ -80,29 +135,53 @@ internal static class RangeRetryCollection
             return -1;
 
         ulong hash = RangePartitioner.HashUtf8(receipt.RoutingKey.Span);
+        if (cut is { } boundary && hash >= boundary.Identity.Start && hash < boundary.Identity.End)
+        {
+            bool moved = hash < boundary.Hash || (hash == boundary.Hash &&
+                RangeTupleComparer.Compare(hash, WireReader.Utf8.GetBytes(receipt.OperationScope), receipt.RoutingKey.Span,
+                    hash, boundary.Name, boundary.Key) <= 0);
+            if (moved != (image.Group == boundary.Identity.Target))
+                return -1;
+
+            return Find(floors, hash, boundary.Identity.Start, boundary.Identity.End);
+        }
+
         foreach (var owner in image.Owned)
         {
             if (hash < owner.Start || hash >= owner.End)
                 continue;
 
-            // Between batches the source still owns the suffix. Keep the parent floor unchanged
-            // until the final publish, including when a collision straddles the batch frontier.
+            // Ordinary collection cannot infer which side of a partial bucket to advance.
             foreach (var record in replay.Participants)
             {
                 if (record.Step == RangeTransferStep.Retire && record.Identity.Parent == owner && record.Identity.Through != null)
                     return -1;
             }
 
-            for (int i = 0; i < image.Floors.Length; i++)
-            {
-                var floor = image.Floors[i];
-                if (floor.Start <= hash && hash < floor.End)
-                    return floor.Start >= owner.Start && floor.End <= owner.End ? i : -1;
-            }
-
-            throw new InvalidDataException("Missing rejection interval for an owned receipt.");
+            return Find(floors, hash, owner.Start, owner.End);
         }
 
         return -1;
     }
+
+    private static int Find(RangeRejectionFloor[] floors, ulong hash, ulong start, UInt128 end)
+    {
+        int low = 0;
+        int high = floors.Length;
+        while (low < high)
+        {
+            int i = low + ((high - low) / 2);
+            var floor = floors[i];
+            if (hash < floor.Start)
+                high = i;
+            else if (hash >= floor.End)
+                low = i + 1;
+            else
+                return floor.Start >= start && floor.End <= end ? i : -1;
+        }
+
+        throw new InvalidDataException("Missing rejection interval for an owned receipt.");
+    }
+
+    private readonly record struct Cut(RangeTransferIdentity Identity, ulong Hash, byte[] Name, byte[] Key);
 }

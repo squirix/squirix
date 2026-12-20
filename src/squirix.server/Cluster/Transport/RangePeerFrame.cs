@@ -23,6 +23,7 @@ internal enum RangePeerAction : byte
     Export,
     Plan,
     ExportTooLarge,
+    StageTooLarge,
 }
 
 /// <summary>One authenticated request or its term-bound reply. The handoff operation has a distinct range envelope.</summary>
@@ -161,7 +162,9 @@ internal sealed class RangePeerFrame : WireMessage
         }
 
         var bytes = reader.Bytes(out _);
-        if (!id.IsValid() || (group != owner && group != target) || action is < RangePeerAction.Read or > RangePeerAction.ExportTooLarge ||
+        if (!id.IsValid() || (group != owner && group != target) || action is < RangePeerAction.Read or > RangePeerAction.StageTooLarge ||
+            (action == RangePeerAction.StageTooLarge && (part != 0 || !bytes.IsEmpty || length != 0 || precopy ||
+                record != null || term == 0 || session != Guid.Empty || group != target)) ||
             (action == RangePeerAction.ExportTooLarge && (part != 0 || !bytes.IsEmpty || length != 0 || precopy ||
                 record is not { Step: RangeTransferStep.Freeze } || term == 0 || session == Guid.Empty || group != owner)) ||
             (through != null && !(id with { Through = through }).IsValid()) ||

@@ -563,10 +563,20 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
             throw;
         }
 
+        int receiptBytes = 0;
         if (EntryPolicy.RangeCluster.HasValue && record.RecordKind != GroupRecordKinds.LeaderTerm)
         {
             var writer = RangeWriter ?? throw ServerOpContract.SlotTransferInProgress();
-            canonical = writer.PrepareMutation(DecodeRecord(canonical, index) with { RangeFramed = true });
+            var decoded = DecodeRecord(canonical, index) with { RangeFramed = true };
+            canonical = writer.PrepareMutation(decoded);
+            if (record.RecordKind == GroupRecordKinds.UserMutation)
+            {
+                var decided = new DateTime(decoded.DecidedUtcTicks, DateTimeKind.Utc);
+                var receipt = new GroupIdempotencyRecord(decoded.OperationScope, decoded.OperationId,
+                    decoded.OperationFingerprint, decoded.OutcomePayload, GroupRecordKind.UserMutation, decided, decided,
+                    decoded.LogIndex, decoded.Term) { RoutingKey = decoded.KeyPayload };
+                receiptBytes = RangeRetryCheckpoint.Measure(in receipt);
+            }
         }
 
         if (record.EvictedKey != null && canonical.Length > ReplicaTransferOptions.MessageBudgetBytes)
@@ -576,7 +586,8 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         var identity = new ReplicaOperationIdentity(_groupId, scope, record.OperationId, record.OperationFingerprint);
         var payload = new ReplicaMutationPayload(canonical, outcome, Crc32C.Compute(canonical));
         var routingKey = EntryPolicy.IsDynamic && key != null ? Encoding.UTF8.GetBytes(key) : default;
-        return PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload, routingKey);
+        var prepared = PreparedReplicaMutation.TakeOwnership(identity, _term, index, payload, routingKey);
+        return receiptBytes == 0 ? prepared : prepared with { RangeReceiptBytes = receiptBytes };
     }
 
     internal sealed class AtomicRemovalWriter

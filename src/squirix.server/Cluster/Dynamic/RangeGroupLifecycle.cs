@@ -18,13 +18,18 @@ internal readonly record struct RangeGroupLifecycle(
 
     internal static bool IsRetired(CatalogCheckpoint state, Guid group) => Find(state, group)?.Proof != null;
 
+    // Each positive bootstrap share backs even namespaces that have never had a write.
+    // A group with this obligation cannot be drained on an empty materialized inventory.
+    internal static bool HoldsBootstrapShare(CatalogCheckpoint state, Guid group) =>
+        state.Ranges?.Metadata.NamespaceQuota is { } quota && quota.Initial(state.ClusterId, group) > 0;
+
     internal static CatalogCheckpoint Drain(CatalogCheckpoint state, Guid group, ulong expectedRevision, ulong index)
     {
         if (Find(state, group) is { } existing && existing.ExpectedRevision == expectedRevision && existing.DrainRevision == index)
             return state;
 
         if (state.Ranges == null || state.Revision != expectedRevision || index <= expectedRevision ||
-            IsDraining(state, group) || RangeDecisionLedger.Uses(state, group))
+            HoldsBootstrapShare(state, group) || IsDraining(state, group) || RangeDecisionLedger.Uses(state, group))
             throw new InvalidDataException("Stale or conflicting group drain.");
 
         var intent = new RangeGroupLifecycle(group, expectedRevision, index, 0, null);
@@ -57,7 +62,7 @@ internal readonly record struct RangeGroupLifecycle(
         foreach (var record in records)
         {
             var placement = state.Groups?.FindPlacement(record.Group);
-            if (record.Group == Guid.AllBitsSet || !groups.Add(record.Group) || placement?.Proof == null || placement.ReadyRevision > record.ExpectedRevision ||
+            if (HoldsBootstrapShare(state, record.Group) || record.Group == Guid.AllBitsSet || !groups.Add(record.Group) || placement?.Proof == null || placement.ReadyRevision > record.ExpectedRevision ||
                 record.ExpectedRevision >= record.DrainRevision || record.DrainRevision > state.Revision ||
                 placement.Learner is { Promotion: null } || placement.Learner?.PromotionRevision > record.ExpectedRevision)
                 throw new InvalidDataException("Invalid group drain or conflicting membership.");
@@ -94,6 +99,16 @@ internal readonly record struct RangeGroupLifecycle(
             if (source && (!After(item.Barrier) || !After(item.Cleanup)))
                 return false;
             if (target && (!After(item.Ready) || !After(item.Applied)))
+                return false;
+        }
+
+        foreach (var grant in metadata.GrantDecisions)
+        {
+            bool donor = grant.Intent.Donor == proof.Group;
+            if (!donor && grant.Intent.Recipient != proof.Group)
+                continue;
+            if (grant.ClosedAt == 0 || grant.ClosedAt > proof.Revision ||
+                (donor ? !After(grant.Released) : !After(grant.Credit)))
                 return false;
         }
 
@@ -172,6 +187,9 @@ internal readonly record struct RangeGroupLifecycle(
 
     internal static bool Referenced(CatalogCheckpoint state, Guid group)
     {
+        if (HoldsBootstrapShare(state, group))
+            return true;
+
         var ranges = state.Ranges!;
         foreach (var route in ranges.Routes)
         {

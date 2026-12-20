@@ -34,7 +34,7 @@ public sealed class RangePayloadEffectsTests
             Grants = [new("a", 1, 20, 2, 2, 1, [])],
         };
         var payload = new RangeTransferPayloadResult([Receipt("a")], [new(0, 1, 3), new(1, Parent.End, 7)],
-            [new("a", 1, 20, 18, 18, 5, [])]);
+            [new("a", 1, 20, 0)]);
         var imported = RangePayloadEffects.Import(image, activation, payload);
         var live = image with { History = [] };
         var wal = image.Restore();
