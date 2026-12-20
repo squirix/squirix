@@ -70,13 +70,12 @@ internal static class CatalogHosting
         {
             var directory = options.SettingsFilePath is { } settings ? Path.GetDirectoryName(settings)! : Directory.GetCurrentDirectory();
             var manifest = await CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(file, directory), cancellationToken).ConfigureAwait(false);
-            if (manifest.Version == GenesisManifest.RangeVersion)
-                _ = RangeGroupAdmission.Initial(manifest);
+            if (manifest.Version != GenesisManifest.RangeVersion)
+                throw new InvalidDataException("This manifest predates range placement. Configure a new data directory and a range genesis manifest.");
+            _ = RangeGroupAdmission.Initial(manifest);
             if (persistence != null)
             {
-                var data = manifest.Version == GenesisManifest.RangeVersion
-                    ? RangeVolume.Preflight(persistence.DataDir, manifest.ClusterId)
-                    : persistence.DataDir;
+                var data = RangeVolume.Preflight(persistence.DataDir, manifest.ClusterId);
                 await new CatalogGenesisStore(data).CheckFreshStartupAsync(cancellationToken).ConfigureAwait(false);
             }
 
@@ -86,16 +85,17 @@ internal static class CatalogHosting
         if (persistence == null)
             throw new InvalidOperationException("Dynamic metadata startup requires persistence.");
 
-        var cluster = RangeVolume.ReadCluster(persistence.DataDir);
-        var path = cluster.HasValue ? Path.Join(persistence.DataDir, RangeVolume.DataName) : persistence.DataDir;
+        var cluster = RangeVolume.ReadCluster(persistence.DataDir) ??
+            throw new InvalidDataException("No range cluster descriptor. A fresh dynamic node requires an explicit GenesisManifestPath or join settings.");
+        var path = Path.Join(persistence.DataDir, RangeVolume.DataName);
         var previous = await new CatalogGenesisStore(path).ReadAsync(cancellationToken).ConfigureAwait(false);
-        var joined = await new CatalogJoinStore(path, rangeFormat: cluster.HasValue).ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
+        var joined = await new CatalogJoinStore(path, rangeFormat: true).ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
         if (previous != null && joined != null)
             throw new InvalidDataException("A cluster volume cannot contain both voter and joined identities.");
 
         var identity = previous?.Manifest ?? joined?.Manifest ??
             throw new InvalidDataException("A fresh dynamic node requires an explicit GenesisManifestPath or join settings.");
-        if ((identity.Version == GenesisManifest.RangeVersion) != cluster.HasValue || (cluster.HasValue && identity.ClusterId != cluster))
+        if (identity.Version != GenesisManifest.RangeVersion || identity.ClusterId != cluster)
             throw new InvalidDataException("The cluster identity differs from its volume descriptor.");
 
         return (identity, joined);
@@ -113,21 +113,16 @@ internal static class CatalogHosting
             !Guid.TryParse(cluster.ClusterId, out var clusterId) || clusterId == Guid.Empty)
             throw new InvalidOperationException("Joining requires a persistent volume, seed settings and the existing cluster UUID.");
 
-        var rangeFormat = args.RangeAdmission;
-        if (rangeFormat)
-            RequireRangeJoinPolicy(cluster);
-
-        var data = rangeFormat ? RangeVolume.Preflight(persistence.DataDir, clusterId) : persistence.DataDir;
-        var store = new CatalogJoinStore(data, rangeFormat);
+        RequireRangeJoinPolicy(cluster);
+        var data = RangeVolume.Preflight(persistence.DataDir, clusterId);
+        var store = new CatalogJoinStore(data, rangeFormat: true);
         await store.CheckFreshStartupAsync(token).ConfigureAwait(false);
         var seeds = ValidateSeeds(join.Seeds, cluster.NodeId);
         var mtls = args.MtlsOptions ?? MtlsOptionsResolver.ResolveFromEnvironment();
         ReplicationActivationGuard.ThrowIfDisallowed(cluster.ReplicaCount, true, mtls, cluster.ReplicationEnabled);
         using var loaded = args.Certificate == null ? MtlsCertificate.Load(mtls, cluster.Uri.Port, true, cluster.NodeId) : null;
         var client = new CatalogSeedClient(args.Certificate ?? loaded!, TimeProvider.System);
-        using IDisposable volume = rangeFormat
-            ? await RangeVolume.OpenAsync(persistence.DataDir, clusterId, token).ConfigureAwait(false)
-            : RangeVolume.AcquireLegacyLock(data);
+        using var volume = await RangeVolume.OpenAsync(persistence.DataDir, clusterId, token).ConfigureAwait(false);
         var configured = new CatalogNodeIdentity(cluster.NodeId, Guid.Empty, join.PeerAddress, join.NativeAddress, join.RespAddress);
         var request = await store.PrepareAsync(clusterId, configured, token, cluster.ReplicaCount).ConfigureAwait(false);
         var saved = await store.ReadReceiptAsync(token).ConfigureAwait(false);
@@ -140,11 +135,7 @@ internal static class CatalogHosting
         if (reply.Status == CatalogJoinStatus.Rejected)
             throw new InvalidDataException("The metadata catalog rejected the configured joining identity.");
 
-        var receipt = await store.CompleteAsync(reply, token).ConfigureAwait(false);
-        if (!rangeFormat)
-            await new CatalogJoinedReplica(new CatalogCheckpointStore(data), receipt).InstallAsync(reply, token).ConfigureAwait(false);
-
-        return receipt;
+        return await store.CompleteAsync(reply, token).ConfigureAwait(false);
     }
 
     internal static void RegisterRoutes(NodeServices services, GenesisManifest manifest)
@@ -278,8 +269,8 @@ internal static class CatalogHosting
         }
 
         public Task<ReadinessResult> CheckHealthAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(_catalog.Current?.Slots == null
-                ? ReadinessResult.Unhealthy("The metadata group has not committed a serving slot map.")
-                : ReadinessResult.Healthy("The metadata group has published the serving slot map."));
+            Task.FromResult(_catalog.Current?.Ranges is { Revision: > 0, Routes.IsDefaultOrEmpty: false }
+                ? ReadinessResult.Healthy("The metadata group has published the serving range map.")
+                : ReadinessResult.Unhealthy("The metadata group has not committed a serving range map."));
     }
 }

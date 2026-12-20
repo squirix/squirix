@@ -22,9 +22,6 @@ internal sealed class CompositionArgs
 
     internal SquirixServerJoinOptions? DynamicJoin { get; set; }
 
-    // Keep range admission internal until the range serving and recovery gates pass.
-    internal bool RangeAdmission { get; set; }
-
     internal CatalogJoinReceipt? DynamicJoinReceipt { get; set; }
 
     internal CatalogLearnerPlan? MetadataReplacement { get; set; }

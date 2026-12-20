@@ -60,7 +60,6 @@ public sealed class RangeVolumeHostingTests
         var args = new CompositionArgs
         {
             DynamicGenesis = manifest,
-            RangeAdmission = true,
             PersistenceOptions = new PersistenceOptions { DataDir = root },
             MtlsOptions = new MtlsOptions { CaPath = ca, CertPfxPath = certificate, InternalListenPort = local.PeerAddress.Port },
             Certificate = material,
@@ -143,6 +142,33 @@ public sealed class RangeVolumeHostingTests
             CatalogHosting.ReadStartupIdentityAsync(options, persistence, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(Directory.GetFileSystemEntries(root).Length).IsEqualTo(1);
         _ = await Assert.That(before.AsSpan().SequenceEqual(File.ReadAllBytes(ledger))).IsTrue();
+    }
+
+    [Test]
+    public async Task RefusesPreviewIdentityOnFreshAndColdPaths(CancellationToken token)
+    {
+        using var root = new TempDirectory("preview-refusal");
+        using var settings = new TempDirectory("preview-settings");
+        var path = Path.Join(settings, "genesis.json");
+        var preview = new GenesisManifest(1, Guid.NewGuid(), Manifest().Voters);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(preview, CatalogGenesisJsonContext.Default.GenesisManifest);
+        await File.WriteAllBytesAsync(path, bytes, token);
+        var persistence = new PersistenceOptions { DataDir = root };
+        var explicitStart = new SquirixServerOptions { NodeId = "a", ReplicaCount = 3, GenesisManifestPath = path };
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            CatalogHosting.ReadStartupIdentityAsync(explicitStart, persistence, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(Directory.GetFileSystemEntries(root).Length).IsEqualTo(0);
+
+        var file = Path.Join(root, CatalogGenesisStore.GenesisName);
+        var voter = preview.Voters[0];
+        var saved = new CatalogGenesisFile(voter.NodeId, voter.Incarnation, preview, CatalogGenesisStore.ComputeDigest(preview));
+        bytes = JsonSerializer.SerializeToUtf8Bytes(saved, CatalogGenesisJsonContext.Default.CatalogGenesisFile);
+        await File.WriteAllBytesAsync(file, bytes, token);
+        var restart = new SquirixServerOptions { NodeId = "a", ReplicaCount = 3 };
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            CatalogHosting.ReadStartupIdentityAsync(restart, persistence, token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(Directory.GetFileSystemEntries(root).Length).IsEqualTo(1);
+        _ = await Assert.That(bytes.AsSpan().SequenceEqual(File.ReadAllBytes(file))).IsTrue();
     }
 
     private static GenesisManifest Manifest()
