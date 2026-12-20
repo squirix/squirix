@@ -51,7 +51,7 @@ internal sealed partial class RangeTransferPayload
                 continue;
 
             var entry = _raw.GetEntryRaw(new CacheKey(key.Namespace, key.Key), token);
-            if (entry == null || !copy.Fits(entry) || !copy.TryAdd(key, entry, EncodeItem(key, entry)))
+            if (entry == null || !copy.TryAdd(key, entry))
                 break;
             count++;
         }
@@ -59,7 +59,7 @@ internal sealed partial class RangeTransferPayload
         return count == 0 ? null : copy;
     }
 
-    private static byte[] EncodeItem(SlotKey key, NodeCacheEntry<StoredValue> entry)
+    internal static byte[] EncodeItem(SlotKey key, NodeCacheEntry<StoredValue> entry)
     {
         var item = new ReplicaHandoffImageItem(new ReplicaStateEntry(key.Namespace, WireReader.Utf8.GetBytes(key.Key),
             ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0));

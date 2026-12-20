@@ -71,7 +71,7 @@ public sealed partial class RangeParticipantTests
             {
                 ReplicaOrigin = new ReplicaEntryOrigin(Identity.Parent.Owner, 1),
             };
-            _ = await Assert.That(candidate.TryAdd(key, entry, [1])).IsTrue();
+            _ = await Assert.That(candidate.TryAdd(key, entry)).IsTrue();
             _ = await Assert.That(await candidate.VerifyAsync(log, Freeze, 1, token)).IsNull();
             var verified = await candidate.VerifyAsync(log, Freeze, 2, token);
             _ = await Assert.That(verified).IsNotNull();

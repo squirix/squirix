@@ -1,0 +1,86 @@
+using System;
+using System.Buffers.Binary;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Core;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+/// <summary>Speculation uses a stable source generation, not the identity of the Acorin adapter's wrapper.</summary>
+public sealed class RangePrecopyAdapterTests
+{
+    /// <summary>Inline floating-point representations must be bit-exact and oversized speculative values must fall back.</summary>
+    [Test]
+    public async Task ValueKindAndScalarBitsArePartOfTheEvidence()
+    {
+        var source = Guid.NewGuid();
+        var parent = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
+        var id = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), parent, 0, parent.End, Guid.NewGuid(), 1, 1, null, null);
+        var candidate = new RangePrecopy(id, new(5, 1));
+        var key = new SlotKey("cache", "scalar");
+        _ = await Assert.That(candidate.TryAdd(key, Entry(StoredValue.FromDouble(-0.0)))).IsTrue();
+        _ = await Assert.That(candidate.Find(key, Entry(StoredValue.FromDouble(-0.0)))).IsNotNull();
+        _ = await Assert.That(candidate.Find(key, Entry(StoredValue.FromDouble(0.0)))).IsNull();
+        _ = await Assert.That(candidate.Find(key, Entry(StoredValue.FromInteger(long.MinValue)))).IsNull();
+        var large = Entry(StoredValue.FromBinary(new byte[HandoffPrecopy.MaximumBytes]));
+        _ = await Assert.That(candidate.TryAdd(new SlotKey("cache", "large"), large)).IsFalse();
+
+        NodeCacheEntry<StoredValue> Entry(StoredValue value) =>
+            new NodeCacheEntry<StoredValue>(value).WithReplicaOrigin(new ReplicaEntryOrigin(source, 5));
+    }
+
+    /// <summary>A recreated wrapper may match an unchanged physical entry. Every different provenance or value must fall back.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ReusesOnlyExactAcorinGeneration(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-precopy");
+        await using var journal = await StallableJournal.CreateAsync(root, false, token);
+        var harness = new FusedWriteHarness(root, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, harness.Cache);
+        var source = Guid.NewGuid();
+        var parent = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
+        var id = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), parent, 0, parent.End, Guid.NewGuid(), 1, 1, null, null);
+        var key = new CacheKey("cache", "key");
+        var slot = new SlotKey(key.Namespace, key.Key);
+        inventory.Set(slot, new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
+        var deadline = harness.Clock.GetUtcNow().UtcDateTime.AddHours(1);
+        var origin = new ReplicaEntryOrigin(source, 5);
+        var prior = new ReplicaEntryOrigin(Guid.NewGuid(), 10);
+        var original = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline)
+            .WithReplicaOrigin(prior).MoveToReplica(in origin);
+        await harness.Cache.SetEntryAsync(NewOperationId(), key, original, null, (true, null), token);
+        var copy = await payload.PrepareAsync(id, new(5, 1), token) ?? throw new InvalidOperationException("No speculative frame.");
+        var first = harness.Physical.RawReader.GetEntryRaw(key, token)!;
+        var second = harness.Physical.RawReader.GetEntryRaw(key, token)!;
+        _ = await Assert.That(ReferenceEquals(first, second)).IsFalse();
+        var frame = copy.Find(slot, second) ?? throw new InvalidOperationException("The adapter returned a distinct wrapper.");
+        _ = await Assert.That(BinaryPrimitives.ReadInt32LittleEndian(frame)).IsEqualTo(frame.Length - sizeof(int));
+        var stored = ReplicaHandoffImageCodec.Decode(frame.AsMemory(sizeof(int))).Entry!.Value;
+        _ = await Assert.That(stored.Payload.Span.SequenceEqual(ReplicaCacheApplier.EncodeEntry(second))).IsTrue();
+        _ = await Assert.That(stored.ExpiresUtcTicks).IsEqualTo(deadline.Ticks);
+        _ = await Assert.That(copy.Find(new SlotKey("other", key.Key), second)).IsNull();
+        _ = await Assert.That(copy.Find(slot, second.WithReplicaOrigin(origin))).IsNull();
+        _ = await Assert.That(copy.Find(slot, Changed("lost", 11, deadline, origin))).IsNull();
+        _ = await Assert.That(copy.Find(slot, Changed("kept", 12, deadline, origin))).IsNull();
+        _ = await Assert.That(copy.Find(slot, Changed("kept", 11, deadline.AddTicks(1), origin))).IsNull();
+        _ = await Assert.That(copy.Find(slot, Changed("kept", 11, deadline, new(source, 4)))).IsNull();
+        _ = await Assert.That(copy.Find(slot, Changed("kept", 11, deadline, new(Guid.NewGuid(), 5)))).IsNull();
+        _ = await Assert.That(copy.Find(slot, Changed("kept", 11, deadline, new(source, 6)))).IsNull();
+
+        NodeCacheEntry<StoredValue> Changed(string text, int version, DateTime expiry, ReplicaEntryOrigin current) =>
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText(text), version, expiry).WithReplicaOrigin(prior).MoveToReplica(in current);
+    }
+}

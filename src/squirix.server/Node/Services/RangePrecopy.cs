@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -7,6 +8,7 @@ using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
@@ -14,7 +16,7 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Speculative encoding only. The frozen inventory alone decides which keys exist.</summary>
 internal sealed class RangePrecopy
 {
-    private readonly Dictionary<SlotKey, (WeakReference<NodeCacheEntry<StoredValue>> Entry, byte[] Frame)> _frames = [];
+    private readonly Dictionary<SlotKey, Saved> _frames = [];
     private readonly RangeTransferIdentity _id;
     private readonly HandoffLogPosition _anchor;
     private int _bytes;
@@ -25,14 +27,32 @@ internal sealed class RangePrecopy
         _anchor = anchor;
     }
 
-    internal bool Fits(NodeCacheEntry<StoredValue> entry) =>
-        _frames.Count < HandoffFields.MaximumPlannedKeys && entry.Value.EstimatedPayloadBytes <= HandoffPrecopy.MaximumBytes - _bytes;
-
-    internal bool TryAdd(SlotKey key, NodeCacheEntry<StoredValue> entry, byte[] frame)
+    internal bool TryAdd(SlotKey key, NodeCacheEntry<StoredValue> entry)
     {
-        if (_frames.Count >= HandoffFields.MaximumPlannedKeys || frame.Length > HandoffPrecopy.MaximumBytes - _bytes ||
+        if (_frames.Count >= HandoffFields.MaximumPlannedKeys || !Reusable(entry) ||
             !entry.ReplicaOrigin.IsKnown || entry.ReplicaOrigin.Group != _id.Parent.Owner || entry.ReplicaOrigin.Index > _anchor.Index ||
-            !_frames.TryAdd(key, (new(entry), frame)))
+            PreparedJournalEntryBase.MeasureEncodedLength(entry) > HandoffPrecopy.MaximumBytes - _bytes)
+            return false;
+
+        var frame = RangeTransferPayload.EncodeItem(key, entry);
+        if (frame.Length > HandoffPrecopy.MaximumBytes - _bytes)
+            return false;
+
+        // The Acorin adapter creates a new wrapper per read. Keep evidence independent of the wrapper
+        // and of the source page lifetime. Variable values borrow only the bytes in our own bounded frame.
+        var value = entry.Value;
+        ReadOnlyMemory<byte> bytes = default;
+        if (Variable(value))
+        {
+            var item = ReplicaHandoffImageCodec.Decode(frame.AsMemory(ReplicaHandoffImageCodec.PrefixLength));
+            if (item.Entry is not { } encoded || !encoded.Payload.Span.EndsWith(value.Memory.Span))
+                return false;
+            bytes = encoded.Payload[^value.Memory.Length..];
+        }
+
+        var saved = new Saved(frame, entry.ReplicaOrigin, entry.InheritedVersion, entry.Version, entry.ExpiresUtc, entry.Tags,
+            value.Kind, value.Integer, bytes);
+        if (!_frames.TryAdd(key, saved))
             return false;
 
         _bytes += frame.Length;
@@ -65,7 +85,24 @@ internal sealed class RangePrecopy
         return this;
     }
 
-    internal byte[]? Find(SlotKey key, NodeCacheEntry<StoredValue> entry) =>
-        _frames.TryGetValue(key, out var saved) && saved.Entry.TryGetTarget(out var original) && ReferenceEquals(original, entry)
-            ? saved.Frame : null;
+    internal byte[]? Find(SlotKey key, NodeCacheEntry<StoredValue> entry)
+    {
+        if (!_frames.TryGetValue(key, out var saved) || !Reusable(entry) || saved.Origin != entry.ReplicaOrigin ||
+            saved.Inherited != entry.InheritedVersion || saved.Version != entry.Version || saved.Deadline != entry.ExpiresUtc ||
+            !ReferenceEquals(saved.Tags, entry.Tags) || saved.Kind != entry.Value.Kind)
+            return null;
+
+        var same = Variable(entry.Value) ? saved.Bytes.Span.SequenceEqual(entry.Value.Memory.Span) : saved.Bits == entry.Value.Integer;
+        return same ? saved.Frame : null;
+    }
+
+    private static bool Reusable(NodeCacheEntry<StoredValue> entry) =>
+        entry.Expiration == null && entry.ExpectedVersion == null && entry.PendingWrite == null &&
+        !entry.Value.IsReference && !entry.Value.IsAcorinReference;
+
+    private static bool Variable(StoredValue value) =>
+        value.Kind is StoredValueKind.Text or StoredValueKind.Binary or StoredValueKind.Json;
+
+    private readonly record struct Saved(byte[] Frame, ReplicaEntryOrigin Origin, ReplicaEntryVersion? Inherited, long Version,
+        DateTime? Deadline, FrozenDictionary<string, string>? Tags, StoredValueKind Kind, long Bits, ReadOnlyMemory<byte> Bytes);
 }
