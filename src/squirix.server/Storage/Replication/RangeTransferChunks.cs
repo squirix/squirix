@@ -212,7 +212,7 @@ internal sealed class RangeTransferChunks
                 foreach (var buffer in buffers)
                 {
                     if (buffer != null)
-                        ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+                        ArrayPool<byte>.Shared.ReturnCleared(buffer);
                 }
             }
         }
