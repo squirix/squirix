@@ -311,20 +311,5 @@ public sealed partial class NativeClusterTopologyTests
         _ = await Assert.That(refreshes).IsEqualTo(2);
     }
 
-    private static ClusterTopologyResponse DescribeRange()
-    {
-        var topology = Describe(Source, 3, 4);
-        topology.Version = 2;
-        topology.MapRevision = 3;
-        foreach (var group in topology.Groups)
-            group.Configuration = 1;
-        foreach (var node in topology.Nodes)
-            node.Incarnation = Guid.NewGuid().ToString("N");
-        var range = topology.Ranges[0];
-        range.RangeId = Guid.NewGuid().ToString("N");
-        range.EndSlot = 0;
-        range.Start = new byte[9];
-        range.End = new byte[] { 1 };
-        return topology;
-    }
+    private static ClusterTopologyResponse DescribeRange() => Describe(Source, 3, 4);
 }

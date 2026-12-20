@@ -32,7 +32,7 @@ public sealed class NativeRangeTopologyTests
     {
         var response = Describe();
         var original = Parse(response);
-        _ = await Assert.That(original.IsRange).IsTrue();
+        _ = await Assert.That(original.RouteFor(Key)!.Value.Hint.Range!.Cluster).IsEqualTo(Guid.ParseExact(Cluster, "N"));
         _ = await Assert.That(original.CanRemoveAtomically([Key, Other])).IsTrue();
         var cut = Math.Max(RangePartitioner.Hash(Key), RangePartitioner.Hash(Other));
         var right = cut == RangePartitioner.Hash(Key) ? Key : Other;
@@ -70,7 +70,7 @@ public sealed class NativeRangeTopologyTests
         response.Overlays.Add(Overlay(First, hash));
         response.Overlays.Add(Overlay(Second, hash));
         var view = Parse(response);
-        var route = view.PointRouteFor(Key, 2)!.Value;
+        var route = view.RouteFor(Key)!.Value;
         var stamp = route.Hint.Range!;
         _ = await Assert.That(route.Address.AbsoluteUri).IsEqualTo(B);
         _ = await Assert.That(stamp).IsEqualTo(new NativeRangeStamp(Guid.Parse(Cluster), Guid.Parse(Parent), 8, Guid.Parse(First), hash));
@@ -132,7 +132,7 @@ public sealed class NativeRangeTopologyTests
         response.Groups[0].LeaderNodeId = string.Empty;
         response.Groups[0].LeaderTerm = 0;
         var unknown = Parse(response).RetainTermBounds(after);
-        _ = await Assert.That(unknown.PointRouteFor(Key, 2)).IsNull();
+        _ = await Assert.That(unknown.RouteFor(Key)).IsNull();
         _ = await Assert.That(before.CanReplace(unknown)).IsFalse();
         response.Nodes[0].Incarnation = First;
         _ = await Assert.That(Parse(response).CanReplace(after)).IsFalse();

@@ -123,12 +123,11 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
         var routingAttempt = 1;
         var backoffAttempt = 1;
         long? firstFence = null;
-        var fences = 0;
         while (true)
         {
             try
             {
-                if (atomicKeys != null && view.IsRange && ReferenceEquals(view, cached) && !view.CanRemoveAtomically(atomicKeys))
+                if (atomicKeys != null && ReferenceEquals(view, cached) && !view.CanRemoveAtomically(atomicKeys))
                 {
                     // A cached split or overlay may have ended. Re-evaluate the whole set before any data call.
                     cached = null;
@@ -138,14 +137,13 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                 if (atomicKeys != null && !view.CanRemoveAtomically(atomicKeys))
                     throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, AtomicSlotContract.CrossSlotDetail));
 
-                var source = view.PointRouteFor(key, fences) ?? ThrowNoRoute();
+                var source = view.RouteFor(key) ?? ThrowNoRoute();
                 try
                 {
                     return await SendToEndpointAsync(in source, action, state, in budget, token).ConfigureAwait(false);
                 }
                 catch (SquirixTransportException ex) when (atomicKeys == null && ex.Status.Redirect is { } redirect)
                 {
-                    fences = 0;
                     var destination = await FollowAsync(key, source, view, redirect, budget, token).ConfigureAwait(false);
                     return await SendToEndpointAsync(in destination, action, state, in budget, token).ConfigureAwait(false);
                 }
@@ -168,9 +166,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             if (frozen)
             {
                 // Reserve routing attempts for cutover. All fences share one RPC-sized wait within the original deadline.
-                fences++;
-                if (view.IsRange)
-                    Volatile.Write(ref _invalidated, view);
+                Volatile.Write(ref _invalidated, view);
                 firstFence ??= budget.Clock.GetTimestamp();
                 return budget.Clock.GetElapsedTime(firstFence.Value) + delay < RpcAttemptTimeout.PerAttempt;
             }
@@ -202,8 +198,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             throw NoRoute(ClusterNativeRedirect.RouteUnavailable);
 
         var destination = new NativeClusterRoute(new Uri(redirect.Address), redirect.Hint);
-        if (view.IsRange || !destination.Hint.Asking)
-            _ = Interlocked.CompareExchange(ref _view, view.WithLeader(in destination), view);
+        _ = Interlocked.CompareExchange(ref _view, view.WithLeader(in destination), view);
 
         return destination;
     }

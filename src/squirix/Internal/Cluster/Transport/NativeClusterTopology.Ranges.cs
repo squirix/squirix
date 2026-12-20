@@ -8,16 +8,11 @@ namespace Squirix.Internal.Cluster.Transport;
 
 internal sealed partial class NativeClusterTopology
 {
-    internal bool IsRange => _view != null;
-
     internal string GroupFor(string key) =>
-        _view == null ? GroupFor(RedisHashSlot.GetSlot(key)) : _view.Select(RangePartitioner.Hash(key)).Group;
+        _view.Select(RangePartitioner.Hash(key)).Group;
 
     internal NativeClusterRoute? RouteFor(string key)
     {
-        if (_view == null)
-            return RouteFor(RedisHashSlot.GetSlot(key));
-
         var hash = RangePartitioner.Hash(key);
         var (range, id, attempt) = _view.Select(hash);
         var group = _groups[id];
@@ -29,26 +24,13 @@ internal sealed partial class NativeClusterTopology
             : null;
     }
 
-    internal NativeClusterRoute? PointRouteFor(string key, int fences) =>
-        _view == null ? PointRouteFor(RedisHashSlot.GetSlot(key), fences) : RouteFor(key);
-
     internal bool MayServe(string key, string group) =>
-        _view == null ? GroupFor(key) == group : _view.Matches(RangePartitioner.Hash(key), group, null);
+        _view.Matches(RangePartitioner.Hash(key), group, null);
 
     internal bool CanRemoveAtomically(IReadOnlyList<string> keys)
     {
         if (keys.Count == 0)
             return false;
-
-        if (_view == null)
-        {
-            var slot = RedisHashSlot.GetSlot(keys[0]);
-            for (var i = 1; i < keys.Count; i++)
-                if (RedisHashSlot.GetSlot(keys[i]) != slot)
-                    return false;
-
-            return true;
-        }
 
         var range = _view.Map.Lookup(RangePartitioner.Hash(keys[0]));
         if (_view.Prefixes.ContainsKey(range.Id))
@@ -64,9 +46,6 @@ internal sealed partial class NativeClusterTopology
     internal bool AcceptsRedirect(string key, in NativeClusterRoute source, ClusterNativeRedirect redirect)
     {
         var hint = redirect.Hint;
-        if (_view == null)
-            return hint.Range == null && AcceptsRedirect(RedisHashSlot.GetSlot(key), in source, redirect);
-
         var hash = RangePartitioner.Hash(key);
         var parent = _view.Map.Lookup(hash);
         if (redirect.Slot != 0 || source.Hint.Range is not { } origin || origin.Cluster != Cluster || origin.Hash != hash ||

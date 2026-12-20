@@ -166,8 +166,7 @@ internal sealed partial class NativeClusterClient
                 // Removing through a newer owner would change the scope of a partly completed clear.
                 // Keep this attempt on its group and do not retry ambiguous writes.
                 var budget = BeginBudget();
-                if (view.IsRange)
-                    _ = await FenceScanAsync(view, cacheName, view.Revision, budget, token).ConfigureAwait(false);
+                _ = await FenceScanAsync(view, cacheName, view.Revision, budget, token).ConfigureAwait(false);
                 var selected = route.Value;
                 if (selected.Hint.Range is { } stamp)
                     selected = selected with { Hint = selected.Hint with { Range = stamp with { ClearRevision = view.Revision } } };
