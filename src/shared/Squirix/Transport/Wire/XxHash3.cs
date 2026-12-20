@@ -3,7 +3,11 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
+#if SQUIRIX_SERVER
 namespace Squirix.Server.Acorin.Primitives;
+#else
+namespace Squirix.Transport.Wire;
+#endif
 
 /// <summary>Computes the seeded 64-bit digest specified by XXH3.</summary>
 /// <remarks>The default secret is defined by the <see href="https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md">XXH3 format specification</see>.</remarks>

@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
+        <DefineConstants>$(DefineConstants);SQUIRIX_SERVER</DefineConstants>
         <RootNamespace>Squirix.Server.UnitTests</RootNamespace>
         <AssemblyName>Squirix.Server.UnitTests</AssemblyName>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -13,6 +14,7 @@
     <ItemGroup>
         <PackageReference Include="TUnit.Mocks" PrivateAssets="all"/>
         <Compile Include="..\..\shared\GoldenSnapshotAssert.cs" Link="Shared\GoldenSnapshotAssert.cs"/>
+        <Compile Include="..\..\shared\RangePartitionerTests.cs" Link="Shared\RangePartitionerTests.cs"/>
         <PackageReference Include="System.IdentityModel.Tokens.Jwt"/>
         <PackageReference Include="JetBrains.Annotations" PrivateAssets="all"/>
     </ItemGroup>

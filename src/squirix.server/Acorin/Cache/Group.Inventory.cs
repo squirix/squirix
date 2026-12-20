@@ -81,7 +81,7 @@ internal sealed partial class Group<T>
         var selectedKeys = new List<SlotKey>();
         foreach (var key in keys)
         {
-            if (SlotHash.GetSlot(key.Key) == slot)
+            if (PreviewSlotHash.GetSlot(key.Key) == slot)
                 selectedKeys.Add(key);
         }
 

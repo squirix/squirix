@@ -401,13 +401,13 @@ internal sealed class SlotStore<T>
 
         internal void Add(SlotKey key)
         {
-            _slots.Add(SlotHash.GetSlot(key.Key), key);
+            _slots.Add(PreviewSlotHash.GetSlot(key.Key), key);
             _scanKeys.Add(key);
         }
 
         internal void Remove(SlotKey key)
         {
-            _slots.Remove(SlotHash.GetSlot(key.Key), key);
+            _slots.Remove(PreviewSlotHash.GetSlot(key.Key), key);
             _scanKeys.Remove(key);
         }
 

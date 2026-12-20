@@ -30,6 +30,13 @@
     <ItemGroup>
         <Compile Include="..\shared\Squirix\Networking\Scurry\EntryVersionWire.cs" Link="Networking\Scurry\EntryVersionWire.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\RedisHashSlot.cs" Link="Transport\Wire\RedisHashSlot.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\RangeRoute.cs" Link="Transport\Wire\RangeRoute.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\RangeRouteMap.cs" Link="Transport\Wire\RangeRouteMap.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\RangeBoundaryCodec.cs" Link="Transport\Wire\RangeBoundaryCodec.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\RangeTupleComparer.cs" Link="Transport\Wire\RangeTupleComparer.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\RangePartitioner.cs" Link="Transport\Wire\RangePartitioner.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\XxHash3.cs" Link="Transport\Wire\XxHash3.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\PreviewSlotHash.cs" Link="Transport\Wire\PreviewSlotHash.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterNativeRedirect.cs" Link="Networking\Scurry\ClusterNativeRedirect.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterDirectHint.cs" Link="Networking\Scurry\ClusterDirectHint.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\ClusterScanContract.cs" Link="Transport\Wire\ClusterScanContract.cs"/>

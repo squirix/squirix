@@ -2,10 +2,14 @@ using System;
 using System.Buffers;
 using System.Text.Unicode;
 
+#if SQUIRIX_SERVER
 namespace Squirix.Server.Acorin.Primitives;
+#else
+namespace Squirix.Transport.Wire;
+#endif
 
-/// <summary>Computes Redis Cluster slots for Acorin key indexes.</summary>
-internal static class SlotHash
+/// <summary>Legacy preview only. Never use for a range descriptor.</summary>
+internal static class PreviewSlotHash
 {
     private const int Count = 16_384;
     private const int MaxKeyLength = 1024;
@@ -21,7 +25,7 @@ internal static class SlotHash
             : throw new ArgumentException("Cache key contains invalid UTF-16.", nameof(key));
     }
 
-    private static int GetSlot(ReadOnlySpan<byte> key)
+    internal static int GetSlot(ReadOnlySpan<byte> key)
     {
         var open = key.IndexOf("{"u8[0]);
         if (open >= 0)
