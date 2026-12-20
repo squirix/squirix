@@ -34,6 +34,8 @@ internal sealed class RangeHandoffDriver
     {
         internal Func<RangeDecision, CancellationToken, Task<RangeGeometryRecord>>? GeometryAsync { get; init; }
 
+        internal Func<Guid, ulong, CancellationToken, Task<RangeGroupLifecycleProof>>? RetirementAsync { get; init; }
+
         internal Func<RangeTransferIdentity, int, int, CancellationToken, Task<RangeBatchFrontier>>? PlanAsync { get; init; }
     }
 

@@ -307,7 +307,7 @@ internal static class RangeDecisionLedger
 
     private static bool BindProofs(CatalogCheckpoint state, RangeDecision decision, HashSet<(Guid Group, ulong Index)> proofs)
     {
-        if (decision.Change.Successors.Length == 2 && decision.Barrier is { } barrier)
+        if (!decision.Change.IsTransfer && decision.Barrier is { } barrier)
         {
             var fence = new RangeGeometryRecord(state.ClusterId, decision.Change, decision.Reservation, RangeGeometryStep.Fence, barrier, barrier);
             try

@@ -56,7 +56,9 @@ internal sealed partial class CatalogHandoffPeerClient
             if (!Current(catalog.Current))
                 throw ServerOpContract.SlotTransferInProgress();
 
-            var reply = await ContactGeometryAsync(node, request, token).ConfigureAwait(false);
+            var reply = await ContactControlAsync(node, PeerOperation.RangeGeometry, request, RangeGeometryFrame.Parser,
+                ct => _local is IRangeGeometryHandler handler ? handler.ExecuteGeometryAsync(node, request, ct) :
+                    Task.FromResult<RangeGeometryFrame?>(null), token).ConfigureAwait(false);
             if (reply == null)
                 return null;
 
@@ -79,20 +81,23 @@ internal sealed partial class CatalogHandoffPeerClient
         item.Position.IsValid() && item.Position.Term <= reply.Term && item.Step == RangeGeometryDriver.Expected(proof) &&
         RangeParticipant.MatchesGeometry(proof, item) && (proof.Applied == null || item.Position.Follows(proof.Applied.Value));
 
-    private async Task<RangeGeometryFrame?> ContactGeometryAsync(string node, RangeGeometryFrame request, CancellationToken token)
+    private async Task<T?> ContactControlAsync<T>(string node, PeerOperation operation, T request, WireParser<T> parser,
+        Func<CancellationToken, Task<T?>> local, CancellationToken token)
+        where T : WireMessage
     {
         using var budget = new CancellationTokenSource(ShortBudget, _clock);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token, budget.Token);
         try
         {
             if (node == _self)
-                return _local is IRangeGeometryHandler handler
-                    ? await handler.ExecuteGeometryAsync(node, request, attempt.Token).ConfigureAwait(false) : null;
+                return await local(attempt.Token).ConfigureAwait(false);
 
             using var channel = _peers.LeaseChannel(node, attempt.Token);
-            return await channel.Client.SendAsync(PeerOperation.RangeGeometry, request, RangeGeometryFrame.Parser, channel.Token).ConfigureAwait(false);
+            return await channel.Client.SendAsync(operation, request, parser, channel.Token).ConfigureAwait(false);
         }
-        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition or FrameStatus.DeadlineExceeded)
+        catch (ServerCallException error) when (
+            // A voter with an older membership can deny the new metadata leader. Never count a denial as proof.
+            error.StatusCode is FrameStatus.PermissionDenied or FrameStatus.Unavailable or FrameStatus.FailedPrecondition or FrameStatus.DeadlineExceeded)
         {
             return null;
         }

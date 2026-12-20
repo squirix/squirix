@@ -80,4 +80,7 @@ internal enum PeerOperation : byte
 
     /// <summary>Advances one catalog-authorized geometry step on the elected range owner.</summary>
     RangeGeometry = 25,
+
+    /// <summary>Requests a fresh zero-reference barrier from the leader of a draining group.</summary>
+    RangeRetirement = 26,
 }

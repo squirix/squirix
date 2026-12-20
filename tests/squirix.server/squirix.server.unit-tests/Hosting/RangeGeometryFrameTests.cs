@@ -57,6 +57,32 @@ public sealed class RangeGeometryFrameTests
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(cancelled), cancelled, applied)).IsFalse();
     }
 
+    /// <summary>Even with the same attempt, owner and position, another parent generation cannot provide the barrier.</summary>
+    [Test]
+    public async Task MergeRejectsMixedGeometryProof()
+    {
+        var merged = new RangeChange(Change.Plan, Change.Attempt, 1, 1, Change.Successors,
+            [Parent with { Id = Id(8), Epoch = 4 }]);
+        var reserve = Reserved with { Change = merged };
+        var request = RoundTrip(Frame(reserve));
+        var fence = Fence with { Change = merged };
+        var response = RoundTrip(Frame(reserve, fence));
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, response)).IsTrue();
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, RoundTrip(Frame(Reserved, Fence)))).IsFalse();
+        var commit = reserve with { Barrier = fence.Position, Decision = 6, DecisionTerm = 4, Digest = fence.FenceDigest() };
+        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(7, 3), Decision = new(6, 4) };
+        var applied = RoundTrip(Frame(commit, apply));
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, applied)).IsTrue();
+        foreach (int i in new[] { 0, 1 })
+        {
+            var changed = merged with { Parents = merged.Parents.SetItem(i, merged.Parents[i] with { Epoch = 3 }) };
+            var other = fence with { Change = changed };
+            var mixed = commit with { Digest = other.FenceDigest() };
+            _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, reserve, RoundTrip(Frame(reserve, other)))).IsFalse();
+            _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), mixed, applied)).IsFalse();
+        }
+    }
+
     /// <summary>A delayed step, a response or an unrelated change cannot drive the current reservation.</summary>
     [Test]
     public async Task RequestCannotAdvanceAnotherCatalogStep()

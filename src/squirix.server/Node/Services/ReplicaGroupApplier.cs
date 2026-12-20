@@ -79,6 +79,9 @@ internal sealed class ReplicaGroupApplier
 
     internal RangeServingPrefix? RangePrefix => Volatile.Read(ref _rangePrefix);
 
+    // A tombstone can arrive before local leadership and storage have finished shutting down.
+    internal RangeServingPrefix? ServingRangePrefix => RangeParticipant is RangeParticipant { IsRetired: true } ? null : RangePrefix;
+
     internal Guid? RangeCluster { get; init; }
 
     internal IRangeParticipant? RangeParticipant { get; init; }

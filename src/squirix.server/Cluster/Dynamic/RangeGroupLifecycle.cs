@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
@@ -75,9 +76,46 @@ internal readonly record struct RangeGroupLifecycle(
                 proof.Revision >= record.RetiredRevision || record.RetiredRevision > state.Revision ||
                 proof.Configuration != configuration || proof.BarrierIndex <= Math.Max(configuration, placement.Proof.CommitIndex) ||
                 proof.BarrierTerm < (final?.ConfigurationTerm ?? placement.Proof.Term) || proof.Pending != 0 ||
-                proof.RetainedProofs != 0 || Referenced(state, record.Group))
+                proof.RetainedProofs != 0 || Referenced(state, record.Group) || !FollowsHistory(state.Ranges.Metadata, proof))
                 throw new InvalidDataException("Group retirement has stale or incomplete zero-reference evidence.");
         }
+    }
+
+    private static bool FollowsHistory(RangeCatalogMetadata metadata, RangeGroupLifecycleProof proof)
+    {
+        var barrier = new HandoffLogPosition(proof.BarrierIndex, proof.BarrierTerm);
+        foreach (var item in metadata.Decisions)
+        {
+            // Catalog revisions and the two participants' log positions are independent clocks.
+            bool source = item.Change.Parents[0].Owner == proof.Group;
+            bool target = item.Change.Successors[0].Owner == proof.Group;
+            if ((source || target) && (item.Released == 0 || item.Released > proof.Revision))
+                return false;
+            if (source && (!After(item.Barrier) || !After(item.Cleanup)))
+                return false;
+            if (target && (!After(item.Ready) || !After(item.Applied)))
+                return false;
+        }
+
+        foreach (var capacity in metadata.Capacity)
+        {
+            foreach (var terminal in capacity.Terminals)
+            {
+                var transfer = terminal.Reservation;
+                if (transfer.Source != proof.Group && transfer.Target != proof.Group)
+                    continue;
+
+                var credited = terminal.Refunded ? transfer.Source : transfer.Target;
+                if (terminal.Revision > proof.Revision ||
+                    (transfer.Source == proof.Group && transfer.DebitIndex >= barrier.Index) ||
+                    (credited == proof.Group && terminal.AppliedIndex >= barrier.Index))
+                    return false;
+            }
+        }
+
+        return true;
+
+        bool After(HandoffLogPosition? position) => position == null || barrier.Follows(position.Value);
     }
 
     internal static void ValidateSuccessor(CatalogCheckpoint previous, CatalogCheckpoint next)
@@ -132,7 +170,7 @@ internal readonly record struct RangeGroupLifecycle(
         return null;
     }
 
-    private static bool Referenced(CatalogCheckpoint state, Guid group)
+    internal static bool Referenced(CatalogCheckpoint state, Guid group)
     {
         var ranges = state.Ranges!;
         foreach (var route in ranges.Routes)

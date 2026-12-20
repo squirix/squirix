@@ -43,6 +43,7 @@ internal sealed partial class CatalogHandoffPeerClient
             })
         {
             GeometryAsync = (proof, token) => AdvanceGeometryAsync(catalog, proof, token),
+            RetirementAsync = (group, revision, token) => ProveRetirementAsync(catalog, group, revision, token),
             PlanAsync = async (id, maximumKeys, byteBudget, token) =>
             {
                 var request = new RangePeerFrame

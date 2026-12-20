@@ -116,19 +116,23 @@ internal sealed partial class RangeParticipant
 
             // Grant pools stay with this group. Charges, imports and receipts keep their original
             // key and identity. Splitting a floor duplicates its threshold, never its outcomes.
-            var floors = new List<RangeRejectionFloor>();
-            var cut = change.Successors[0].End;
-            foreach (var floor in image.Floors)
+            image = image with { Owned = [.. owned] };
+            if (change.Successors.Length == 2)
             {
-                if (floor.Start < cut && cut < floor.End)
+                var floors = new List<RangeRejectionFloor>();
+                var cut = change.Successors[0].End;
+                foreach (var floor in image.Floors)
                 {
-                    floors.Add(floor with { End = cut });
-                    floors.Add(floor with { Start = checked((ulong)cut) });
+                    if (floor.Start < cut && cut < floor.End)
+                    {
+                        floors.Add(floor with { End = cut });
+                        floors.Add(floor with { Start = checked((ulong)cut) });
+                    }
+                    else
+                        floors.Add(floor);
                 }
-                else
-                    floors.Add(floor);
+                image = image with { Floors = [.. floors] };
             }
-            image = image with { Owned = [.. owned], Floors = [.. floors] };
         }
 
         return new RangeServingPrefix(image with { Applied = item.Position, History = [.. image.History, encoded] }, replay);

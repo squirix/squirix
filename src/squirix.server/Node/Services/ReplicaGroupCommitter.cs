@@ -246,7 +246,7 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
         var pipeline = RunningPipeline;
         return pipeline?.VotingConfiguration is { } voting && Election?.ReadRoute() is { HasAuthority: true } view &&
-            view.Term == pipeline.Term && Applier.RangePrefix?.Covers(cluster, Applier.AppliedIndex, voting.Index, view.Term, cache, key) == true;
+            view.Term == pipeline.Term && Applier.ServingRangePrefix?.Covers(cluster, Applier.AppliedIndex, voting.Index, view.Term, cache, key) == true;
     }
 
     /// <summary>Gets or initializes the longest wait for an in-flight commit on dispose, which also caps the coordinator's own teardown wait; 30 seconds unless set.</summary>

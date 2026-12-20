@@ -36,10 +36,12 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         _persistSource = persistSource;
     }
 
+    internal bool IsRetired => _catalog() is { } state && RangeGroupLifecycle.IsRetired(state, _group);
+
     public bool Authorizes(RangeTransferRecord record)
     {
         var catalog = _catalog();
-        if (record.Group != _group || record.Identity.Cluster != _cluster ||
+        if (record.Group != _group || record.Identity.Cluster != _cluster || catalog == null || RangeGroupLifecycle.IsRetired(catalog, _group) ||
             RangeHandoffProof.Find(catalog, record.Identity) is not { } item || !RangeHandoffProof.Matches(item, record, true))
             return false;
 
@@ -56,7 +58,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
     internal async Task PrepareAsync(RangeTransferIdentity id, CancellationToken token)
     {
         var prefix = Volatile.Read(ref _current);
-        if (prefix == null || Volatile.Read(ref _applying) || prefix.Image.Configuration != id.SourceConfiguration ||
+        if (prefix == null || IsRetired || Volatile.Read(ref _applying) || prefix.Image.Configuration != id.SourceConfiguration ||
             prefix.Image.Group != id.Parent.Owner || !prefix.Image.Owned.AsSpan().Contains(id.Parent))
             return;
 
@@ -128,7 +130,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
     private ReadOnlyMemory<byte> CaptureCore(ulong applied, bool forTransfer)
     {
         var current = Volatile.Read(ref _current);
-        if (current == null || current.Image.Applied.Index != applied || Volatile.Read(ref _applying) ||
+        if (current == null || current.Image.Applied.Index != applied || Volatile.Read(ref _applying) || IsRetired ||
             (forTransfer ? current.ForkReplay().BlocksTransfer(applied) : current.ForkReplay().Pins(applied)))
             return default;
 
@@ -146,6 +148,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
     public async ValueTask<RangeServingPrefix?> RestoreAsync(IFollowerLog log, ulong appliedIndex, CancellationToken token)
     {
         InvalidateForInstall();
+        RequireActiveGroup();
         _log = log;
         if (!Guid.TryParseExact(log.GroupId, "N", out var id) || id != _group)
             throw new InvalidDataException("A range participant cannot restore another group.");
@@ -206,8 +209,18 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             index++;
         }
 
+        RequireActiveGroup();
         Volatile.Write(ref _applying, false);
         return _current;
+    }
+
+    private void RequireActiveGroup()
+    {
+        if (!IsRetired)
+            return;
+
+        InvalidateForInstall();
+        throw new ReplicaUnseededException("The catalog permanently retired this range group.");
     }
 
     public ValueTask<RangeServingPrefix?> AdvanceAsync(HandoffLogPosition applied, ReplicaVotingRecord? voting, CancellationToken token)

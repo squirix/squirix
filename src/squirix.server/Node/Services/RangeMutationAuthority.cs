@@ -57,6 +57,10 @@ internal static class RangeMutationAuthority
 
     internal static byte[] Prepare(RangeServingPrefix prefix, CatalogCheckpoint? catalog, ReplicaLogRecord record)
     {
+        // Historical effects still have to resolve against their original prefix during WAL replay.
+        if (catalog != null && RangeGroupLifecycle.IsRetired(catalog, prefix.Image.Group))
+            throw ServerOpContract.SlotTransferInProgress();
+
         var codec = Resolve(prefix, catalog, record) ?? throw ServerOpContract.SlotTransferInProgress();
         if (record.RecordKind == GroupRecordKinds.UserMutation &&
             !RangeRejectionFloor.Allows(prefix.Image.Floors, RangePartitioner.HashUtf8(record.KeyPayload.Span), record.OperationId))

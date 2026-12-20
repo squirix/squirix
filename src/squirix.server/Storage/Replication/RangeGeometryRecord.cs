@@ -24,6 +24,7 @@ internal sealed record RangeGeometryRecord(
 {
     private const byte Geometry = 0x80;
     private const byte Split = 1;
+    private const byte Merge = 2;
 
     internal Guid Group => Change.Parents[0].Owner;
 
@@ -38,7 +39,7 @@ internal sealed record RangeGeometryRecord(
 
     internal byte[] Encode()
     {
-        Validate();
+        var (shape, whole, left, right) = Validate();
         var buffer = new ArrayBufferWriter<byte>();
         var writer = new WireWriter(buffer);
         writer.Raw("SQR3"u8);
@@ -47,7 +48,7 @@ internal sealed record RangeGeometryRecord(
         writer.Byte(RangePartitioner.Version);
         writer.Byte(Geometry);
         writer.Byte((byte)Step);
-        writer.Byte(Split);
+        writer.Byte(shape);
         WritePosition(ref writer, Position);
         WriteGuid(ref writer, Cluster);
         WriteGuid(ref writer, Change.Plan);
@@ -57,14 +58,11 @@ internal sealed record RangeGeometryRecord(
         writer.Unsigned(Change.SourceConfiguration);
 
         // A single cut and one owner make gaps, overlaps and cross-group moves unrepresentable.
-        var parent = Change.Parents[0];
-        var left = Change.Successors[0];
-        var right = Change.Successors[1];
-        RangeRetryCheckpoint.WriteBound(ref writer, parent.Start);
+        RangeRetryCheckpoint.WriteBound(ref writer, whole.Start);
         RangeRetryCheckpoint.WriteBound(ref writer, left.End);
-        RangeRetryCheckpoint.WriteBound(ref writer, parent.End);
-        WriteGuid(ref writer, parent.Id);
-        writer.Unsigned(parent.Epoch);
+        RangeRetryCheckpoint.WriteBound(ref writer, whole.End);
+        WriteGuid(ref writer, whole.Id);
+        writer.Unsigned(whole.Epoch);
         WriteGuid(ref writer, left.Id);
         writer.Unsigned(left.Epoch);
         WriteGuid(ref writer, right.Id);
@@ -82,7 +80,8 @@ internal sealed record RangeGeometryRecord(
 
         var reader = new WireReader(bytes[8..]);
         var step = (RangeGeometryStep)reader.Byte();
-        if (reader.Byte() != Split)
+        byte shape = reader.Byte();
+        if (shape is not (Split or Merge))
             throw new InvalidDataException("Unknown geometry operation.");
 
         var position = ReadPosition(ref reader);
@@ -96,38 +95,46 @@ internal sealed record RangeGeometryRecord(
         var cut = RangeRetryCheckpoint.ReadBound(ref reader);
         var end = RangeRetryCheckpoint.ReadBound(ref reader);
         if (start >= cut || cut >= end)
-            throw new InvalidDataException("The split point is not inside the parent.");
+            throw new InvalidDataException("The shared boundary is not interior to the range.");
 
-        var parent = new RangeRoute(ReadGuid(ref reader), (ulong)start, end, group, reader.Unsigned());
+        var whole = new RangeRoute(ReadGuid(ref reader), (ulong)start, end, group, reader.Unsigned());
         var left = new RangeRoute(ReadGuid(ref reader), (ulong)start, cut, group, reader.Unsigned());
         var right = new RangeRoute(ReadGuid(ref reader), (ulong)cut, end, group, reader.Unsigned());
-        var change = new RangeChange(plan, attempt, configuration, configuration, [parent], [left, right]);
+        var change = shape == Split
+            ? new RangeChange(plan, attempt, configuration, configuration, [whole], [left, right])
+            : new RangeChange(plan, attempt, configuration, configuration, [left, right], [whole]);
         var record = new RangeGeometryRecord(cluster, change, reservation, step, position,
             ReadPosition(ref reader), ReadPosition(ref reader), ReadPosition(ref reader));
         if (reader.Remaining != 0)
             throw new InvalidDataException("Unexpected trailing geometry bytes.");
 
-        record.Validate();
+        _ = record.Validate();
         return record;
     }
 
-    private void Validate()
+    private (byte Shape, RangeRoute Whole, RangeRoute Left, RangeRoute Right) Validate()
     {
         if (Cluster == Guid.Empty || Reservation == 0 || Change == null || Change.Plan == Guid.Empty || Change.Attempt == Guid.Empty ||
-            Change.After != null || Change.Through != null || Change.Parents is not { IsDefault: false, Length: 1 } ||
-            Change.Successors is not { IsDefault: false, Length: 2 } || Change.SourceConfiguration == 0 ||
+            Change.After != null || Change.Through != null || Change.Parents.IsDefaultOrEmpty || Change.Successors.IsDefaultOrEmpty ||
+            Change.SourceConfiguration == 0 ||
             Change.TargetConfiguration != Change.SourceConfiguration || Group == Guid.Empty || Group == Guid.AllBitsSet)
             throw new InvalidDataException("Invalid range geometry identity.");
 
-        var parent = Change.Parents[0];
-        var left = Change.Successors[0];
-        var right = Change.Successors[1];
-        if (parent.Id == Guid.Empty || left.Id == Guid.Empty || right.Id == Guid.Empty ||
-            parent.Id == left.Id || parent.Id == right.Id || left.Id == right.Id ||
-            left.Owner != Group || right.Owner != Group || parent.Epoch == 0 || left.Epoch <= parent.Epoch || right.Epoch <= parent.Epoch ||
-            parent.Start != left.Start || left.Start >= left.End || left.End != right.Start || right.Start >= right.End ||
-            right.End != parent.End || parent.End > RangeBoundaryCodec.EndOfSpace)
-            throw new InvalidDataException("Invalid split geometry.");
+        var (shape, whole, left, right) = (Change.Parents.Length, Change.Successors.Length) switch
+        {
+            (1, 2) => (Split, Change.Parents[0], Change.Successors[0], Change.Successors[1]),
+            (2, 1) => (Merge, Change.Successors[0], Change.Parents[0], Change.Parents[1]),
+            _ => throw new InvalidDataException("Invalid geometry arity."),
+        };
+        bool fresh = shape == Split
+            ? whole.Epoch > 0 && left.Epoch > whole.Epoch && right.Epoch > whole.Epoch
+            : left.Epoch > 0 && right.Epoch > 0 && whole.Epoch > Math.Max(left.Epoch, right.Epoch);
+        if (!fresh || whole.Id == Guid.Empty || left.Id == Guid.Empty || right.Id == Guid.Empty ||
+            whole.Id == left.Id || whole.Id == right.Id || left.Id == right.Id ||
+            whole.Owner != Group || left.Owner != Group || right.Owner != Group ||
+            whole.Start != left.Start || left.Start >= left.End || left.End != right.Start || right.Start >= right.End ||
+            right.End != whole.End || whole.End > RangeBoundaryCodec.EndOfSpace)
+            throw new InvalidDataException("Invalid split or merge geometry.");
 
         if (!Position.IsValid() || Position.Index <= Change.SourceConfiguration)
             throw new InvalidDataException("Invalid owner position.");
@@ -144,5 +151,7 @@ internal sealed record RangeGeometryRecord(
         };
         if (!valid)
             throw new InvalidDataException("Invalid geometry proof positions.");
+
+        return (shape, whole, left, right);
     }
 }

@@ -30,7 +30,8 @@ internal sealed class RangeInstall
     internal bool IsCurrent()
     {
         var image = _prefix.Image;
-        if (_catalog() is not { Ranges: { Revision: > 0 } ranges } catalog || catalog.ClusterId != image.Cluster)
+        if (_catalog() is not { Ranges: { Revision: > 0 } ranges } catalog || catalog.ClusterId != image.Cluster ||
+            RangeGroupLifecycle.IsRetired(catalog, image.Group))
             return false;
 
         if (ReferenceEquals(catalog, _checked))

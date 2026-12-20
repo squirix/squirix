@@ -62,6 +62,75 @@ public sealed class RangeGeometryRecordTests
         _ = await Assert.That((Fence with { Position = new(2, 2), Barrier = new(2, 2) }).FenceDigest()).IsNotEqualTo(digest);
     }
 
+    /// <summary>Keep the original split wire bytes and make inverse geometry a distinct, strictly decoded shape.</summary>
+    [Test]
+    public async Task SplitAndMergeHaveDistinctCanonicalFrames()
+    {
+        const string prefix = "53515233010A018001";
+        const string authority = "0201" + "00000001000000000000000000000000" + "00000004000000000000000000000000" +
+            "00000005000000000000000000000000" + "28" + "00000002000000000000000000000000" + "01";
+        const string bounds = "000000000000000000" + "000000000000000001" + "01";
+        const string pair = "000000060000000000000000000000002B" + "000000070000000000000000000000002C";
+        const string positions = "020100000000";
+        const string split = prefix + "01" + authority + bounds + "000000030000000000000000000000002A" + pair + positions;
+        const string merge = prefix + "02" + authority + bounds + "000000080000000000000000000000002D" + pair + positions;
+        var merged = Fence with { Change = Merge(1) };
+        _ = await Assert.That(Convert.ToHexString(Fence.Encode())).IsEqualTo(split);
+        _ = await Assert.That(Convert.ToHexString(merged.Encode())).IsEqualTo(merge);
+        foreach (var original in new[] { split, merge })
+        {
+            byte[] bytes = Convert.FromHexString(original);
+            _ = await Assert.That(Convert.ToHexString(RangeGeometryRecord.Decode(bytes).Encode())).IsEqualTo(original);
+            bytes[9] = bytes[9] == 1 ? (byte)2 : (byte)1;
+            _ = await Assert.That(() => RangeGeometryRecord.Decode(bytes)).Throws<InvalidDataException>();
+            bytes[9] = 3;
+            _ = await Assert.That(() => RangeGeometryRecord.Decode(bytes)).Throws<InvalidDataException>();
+        }
+
+        foreach (ulong cut in new[] { 1UL, ulong.MaxValue })
+        {
+            var fence = Fence with { Change = Merge(cut) };
+            var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(3, 2), Decision = Decision };
+            var release = apply with { Step = RangeGeometryStep.Release, Position = new(4, 2), Publication = new(42, 6) };
+            var abort = apply with { Step = RangeGeometryStep.Abort };
+            foreach (var item in new[] { fence, apply, release, abort })
+            {
+                var decoded = RangeGeometryRecord.Decode(item.Encode());
+                _ = await Assert.That(decoded.Change.SameAs(item.Change)).IsTrue();
+                _ = await Assert.That(decoded with { Change = item.Change }).IsEqualTo(item);
+                _ = await Assert.That(decoded.FenceDigest()).IsEqualTo(fence.FenceDigest());
+            }
+        }
+    }
+
+    /// <summary>Reject nonadjacent parents and successors which do not retire both generations under one owner.</summary>
+    [Test]
+    public async Task RejectsUnsafeMerge()
+    {
+        var change = Merge(10);
+        var left = change.Parents[0];
+        var right = change.Parents[1];
+        var whole = change.Successors[0];
+        foreach (var malformed in new[]
+        {
+            change with { Parents = [right, left] },
+            change with { Parents = [left, right with { Start = 9 }] },
+            change with { Parents = [left, right with { Start = 11 }] },
+            change with { Parents = [left, right with { Owner = Id(22) }] },
+            change with { Parents = [left, right with { Id = left.Id }] },
+            change with { Parents = [left, right with { Epoch = 0 }] },
+            change with { Parents = [left with { Epoch = ulong.MaxValue }, right] },
+            change with { Successors = [whole with { Epoch = right.Epoch }] },
+            change with { Successors = [whole with { Id = left.Id }] },
+            change with { Successors = [whole with { Id = right.Id }] },
+            change with { Successors = [whole with { Owner = Id(22) }] },
+            change with { Successors = [whole with { Start = 1 }] },
+            change with { Successors = [whole with { End = ulong.MaxValue }] },
+            change with { TargetConfiguration = 2 },
+        })
+            _ = await Assert.That(() => (Fence with { Change = malformed }).Encode()).Throws<InvalidDataException>();
+    }
+
     /// <summary>Reject overlap, gaps, stale children, mixed ownership and malformed catalog or owner positions.</summary>
     [Test]
     public async Task RejectsMalformedProofs()
@@ -166,6 +235,9 @@ public sealed class RangeGeometryRecordTests
     }
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static RangeChange Merge(ulong cut) => new(Id(4), Id(5), 1, 1, Change(cut).Successors,
+        [Parent with { Id = Id(8), Epoch = 45 }]);
 
     private static RangeChange Change(ulong cut) => new(Id(4), Id(5), 1, 1, [Parent],
         [new(Id(6), 0, cut, Owner, 43), new(Id(7), cut, Parent.End, Owner, 44)]);

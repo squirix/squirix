@@ -88,7 +88,9 @@ public sealed class RangeDecisionLedgerTests
         Reject(released, new(RangeCatalogAction.Reserve, 17, merge with { Successors = [successor with { Id = Parent.Id }] }));
         var merging = Apply(released, new(RangeCatalogAction.Reserve, 17, merge));
         Reject(merging, Commit(18, merge));
-        var committed = Apply(merging, Commit(18, merge) with { Barrier = new(104, 4) });
+        var mergedFence = new RangeGeometryRecord(Id(1), merge, 18, RangeGeometryStep.Fence, new(104, 4), new(104, 4));
+        Reject(merging, Commit(18, merge) with { Barrier = mergedFence.Position, Digest = fence.FenceDigest() });
+        var committed = Apply(merging, Commit(18, merge) with { Barrier = mergedFence.Position, Digest = mergedFence.FenceDigest() });
         _ = await Assert.That(committed.Ranges!.Routes.Length).IsEqualTo(2);
         var merged = Apply(committed, new(RangeCatalogAction.Publish, 19, merge, Decision: 19, Applied: new(105, 4)));
         _ = await Assert.That(merged.Ranges!.Routes.Length).IsEqualTo(1);
