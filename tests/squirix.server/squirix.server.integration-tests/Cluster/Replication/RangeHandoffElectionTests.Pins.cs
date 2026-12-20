@@ -38,6 +38,7 @@ public sealed partial class RangeHandoffElectionTests
         var later = Move(60, right, D);
         var state = Create();
         state = state with { Ranges = state.Ranges! with { Routes = [Left, right] } };
+        var projection = new ElectionProjection(state, catalog, source, target, sibling);
         var receipt = new GroupIdempotencyRecord("cache", "00000000000a70008000000000000000", "identity"u8.ToArray(),
             "removed"u8.ToArray(), GroupRecordKind.UserMutation, DateTime.UnixEpoch, DateTime.UnixEpoch, source.Index, source.Term)
         {
@@ -78,6 +79,11 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(pinned.ForkReplay().Pins(earlier.Freeze.Index)).IsTrue();
         _ = await Assert.That(pinned.CanReconfigure(source.Index, 1)).IsFalse();
         _ = await Assert.That(() => pinned.ForkReplay().Reconfigure(source.Index + 1)).Throws<InvalidDataException>();
+        var pending = Participant(A);
+        _ = await pending.RestoreAsync(source.LeaderLog, source.Index, token);
+        var next = new ReplicaVotingRecord(source.Index + 1, source.Term, ["a", "b", "c", "d"], new ReplicaVotingConfiguration(4, 7, 11));
+        _ = await Assert.That(async () => await pending.AdvanceAsync(new(next.Index, next.Term), next, token)).Throws<InvalidDataException>();
+        _ = await Assert.That(pending.Capture(next.Index).IsEmpty).IsTrue();
         _ = await Assert.That(await source.LeaderLog.CompactThroughAsync(source.Index, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
         var retained = await source.LeaderLog.ReadEntriesAsync(earlier.Freeze.Index, 1, token);
         _ = await Assert.That(retained.Entries[0].PayloadSpan.SequenceEqual(earlier.Encode())).IsTrue();
@@ -123,6 +129,7 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(published.Image.Owned[0]).IsEqualTo(First.Successors[0]);
         _ = await Assert.That(published.Image.Receipts[0].OutcomePayload.Span.SequenceEqual("removed"u8)).IsTrue();
         _ = await Assert.That(RangeHandoffWorker.Pending(state).Count).IsEqualTo(0);
+        await projection.VerifyAsync(26, true);
 
         RangeParticipant Participant(Guid key) => new(Cluster, key, () => state, payload,
             static (_, _) => throw new InvalidOperationException("Unexpected physical activation on replay."));

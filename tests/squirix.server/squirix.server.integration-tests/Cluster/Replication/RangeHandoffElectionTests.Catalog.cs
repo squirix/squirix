@@ -28,6 +28,7 @@ public sealed partial class RangeHandoffElectionTests
         using var root = new TempDirectory("catalog-range-overlap");
         await using var catalog = new Group(root, Metadata);
         await catalog.StartAsync(token);
+        var projection = new ElectionProjection(Create(), catalog);
         var rival = Move(60, Left, D);
         var (winner, loser) = reverse ? (rival, First) : (First, rival);
         ulong before = catalog.Index;
@@ -43,6 +44,7 @@ public sealed partial class RangeHandoffElectionTests
         var denied = RangeHandoffProof.Identity(Cluster, loser);
         _ = await Assert.That(RangeHandoffProgress.Next(stale, denied, null, null, null)).IsEqualTo(Step.Wait);
         _ = await Assert.That(RangeHandoffProof.Find(stale, denied)).IsNull();
+        await projection.VerifyAsync(7, false);
     }
 
     /// <summary>X06/X07. Commit and abort race across a catalog election. The seal is recovered from another voter.</summary>
@@ -60,7 +62,9 @@ public sealed partial class RangeHandoffElectionTests
         await catalog.StartAsync(token);
         await source.StartAsync(token);
         await target.StartAsync(token);
-        var state = await catalog.DecideAsync(Create(), new(RangeCatalogAction.Reserve, catalog.Index, First), token);
+        var state = Create();
+        var projection = new ElectionProjection(state, catalog, source, target);
+        state = await catalog.DecideAsync(state, new(RangeCatalogAction.Reserve, catalog.Index, First), token);
         var id = RangeHandoffProof.Identity(Cluster, First);
         var freeze = await AppendAsync(source, RangeHandoffProgress.ParticipantStep(state, id, null, null));
         var (seal, manifest) = await SealAsync(freeze);
@@ -91,6 +95,7 @@ public sealed partial class RangeHandoffElectionTests
         {
             _ = await Assert.That(RangeHandoffProgress.Next(state, id, freeze, seal, null)).IsEqualTo(Step.Activate);
             _ = await Assert.That(RangeHandoffProgress.Next(state, id, freeze, seal with { Digest = new string('a', 64) }, null)).IsEqualTo(Step.Wait);
+            await projection.VerifyAsync(12, false);
             return;
         }
 
@@ -116,6 +121,7 @@ public sealed partial class RangeHandoffElectionTests
         var wrong = ready with { Identity = fresh with { TargetConfiguration = 2 } };
         _ = await Assert.That(RangeHandoffProgress.Next(state, fresh, fence, wrong, export)).IsEqualTo(Step.Wait);
         _ = await Assert.That(RangeHandoffProgress.Next(state, fresh, fence, ready, export)).IsEqualTo(Step.Commit);
+        await projection.VerifyAsync(17, false);
 
         async Task<RangeTransferRecord> AppendAsync(Group group, RangeTransferRecord proposal)
         {

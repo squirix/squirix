@@ -15,7 +15,7 @@ using TUnit.Core;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Projects quorum, prefix recovery and ReadIndex decisions into the response model. Leaders and log deliveries are supplied by the fixture.</summary>
-public sealed class RangeServingResponseTests
+public sealed partial class RangeServingResponseTests
 {
     private const string Cache = "cache";
     private const string Key = "moving";

@@ -66,6 +66,7 @@ public sealed partial class RangeHandoffElectionTests
         var clock = new FakeTimeProvider();
         var scheduler = new RangeBatchScheduler(clock, 2);
         var catalog = Create();
+        var projection = new ElectionProjection(catalog, control, a, b, c, d);
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var peers = new RangeHandoffDriver.Peers(
@@ -87,6 +88,12 @@ public sealed partial class RangeHandoffElectionTests
             other = Move(70, other.Successors[0], B);
         }
 
+        // X03. With no competing claim, the only difference from the accepted move is the skipped cursor.
+        var skipped = Back with { After = FirstBoundary() };
+        var skip = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, skipped);
+        var rejected = await control.DecideAsync(catalog, skip, token);
+        _ = await Assert.That(rejected.Revision).IsEqualTo(catalog.Revision);
+        _ = await Assert.That(RangeHandoffProof.Find(rejected, RangeHandoffProof.Identity(Cluster, skipped))).IsNull();
         await ReserveAsync(Back);
         await ReserveAsync(other);
         var stale = new RangeCatalogCommand(RangeCatalogAction.Abort, catalog.Revision, Back);
@@ -124,6 +131,7 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(unchanged.Revision).IsEqualTo(catalog.Revision);
             var conflict = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, Move(60, First.Successors[0], D));
             _ = await Assert.That((await control.DecideAsync(catalog, conflict, token)).Revision).IsEqualTo(catalog.Revision);
+            _ = await Assert.That(RangeHandoffProof.Find(catalog, RangeHandoffProof.Identity(Cluster, skipped))).IsNull();
             _ = await Assert.That(RangeHandoffWorker.Pending(catalog).Count).IsEqualTo(1);
             _ = await Assert.That(catalog.Ranges!.Routes[0]).IsEqualTo(First.Successors[0]);
             _ = await Assert.That(catalog.Ranges.Routes[1]).IsEqualTo(other.Successors[0]);
@@ -146,6 +154,7 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(final.Step).IsEqualTo(RangeTransferStep.Publish);
         _ = await Assert.That(final.Sequence).IsEqualTo(2);
         _ = await Assert.That(final.Position.Term).IsEqualTo(a.Term);
+        await projection.VerifyAsync(reverse ? 40 : 32, true);
 
         async Task<CatalogCheckpoint> ApplyAsync(RangeCatalogCommand command)
         {
@@ -328,7 +337,10 @@ public sealed partial class RangeHandoffElectionTests
             var entry = new CatalogLogCommand(CatalogLogCommand.RangeVersion, Cluster, Index + 1, Term,
                 CatalogOperation.Range, null, null, null, Range: command);
             await CommitAsync(CatalogLogCodec.Encode(entry), token);
-            return RangeDecisionLedger.Apply(state, command, Index, Term);
+            var updated = RangeDecisionLedger.Apply(state, command, Index, Term);
+            if (updated.Revision == Index)
+                _projection?.CatalogApplied(updated, Term);
+            return updated;
         }
 
         internal async Task<CatalogCheckpoint> RecoverCatalogAsync(CancellationToken token)
@@ -354,6 +366,7 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That((await _driver.StepAsync(token)).Event).IsEqualTo(ElectionEvent.SteppedDown);
             _clock.Advance(Options.ElectionTimeout);
             _ = await Assert.That((await _driver.StepAsync(token)).Event).IsEqualTo(ElectionEvent.PreVoteLost);
+            _projection?.Isolated(_id);
         }
 
         internal async Task ReplaceAsync(CancellationToken token)
@@ -375,6 +388,7 @@ public sealed partial class RangeHandoffElectionTests
             }
 
             await ElectAsync(token);
+            _projection?.Recovered(_id, Term, Index, Authorized);
         }
 
         internal RangeTransferRecord? Read(RangeTransferIdentity id) => Authorized
@@ -389,6 +403,7 @@ public sealed partial class RangeHandoffElectionTests
             byte[] encoded = record.Encode();
             await CommitAsync(encoded, token);
             _replay.Append(encoded, record.Position);
+            _projection?.Applied(_replay.Latest(record.Identity.Attempt)!, _replay.Pins(record.Position.Index));
         }
 
         private async Task ElectAsync(CancellationToken token)
@@ -412,11 +427,13 @@ public sealed partial class RangeHandoffElectionTests
             return preVote ? log.CheckPreVoteAsync(request, token) : log.RequestVoteAsync(request, token);
         }
 
-        internal Task AppendCompetingAsync(RangeCatalogCommand first, RangeCatalogCommand second, CancellationToken token)
+        internal async Task AppendCompetingAsync(RangeCatalogCommand first, RangeCatalogCommand second, CancellationToken token)
         {
             if (_id != Metadata || !Authorized)
                 throw new InvalidOperationException("No catalog authority.");
-            return CommitBatchAsync([Frame(first, Index + 1), Frame(second, Index + 2)], token);
+            await CommitBatchAsync([Frame(first, Index + 1), Frame(second, Index + 2)], token);
+            if (_projection != null)
+                _projection.CatalogApplied(await RecoverCatalogAsync(token), Term);
 
             FollowerLogEntry Frame(RangeCatalogCommand command, ulong index) => new(index, Term, CatalogLogCodec.Encode(
                 new CatalogLogCommand(CatalogLogCommand.RangeVersion, Cluster, index, Term, CatalogOperation.Range, null, null, null, Range: command)));
