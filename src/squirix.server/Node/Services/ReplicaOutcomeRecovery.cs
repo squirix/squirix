@@ -148,6 +148,14 @@ internal static class ReplicaOutcomeRecovery
             if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
                 return ValidateVotingRecord(logIndex, term, payload.Span);
 
+            if (RangeGeometryRecord.HasMarker(payload.Span))
+            {
+                var geometry = RangeGeometryRecord.Decode(payload.Span);
+                return geometry.Position.Index == logIndex && geometry.Position.Term == term
+                    ? true
+                    : throw new InvalidDataException("A committed geometry record has a different log position.");
+            }
+
             if (ReplicaEntryPolicy.IsRangeTransfer(payload.Span))
             {
                 var record = RangeTransferRecord.Decode(payload.Span);

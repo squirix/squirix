@@ -1,0 +1,172 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+/// <summary>Geometry proofs are control records of exactly one range owner.</summary>
+public sealed class RangeGeometryRecordTests
+{
+    private static readonly Guid Cluster = Id(1);
+    private static readonly Guid Owner = Id(2);
+    private static readonly RangeRoute Parent = new(Id(3), 0, RangeBoundaryCodec.EndOfSpace, Owner, 42);
+    private static readonly HandoffLogPosition Barrier = new(2, 1);
+    private static readonly HandoffLogPosition Decision = new(41, 5);
+    private static readonly RangeGeometryRecord Fence = new(Cluster, Change(1), 40, RangeGeometryStep.Fence, Barrier, Barrier);
+
+    /// <summary>Both extreme cuts retain exactly the same owner evidence after serialization.</summary>
+    [Test]
+    public async Task CanonicalFenceBindsEveryStep()
+    {
+        foreach (ulong cut in new[] { 1UL, ulong.MaxValue })
+        {
+            var fence = Fence with { Change = Change(cut) };
+            var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(3, 2), Decision = Decision };
+            var release = apply with { Step = RangeGeometryStep.Release, Position = new(4, 2), Publication = new(42, 6) };
+            var abort = apply with { Step = RangeGeometryStep.Abort };
+            string expected = Convert.ToHexStringLower(SHA256.HashData(fence.Encode()));
+            foreach (var record in new[] { fence, apply, release, abort })
+            {
+                var bytes = record.Encode();
+                var decoded = RangeGeometryRecord.Decode(bytes);
+                _ = await Assert.That(decoded.Change.SameAs(record.Change)).IsTrue();
+                _ = await Assert.That(decoded with { Change = record.Change }).IsEqualTo(record);
+                _ = await Assert.That(decoded.Encode().AsSpan().SequenceEqual(bytes)).IsTrue();
+                _ = await Assert.That(decoded.FenceDigest()).IsEqualTo(expected);
+            }
+
+            var early = abort with { Barrier = default };
+            _ = await Assert.That(RangeGeometryRecord.Decode(early.Encode()).Barrier).IsEqualTo(default(HandoffLogPosition));
+            _ = await Assert.That(() => early.FenceDigest()).Throws<InvalidDataException>();
+        }
+
+        string digest = Fence.FenceDigest();
+        _ = await Assert.That((Fence with { Change = Change(2) }).FenceDigest()).IsNotEqualTo(digest);
+        _ = await Assert.That((Fence with { Reservation = 39 }).FenceDigest()).IsNotEqualTo(digest);
+        _ = await Assert.That((Fence with { Cluster = Id(9) }).FenceDigest()).IsNotEqualTo(digest);
+        _ = await Assert.That((Fence with { Position = new(2, 2), Barrier = new(2, 2) }).FenceDigest()).IsNotEqualTo(digest);
+    }
+
+    /// <summary>Reject overlap, gaps, stale children, mixed ownership and malformed catalog or owner positions.</summary>
+    [Test]
+    public async Task RejectsMalformedProofs()
+    {
+        var change = Change(8);
+        var left = change.Successors[0];
+        var right = change.Successors[1];
+        foreach (var malformed in new[]
+        {
+            change with { Parents = default },
+            change with { Successors = [left] },
+            change with { TargetConfiguration = 2 },
+            change with { Successors = [left, right with { Start = 7 }] },
+            change with { Successors = [left, right with { Start = 9 }] },
+            change with { Successors = [left, right with { End = 10 }] },
+            change with { Successors = [left, right with { Owner = Id(9) }] },
+            change with { Successors = [left, right with { Epoch = Parent.Epoch }] },
+            change with { Successors = [left, right with { Id = Parent.Id }] },
+            change with { Successors = [left, right with { Id = left.Id }] },
+            Change(0),
+        })
+            _ = await Assert.That(() => (Fence with { Change = malformed }).Encode()).Throws<InvalidDataException>();
+
+        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new(3, 1), Decision = Decision };
+        foreach (var malformed in new[]
+        {
+            Fence with { Barrier = default },
+            Fence with { Decision = Decision },
+            apply with { Position = Barrier },
+            apply with { Barrier = new(2, 2) },
+            apply with { Decision = new(40, 4) },
+            apply with { Publication = new(42, 6) },
+            apply with { Step = RangeGeometryStep.Release, Publication = new(42, 4) },
+            apply with { Step = RangeGeometryStep.Release, Publication = Decision },
+            apply with { Step = RangeGeometryStep.Abort, Decision = default },
+            apply with { Step = RangeGeometryStep.Abort, Barrier = new(2, 0) },
+        })
+            _ = await Assert.That(() => malformed.Encode()).Throws<InvalidDataException>();
+    }
+
+    /// <summary>Check the frame family, truncation, outer position, cluster identity and recovered proposal.</summary>
+    [Test]
+    public async Task OnlyExactRangeOwnerAcceptsFrame()
+    {
+        var bytes = Fence.Encode();
+        _ = await Assert.That(ReplicaEntryPolicy.IsControlRecord(bytes)).IsTrue();
+        _ = await Assert.That(ReplicaEntryPolicy.IsRangeTransfer(bytes)).IsFalse();
+        _ = await Assert.That(RangeMutationCodec.HasMarker(bytes)).IsFalse();
+        _ = await Assert.That(() => RangeTransferRecord.Decode(bytes)).Throws<InvalidDataException>();
+        _ = await Assert.That(() => RangeGeometryRecord.Decode([.. bytes, 0])).Throws<InvalidDataException>();
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            int length = i;
+            _ = await Assert.That(() => RangeGeometryRecord.Decode(bytes.AsSpan(0, length))).Throws<InvalidDataException>();
+        }
+
+        string group = Owner.ToString("N");
+        var policy = new ReplicaEntryPolicy(Cluster, true, 3);
+        var factory = new ReplicaMutationFactory(new StubCache(), group, 2, TimeProvider.System, NullLogger.Instance) { EntryPolicy = policy };
+        var frame = new FollowerLogEntry(2, 1, bytes);
+        _ = await Assert.That(factory.Rebuild(frame).IsControlRecord).IsTrue();
+        _ = await Assert.That(policy.IsWellFormed(Id(9).ToString("N"), frame)).IsFalse();
+        _ = await Assert.That(new ReplicaEntryPolicy(Id(8), true, 3).IsWellFormed(group, frame)).IsFalse();
+        _ = await Assert.That(new ReplicaEntryPolicy(Cluster).IsWellFormed(group, frame)).IsFalse();
+        _ = await Assert.That(policy.IsWellFormed(group, frame with { LogIndex = 3 })).IsFalse();
+        _ = await Assert.That(policy.IsWellFormed(group, frame with { Term = 2 })).IsFalse();
+        for (int i = 0; i < 10; i++)
+        {
+            byte[] corrupt = [.. bytes];
+            corrupt[i] = 0xff;
+            _ = await Assert.That(() => RangeGeometryRecord.Decode(corrupt)).Throws<InvalidDataException>();
+            _ = await Assert.That(policy.IsWellFormed(group, frame with { Payload = corrupt })).IsFalse();
+        }
+    }
+
+    /// <summary>Reopening the real WAL must skip geometry when rebuilding client outcomes.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ColdRecoveryDoesNotInventAnOutcome(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-geometry");
+        string group = Owner.ToString("N");
+        await using (var log = Open())
+        {
+            await log.OpenSeededAsync(token);
+            var voting = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7));
+            var first = new FollowerLogEntry(1, 1, ReplicaVotingRecordCodec.Encode(voting));
+            var second = new FollowerLogEntry(2, 1, Fence.Encode());
+            _ = await Assert.That((await log.AppendAsync(new("a", 1, 0, 0, 0, new[] { first }), token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(1, token)).Success).IsTrue();
+            _ = await Assert.That((await log.AppendAsync(new("a", 1, 1, 1, 1, new[] { second }), token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(2, token)).Success).IsTrue();
+        }
+
+        await using var reopened = Open();
+        await reopened.OpenAsync(token);
+        _ = await Assert.That((await reopened.GetStatusAsync(token)).CommitIndex).IsEqualTo(2UL);
+        _ = await Assert.That(await ReplicaOutcomeRecovery.RestoreAsync(reopened, TimeProvider.System, token, true)).IsEqualTo(0);
+
+        FollowerLog Open() => new(root, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance,
+            new FollowerLogOptions { LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System }, Cluster);
+    }
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static RangeChange Change(ulong cut) => new(Id(4), Id(5), 1, 1, [Parent],
+        [new(Id(6), 0, cut, Owner, 43), new(Id(7), cut, Parent.End, Owner, 44)]);
+}

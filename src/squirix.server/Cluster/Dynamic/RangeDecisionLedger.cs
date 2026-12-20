@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
@@ -306,6 +307,20 @@ internal static class RangeDecisionLedger
 
     private static bool BindProofs(CatalogCheckpoint state, RangeDecision decision, HashSet<(Guid Group, ulong Index)> proofs)
     {
+        if (decision.Change.Successors.Length == 2 && decision.Barrier is { } barrier)
+        {
+            var fence = new RangeGeometryRecord(state.ClusterId, decision.Change, decision.Reservation, RangeGeometryStep.Fence, barrier, barrier);
+            try
+            {
+                if (fence.FenceDigest() != decision.Digest)
+                    return false;
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+        }
+
         Guid source = decision.Change.Parents[0].Owner;
         Guid target = decision.Change.Successors[0].Owner;
         return Accept(source, decision.Change.SourceConfiguration, decision.Barrier) &&

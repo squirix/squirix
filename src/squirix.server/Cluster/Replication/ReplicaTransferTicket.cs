@@ -112,7 +112,7 @@ internal sealed class ReplicaTransferTicket
                 snapshot.VotingConfiguration is not { IsJoint: false } voting || !voting.CanVote(Header.LeaderNodeId) ||
                 snapshot.ConfigurationGeneration != Baseline.Generation || !snapshot.TopologyFingerprint.Span.SequenceEqual(Baseline.Fingerprint.Span) ||
                 (Baseline.EffectiveVoting is { } effective && effective.Index <= Baseline.Index && !voting.SameConfiguration(effective)) ||
-                RangeGroupImage.ReadBaseline(snapshot.RangeImage).Restore().Pins(Baseline.Index))
+                RangeGroupImage.ReadBaseline(snapshot.RangeImage).Restore().BlocksTransfer(Baseline.Index))
                 return false;
         }
         else if (!GroupSnapshotStore.TryDecodePublished(_image, maxSnapshotBytes, out snapshot, out _, out failure))

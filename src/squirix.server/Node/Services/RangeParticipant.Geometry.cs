@@ -1,0 +1,136 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Node.Services;
+
+internal sealed partial class RangeParticipant
+{
+    internal static RangeDecision? GeometryProof(CatalogCheckpoint? state, RangeGeometryRecord item)
+    {
+        if (state?.Ranges == null || state.ClusterId != item.Cluster)
+            return null;
+        foreach (var proof in state.Ranges.Metadata.Decisions)
+        {
+            if (proof.Reservation == item.Reservation && proof.Change.SameAs(item.Change))
+                return proof;
+        }
+
+        return null;
+    }
+
+    internal static bool MatchesGeometry(RangeDecision proof, RangeGeometryRecord item)
+    {
+        if (proof.Reservation != item.Reservation || !proof.Change.SameAs(item.Change))
+            return false;
+        if (item.Step == RangeGeometryStep.Abort)
+            return proof.Aborted && item.Decision == new HandoffLogPosition(proof.Decision, proof.DecisionTerm) &&
+                (proof.Cleanup == null || proof.Cleanup == item.Position);
+
+        // A fence can commit before the owner sees an abort. Only a separate abort entry may reopen it.
+        if (proof.Aborted || proof.Decision == 0)
+            return item.Step == RangeGeometryStep.Fence && (proof.Cleanup == null || proof.Cleanup.Value.Follows(item.Position));
+        if (proof.Barrier != item.Barrier || proof.Digest != item.FenceDigest())
+            return false;
+        if (item.Step == RangeGeometryStep.Fence)
+            return true;
+        if (item.Decision != new HandoffLogPosition(proof.Decision, proof.DecisionTerm))
+            return false;
+        if (item.Step == RangeGeometryStep.Apply)
+            return proof.Applied == null || proof.Applied == item.Position;
+        return item.Step == RangeGeometryStep.Release && proof.Published != 0 &&
+            item.Publication == new HandoffLogPosition(proof.Published, proof.PublicationTerm) &&
+            (proof.Cleanup == null || proof.Cleanup == item.Position);
+    }
+
+    private void RequireGeometry(RangeGeometryRecord item)
+    {
+        if (item.Group != _group || item.Cluster != _cluster)
+            throw new InvalidDataException("Foreign geometry record.");
+        var proof = GeometryProof(_catalog(), item);
+        if (proof == null || proof.Decision < item.Decision.Index || proof.Published < item.Publication.Index)
+            throw new ReplicaUnseededException("Waiting for the catalog geometry proof.");
+        if (!MatchesGeometry(proof, item))
+            throw new InvalidDataException("Geometry record contradicts its committed catalog decision.");
+    }
+
+    internal bool AuthorizesGeometry(RangeGeometryRecord item)
+    {
+        var current = Volatile.Read(ref _current);
+        if (current == null || Volatile.Read(ref _applying) || item.Group != _group || item.Cluster != _cluster ||
+            GeometryProof(_catalog(), item) is not { Released: 0 } proof || !MatchesGeometry(proof, item) ||
+            item.Step == RangeGeometryStep.Fence && proof.Decision != 0 ||
+            item.Step == RangeGeometryStep.Apply && proof.Published != 0)
+            return false;
+        try
+        {
+            _ = NextGeometry(current, item);
+            return true;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
+    internal RangeServingPrefix ApplyGeometry(RangeGeometryRecord item, bool recovering = false)
+    {
+        Volatile.Write(ref _applying, true);
+        RequireGeometry(item);
+        var next = NextGeometry(_current ?? throw new ReplicaUnseededException("Missing geometry prefix."), item);
+        Volatile.Write(ref _current, next);
+        if (!recovering)
+            Volatile.Write(ref _applying, false);
+        return next;
+    }
+
+    private RangeServingPrefix NextGeometry(RangeServingPrefix current, RangeGeometryRecord item)
+    {
+        var image = WithInitial(current.Image, _catalog());
+        var change = item.Change;
+        if (image.Configuration != change.SourceConfiguration || image.Applied.Index + 1 != item.Position.Index)
+            throw new InvalidDataException("A geometry operation requires the next applied owner position.");
+
+        var encoded = item.Encode();
+        var replay = current.ForkReplay();
+        replay.AppendGeometry(item, item.Position);
+        var required = item.Step == RangeGeometryStep.Release ? change.Successors : change.Parents;
+        foreach (var route in required)
+        {
+            if (!image.Owned.AsSpan().Contains(route) || !RangeRejectionFloor.Covers(image.Floors, route.Start, route.End))
+                throw new InvalidDataException("A geometry operation requires exact ownership and retry coverage.");
+        }
+
+        if (item.Step == RangeGeometryStep.Apply)
+        {
+            var owned = new List<RangeRoute>(image.Owned);
+            foreach (var parent in change.Parents)
+                _ = owned.Remove(parent);
+            owned.AddRange(change.Successors);
+            owned.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+
+            // Grant pools stay with this group. Charges, imports and receipts keep their original
+            // key and identity. Splitting a floor duplicates its threshold, never its outcomes.
+            var floors = new List<RangeRejectionFloor>();
+            var cut = change.Successors[0].End;
+            foreach (var floor in image.Floors)
+            {
+                if (floor.Start < cut && cut < floor.End)
+                {
+                    floors.Add(floor with { End = cut });
+                    floors.Add(floor with { Start = checked((ulong)cut) });
+                }
+                else
+                    floors.Add(floor);
+            }
+            image = image with { Owned = [.. owned], Floors = [.. floors] };
+        }
+
+        return new RangeServingPrefix(image with { Applied = item.Position, History = [.. image.History, encoded] }, replay);
+    }
+}

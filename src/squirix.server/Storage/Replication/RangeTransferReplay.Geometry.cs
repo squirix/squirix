@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Storage.Replication;
+
+internal sealed partial class RangeTransferReplay
+{
+    private readonly Dictionary<Guid, RangeGeometryRecord> _geometry = [];
+
+    internal RangeGeometryRecord? Geometry(Guid attempt) => _geometry.GetValueOrDefault(attempt);
+
+    internal bool GeometryBlocks(UInt128 start, UInt128 end)
+    {
+        foreach (var item in _geometry.Values)
+        {
+            if (item.Step is RangeGeometryStep.Fence or RangeGeometryStep.Apply &&
+                item.Change.Parents[0].Start < end && start < item.Change.Parents[^1].End)
+                return true;
+        }
+
+        return false;
+    }
+
+    internal void AppendGeometry(RangeGeometryRecord item, HandoffLogPosition expected)
+    {
+        var change = item.Change;
+        var id = change.Attempt;
+        var previous = Geometry(id);
+        if (item.Cluster != _cluster || item.Group != _group || change.SourceConfiguration > _configuration ||
+            item.Position != expected || !expected.Follows(Last) || _latest.ContainsKey(id) ||
+            previous != null && (!previous.Change.SameAs(change) || previous.Reservation != item.Reservation ||
+                previous.Barrier != item.Barrier))
+            throw new InvalidDataException("A geometry record does not match the applied participant.");
+
+        if (previous == null)
+        {
+            var start = change.Parents[0].Start;
+            var end = change.Parents[^1].End;
+            if (GeometryBlocks(start, end))
+                throw new InvalidDataException("A geometry barrier already covers the proposed interval.");
+            foreach (var active in _pins.Keys)
+            {
+                if (_latest.TryGetValue(active, out var transfer) && transfer.Identity.Start < end && transfer.Identity.End > start)
+                    throw new InvalidDataException("A transfer still owns the requested interval.");
+            }
+        }
+
+        bool valid = item.Step switch
+        {
+            RangeGeometryStep.Fence => previous == null,
+            RangeGeometryStep.Apply => previous?.Step == RangeGeometryStep.Fence,
+            RangeGeometryStep.Release => previous?.Step == RangeGeometryStep.Apply && previous.Decision == item.Decision,
+            RangeGeometryStep.Abort => previous == null ? item.Barrier == default : previous.Step == RangeGeometryStep.Fence,
+            _ => false,
+        };
+        if (!valid)
+            throw new InvalidDataException("Geometry decisions require an exact, ordered parent barrier.");
+
+        if (item.Step is RangeGeometryStep.Release or RangeGeometryStep.Abort)
+            _ = _pins.Remove(id);
+        else
+            _ = _pins.TryAdd(id, expected.Index);
+        _geometry[id] = item;
+        Last = expected;
+    }
+
+    internal void ValidateGeometry(RangeGroupImage image)
+    {
+        if (_geometry.Count == 0)
+            return;
+
+        // Walk changes backwards. A child absent from today's directory must have left through a
+        // later split or full handoff. A return has the same bounds but a fresh identity and epoch.
+        var owned = new SortedSet<RangeRoute>(image.Owned, Comparer<RangeRoute>.Create(static (a, b) => a.Start.CompareTo(b.Start)));
+        var identities = new HashSet<Guid>();
+        foreach (var route in image.Owned)
+            _ = identities.Add(route.Id);
+
+        var changes = new List<(ulong Index, Guid Attempt)>(_geometry.Count);
+        foreach (var item in _geometry.Values)
+        {
+            if (item.Step is RangeGeometryStep.Fence or RangeGeometryStep.Apply && image.Configuration != item.Change.SourceConfiguration)
+                throw new InvalidDataException("A configuration superseded an active geometry barrier.");
+            changes.Add((item.Position.Index, item.Change.Attempt));
+        }
+
+        foreach (var transfer in _latest.Values)
+        {
+            if (transfer.Identity.Through == null && transfer.Step is RangeTransferStep.Retire or RangeTransferStep.Publish)
+                changes.Add((transfer.Position.Index, transfer.Identity.Attempt));
+        }
+
+        changes.Sort(static (a, b) => b.Index.CompareTo(a.Index));
+        foreach (var (_, attempt) in changes)
+        {
+            if (!_geometry.TryGetValue(attempt, out var item))
+            {
+                var transfer = _latest[attempt];
+                var parent = transfer.Identity.Parent;
+                if (transfer.Step == RangeTransferStep.Retire)
+                {
+                    // The last route starting below the upper bound is the only predecessor we need to test.
+                    var upper = parent with { Start = checked((ulong)(parent.End - 1)) };
+                    if (owned.GetViewBetween(default, upper).Max.End > parent.Start)
+                        throw new InvalidDataException("A retired interval was restored without a later publication.");
+                    RestoreParent(parent);
+                }
+                else if (!owned.TryGetValue(parent, out var successor) || successor.End != parent.End ||
+                    successor.Id == parent.Id || successor.Epoch <= parent.Epoch || !owned.Remove(successor))
+                    throw new InvalidDataException("A published handoff lost its successor.");
+                continue;
+            }
+
+            var applied = item.Step is RangeGeometryStep.Apply or RangeGeometryStep.Release;
+            foreach (var child in item.Change.Successors)
+            {
+                if (applied)
+                {
+                    if (!owned.TryGetValue(child, out var actual) || actual != child || !owned.Remove(child))
+                        throw new InvalidDataException("A geometry operation lost an exact successor.");
+                }
+                else if (!identities.Add(child.Id))
+                    throw new InvalidDataException("An unpublished child identity was reused.");
+            }
+
+            foreach (var parent in item.Change.Parents)
+            {
+                if (applied)
+                    RestoreParent(parent);
+                else if (!owned.TryGetValue(parent, out var actual) || actual != parent)
+                    throw new InvalidDataException("An unapplied geometry operation lost its parent.");
+            }
+        }
+
+        void RestoreParent(RangeRoute parent)
+        {
+            if (!identities.Add(parent.Id) || !owned.Add(parent))
+                throw new InvalidDataException("A retired parent identity was reused.");
+        }
+    }
+}

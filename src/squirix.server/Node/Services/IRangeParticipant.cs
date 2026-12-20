@@ -13,6 +13,8 @@ internal interface IRangeParticipant
 
     ReadOnlyMemory<byte> Capture(ulong applied) => default;
 
+    ReadOnlyMemory<byte> CaptureForTransfer(ulong applied) => Capture(applied);
+
     ValueTask<RangeServingPrefix> ApplyAsync(RangeTransferRecord record, CancellationToken token);
 
     ValueTask<RangeServingPrefix?> RestoreAsync(IFollowerLog log, ulong appliedIndex, CancellationToken token);

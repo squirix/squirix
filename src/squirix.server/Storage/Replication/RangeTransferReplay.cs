@@ -6,7 +6,7 @@ using Squirix.Server.Runtime.Contracts;
 namespace Squirix.Server.Storage.Replication;
 
 /// <summary>Validates an ordered committed prefix before exposing any recovered stage.</summary>
-internal sealed class RangeTransferReplay
+internal sealed partial class RangeTransferReplay
 {
     private readonly Dictionary<Guid, RangeTransferRecord> _latest = [];
     private readonly Dictionary<Guid, ulong> _pins = [];
@@ -42,6 +42,19 @@ internal sealed class RangeTransferReplay
         return false;
     }
 
+    // A geometry barrier is fully described by the checkpoint. A staged handoff also
+    // needs chunks from the WAL and must never be treated as a transferable snapshot.
+    internal bool BlocksTransfer(ulong index)
+    {
+        foreach (var pin in _pins)
+        {
+            if (pin.Value <= index && Geometry(pin.Key) is not { Step: RangeGeometryStep.Fence or RangeGeometryStep.Apply })
+                return true;
+        }
+
+        return false;
+    }
+
     internal bool IsClosed(RangeTransferIdentity transfer)
     {
         foreach (var item in _latest.Values)
@@ -70,6 +83,8 @@ internal sealed class RangeTransferReplay
             copy._latest.Add(item.Key, item.Value);
         foreach (var pin in _pins)
             copy._pins.Add(pin.Key, pin.Value);
+        foreach (var item in _geometry)
+            copy._geometry.Add(item.Key, item.Value);
         return copy;
     }
 
@@ -101,9 +116,11 @@ internal sealed class RangeTransferReplay
         var previous = Latest(intent.Attempt);
         if (previous == null)
         {
+            if (_geometry.ContainsKey(intent.Attempt) || GeometryBlocks(intent.Start, intent.End))
+                throw new InvalidDataException("A transfer conflicts with an applied geometry record.");
             foreach (var active in _pins.Keys)
             {
-                if (intent.Overlaps(_latest[active].Identity))
+                if (_latest.TryGetValue(active, out var transfer) && intent.Overlaps(transfer.Identity))
                     throw new InvalidDataException("Overlapping unreleased transfer attempts.");
             }
         }

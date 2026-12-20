@@ -197,7 +197,7 @@ internal sealed class ReplicaGroupApplier
             _pendingRangeBase = null;
             if (RangeParticipant != null)
             {
-                log.BindRangeCapture(RangeCluster.Value, RangeParticipant.Capture);
+                log.BindRangeCapture(RangeCluster.Value, RangeParticipant.CaptureForTransfer);
                 var prefix = await RangeParticipant.RestoreAsync(log, durableAppliedIndex, cancellationToken).ConfigureAwait(false);
                 Volatile.Write(ref _rangePrefix, prefix);
             }
@@ -487,6 +487,15 @@ internal sealed class ReplicaGroupApplier
             if (RangeParticipant is not RangeParticipant participant || _pendingRangeBase == null)
                 throw new InvalidDataException("A range mutation needs a recovered participant.");
             next = await participant.ApplyMutationAsync(new FollowerLogEntry(index, term, payload), _local, outcomes, token).ConfigureAwait(false);
+        }
+        else if (RangeGeometryRecord.HasMarker(payload.Span))
+        {
+            var item = RangeGeometryRecord.Decode(payload.Span);
+            if (item.Position != position || item.Cluster != cluster || item.Group != ReplicaGroup ||
+                _pendingRangeBase == null || _pendingRangeBase.Image.Applied.Index != AppliedIndex ||
+                RangeParticipant is not RangeParticipant participant)
+                throw new InvalidDataException("Geometry was committed outside its owning prefix.");
+            next = participant.ApplyGeometry(item);
         }
         else if (ReplicaEntryPolicy.IsRangeTransfer(payload.Span))
         {

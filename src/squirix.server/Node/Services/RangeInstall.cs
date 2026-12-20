@@ -37,24 +37,64 @@ internal sealed class RangeInstall
             return true;
 
         var replay = _prefix.ForkReplay();
-        if (replay.Pins(image.Applied.Index))
+        if (replay.BlocksTransfer(image.Applied.Index))
             return false;
 
-        int owned = 0;
-        foreach (var route in ranges.Routes)
+        // Apply can precede catalog publication. Compare the same physical coverage
+        // without changing the serving rights of any child.
+        var expectedOwnership = new HashSet<RangeRoute>(image.Owned);
+        foreach (var decision in ranges.Metadata.Decisions)
         {
-            if (route.Owner != image.Group)
+            var change = decision.Change;
+            if (change.IsTransfer || change.Parents[0].Owner != image.Group)
                 continue;
-            if (!image.Owned.AsSpan().Contains(route))
+
+            var step = replay.Geometry(change.Attempt)?.Step;
+            if (decision.Released != 0)
+            {
+                if (step != (decision.Aborted ? RangeGeometryStep.Abort : RangeGeometryStep.Release))
+                    return false;
+                continue;
+            }
+
+            if (decision.Published != 0 && step is not (RangeGeometryStep.Apply or RangeGeometryStep.Release))
                 return false;
-            owned++;
+            if (decision.Decision != 0 && !decision.Aborted && step == null)
+                return false;
+            if (step == RangeGeometryStep.Apply && decision.Published == 0)
+            {
+                foreach (var successor in change.Successors)
+                {
+                    if (!expectedOwnership.Remove(successor))
+                        return false;
+                }
+                foreach (var parent in change.Parents)
+                {
+                    if (!expectedOwnership.Add(parent))
+                        return false;
+                }
+            }
         }
 
-        if (owned != image.Owned.Length)
+        foreach (var route in ranges.Routes)
+        {
+            if (route.Owner == image.Group && !expectedOwnership.Remove(route))
+                return false;
+        }
+
+        if (expectedOwnership.Count != 0)
             return false;
 
         foreach (var frame in image.History)
         {
+            if (RangeGeometryRecord.HasMarker(frame.Span))
+            {
+                var geometry = RangeGeometryRecord.Decode(frame.Span);
+                if (RangeParticipant.GeometryProof(catalog, geometry) is not { } decision || !RangeParticipant.MatchesGeometry(decision, geometry))
+                    return false;
+                continue;
+            }
+
             var record = RangeTransferRecord.Decode(frame.Span);
             if (RangeHandoffProof.Find(catalog, record.Identity) is not { } proof ||
                 !RangeHandoffProof.Matches(proof, record, false))
@@ -92,6 +132,8 @@ internal sealed class RangeInstall
         {
             foreach (var frame in _prefix.Image.History)
             {
+                if (RangeGeometryRecord.HasMarker(frame.Span))
+                    continue;
                 var record = RangeTransferRecord.Decode(frame.Span);
                 if (record.Step == RangeTransferStep.Activate)
                     await persistSource(record, token).ConfigureAwait(false);
@@ -110,7 +152,7 @@ internal sealed class RangeInstall
     {
         var image = _prefix.Image;
         return origin.IsKnown && origin.Group == image.Group && origin.Index <= image.Applied.Index &&
-            _prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, key.Namespace, key.Key);
+            _prefix.CoversPhysical(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, key.Namespace, key.Key);
     }
 
     internal async IAsyncEnumerable<CacheKey> Walk(ReplicaGroupEntries entries)
@@ -126,7 +168,7 @@ internal sealed class RangeInstall
                 throw new InvalidDataException("A physical range entry has no owning group.");
             if (origin.Group != image.Group)
             {
-                if (!_prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, item.Key.Namespace, item.Key.Key))
+                if (!_prefix.CoversPhysical(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, item.Key.Namespace, item.Key.Key))
                     continue;
 
                 // An absent row in the incoming snapshot may have been deleted after transfer.

@@ -104,6 +104,13 @@ internal sealed record RangeGroupImage(
             throw new InvalidDataException("Duplicate range snapshot chunk summary.");
         foreach (var frame in History)
         {
+            if (RangeGeometryRecord.HasMarker(frame.Span))
+            {
+                var geometry = RangeGeometryRecord.Decode(frame.Span);
+                replay.AppendGeometry(geometry, geometry.Position);
+                continue;
+            }
+
             var record = RangeTransferRecord.Decode(frame.Span);
             if (record.Position != Applied && !Applied.Follows(record.Position))
                 throw new InvalidDataException("Transfer history exceeds the applied prefix.");
@@ -158,6 +165,7 @@ internal sealed record RangeGroupImage(
                 throw new InvalidDataException("Receipt has no applied local position.");
         }
 
+        replay.ValidateGeometry(this);
         replay.CompletePrefix(Applied);
         return replay;
     }

@@ -46,6 +46,8 @@ internal static class RangeParticipantStage
                 foreach (var frame in snapshot.History)
                 {
                     token.ThrowIfCancellationRequested();
+                    if (RangeGeometryRecord.HasMarker(frame.Span))
+                        continue;
                     var record = RangeTransferRecord.Decode(frame.Span);
                     if (!record.Position.Follows(previous) ||
                         (record.Position != snapshot.Applied && !snapshot.Applied.Follows(record.Position)))

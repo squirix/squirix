@@ -15,9 +15,12 @@ internal sealed class RangeHandoffWorker
     private readonly int _maximum;
     private readonly RangeBatchScheduler _scheduler;
     private readonly RangeHandoffDriver _driver;
+    private readonly RangeHandoffDriver.Peers _peers;
+    private int _geometryCursor;
 
     internal RangeHandoffWorker(TimeProvider clock, string localNode, int concurrency, RangeHandoffDriver.Peers peers)
     {
+        _peers = peers;
         _clock = clock;
         _maximum = concurrency >= 4 ? 4 : concurrency >= 2 ? 2 : 1;
         _scheduler = new RangeBatchScheduler(clock, _maximum);
@@ -75,6 +78,7 @@ internal sealed class RangeHandoffWorker
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(tenure);
         var token = lifetime.Token;
         var active = new List<Task<bool>>(_maximum);
+        bool preferGeometry = true;
         try
         {
             while (!token.IsCancellationRequested && applied() is { } catalog)
@@ -95,8 +99,16 @@ internal sealed class RangeHandoffWorker
 
                 _scheduler.Observe(progress, pressure() | (retry ? HandoffPressure.Quorum : HandoffPressure.None));
                 var work = Pending(catalog);
-                while (!retry && active.Count < Math.Min(work.Count, _maximum))
+                var geometry = !retry && (preferGeometry || work.Count == 0) ? NextGeometry(catalog, active.Count == 0) : null;
+                if (geometry != null && active.Count == 0)
                 {
+                    active.Add(TryAdvanceAsync(catalog, work, token, geometry));
+                    preferGeometry = false;
+                }
+
+                while (geometry == null && !retry && active.Count < Math.Min(work.Count, _maximum))
+                {
+                    preferGeometry = true;
                     var step = TryAdvanceAsync(catalog, work, token);
                     // A saturated scheduler returns false synchronously. Do not penalize the active sender.
                     if (active.Count > 0 && step.IsCompletedSuccessfully && !await step.ConfigureAwait(false))
@@ -138,10 +150,35 @@ internal sealed class RangeHandoffWorker
         }
     }
 
-    private async Task<bool> TryAdvanceAsync(CatalogCheckpoint catalog, IReadOnlyList<RangeBatchScheduler.Work> work, CancellationToken token)
+    // Spend one bounded turn on an existing reservation, alternating with transfer work.
+    // Failed or unavailable owners cannot keep an unrelated reservation at the back forever.
+    private RangeDecision? NextGeometry(CatalogCheckpoint catalog, bool take)
+    {
+        if (_peers.GeometryAsync == null || catalog.Ranges == null)
+            return null;
+
+        var records = catalog.Ranges.Metadata.Decisions;
+        for (int i = 0; i < records.Length; i++)
+        {
+            int index = (_geometryCursor + i) % records.Length;
+            var decision = records[index];
+            if (decision.Released != 0 || decision.Change.IsTransfer)
+                continue;
+            if (take)
+                _geometryCursor = index + 1;
+            return decision;
+        }
+
+        return null;
+    }
+
+    private async Task<bool> TryAdvanceAsync(CatalogCheckpoint catalog, IReadOnlyList<RangeBatchScheduler.Work> work,
+        CancellationToken token, RangeDecision? geometry = null)
     {
         try
         {
+            if (geometry != null)
+                return await RangeGeometryDriver.AdvanceAsync(catalog, geometry, _peers, token).ConfigureAwait(false);
             return await _driver.AdvanceAsync(catalog, work, token).ConfigureAwait(false);
         }
         catch (Exception error) when (CatalogHandoffWorker.Retryable(error) ||

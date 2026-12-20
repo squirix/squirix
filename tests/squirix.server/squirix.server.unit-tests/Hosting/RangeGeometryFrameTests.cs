@@ -1,0 +1,133 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Networking.Scurry;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Hosting;
+
+/// <summary>Geometry RPCs are authenticated requests for one exact step of an existing decision.</summary>
+public sealed class RangeGeometryFrameTests
+{
+    private static readonly Guid Cluster = Id(1);
+    private static readonly RangeRoute Parent = new(Id(2), 0, RangeBoundaryCodec.EndOfSpace, Id(3), 1);
+    private static readonly RangeChange Change = new(Id(4), Id(5), 1, 1, [Parent],
+        [Parent with { Id = Id(6), Epoch = 2, End = 10 }, Parent with { Id = Id(7), Epoch = 2, Start = 10 }]);
+    private static readonly RangeDecision Reserved = new(Change, 4);
+    private static readonly RangeGeometryRecord Fence = new(Cluster, Change, 4, RangeGeometryStep.Fence, new(5, 2), new(5, 2));
+
+    /// <summary>A new term may return a prior term's committed barrier. A different change may not.</summary>
+    [Test]
+    public async Task ReplayedResponseRequiresTheExactProof()
+    {
+        var request = RoundTrip(Frame(Reserved));
+        var reply = RoundTrip(Frame(Reserved, Fence));
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, Reserved, reply)).IsTrue();
+        var stale = Reserved with { Change = Change with { Plan = Id(90) } };
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, stale, reply)).IsFalse();
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, Reserved, Frame(Reserved, Fence, 1))).IsFalse();
+        var commit = Reserved with { Barrier = Fence.Position, Digest = Fence.FenceDigest(), Decision = 6, DecisionTerm = 4 };
+        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new(7, 3), Decision = new(6, 4) };
+        var applied = RoundTrip(Frame(commit, apply));
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, applied)).IsTrue();
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit, reply)).IsFalse();
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(commit), commit with { DecisionTerm = 5 }, applied)).IsFalse();
+        var published = commit with { Published = 8, PublicationTerm = 5, Applied = apply.Position };
+        var release = apply with { Step = RangeGeometryStep.Release, Position = new(8, 3), Publication = new(8, 5) };
+        var released = RoundTrip(Frame(published, release));
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(published), published, released)).IsTrue();
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(published), published with { Applied = release.Position }, released)).IsFalse();
+        var cancelled = Reserved with { Decision = 6, DecisionTerm = 4, Aborted = true };
+        var abort = apply with { Step = RangeGeometryStep.Abort, Barrier = default };
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(cancelled), cancelled, RoundTrip(Frame(cancelled, abort)))).IsTrue();
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(Frame(cancelled), cancelled, applied)).IsFalse();
+    }
+
+    /// <summary>A delayed step, a response or an unrelated change cannot drive the current reservation.</summary>
+    [Test]
+    public async Task RequestCannotAdvanceAnotherCatalogStep()
+    {
+        var request = RoundTrip(Frame(Reserved));
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
+        CatalogCheckpoint State(RangeDecision proof) => new(Cluster, 10, null, null)
+        {
+            Ranges = new RangeCatalogState(10, [Parent], metadata with { Decisions = [proof] }),
+        };
+
+        _ = await Assert.That(request.Find(State(Reserved))).IsEqualTo(Reserved);
+        _ = await Assert.That(request.Find(State(Reserved) with { ClusterId = Id(99) })).IsNull();
+        _ = await Assert.That(request.Find(State(Reserved with { Change = Change with { Attempt = Id(14) } }))).IsNull();
+        _ = await Assert.That(request.Find(State(Reserved with { Change = Change with { Successors = [Change.Successors[0]] } }))).IsNull();
+        _ = await Assert.That(request.Find(State(Reserved with { Reservation = 5 }))).IsNull();
+        _ = await Assert.That(request.Find(State(Reserved with { Decision = 6 }))).IsNull();
+        _ = await Assert.That(request.Find(State(Reserved with { Released = 9 }))).IsNull();
+        _ = await Assert.That(Frame(Reserved, Fence).Find(State(Reserved))).IsNull();
+        var bytes = request.ToByteArray();
+        _ = await Assert.That(() => RangeGeometryFrame.Parser.ParseFrom(bytes.AsSpan(0, bytes.Length - 1))).Throws<InvalidDataException>();
+        _ = await Assert.That(() => RangeGeometryFrame.Parser.ParseFrom([.. bytes, 0])).Throws<InvalidDataException>();
+        _ = await Assert.That(() => RangePeerFrame.Parser.ParseFrom(bytes)).Throws<InvalidDataException>();
+    }
+
+    /// <summary>Authorization is checked before any leader or catalog access can dispatch a mutation.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task NonVoterCannotIssueGeometry(CancellationToken token)
+    {
+        using var root = new TempDirectory("geometry-rpc");
+        var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")]);
+        var catalog = new CatalogHostState(root, manifest, "a", null);
+        using var participant = new CatalogHandoffParticipant(catalog, null!, null!, null!);
+        var exception = await Assert.That(async () => await participant.ExecuteGeometryAsync("other", Frame(Reserved), token))
+            .Throws<ServerCallException>();
+        _ = await Assert.That(exception!.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
+        _ = await Assert.That(await participant.ExecuteGeometryAsync("a", Frame(Reserved), token)).IsNull();
+
+        static CatalogNodeIdentity Node(string name) =>
+            new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+    }
+
+    /// <summary>Geometry has a dedicated replication opcode over the authenticated peer channel.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(10_000)]
+    public async Task GeometryUsesOwnPeerRoute(CancellationToken token)
+    {
+        var route = PeerProtocol.Route(PeerOperation.RangeGeometry);
+        _ = await Assert.That(route.Path).IsEqualTo(PeerProtocol.Prefix + "replication/RangeGeometry");
+        _ = await Assert.That(route.OwnerOperation).IsNull();
+        using var remote = new NativePeerFixture();
+        await using var pool = remote.CreatePool();
+        using var channel = pool.LeaseChannel(NativePeerFixture.Node, token);
+        var request = Frame(Reserved);
+        var call = channel.Client.SendAsync(PeerOperation.RangeGeometry, request, RangeGeometryFrame.Parser, channel.Token);
+        await using var stream = await remote.AcceptTlsAsync(token);
+        _ = await Assert.That((await NativePeerFixture.ReadAsync(stream, token)).Operation).IsEqualTo(PeerOperation.RangeGeometry);
+        await NativePeerFixture.ReplyAsync(stream, Frame(Reserved, Fence).ToByteArray(), token);
+        _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, Reserved, await call.WaitAsync(token))).IsTrue();
+    }
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static RangeGeometryFrame RoundTrip(RangeGeometryFrame frame) => RangeGeometryFrame.Parser.ParseFrom(frame.ToByteArray());
+
+    private static RangeGeometryFrame Frame(RangeDecision proof, RangeGeometryRecord? item = null, ulong term = 3) => new()
+    {
+        Cluster = Cluster, Group = Parent.Owner, Attempt = proof.Change.Attempt,
+        Reservation = proof.Reservation, Decision = proof.Decision, Published = proof.Published,
+        Term = item == null ? 0 : term, Record = item,
+    };
+}

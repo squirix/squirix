@@ -67,7 +67,7 @@ internal static class FollowerLogStateInstall
             return GroupSnapshotCapture.Refused(outcome);
 
         var image = journal.RangeCluster is { } cluster
-            ? FollowerLogSnapshot.CaptureRange(journal, owner, index, cluster)
+            ? FollowerLogSnapshot.CaptureRange(journal, owner, index, cluster, forTransfer: true)
             : FollowerLogSnapshot.BuildSnapshot(journal, owner, index);
         return image is { } snapshot && (!journal.RangeCluster.HasValue || snapshot.VotingConfiguration is { IsJoint: false })
             ? new GroupSnapshotCapture(outcome, snapshot)
@@ -226,7 +226,7 @@ internal static class FollowerLogStateInstall
             var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
             return image.Cluster == cluster && image.Group.ToString("N") == owner.GroupId && image.Configuration == voting.Index &&
                 image.Applied.Index == snapshot.LastIncludedIndex && image.Applied.Term == snapshot.LastIncludedTerm &&
-                !image.Restore().Pins(snapshot.LastIncludedIndex);
+                !image.Restore().BlocksTransfer(snapshot.LastIncludedIndex);
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException or FormatException)
         {

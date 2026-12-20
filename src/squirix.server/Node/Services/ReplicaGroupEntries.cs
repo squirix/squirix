@@ -61,7 +61,7 @@ internal sealed class ReplicaGroupEntries
             if (_raw.GetEntryRaw(key, token) is { } entry)
                 yield return (key, entry);
             else if (required?.Image is { } image &&
-                required.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, key.Namespace, key.Key))
+                required.CoversPhysical(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, key.Namespace, key.Key))
                 throw new InvalidDataException("A covered physical range key disappeared during capture.");
         }
     }
@@ -117,7 +117,7 @@ internal sealed class ReplicaGroupEntries
         internal async Task<bool> CaptureAsync(RangeServingPrefix prefix, ReadOnlyMemory<byte> metadata, CancellationToken token)
         {
             var image = prefix.Image;
-            if (_file != null || metadata.IsEmpty || prefix.ForkReplay().Pins(image.Applied.Index) ||
+            if (_file != null || metadata.IsEmpty || prefix.ForkReplay().BlocksTransfer(image.Applied.Index) ||
                 !metadata.Span.SequenceEqual(image.Pack()))
                 return false;
 
@@ -127,7 +127,7 @@ internal sealed class ReplicaGroupEntries
             await foreach (var (key, entry) in _entries.EnumeratePhysicalAsync(token, prefix).ConfigureAwait(false))
             {
                 var origin = entry.ReplicaOrigin;
-                var covered = prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, key.Namespace, key.Key);
+                var covered = prefix.CoversPhysical(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, key.Namespace, key.Key);
                 if (!covered && origin.Group != image.Group)
                     continue;
                 if (!covered || !origin.IsKnown || origin.Group != image.Group || origin.Index > image.Applied.Index)

@@ -4,9 +4,11 @@ using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Core;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.UnitTests.Support;
@@ -96,6 +98,87 @@ public sealed class RangePhysicalExportTests : ServerUnitTestBase
             _ = await frozen.CaptureAsync(prefix, metadata, new CancellationToken(true));
         }).Throws<OperationCanceledException>();
         _ = await Assert.That(frozen.Matches(metadata)).IsFalse();
+    }
+
+    /// <summary>A geometry barrier hides both keys from clients but a physical reseed must retain both.</summary>
+    /// <param name="applied">Use the two children after applying the decision or the fenced parent.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GeometryReseedPreservesBothSidesOfCut(bool applied, CancellationToken token)
+    {
+        var (owner, entries) = Create(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
+        var image = GeometryImage(applied);
+        var metadata = image.Pack();
+        var prefix = RangeServingPrefix.Recover(image.Cluster, Group.ToString("N"), 1, image.Applied, metadata);
+        _ = await Assert.That(prefix.CanReconfigure(7, 1)).IsFalse();
+        _ = await Assert.That(prefix.ForkReplay().Pins(7)).IsTrue();
+        var origin = new ReplicaEntryOrigin(Group, 4);
+        foreach (var key in new[] { "x{a}", "abc" })
+        {
+            owner.Set(new CacheKey("cache", key), new NodeCacheEntry<StoredValue>(StoredValue.FromText(key)).WithReplicaOrigin(origin), token);
+            _ = await Assert.That(prefix.Covers(image.Cluster, 7, 1, 2, "cache", key)).IsFalse();
+            _ = await Assert.That(prefix.CoversPhysical(image.Cluster, 7, 1, 2, "cache", key)).IsTrue();
+            _ = await Assert.That(prefix.CoversPhysical(image.Cluster, 7, 1, 2, "other", key)).IsFalse();
+            _ = await Assert.That(prefix.CoversPhysical(image.Cluster, 6, 1, 2, "cache", key)).IsFalse();
+        }
+
+        await using var frozen = new ReplicaGroupEntries.Frozen(entries);
+        _ = await Assert.That(await frozen.CaptureAsync(prefix, metadata, token)).IsTrue();
+        var seen = 0;
+        var count = 0;
+        await foreach (var item in frozen.ReadAsync(token))
+        {
+            count++;
+            seen |= item.Key.Span.SequenceEqual("x{a}"u8) ? 1 : item.Key.Span.SequenceEqual("abc"u8) ? 2 : 0;
+            _ = await Assert.That(JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(
+                item.Payload.Span, item.ExpiresUtcTicks, out var restored, out _)).IsTrue();
+            _ = await Assert.That(restored!.Value.Memory.Span.SequenceEqual(item.Key.Span)).IsTrue();
+            _ = await Assert.That(restored.ReplicaOrigin).IsEqualTo(origin);
+        }
+
+        _ = await Assert.That(count).IsEqualTo(2);
+        _ = await Assert.That(seen).IsEqualTo(3);
+        _ = await Assert.That(prefix.Covers(image.Cluster, 7, 1, 2, "cache", "abc")).IsFalse();
+    }
+
+    /// <summary>The geometry exemption must not clear a live transfer pin in a disjoint range.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ConcurrentTransferStillBlocksGeometryReseed(CancellationToken token)
+    {
+        var (_, entries) = Create(new FakeTimeProvider(DateTimeOffset.UnixEpoch));
+        var image = GeometryImage(true);
+        var neighbor = image.Owned[^1];
+        var id = new RangeTransferIdentity(image.Cluster, Guid.NewGuid(), Guid.NewGuid(), neighbor, neighbor.Start,
+            neighbor.End, Guid.NewGuid(), 1, 1, null, null);
+        var freeze = new RangeTransferRecord(id, image.Applied, RangeTransferStep.Freeze, image.Applied, 0, ReplicaTargetStageDigest.Empty);
+        image = image with { History = [.. image.History, freeze.Encode()] };
+        var prefix = new RangeServingPrefix(image);
+        _ = await Assert.That(prefix.CoversPhysical(image.Cluster, 7, 1, 2, "cache", "a")).IsFalse();
+        _ = await Assert.That(prefix.ForkReplay().BlocksTransfer(7)).IsTrue();
+        await using var frozen = new ReplicaGroupEntries.Frozen(entries);
+        _ = await Assert.That(await frozen.CaptureAsync(prefix, image.Pack(), token)).IsFalse();
+    }
+
+    private static RangeGroupImage GeometryImage(bool applied)
+    {
+        var image = Prefix().Image;
+        var parent = new RangeRoute(Guid.NewGuid(), 0, 1UL << 63, Group, 1);
+        var lower = parent with { Id = Guid.NewGuid(), Epoch = 2, End = 1UL << 62 };
+        var upper = parent with { Id = Guid.NewGuid(), Epoch = 2, Start = 1UL << 62 };
+        var neighbor = new RangeRoute(Guid.NewGuid(), 1UL << 63, RangeBoundaryCodec.EndOfSpace, Group, 1);
+        var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [parent], [lower, upper]);
+        var fence = new RangeGeometryRecord(image.Cluster, change, 10, RangeGeometryStep.Fence, new(5, 2), new(5, 2));
+        var apply = fence with { Step = RangeGeometryStep.Apply, Position = new(6, 2), Decision = new(11, 3) };
+        return image with
+        {
+            Owned = applied ? [lower, upper, neighbor] : [parent, neighbor],
+            Floors = applied ? [new(0, lower.End, -1), new(upper.Start, upper.End, -1), new(neighbor.Start, neighbor.End, -1)]
+                : [new(0, parent.End, -1), new(neighbor.Start, neighbor.End, -1)],
+            History = applied ? [fence.Encode(), apply.Encode()] : [fence.Encode()],
+        };
     }
 
     private static (ICacheOwner<StoredValue> Owner, ReplicaGroupEntries Entries) Create(TimeProvider clock)

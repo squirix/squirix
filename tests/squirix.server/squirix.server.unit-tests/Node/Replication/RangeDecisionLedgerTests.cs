@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -74,7 +75,10 @@ public sealed class RangeDecisionLedgerTests
     public async Task GeometryPublishesAtomicallyAcrossRecovery()
     {
         var opened = Apply(Create(), new(RangeCatalogAction.Reserve, 13, Split));
-        var fenced = Apply(opened, Commit(14, Split));
+        var fence = new RangeGeometryRecord(Id(1), Split, 14, RangeGeometryStep.Fence, new(100, 4), new(100, 4));
+        Reject(opened, Commit(14, Split));
+        Reject(opened, Commit(14, Split) with { Digest = (fence with { Reservation = 13 }).FenceDigest() });
+        var fenced = Apply(opened, Commit(14, Split) with { Digest = fence.FenceDigest() });
         _ = await Assert.That(fenced.Ranges!.Routes.Length).IsEqualTo(1);
         var split = Apply(fenced, new(RangeCatalogAction.Publish, 15, Split, Decision: 15, Applied: new(102, 4)));
         _ = await Assert.That(split.Ranges!.Routes.AsSpan().SequenceEqual(Split.Successors.AsSpan())).IsTrue();

@@ -364,6 +364,43 @@ internal static class ReplicaGroupCommitterCommits
             return source.Read(command.Intent.Slot)?.LastPosition == stamp ? stamp : null;
         }
 
+        internal async Task<RangeGeometryRecord> CommitGeometryAsync(RangeGeometryRecord command, ulong expectedTerm, CancellationToken token)
+        {
+            if (committer.Registry.EntryPolicy.RangeCluster is not { } cluster ||
+                committer.Applier.RangeParticipant is not RangeParticipant participant || committer.Election == null ||
+                command.Cluster != cluster || command.Group != committer.Applier.ReplicaGroup)
+                throw ServerOpContract.SlotTransferInProgress();
+
+            await committer.WaitForLocalRecoveryAsync(token).ConfigureAwait(false);
+            using var catchUp = await committer.CatchUpGate.LockAsync(token).ConfigureAwait(false);
+            using var guard = await committer.Gate.LockAsync(token).ConfigureAwait(false);
+            var (coordinator, factory) = await committer.EnsureStartedAsync(true, token).ConfigureAwait(false);
+            var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
+            var configuration = command.Change.SourceConfiguration;
+            if (expectedTerm != stamp.Term ||
+                committer.RunningPipeline?.VotingConfiguration is not { IsJoint: false } voting || voting.Index != configuration ||
+                committer.Applier.RangePrefix is not { } prefix || stamp.Index != committer.Applier.AppliedIndex + 1 ||
+                !prefix.Matches(cluster, command.Group, configuration, new HandoffLogPosition(stamp.Index - 1, stamp.Term)))
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var stamped = command with
+            {
+                Position = stamp,
+                Barrier = command.Step == RangeGeometryStep.Fence ? stamp : command.Barrier,
+            };
+            if (!participant.AuthorizesGeometry(stamped))
+                throw ServerOpContract.SlotTransferInProgress();
+
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, stamped.Encode());
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
+            if (committer.Applier.RangePrefix is not { } applied || !applied.Matches(cluster, command.Group, configuration, stamp) ||
+                applied.ForkReplay().Geometry(command.Change.Attempt) is not { } actual || !entry.PayloadSpan.SequenceEqual(actual.Encode()))
+                throw ServerOpContract.CommitOutcomeUnknown();
+
+            committer.RunningPipeline?.Heartbeat(true);
+            return stamped;
+        }
+
         internal async Task<RangeTransferRecord> CommitRangeTransferAsync(RangeTransferRecord command, CancellationToken token, ulong? expectedTerm = null)
         {
             if (committer.Registry.EntryPolicy.RangeCluster is not { } cluster ||

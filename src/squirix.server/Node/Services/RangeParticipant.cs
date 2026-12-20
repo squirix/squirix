@@ -121,11 +121,15 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         return install.IsCurrent() ? install : null;
     }
 
-    public ReadOnlyMemory<byte> Capture(ulong applied)
+    public ReadOnlyMemory<byte> Capture(ulong applied) => CaptureCore(applied, false);
+
+    public ReadOnlyMemory<byte> CaptureForTransfer(ulong applied) => CaptureCore(applied, true);
+
+    private ReadOnlyMemory<byte> CaptureCore(ulong applied, bool forTransfer)
     {
         var current = Volatile.Read(ref _current);
         if (current == null || current.Image.Applied.Index != applied || Volatile.Read(ref _applying) ||
-            current.ForkReplay().Pins(applied))
+            (forTransfer ? current.ForkReplay().BlocksTransfer(applied) : current.ForkReplay().Pins(applied)))
             return default;
 
         try
@@ -153,7 +157,12 @@ internal sealed partial class RangeParticipant : IRangeParticipant
                 throw new InvalidDataException("The captured participant exceeds the durable cache boundary.");
             _current = new RangeServingPrefix(baseline);
             foreach (var frame in baseline.History)
-                _ = RequireProof(RangeTransferRecord.Decode(frame.Span));
+            {
+                if (RangeGeometryRecord.HasMarker(frame.Span))
+                    RequireGeometry(RangeGeometryRecord.Decode(frame.Span));
+                else
+                    _ = RequireProof(RangeTransferRecord.Decode(frame.Span));
+            }
         }
 
         ulong index = baseline?.Applied.Index ?? 0;
@@ -169,6 +178,13 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             if (RangeMutationCodec.HasMarker(entry.PayloadSpan))
             {
                 _ = await ApplyMutationAsync(entry, null, null, token).ConfigureAwait(false);
+            }
+            else if (RangeGeometryRecord.HasMarker(entry.PayloadSpan))
+            {
+                var item = RangeGeometryRecord.Decode(entry.PayloadSpan);
+                if (item.Position != position)
+                    throw new InvalidDataException("Mismatched geometry replay position.");
+                _ = ApplyGeometry(item, recovering: true);
             }
             else if (ReplicaEntryPolicy.IsRangeTransfer(entry.PayloadSpan))
             {

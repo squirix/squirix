@@ -47,7 +47,15 @@ internal sealed class RangeServingPrefix
 
     internal RangeTransferReplay ForkReplay() => _replay.Fork();
 
-    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key)
+    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key) =>
+        CoversCore(cluster, applied, configuration, term, cache, key, physical: false);
+
+    // A geometry barrier suspends serving without transferring the physical data to a different group.
+    // Only the replica snapshot sender and installer may walk that data while the barrier is active.
+    internal bool CoversPhysical(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key) =>
+        CoversCore(cluster, applied, configuration, term, cache, key, physical: true);
+
+    private bool CoversCore(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key, bool physical)
     {
         if (cluster != _image.Cluster || applied != _image.Applied.Index || _image.Applied.Term != term ||
             configuration != _image.Configuration || string.IsNullOrEmpty(key))
@@ -56,15 +64,17 @@ internal sealed class RangeServingPrefix
         foreach (var grant in _image.Grants)
         {
             if (grant.Cache == cache)
-                return Owns(cache, key);
+                return Owns(cache, key, physical);
         }
 
         return false;
     }
 
-    private bool Owns(string cache, string key)
+    private bool Owns(string cache, string key, bool physical)
     {
         var hash = RangePartitioner.Hash(key);
+        if (!physical && _replay.GeometryBlocks(hash, (UInt128)hash + 1))
+            return false;
         foreach (var record in _replay.Participants)
         {
             var transfer = record.Identity;

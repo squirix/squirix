@@ -42,6 +42,7 @@ internal sealed partial class CatalogHandoffPeerClient
                     (request, ct) => ContactRangeAsync(leader.Node, request, ct), token).ConfigureAwait(false);
             })
         {
+            GeometryAsync = (proof, token) => AdvanceGeometryAsync(catalog, proof, token),
             PlanAsync = async (id, maximumKeys, byteBudget, token) =>
             {
                 var request = new RangePeerFrame

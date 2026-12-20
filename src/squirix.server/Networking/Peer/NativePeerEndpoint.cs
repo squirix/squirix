@@ -311,6 +311,16 @@ internal sealed class NativePeerEndpoint
 
         if (!_replication)
             return new BinaryResponse(FrameStatus.Unimplemented);
+        if (frame.Operation == PeerOperation.RangeGeometry)
+        {
+            if (_services.Find<IHandoffPeerHandler>() is not IRangeGeometryHandler handler)
+                return new BinaryResponse(FrameStatus.Unimplemented);
+
+            var input = RangeGeometryFrame.Parser.ParseFrom(body.Span);
+            var output = await handler.ExecuteGeometryAsync(peer, input, cancellationToken).ConfigureAwait(false);
+            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
+        }
+
         if (frame.Operation == PeerOperation.SlotHandoff)
             return await HandoffAsync(peer, body, cancellationToken).ConfigureAwait(false);
 

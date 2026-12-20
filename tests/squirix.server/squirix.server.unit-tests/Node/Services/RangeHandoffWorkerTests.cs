@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Testing;
@@ -87,14 +88,67 @@ public sealed class RangeHandoffWorkerTests
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
-    private static CatalogCheckpoint Reserve()
+    /// <summary>A replacement metadata leader resumes from the applied owner record at every lost reply.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ResumesGeometryWithoutReissuingAnOwnerEffect(CancellationToken token)
+    {
+        var split = Change with
+        {
+            Successors = [Parent with { Id = Id(101), Epoch = 2, End = 1UL << 63 },
+                Parent with { Id = Id(102), Epoch = 2, Start = 1UL << 63 }],
+        };
+        int calls = 0;
+        var catalog = Reserve(split);
+        var peers = new RangeHandoffDriver.Peers((_, _, _) => throw new InvalidOperationException(),
+            (_, _, _) => throw new InvalidOperationException(), DecideAsync, (_, _) => throw new InvalidOperationException())
+        {
+            GeometryAsync = AdvanceAsync,
+        };
+
+        for (int i = 0; i < 3; i++)
+        {
+            var clock = new FakeTimeProvider();
+            var worker = new RangeHandoffWorker(clock, "a", 1, peers);
+            var expected = catalog.Revision + 1;
+            await worker.RunAsync(() => catalog.Revision < expected ? catalog : null, () => HandoffPressure.None, token);
+            _ = await Assert.That(catalog.Revision).IsEqualTo(expected);
+            catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(catalog));
+        }
+
+        _ = await Assert.That(calls).IsEqualTo(3);
+        _ = await Assert.That(catalog.Ranges!.Routes.AsSpan().SequenceEqual(split.Successors.AsSpan())).IsTrue();
+        _ = await Assert.That(catalog.Ranges.Metadata.Decisions[0].Released).IsEqualTo(catalog.Revision);
+
+        Task<RangeGeometryRecord> AdvanceAsync(RangeDecision proof, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var step = RangeGeometryDriver.Expected(proof);
+            var item = new RangeGeometryRecord(Cluster, split, 9, step, new((ulong)(10 + calls++), 3),
+                new(10, 3), new(proof.Decision, proof.DecisionTerm), new(proof.Published, proof.PublicationTerm));
+            return Task.FromResult(RangeGeometryRecord.Decode(item.Encode()));
+        }
+
+        Task<CatalogCheckpoint> DecideAsync(CatalogLogCommand command, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var updated = RangeDecisionLedger.Apply(catalog, command.Range!, catalog.Revision + 1, (ulong)(calls + 1));
+            if (updated.Revision == catalog.Revision)
+                throw new InvalidOperationException("Split failed to advance.");
+
+            catalog = updated;
+            throw new TimeoutException("Lost the catalog reply after commit.");
+        }
+    }
+
+    private static CatalogCheckpoint Reserve(RangeChange? change = null)
     {
         var manifest = new GenesisManifest(1, Cluster, [Node("a"), Node("b"), Node("c")]);
         var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
         var state = new CatalogCheckpoint(Cluster, 8, null, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent], metadata) };
-        return RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, 8, Change), 9, 2);
+        return RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, 8, change ?? Change), 9, 2);
     }
 
     private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
