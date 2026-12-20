@@ -39,6 +39,9 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
     internal bool IsRetired => _catalog() is { } state && RangeGroupLifecycle.IsRetired(state, _group);
 
+    internal bool MapPublished => _catalog() is { Ranges.Revision: > 0 } state &&
+        state.ClusterId == _cluster && !RangeGroupLifecycle.IsRetired(state, _group);
+
     internal RangeTelemetry? Telemetry { get; init; }
 
     internal RangeHostWork Work { get; init; } = new();
@@ -485,9 +488,12 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             image = image with { Quota = quota };
         }
 
-        return image.Owned.Length == 0 && image.History.Length == 0 && catalog is { Ranges.Revision: > 0 }
-            ? Initial(image, catalog)
-            : image;
+        if (image.Owned.Length != 0 || image.History.Length != 0 || catalog?.Ranges == null)
+            return image;
+        if (catalog.Ranges.Revision > 0)
+            return Initial(image, catalog);
+
+        return RangeInitialPlacement.Founder(catalog, image.Group) is { } route ? Add(image, route) : image;
     }
 
     private static RangeGroupImage Initial(RangeGroupImage image, CatalogCheckpoint catalog)
