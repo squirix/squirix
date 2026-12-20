@@ -108,6 +108,7 @@ internal sealed class CatalogCheckpointStore
             throw new InvalidDataException("The metadata catalog image does not match the Raft snapshot boundary or voter set.");
 
         manifest.ValidateMembers(checkpoint.Membership);
+        RangeGroupAdmission.RequireAgreement(manifest, checkpoint);
         return checkpoint;
     }
 
@@ -341,6 +342,9 @@ internal sealed class CatalogCheckpointStore
 
     private static ulong ValidateReplayStart(CatalogCheckpoint? checkpoint, CatalogGenesisFile genesis, in FollowerLogStatus status, bool restored)
     {
+        if (checkpoint != null)
+            RangeGroupAdmission.RequireAgreement(genesis.Manifest, checkpoint);
+
         if (checkpoint != null && checkpoint.ClusterId != genesis.Manifest.ClusterId)
             throw new InvalidDataException("Catalog checkpoint belongs to a different genesis.");
 

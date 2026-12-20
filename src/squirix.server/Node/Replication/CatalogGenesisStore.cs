@@ -114,6 +114,8 @@ internal sealed class CatalogGenesisStore
             throw new InvalidDataException("The volume already has a durable cluster join identity.");
 
         var manifest = explicitGenesis.Canonicalize();
+        if (manifest.Version == GenesisManifest.RangeVersion)
+            _ = RangeGroupAdmission.Initial(manifest);
         var voter = manifest.RequireMember(localNodeId);
         var genesis = new CatalogGenesisFile(voter.NodeId, voter.Incarnation, manifest, ComputeDigest(manifest));
         var bytes = JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.CatalogGenesisFile);

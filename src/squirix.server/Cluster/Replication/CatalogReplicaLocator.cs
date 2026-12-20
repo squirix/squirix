@@ -49,8 +49,13 @@ internal sealed class CatalogReplicaLocator : IReplicaGroupLocator, IReplicaMemb
             (current != null && string.Equals(CatalogMetadataLearners.Pending(current.MetadataLearners)?.Plan.CandidateNodeId, nodeId, StringComparison.Ordinal));
     }
 
-    private CatalogGroupPlacement? FindPlacement(string groupId) =>
-        Guid.TryParseExact(groupId, "N", out var id) ? _current()?.Groups?.FindPlacement(id) : null;
+    private CatalogGroupPlacement? FindPlacement(string groupId)
+    {
+        var state = _current();
+        return state != null && Guid.TryParseExact(groupId, "N", out var id) && !RangeGroupLifecycle.IsRetired(state, id)
+            ? state.Groups?.FindPlacement(id)
+            : null;
+    }
 
     private ReadOnlySpan<string> Find(string groupId)
     {

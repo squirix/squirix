@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Immutable;
 using System.IO;
 using System.Threading;
@@ -12,8 +13,13 @@ internal static class ReplicaGroupGenesis
     internal static async Task SeedAsync(FollowerLog log, ImmutableArray<string> voters, string proposedLeader, CancellationToken cancellationToken)
     {
         var status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
-        if (status.VotingConfiguration != null)
+        if (status.VotingConfiguration is { } existing)
+        {
+            if (existing.Index == 1 && (existing.Term != 1 || existing.IsJoint || !existing.Members.AsSpan().SequenceEqual(voters.AsSpan())))
+                throw new InvalidDataException("Initial voter configuration differs from the authorized group.");
+
             return;
+        }
 
         if (status.LastLogIndex != 0 || status.CurrentTerm > 1 || status.MemberState == GroupMemberState.Incomplete)
             throw new InvalidDataException("Replica group cannot acquire a new initial configuration on an existing log.");

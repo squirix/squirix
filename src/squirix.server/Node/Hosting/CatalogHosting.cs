@@ -69,6 +69,8 @@ internal static class CatalogHosting
         {
             var directory = options.SettingsFilePath is { } settings ? Path.GetDirectoryName(settings)! : Directory.GetCurrentDirectory();
             var manifest = await CatalogGenesisStore.ReadExplicitManifestAsync(Path.GetFullPath(file, directory), cancellationToken).ConfigureAwait(false);
+            if (manifest.Version == GenesisManifest.RangeVersion)
+                _ = RangeGroupAdmission.Initial(manifest);
             if (persistence != null)
                 await new CatalogGenesisStore(persistence.DataDir).CheckFreshStartupAsync(cancellationToken).ConfigureAwait(false);
 

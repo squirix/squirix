@@ -16,7 +16,10 @@ internal static class CatalogLogApply
             return next;
 
         var ranges = next.Ranges ?? new RangeCatalogState(0, [],
-            new RangeCatalogMetadata(new RangeCatalogPolicy(1, entry.LogIndex, true, false, 4000, 8000, 1), [], [], []));
+            new RangeCatalogMetadata(new RangeCatalogPolicy(1, entry.LogIndex, true, false, 4000, 8000, 1), [], [], [])
+            {
+                Budget = genesis.Manifest.PlacementBudget,
+            });
         return next with { Revision = entry.LogIndex, Ranges = ranges };
     }
 
@@ -31,6 +34,13 @@ internal static class CatalogLogApply
             return state ?? new CatalogCheckpoint(genesis.Manifest.ClusterId, entry.LogIndex, null, null);
 
         var command = CatalogLogCodec.Decode(in entry);
+        if (rangeFormat && state?.Ranges is { Revision: 0 } && command.ClusterId == genesis.Manifest.ClusterId &&
+            command.Version == CatalogLogCommand.RangeVersion && command.HasShape() &&
+            (command.Operation == CatalogOperation.AssignLearner ||
+             (command.Operation is CatalogOperation.DeclareGroup or CatalogOperation.Range &&
+              !RangeGroupAdmission.MatchesInitial(genesis.Manifest, command))))
+            return state;
+
         return command.Version == (rangeFormat ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion) &&
             command.ClusterId == genesis.Manifest.ClusterId && command.HasShape()
             ? ApplyCatalogCommand(state, genesis, command)
@@ -60,6 +70,8 @@ internal static class CatalogLogApply
                 CatalogOperation.AssignLearner when RangeDecisionLedger.Uses(state, command.Learner!.GroupId) ||
                     RangeGroupLifecycle.IsDraining(state, command.Learner.GroupId) => state,
                 CatalogOperation.AssignLearner when CatalogTransferLedger.Uses(state.Transfers, command.Learner!.GroupId) => state,
+                CatalogOperation.AssignLearner when state.Ranges != null &&
+                    state.Ranges.Metadata.Budget?.AllowsLearner(state, command.Learner!) != true => state,
                 CatalogOperation.AssignLearner => state with { Groups = state.Groups?.AssignLearner(command.Learner, membership, command.Index) },
                 CatalogOperation.LearnerReady => state with { Groups = state.Groups?.RecordLearnerProof(command.LearnerProof!, membership, command.Index) },
                 CatalogOperation.LearnerPromoted => state with { Groups = state.Groups?.RecordLearnerPromotion(command.LearnerPromotion!, membership, command.Index) },
@@ -89,6 +101,9 @@ internal static class CatalogLogApply
 
     private static CatalogCheckpoint DeclareGroup(CatalogCheckpoint state, CatalogMembership membership, CatalogLogCommand command)
     {
+        if (state.Ranges != null && !RangeGroupAdmission.Allows(state, command.Plan!))
+            return state;
+
         var groups = state.Groups ?? new CatalogGroupDirectory([], membership, command.Index);
         var declared = groups.Declare(command.Plan!, membership, command.Index);
         return declared.Placements.IsEmpty ? state : state with { Groups = declared };

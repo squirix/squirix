@@ -15,11 +15,20 @@ namespace Squirix.Server.Cluster.Dynamic;
 internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArray<CatalogNodeIdentity> Voters)
 {
     internal const int CurrentVersion = 1;
+    internal const int RangeVersion = 2;
     internal const int MetadataVoters = 3;
 
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal ImmutableArray<CatalogNodeIdentity> DataMembers { get; init; }
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal RangePlacementBudget? PlacementBudget { get; init; }
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal int? InitialGroups { get; init; }
 
     [JsonIgnore]
     internal int DataReplicaCount => Voters.Length + (DataMembers.IsDefault ? 0 : DataMembers.Length);
@@ -29,13 +38,19 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
 
     internal GenesisManifest Canonicalize()
     {
-        if (Version != CurrentVersion || ClusterId == Guid.Empty)
+        if (Version is not (CurrentVersion or RangeVersion) || ClusterId == Guid.Empty ||
+            (Version == CurrentVersion && (PlacementBudget != null || InitialGroups != null)) ||
+            (Version == RangeVersion && (PlacementBudget == null || InitialGroups is < 1 or > 256)))
             throw new InvalidDataException("Cluster genesis version or identity is invalid.");
         if (Voters.IsDefault || Voters.Length != MetadataVoters)
             throw new InvalidDataException("Cluster genesis requires three metadata voters.");
 
         if (DataReplicaCount > TopologyConstraints.MaxReplicaCount)
             throw new InvalidDataException("Cluster genesis supports three through five data replicas.");
+
+        PlacementBudget?.Validate();
+        if (PlacementBudget != null && PlacementBudget.ReplicaCount != DataReplicaCount)
+            throw new InvalidDataException("Genesis data members do not match the placement replication factor.");
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var incarnations = new HashSet<Guid>();

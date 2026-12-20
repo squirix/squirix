@@ -265,10 +265,11 @@ public sealed class CatalogLogReplayTests
     public async Task RangeDecisionSurvivesNewTermAndCommittedReplay(CancellationToken token)
     {
         using var directory = new TempDirectory("catalog-range-replay");
-        var genesis = await CreateGenesisAsync(directory, token);
+        var manifest = RangeManifest(1);
+        var genesis = await new CatalogGenesisStore(directory).AuthorizeAsync("a", manifest, token);
         var store = new CatalogCheckpointStore(directory, rangeFormat: true);
-        var plan = new CatalogGroupPlan(Id(30), Id(31), "a", ["a", "b", "c"]);
-        var root = new RangeRoute(Id(32), 0, RangeBoundaryCodec.EndOfSpace, plan.GroupId, 1);
+        var plan = RangeGroupAdmission.Initial(manifest)[0];
+        var root = new RangeRoute(RangeGroupAllocation.InitialRangeId(Cluster, 0), 0, RangeBoundaryCodec.EndOfSpace, plan.GroupId, 1);
         var split = new RangeChange(Id(33), Id(34), 1, 1, [root],
             [root with { Id = Id(35), End = 100, Epoch = 2 }, root with { Id = Id(36), Start = 100, Epoch = 2 }]);
         var basis = new CatalogLogCommand(2, Cluster, 1, 1, CatalogOperation.Range, null, null, null);
@@ -302,6 +303,85 @@ public sealed class CatalogLogReplayTests
         _ = await Assert.That(decision.Aborted).IsFalse();
         _ = await Assert.That(decision.Released).IsEqualTo(0UL);
         _ = await Assert.That(checkpoint.Ranges.Routes[0]).IsEqualTo(root);
+    }
+
+    /// <summary>A join never implies group creation and a rejected layout leaves no genesis behind.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RangeGroupsAreProvisionedIndependentlyOfAdmission(CancellationToken token)
+    {
+        using var directory = new TempDirectory("range-admission");
+        var manifest = RangeManifest(4);
+        var invalid = manifest with { InitialGroups = 65 };
+        var identity = new CatalogGenesisStore(directory);
+        _ = await Assert.That(async () => await identity.AuthorizeAsync("a", invalid, token)).Throws<InvalidDataException>();
+        _ = await Assert.That(Directory.GetFileSystemEntries(directory)).IsEmpty();
+        var genesis = await identity.AuthorizeAsync("a", manifest, token);
+        var plans = RangeGroupAdmission.Initial(manifest);
+        _ = await Assert.That(plans.Length).IsEqualTo(4);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        await using var log = OpenLog(directory);
+        await log.OpenSeededAsync(token);
+        await AppendAsync(log, Genesis(genesis, 1) with { Version = 2 }, 0, token);
+        ulong index = 1;
+        var command = new CatalogLogCommand(2, Cluster, 0, 1, CatalogOperation.DeclareGroup, null, null, null);
+        foreach (var plan in plans)
+        {
+            index++;
+            await AppendAsync(log, command with { Index = index, Plan = plan }, index - 1, token);
+        }
+
+        _ = await log.AdvanceCommitAsync(index, token);
+        var before = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(before!.Groups!.Placements.Length).IsEqualTo(4);
+        _ = await Assert.That(before.Membership!.Admissions.Length).IsEqualTo(3);
+        await AppendAsync(log, command with { Index = 6, Plan = plans[0] }, 5, token);
+        await AppendAsync(log, Admission(7, "d", 4) with { Version = 2 }, 6, token);
+        _ = await log.AdvanceCommitAsync(7, token);
+        var joined = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(joined!.Membership!.Admissions.Length).IsEqualTo(4);
+        _ = await Assert.That(joined.Groups!.Placements.Length).IsEqualTo(4);
+        _ = await Assert.That(joined.Ranges!.Routes.IsEmpty).IsTrue();
+        var extra = RangeGroupAllocation.CreateOnline(Cluster, Id(82), "a", ["a", "b", "c"]);
+        await AppendAsync(log, command with { Index = 8, Plan = extra }, 7, token);
+        _ = await log.AdvanceCommitAsync(8, token);
+        var fenced = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(fenced!.Groups!.Placements.Length).IsEqualTo(4);
+        index = 8;
+        var owners = System.Collections.Immutable.ImmutableArray.CreateBuilder<Guid>(plans.Length);
+        var ids = System.Collections.Immutable.ImmutableArray.CreateBuilder<Guid>(plans.Length);
+        foreach (var plan in plans)
+        {
+            index++;
+            var proof = new CatalogGroupProof(plan.GroupId, plan.OperationId, 2, 2, 1);
+            await AppendAsync(log, command with { Index = index, Operation = CatalogOperation.GroupReady, Proof = proof }, index - 1, token);
+            owners.Add(plan.GroupId);
+            ids.Add(RangeGroupAllocation.InitialRangeId(Cluster, ids.Count));
+        }
+
+        var initial = new RangeCatalogCommand(RangeCatalogAction.Initial, index, Owners: owners.MoveToImmutable(), Ids: ids.MoveToImmutable());
+        await AppendAsync(log, command with { Index = 13, Operation = CatalogOperation.Range, Range = initial }, 12, token);
+        await AppendAsync(log, command with { Index = 14, Plan = extra }, 13, token);
+        _ = await log.AdvanceCommitAsync(14, token);
+        var grown = await store.ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(grown!.Ranges!.Routes.Length).IsEqualTo(4);
+        _ = await Assert.That(grown!.Groups!.Placements.Length).IsEqualTo(5);
+        _ = await Assert.That(grown.Membership!.Admissions.Length).IsEqualTo(4);
+        _ = await Assert.That(grown.Groups.HasProof(extra.GroupId)).IsFalse();
+        var changed = manifest.PlacementBudget! with { GroupLimit = 200 };
+        var foreign = genesis with { Manifest = manifest with { PlacementBudget = changed } };
+        _ = await Assert.That(async () => await store.ReplayCommittedAsync(log, foreign, token)).Throws<InvalidDataException>();
+    }
+
+    private static GenesisManifest RangeManifest(int count)
+    {
+        var hosts = new[] { Node("a", 1), Node("b", 2), Node("c", 3) };
+        var budget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(hosts[0]), Host(hosts[1]), Host(hosts[2])]);
+        return new GenesisManifest(2, Cluster, [.. hosts]) { InitialGroups = count, PlacementBudget = budget };
+
+        static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
+            new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32,
+                new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
     }
 
     private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken)

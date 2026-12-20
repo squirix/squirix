@@ -13,11 +13,23 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
         if (checkpoint.Slots != null || !checkpoint.Transfers.IsDefaultOrEmpty ||
             (checkpoint.Membership == null && (!Routes.IsEmpty || checkpoint.Groups != null || !Metadata.Capacity.IsEmpty ||
                 !Metadata.Overlays.IsEmpty || !Metadata.Decisions.IsEmpty || !Metadata.Retired.IsEmpty || !Metadata.Lifecycle.IsEmpty)) ||
-            checkpoint.Groups?.Placements.Length > 256 || Revision > checkpoint.Revision || Routes.IsDefault ||
+            Revision > checkpoint.Revision || Routes.IsDefault ||
             Routes.IsEmpty != (Revision == 0) || (!Routes.IsEmpty && !RangeRouteMap.TryCreate(checkpoint.ClusterId, Revision, Routes.AsSpan(), out _)))
             throw new InvalidDataException("Invalid range catalog geometry or mixed catalog formats.");
 
+        if (Metadata.Budget is { } budget && !budget.FitsExisting(checkpoint))
+            throw new InvalidDataException("Range placements exceed the committed admission budget.");
+
         var active = new Dictionary<Guid, RangeRoute>();
+        if (checkpoint.Groups is { } groups)
+        {
+            int count = 0;
+            foreach (var placement in groups.Placements)
+            {
+                if (!RangeGroupLifecycle.IsRetired(checkpoint, placement.Plan.GroupId) && ++count > (Metadata.Budget?.GroupLimit ?? 256))
+                    throw new InvalidDataException("Catalog exceeds the active data group limit.");
+            }
+        }
         foreach (var route in Routes)
         {
             RequireReady(checkpoint, route.Owner, Revision);
@@ -29,6 +41,10 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
 
     internal void ValidateSuccessor(RangeCatalogState next, Guid cluster, ulong previous)
     {
+        if ((Metadata.Budget == null) != (next.Metadata.Budget == null) ||
+            Metadata.Budget != null && !Metadata.Budget.SameAs(next.Metadata.Budget!))
+            throw new InvalidDataException("The cluster placement budget changed without authorization.");
+
         var retired = new HashSet<Guid>(next.Metadata.Retired);
         if (!retired.IsSupersetOf(Metadata.Retired) || next.Metadata.Policy.Revision < Metadata.Policy.Revision ||
             (next.Metadata.Policy.Revision <= previous && next.Metadata.Policy != Metadata.Policy))
