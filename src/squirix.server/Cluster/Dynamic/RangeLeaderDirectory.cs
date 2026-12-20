@@ -87,7 +87,7 @@ internal sealed class RangeLeaderDirectory
 
     private static bool Matches(CatalogCheckpoint catalog, CatalogGroupPlacement placement, RangeLeaderHint hint)
     {
-        var promotion = placement.Learner?.Promotion;
+        var promotion = placement.EffectivePromotion;
         var proof = placement.Proof!;
         return !RangeGroupLifecycle.IsRetired(catalog, hint.Group) && hint.Term >= (promotion?.ConfigurationTerm ?? proof.Term) &&
                hint.Configuration == (promotion?.ConfigurationIndex ?? proof.ConfigurationIndex) &&

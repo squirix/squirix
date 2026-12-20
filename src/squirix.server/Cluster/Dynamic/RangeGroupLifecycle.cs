@@ -69,7 +69,7 @@ internal readonly record struct RangeGroupLifecycle(
                 continue;
             }
 
-            var final = placement.Learner?.Promotion;
+            var final = placement.EffectivePromotion;
             var configuration = final?.ConfigurationIndex ?? placement.Proof.ConfigurationIndex;
             if (proof.Cluster != state.ClusterId || proof.Group != record.Group || proof.Revision < record.DrainRevision ||
                 proof.Revision >= record.RetiredRevision || record.RetiredRevision > state.Revision ||

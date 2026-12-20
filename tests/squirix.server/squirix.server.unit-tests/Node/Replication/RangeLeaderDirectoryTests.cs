@@ -82,7 +82,7 @@ public sealed class RangeLeaderDirectoryTests
         {
             DataMembers = [Node("delta")],
         };
-        var membership = CatalogMembership.Bootstrap(manifest, 1);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var pending = Placement(8, 8) with { Proof = null, ReadyRevision = 0 };
         return new CatalogCheckpoint(manifest.ClusterId, 8, null, membership)
         {

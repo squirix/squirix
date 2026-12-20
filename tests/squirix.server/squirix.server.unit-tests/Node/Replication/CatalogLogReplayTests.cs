@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
@@ -15,6 +16,7 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Node.Replication;
 
@@ -336,7 +338,10 @@ public sealed class CatalogLogReplayTests
         _ = await Assert.That(before!.Groups!.Placements.Length).IsEqualTo(4);
         _ = await Assert.That(before.Membership!.Admissions.Length).IsEqualTo(3);
         await AppendAsync(log, command with { Index = 6, Plan = plans[0] }, 5, token);
-        await AppendAsync(log, Admission(7, "d", 4) with { Version = 2 }, 6, token);
+        using var joining = new TempDirectory("range-new-host");
+        var join = await new CatalogJoinStore(joining, rangeFormat: true).PrepareAsync(
+            Cluster, Node("d", 4) with { Incarnation = Guid.Empty }, token, manifest.DataReplicaCount);
+        await AppendAsync(log, Admission(7, "d", 4) with { Version = 2, Join = join }, 6, token);
         _ = await log.AdvanceCommitAsync(7, token);
         var joined = await store.ReplayCommittedAsync(log, genesis, token);
         _ = await Assert.That(joined!.Membership!.Admissions.Length).IsEqualTo(4);
@@ -368,9 +373,53 @@ public sealed class CatalogLogReplayTests
         _ = await Assert.That(grown!.Groups!.Placements.Length).IsEqualTo(5);
         _ = await Assert.That(grown.Membership!.Admissions.Length).IsEqualTo(4);
         _ = await Assert.That(grown.Groups.HasProof(extra.GroupId)).IsFalse();
+        var learner = new CatalogLearnerPlan(Id(93), plans[0].GroupId, "d", "c");
+        _ = await Assert.That(grown.Ranges.Metadata.Budget!.AllowsLearner(grown, learner)).IsFalse();
+        var host = manifest.PlacementBudget!.Hosts[0] with
+        {
+            NodeId = "d", Incarnation = join.Node.Incarnation, Host = "d", Domain = "d",
+        };
+        var enroll = new RangeCatalogCommand(RangeCatalogAction.EnrollHost, 14, Host: host);
+        var stale = enroll with { Host = host with { Incarnation = Id(4) } };
+        _ = await Assert.That(RangeDecisionLedger.Apply(grown, stale, 15) == grown).IsTrue();
+        await AppendAsync(log, command with { Index = 15, Operation = CatalogOperation.Range, Range = enroll }, 14, token);
+        _ = await log.AdvanceCommitAsync(15, token);
+        var eligible = await store.ReplayCommittedAsync(log, genesis, token);
+        var reopened = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(log, genesis, token);
+        _ = await Assert.That(reopened!.Ranges!.Metadata.Budget!.AllowsLearner(reopened, learner)).IsTrue();
+        _ = await Assert.That(RangeDecisionLedger.Apply(eligible!, enroll with { ExpectedRevision = 15 }, 16) == eligible).IsTrue();
+        _ = await Assert.That(() => eligible!.ValidateSuccessor(grown with { Revision = 16 })).Throws<InvalidDataException>();
         var changed = manifest.PlacementBudget! with { GroupLimit = 200 };
         var foreign = genesis with { Manifest = manifest with { PlacementBudget = changed } };
         _ = await Assert.That(async () => await store.ReplayCommittedAsync(log, foreign, token)).Throws<InvalidDataException>();
+    }
+
+    /// <summary>A restart before genesis keeps the leader term but cannot invent an admission or map.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RangeRestartBeforeGenesis(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-before-genesis");
+        var genesis = await new CatalogGenesisStore(root).AuthorizeAsync("a", RangeManifest(1), token);
+        var policy = new ReplicaEntryPolicy(Cluster, rangeFormat: true, replicaCount: genesis.Manifest.DataReplicaCount);
+        var factory = new ReplicaMutationFactory(new StubCache(), CatalogLogCommand.GroupId, 2, TimeProvider.System, NullLogger.Instance)
+        {
+            EntryPolicy = policy,
+        };
+        var entry = new FollowerLogEntry(1, 2, factory.PrepareLeaderTerm(1).CanonicalPayload);
+        var state = CatalogLogApply.Apply(null, genesis, in entry, rangeFormat: true);
+        await new CatalogCheckpointStore(root, rangeFormat: true).WriteAsync(state, token);
+        var restored = await new CatalogCheckpointStore(root, rangeFormat: true).ReadAsync(token);
+        _ = await Assert.That(restored!.Revision).IsEqualTo(1UL);
+        _ = await Assert.That(restored.Membership).IsNull();
+        _ = await Assert.That(restored.Ranges!.Routes.IsEmpty).IsTrue();
+        var preview = Genesis(genesis, 2) with { Term = 2 };
+        var old = new FollowerLogEntry(2, 2, CatalogLogCodec.Encode(preview));
+        _ = await Assert.That(policy.IsWellFormed(CatalogLogCommand.GroupId, in old)).IsFalse();
+        var next = new FollowerLogEntry(2, 2, CatalogLogCodec.Encode(preview with { Version = CatalogLogCommand.RangeVersion }));
+        _ = await Assert.That(policy.IsWellFormed(CatalogLogCommand.GroupId, in next)).IsTrue();
+        var started = CatalogLogApply.Apply(restored, genesis, in next, rangeFormat: true);
+        _ = await Assert.That(started.Membership!.Admissions.Length).IsEqualTo(3);
     }
 
     private static GenesisManifest RangeManifest(int count)

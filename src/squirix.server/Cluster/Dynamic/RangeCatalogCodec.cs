@@ -68,7 +68,7 @@ internal static class RangeCatalogCodec
             rest = rest[size..];
         }
 
-        if (length <= 0 || length >= rest.Length)
+        if (length <= 0 || length > rest.Length)
             throw new InvalidDataException("Missing range metadata or membership.");
 
         consumed = bytes.Length - rest.Length + length;

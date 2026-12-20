@@ -11,8 +11,13 @@ internal readonly record struct ReplicaEntryPolicy
 {
     private readonly Guid _clusterId;
 
-    internal ReplicaEntryPolicy(Guid clusterId)
+    private readonly bool _rangeFormat;
+    private readonly int _replicaCount;
+
+    internal ReplicaEntryPolicy(Guid clusterId, bool rangeFormat = false, int replicaCount = 0)
     {
+        _rangeFormat = rangeFormat;
+        _replicaCount = rangeFormat ? replicaCount : 0;
         _clusterId = clusterId != Guid.Empty ? clusterId : throw new ArgumentException("Dynamic replication requires a cluster identity.", nameof(clusterId));
     }
 
@@ -38,8 +43,8 @@ internal readonly record struct ReplicaEntryPolicy
         return IsDynamic switch
         {
             true when ReplicaVotingRecordCodec.HasMarker(payload) => IsVotingRecord(in entry),
-            true when ReplicaSourceHandoffCodec.HasMarker(payload) => IsSourceHandoffRecord(groupId, in entry),
-            true when ReplicaTargetStageCodec.HasMarker(payload) => IsTargetStageRecord(groupId, in entry),
+            true when ReplicaSourceHandoffCodec.HasMarker(payload) => !_rangeFormat && IsSourceHandoffRecord(groupId, in entry),
+            true when ReplicaTargetStageCodec.HasMarker(payload) => !_rangeFormat && IsTargetStageRecord(groupId, in entry),
             _ => IsGroupRecord(groupId, in entry),
         };
     }
@@ -64,6 +69,8 @@ internal readonly record struct ReplicaEntryPolicy
 
     private bool IsCatalogRecord(in FollowerLogEntry entry) =>
         CatalogLogCodec.TryDecode(in entry, out var command)
-            ? command.ClusterId == _clusterId && command.HasShape()
+            ? command.ClusterId == _clusterId && command.HasShape() &&
+              command.Version == (_rangeFormat ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion) &&
+              (command.Join == null || command.Join.Matches(_clusterId, _rangeFormat, _replicaCount))
             : IsLeaderNoop(in entry);
 }

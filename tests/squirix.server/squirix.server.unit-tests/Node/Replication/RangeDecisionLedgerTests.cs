@@ -118,7 +118,7 @@ public sealed class RangeDecisionLedgerTests
     private static CatalogCheckpoint Create()
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Id(1), [Node("alpha", 31), Node("bravo", 32), Node("charlie", 33)]);
-        var membership = CatalogMembership.Bootstrap(manifest, 1);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(8), 2), Placement(Target, Id(9), 4)], membership, 13);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
         return new CatalogCheckpoint(Id(1), 13, null, membership)

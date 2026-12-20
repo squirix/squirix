@@ -40,6 +40,15 @@ internal static class RangeDecisionLedger
                     return state;
                 var initial = RangeInitialPlacement.Create(state, index, command.Owners, command.Ids);
                 return state with { Revision = index, Ranges = ranges with { Revision = index, Routes = initial } };
+            case RangeCatalogAction.EnrollHost:
+                // Only a committed placement decision can grant capacity. A join request cannot self-assign resources.
+                if (metadata.Budget is not { } budget || ranges.Revision == 0)
+                    return state;
+                var expanded = budget with { Hosts = budget.Hosts.Add(command.Host! with { EnrolledAt = index }) };
+                if (!expanded.FitsExisting(state with { Revision = index }))
+                    return state;
+                metadata = metadata with { Budget = expanded };
+                break;
             case RangeCatalogAction.Policy:
                 if (command.Policy!.Value.Revision != index)
                     return state;
@@ -340,7 +349,7 @@ internal static class RangeDecisionLedger
     {
         var placement = state.Groups?.FindPlacement(group);
         return placement?.Learner is { Promotion: null } ? 0 :
-            placement?.Learner?.Promotion?.ConfigurationIndex ?? placement?.Proof?.ConfigurationIndex ?? 0;
+            placement?.EffectivePromotion?.ConfigurationIndex ?? placement?.Proof?.ConfigurationIndex ?? 0;
     }
 
     private static bool TryReplace(CatalogCheckpoint state, RangeChange change, ulong index, out ImmutableArray<RangeRoute> result)

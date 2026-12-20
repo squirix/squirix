@@ -106,7 +106,11 @@ internal sealed class CatalogSeedClient
             throw new InvalidDataException("Seed does not support the catalog admission protocol.");
 
         await CatalogJoinWire.WriteRequestAsync(stream, request, cancellationToken).ConfigureAwait(false);
-        return await CatalogJoinWire.ReadReplyAsync(stream, cancellationToken).ConfigureAwait(false);
+        var reply = await CatalogJoinWire.ReadReplyAsync(stream, cancellationToken).ConfigureAwait(false);
+        if ((reply.Status == CatalogJoinStatus.Accepted || reply.Manifest != null) && !reply.Matches(request))
+            return new CatalogJoinReply(CatalogJoinStatus.Rejected, null, null);
+
+        return reply;
     }
 
     private static List<(string NodeId, Uri Address)> ReadReferrals(

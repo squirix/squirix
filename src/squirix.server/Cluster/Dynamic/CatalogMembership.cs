@@ -17,8 +17,10 @@ internal sealed class CatalogMembership
     private readonly ImmutableDictionary<Guid, CatalogAdmission> _byOperation;
     private readonly ImmutableHashSet<Guid> _incarnations;
     private readonly ImmutableHashSet<(string Host, int Port)> _addresses;
+    private readonly bool _rangeFormat;
+    private readonly int _replicaCount;
 
-    internal CatalogMembership(Guid clusterId, ulong revision, ImmutableArray<CatalogAdmission> admissions)
+    internal CatalogMembership(Guid clusterId, ulong revision, ImmutableArray<CatalogAdmission> admissions, bool rangeFormat = false)
     {
         if (clusterId == Guid.Empty || revision == 0 || admissions.IsDefaultOrEmpty)
             throw new InvalidDataException("Catalog membership requires a committed cluster identity and its voters.");
@@ -47,6 +49,8 @@ internal sealed class CatalogMembership
             throw new InvalidDataException("Catalog membership must retain its initial member identities.");
 
         ClusterId = clusterId;
+        _rangeFormat = rangeFormat;
+        _replicaCount = genesisCount;
         Revision = revision;
         Admissions = admissions;
         _byNode = nodeIds.ToImmutable();
@@ -68,7 +72,7 @@ internal sealed class CatalogMembership
         foreach (var voter in canonical.Members)
             admissions.Add(new CatalogAdmission(voter, Guid.Empty, committedIndex));
 
-        return new CatalogMembership(manifest.ClusterId, committedIndex, admissions.MoveToImmutable());
+        return new CatalogMembership(manifest.ClusterId, committedIndex, admissions.MoveToImmutable(), manifest.Version == GenesisManifest.RangeVersion);
     }
 
     internal (CatalogMembership Membership, CatalogAdmission? Admission) ApplyAdmission(CatalogJoinRequest request, string authenticatedNode, ulong committedIndex)
@@ -83,7 +87,7 @@ internal sealed class CatalogMembership
             return (this, null);
 
         var admitted = new CatalogAdmission(request.Node, request.OperationId, committedIndex);
-        var updated = new CatalogMembership(ClusterId, committedIndex, Admissions.Add(admitted));
+        var updated = new CatalogMembership(ClusterId, committedIndex, Admissions.Add(admitted), _rangeFormat);
         return (updated, admitted);
     }
 
@@ -95,13 +99,15 @@ internal sealed class CatalogMembership
     internal CatalogAdmission? FindGenesisAdmission(CatalogNodeIdentity node) =>
         _byNode.TryGetValue(node.NodeId, out var entry) && entry.OperationId == Guid.Empty && entry.Node == node ? entry : null;
 
+    internal CatalogAdmission? FindAdmission(string nodeId) => _byNode.GetValueOrDefault(nodeId);
+
     internal CatalogNodeIdentity? FindNode(string nodeId) => _byNode.GetValueOrDefault(nodeId)?.Node;
 
     internal bool Contains(string nodeId) => _byNode.ContainsKey(nodeId);
 
     internal void ValidateSuccessor(CatalogMembership next, ulong previousCheckpointRevision)
     {
-        if (next.ClusterId != ClusterId || next.Revision < Revision)
+        if (next.ClusterId != ClusterId || next._rangeFormat != _rangeFormat || next.Revision < Revision)
             throw new InvalidDataException("Catalog membership rolled back or changed clusters.");
 
         foreach (var entry in next.Admissions)
@@ -125,7 +131,7 @@ internal sealed class CatalogMembership
     }
 
     private bool IsAuthenticated(CatalogJoinRequest request, string authenticatedNode) =>
-        request.ClusterId == ClusterId && request.ProtocolVersion == AdmissionVersion && request.OperationId != Guid.Empty &&
+        request.Matches(ClusterId, _rangeFormat, _replicaCount) && request.OperationId != Guid.Empty &&
         request.Node != null && !string.IsNullOrEmpty(authenticatedNode) && string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal);
 
     private bool TryFind(CatalogJoinRequest request, [NotNullWhen(true)] out CatalogAdmission? admission) =>

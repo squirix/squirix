@@ -86,7 +86,7 @@ internal sealed class CatalogCheckpointStore
         var slotBytes = rangeFormat ? 0 : count * RangeSize;
         var ranges = rangeFormat ? RangeCatalogCodec.Read(bytes[HeaderSize..^ChecksumSize], count, slotRevision, out slotBytes) : null;
         var slots = rangeFormat ? null : ReadSlots(bytes.Slice(HeaderSize, slotBytes), slotRevision, count);
-        var (membership, groups, transfers, voting, learners) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision);
+        var (membership, groups, transfers, voting, learners) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision, rangeFormat);
 
         var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership)
         {
@@ -317,7 +317,7 @@ internal sealed class CatalogCheckpointStore
     }
 
     private static (CatalogMembership? Membership, CatalogGroupDirectory? Groups, ImmutableArray<CatalogTransferClaim> Transfers, CatalogMetadataVoting? MetadataVoting, ImmutableArray<CatalogLearnerAssignment> Learners) ReadState(
-        ReadOnlySpan<byte> bytes, Guid cluster, ulong membershipRevision, ulong revision)
+        ReadOnlySpan<byte> bytes, Guid cluster, ulong membershipRevision, ulong revision, bool rangeFormat)
     {
         if (bytes.IsEmpty)
             return membershipRevision == 0 ? (null, null, [], null, []) : throw new InvalidDataException("Catalog checkpoint is missing its membership.");
@@ -330,7 +330,7 @@ internal sealed class CatalogCheckpointStore
             if (payload is not { Groups.IsDefault: false })
                 throw new InvalidDataException("Catalog checkpoint state is missing.");
 
-            var membership = new CatalogMembership(cluster, membershipRevision, payload.Admissions);
+            var membership = new CatalogMembership(cluster, membershipRevision, payload.Admissions, rangeFormat);
             var groups = payload.Groups.IsEmpty ? null : new CatalogGroupDirectory(payload.Groups, membership, revision);
             return (membership, groups, payload.Transfers.IsDefault ? [] : payload.Transfers, payload.MetadataVoting, payload.MetadataLearners.IsDefault ? [] : payload.MetadataLearners);
         }

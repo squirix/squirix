@@ -72,7 +72,12 @@ internal static class CatalogHosting
             if (manifest.Version == GenesisManifest.RangeVersion)
                 _ = RangeGroupAdmission.Initial(manifest);
             if (persistence != null)
-                await new CatalogGenesisStore(persistence.DataDir).CheckFreshStartupAsync(cancellationToken).ConfigureAwait(false);
+            {
+                var data = manifest.Version == GenesisManifest.RangeVersion
+                    ? RangeVolume.Preflight(persistence.DataDir, manifest.ClusterId)
+                    : persistence.DataDir;
+                await new CatalogGenesisStore(data).CheckFreshStartupAsync(cancellationToken).ConfigureAwait(false);
+            }
 
             return (manifest, null);
         }
@@ -80,14 +85,25 @@ internal static class CatalogHosting
         if (persistence == null)
             throw new InvalidOperationException("Dynamic metadata startup requires persistence.");
 
-        var previous = await new CatalogGenesisStore(persistence.DataDir).ReadAsync(cancellationToken).ConfigureAwait(false);
-        if (previous != null)
-            return (previous.Manifest, null);
+        var cluster = RangeVolume.ReadCluster(persistence.DataDir);
+        var path = cluster.HasValue ? Path.Join(persistence.DataDir, RangeVolume.DataName) : persistence.DataDir;
+        var previous = await new CatalogGenesisStore(path).ReadAsync(cancellationToken).ConfigureAwait(false);
+        var joined = await new CatalogJoinStore(path, rangeFormat: cluster.HasValue).ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
+        if (previous != null && joined != null)
+            throw new InvalidDataException("A cluster volume cannot contain both voter and joined identities.");
 
-        var joined = await new CatalogJoinStore(persistence.DataDir).ReadReceiptAsync(cancellationToken).ConfigureAwait(false);
-        return joined != null
-            ? (joined.Manifest, joined)
-            : throw new InvalidDataException("A fresh dynamic node requires an explicit GenesisManifestPath or join settings.");
+        var identity = previous?.Manifest ?? joined?.Manifest ??
+            throw new InvalidDataException("A fresh dynamic node requires an explicit GenesisManifestPath or join settings.");
+        if ((identity.Version == GenesisManifest.RangeVersion) != cluster.HasValue || (cluster.HasValue && identity.ClusterId != cluster))
+            throw new InvalidDataException("The cluster identity differs from its volume descriptor.");
+
+        return (identity, joined);
+    }
+
+    internal static void RequireRangeJoinPolicy(TopologyOptions cluster)
+    {
+        if (cluster is not { ReplicationEnabled: true, AutomaticFailoverEnabled: true, QuorumReadsEnabled: true, ReplicaCount: 3 or 5 })
+            throw new InvalidOperationException("Joining requires RF3 or RF5 with replication, automatic failover and quorum reads.");
     }
 
     internal static async Task<CatalogJoinReceipt> PrepareJoinAsync(TopologyOptions cluster, CompositionArgs args, CancellationToken token)
@@ -96,16 +112,23 @@ internal static class CatalogHosting
             !Guid.TryParse(cluster.ClusterId, out var clusterId) || clusterId == Guid.Empty)
             throw new InvalidOperationException("Joining requires a persistent volume, seed settings and the existing cluster UUID.");
 
-        var store = new CatalogJoinStore(persistence.DataDir);
+        var rangeFormat = args.RangeAdmission;
+        if (rangeFormat)
+            RequireRangeJoinPolicy(cluster);
+
+        var data = rangeFormat ? RangeVolume.Preflight(persistence.DataDir, clusterId) : persistence.DataDir;
+        var store = new CatalogJoinStore(data, rangeFormat);
         await store.CheckFreshStartupAsync(token).ConfigureAwait(false);
         var seeds = ValidateSeeds(join.Seeds, cluster.NodeId);
         var mtls = args.MtlsOptions ?? MtlsOptionsResolver.ResolveFromEnvironment();
         ReplicationActivationGuard.ThrowIfDisallowed(cluster.ReplicaCount, true, mtls, cluster.ReplicationEnabled);
         using var loaded = args.Certificate == null ? MtlsCertificate.Load(mtls, cluster.Uri.Port, true, cluster.NodeId) : null;
         var client = new CatalogSeedClient(args.Certificate ?? loaded!, TimeProvider.System);
-        using var directoryLock = RangeVolume.AcquireLegacyLock(persistence.DataDir);
+        using IDisposable volume = rangeFormat
+            ? await RangeVolume.OpenAsync(persistence.DataDir, clusterId, token).ConfigureAwait(false)
+            : RangeVolume.AcquireLegacyLock(data);
         var configured = new CatalogNodeIdentity(cluster.NodeId, Guid.Empty, join.PeerAddress, join.NativeAddress, join.RespAddress);
-        var request = await store.PrepareAsync(clusterId, configured, token).ConfigureAwait(false);
+        var request = await store.PrepareAsync(clusterId, configured, token, cluster.ReplicaCount).ConfigureAwait(false);
         var saved = await store.ReadReceiptAsync(token).ConfigureAwait(false);
         if (saved != null)
             return saved;
@@ -117,8 +140,9 @@ internal static class CatalogHosting
             throw new InvalidDataException("The metadata catalog rejected the configured joining identity.");
 
         var receipt = await store.CompleteAsync(reply, token).ConfigureAwait(false);
-        var mirror = new CatalogJoinedReplica(new CatalogCheckpointStore(persistence.DataDir), receipt);
-        await mirror.InstallAsync(reply, token).ConfigureAwait(false);
+        if (!rangeFormat)
+            await new CatalogJoinedReplica(new CatalogCheckpointStore(data), receipt).InstallAsync(reply, token).ConfigureAwait(false);
+
         return receipt;
     }
 

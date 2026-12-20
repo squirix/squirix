@@ -31,11 +31,17 @@ internal sealed class CatalogJoinedReplica
 
     private CatalogJoinedReplica(CatalogCheckpointStore store, GenesisManifest manifest, CatalogNodeIdentity local, CatalogAdmission? admission, string digest)
     {
+        if (store.RangeFormat != (manifest.Version == GenesisManifest.RangeVersion))
+            throw new InvalidDataException("The checkpoint format differs from the admitted cluster.");
+
         _store = store;
         _manifest = manifest;
         _admission = admission;
         _digest = digest;
-        _request = new CatalogJoinRequest(manifest.ClusterId, admission?.OperationId ?? Guid.Empty, CatalogMembership.AdmissionVersion, local);
+        var operation = admission?.OperationId ?? Guid.Empty;
+        _request = store.RangeFormat
+            ? CatalogJoinRequest.ForRange(manifest.ClusterId, operation, local, manifest.DataReplicaCount)
+            : new CatalogJoinRequest(manifest.ClusterId, operation, CatalogMembership.AdmissionVersion, local);
         _seeds = new (string NodeId, Uri Address)[manifest.Voters.Length];
         for (var i = 0; i < _seeds.Length; i++)
         {
@@ -82,12 +88,13 @@ internal sealed class CatalogJoinedReplica
 
     internal async Task InstallAsync(CatalogJoinReply reply, CancellationToken token)
     {
-        if (reply is not { Admission: { } admission, Manifest: { } manifest, Checkpoint: { Length: > 0 } bytes } ||
+        if (reply is not { Status: CatalogJoinStatus.Accepted, Admission: { } admission, Manifest: { } manifest, Checkpoint: { Length: > 0 } bytes } ||
+            !reply.Matches(_request) ||
             admission.Node != _request.Node || admission.OperationId != _request.OperationId || (_admission != null && admission != _admission) ||
             !string.Equals(_digest, CatalogGenesisStore.ComputeDigest(manifest.Canonicalize()), StringComparison.Ordinal))
             throw new InvalidDataException("Catalog checkpoint response does not identify the admitted joining volume.");
 
-        var checkpoint = CatalogCheckpointStore.Decode(bytes);
+        var checkpoint = _store.RangeFormat ? CatalogCheckpointStore.DecodeRange(bytes) : CatalogCheckpointStore.Decode(bytes);
         Validate(checkpoint);
         var previous = Current;
         if (checkpoint.Revision <= previous?.Revision)
@@ -105,5 +112,6 @@ internal sealed class CatalogJoinedReplica
             throw new InvalidDataException("Catalog checkpoint does not retain the durable member identity.");
 
         _manifest.ValidateMembers(membership);
+        RangeGroupAdmission.RequireAgreement(_manifest, checkpoint);
     }
 }

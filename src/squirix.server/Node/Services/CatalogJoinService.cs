@@ -55,7 +55,10 @@ internal sealed class CatalogJoinService
     }
 
     private static CatalogJoinReply BuildReply(CatalogJoinRequest request, CatalogCheckpoint current, CatalogAdmission admission, GenesisManifest manifest) =>
-        new(CatalogJoinStatus.Accepted, admission, manifest, current.Revision > request.KnownRevision ? CatalogCheckpointStore.Pack(current) : null);
+        new(CatalogJoinStatus.Accepted, admission, manifest, current.Revision > request.KnownRevision ? CatalogCheckpointStore.Pack(current) : null)
+        {
+            Agreement = request.Agreement,
+        };
 
     private static CatalogJoinReply ReadGenesisMember(CatalogJoinRequest request, GenesisManifest manifest, CatalogCheckpoint? current) =>
         current switch
@@ -68,7 +71,8 @@ internal sealed class CatalogJoinService
     private async Task<CatalogJoinReply> AdmitAsync(CatalogJoinRequest request, string authenticatedNode, CancellationToken token)
     {
         var manifest = _catalog.Manifest;
-        if (request.ClusterId != manifest.ClusterId || request.ProtocolVersion != CatalogMembership.AdmissionVersion ||
+        bool ranges = manifest.Version == GenesisManifest.RangeVersion;
+        if (!request.Matches(manifest.ClusterId, ranges, manifest.DataReplicaCount) || request.Node == null ||
             !string.Equals(request.Node.NodeId, authenticatedNode, StringComparison.Ordinal))
             return Rejected;
 
@@ -84,7 +88,8 @@ internal sealed class CatalogJoinService
 
         try
         {
-            var command = new CatalogLogCommand(CatalogLogCommand.CurrentVersion, request.ClusterId, 0, 0, CatalogOperation.Admit, null, request, authenticatedNode);
+            var command = new CatalogLogCommand(ranges ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion,
+                request.ClusterId, 0, 0, CatalogOperation.Admit, null, request, authenticatedNode);
             var published = await committer.CommitCatalogAsync(command, token).ConfigureAwait(false);
             return published.Membership?.FindReceipt(request, authenticatedNode) is { } admitted
                 ? BuildReply(request, published, admitted, manifest)

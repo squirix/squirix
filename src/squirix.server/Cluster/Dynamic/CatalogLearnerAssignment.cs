@@ -18,9 +18,9 @@ internal sealed record CatalogLearnerAssignment(
     CatalogLearnerPromotion? Promotion = null,
     ulong PromotionRevision = 0)
 {
-    internal bool IsValid(CatalogGroupPlacement placement, CatalogMembership membership, ulong revision) =>
-        Plan != null && placement.Proof != null && Revision > placement.ReadyRevision && Revision <= revision &&
-        Plan.Matches(placement.Plan, membership) &&
+    internal bool IsValid(CatalogGroupPlan group, ulong boundary, CatalogMembership membership, ulong revision) =>
+        Plan != null && Revision > boundary && Revision <= revision &&
+        Plan.Matches(group, membership) &&
         (Proof == null ? ProofRevision == 0 : ProofRevision > Revision && ProofRevision <= revision && Proof.Matches(Plan)) &&
         (Promotion == null ? PromotionRevision == 0 : PromotionRevision > ProofRevision && PromotionRevision <= revision && Promotion.Matches(this));
 

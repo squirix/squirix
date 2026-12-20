@@ -42,7 +42,7 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
     internal void ValidateSuccessor(RangeCatalogState next, Guid cluster, ulong previous)
     {
         if ((Metadata.Budget == null) != (next.Metadata.Budget == null) ||
-            Metadata.Budget != null && !Metadata.Budget.SameAs(next.Metadata.Budget!))
+            Metadata.Budget != null && !next.Metadata.Budget!.Extends(Metadata.Budget, previous))
             throw new InvalidDataException("The cluster placement budget changed without authorization.");
 
         var retired = new HashSet<Guid>(next.Metadata.Retired);

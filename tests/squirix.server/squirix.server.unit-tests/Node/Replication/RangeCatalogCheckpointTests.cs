@@ -143,7 +143,7 @@ public sealed class RangeCatalogCheckpointTests
     private static CatalogCheckpoint Create()
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
-        var membership = CatalogMembership.Bootstrap(manifest, 1);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(6), 2), Placement(Target, Id(7), 4)], membership, 13);
         const ulong Mid = 1UL << 63;
         var metadata = new RangeCatalogMetadata(

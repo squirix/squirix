@@ -27,9 +27,10 @@ internal sealed class CatalogHostState
         string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined, CatalogLearnerPlan? proposedMetadataLearner = null)
     {
         _genesisStore = new CatalogGenesisStore(directory);
-        _checkpointStore = new CatalogCheckpointStore(directory);
-        _learnerCheckpointStore = new CatalogCheckpointStore(directory, CatalogCheckpointStore.LearnerName);
-        _joinStore = new CatalogJoinStore(directory);
+        var ranges = manifest.Version == GenesisManifest.RangeVersion;
+        _checkpointStore = new CatalogCheckpointStore(directory, rangeFormat: ranges);
+        _learnerCheckpointStore = new CatalogCheckpointStore(directory, CatalogCheckpointStore.LearnerName, ranges);
+        _joinStore = new CatalogJoinStore(directory, ranges);
         Manifest = manifest;
         ProposedMetadataLearner = proposedMetadataLearner;
         _joined = joined;

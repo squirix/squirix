@@ -26,6 +26,12 @@ internal sealed class CatalogGroupDirectory
             if (!IsValid(placement, membership, revision) || !groups.TryAdd(placement.Plan.GroupId, placement) || !operations.Add(placement.Plan.OperationId))
                 throw new InvalidDataException("Catalog contains invalid or conflicting group placement.");
 
+            foreach (var prior in placement.PriorLearners)
+            {
+                if (!operations.Add(prior.Plan.OperationId))
+                    throw new InvalidDataException("Catalog repeats a completed learner assignment.");
+            }
+
             if (placement.Learner is { } learner && !operations.Add(learner.Plan.OperationId))
                 throw new InvalidDataException("Catalog repeats a learner assignment operation.");
         }
@@ -63,17 +69,23 @@ internal sealed class CatalogGroupDirectory
 
     internal CatalogGroupDirectory AssignLearner(CatalogLearnerPlan plan, CatalogMembership membership, ulong revision)
     {
-        if (!_groups.TryGetValue(plan.GroupId, out var placement) || placement.Proof == null || placement.Learner != null ||
-            _operations.Contains(plan.OperationId) || !plan.Matches(placement.Plan, membership))
+        if (!_groups.TryGetValue(plan.GroupId, out var placement) || !placement.CanAssign(plan, membership) ||
+            revision <= (placement.Learner?.PromotionRevision ?? placement.ReadyRevision) ||
+            _operations.Contains(plan.OperationId))
             return this;
 
-        var assigned = placement with { Learner = new CatalogLearnerAssignment(plan, revision) };
+        var assigned = placement with
+        {
+            PriorLearners = placement.Learner == null ? placement.PriorLearners : placement.PriorLearners.Add(placement.Learner),
+            Learner = new CatalogLearnerAssignment(plan, revision),
+        };
         return new CatalogGroupDirectory(Placements.Replace(placement, assigned), membership, revision);
     }
 
     internal CatalogGroupDirectory RecordLearnerProof(CatalogLearnerProof proof, CatalogMembership membership, ulong revision)
     {
-        if (!_groups.TryGetValue(proof.GroupId, out var placement) || placement.Learner is not { Proof: null } learner || !proof.Matches(learner.Plan))
+        if (!_groups.TryGetValue(proof.GroupId, out var placement) || placement.Learner is not { Proof: null } learner ||
+            revision <= learner.Revision || !proof.Matches(learner.Plan) || !placement.AcceptsProof(proof))
             return this;
 
         var verified = placement with { Learner = learner with { Proof = proof, ProofRevision = revision } };
@@ -82,7 +94,8 @@ internal sealed class CatalogGroupDirectory
 
     internal CatalogGroupDirectory RecordLearnerPromotion(CatalogLearnerPromotion promotion, CatalogMembership membership, ulong revision)
     {
-        if (!_groups.TryGetValue(promotion.GroupId, out var placement) || placement.Learner is not { Promotion: null } learner || !promotion.Matches(learner))
+        if (!_groups.TryGetValue(promotion.GroupId, out var placement) || placement.Learner is not { Promotion: null } learner ||
+            revision <= learner.ProofRevision || !promotion.Matches(learner))
             return this;
 
         var finalized = placement with { Learner = learner with { Promotion = promotion, PromotionRevision = revision } };
@@ -159,11 +172,11 @@ internal sealed class CatalogGroupDirectory
         (placement.Proof == null
             ? placement.ReadyRevision == 0
             : placement.ReadyRevision > placement.DeclaringRevision && placement.ReadyRevision <= revision && placement.Proof.Matches(plan)) &&
-        placement.Learner?.IsValid(placement, membership, revision) != false;
+        placement.ValidHistory(membership, revision);
 
     private static bool IsSuccessor(CatalogGroupPlacement current, CatalogGroupPlacement next, ulong previousRevision) =>
         current.DeclaringRevision == next.DeclaringRevision && current.Plan.Matches(next.Plan) &&
-        (current.Learner == null ? next.Learner == null || next.Learner.Revision > previousRevision : current.Learner.AdvancesTo(next.Learner, previousRevision)) &&
+        current.RetainsHistory(next, previousRevision) &&
         (current.Proof == null
             ? next.Proof == null || next.ReadyRevision > previousRevision
             : current.Proof == next.Proof && current.ReadyRevision == next.ReadyRevision);

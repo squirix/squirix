@@ -22,9 +22,11 @@ internal sealed class CatalogJoinStore
     private readonly string _directory;
     private readonly string _requestPath;
     private readonly string _receiptPath;
+    private readonly bool _rangeFormat;
 
-    internal CatalogJoinStore(string dataDirectory)
+    internal CatalogJoinStore(string dataDirectory, bool rangeFormat = false)
     {
+        _rangeFormat = rangeFormat;
         _directory = FilePathValidator.ResolveValidatedDirectoryPath(dataDirectory);
         _requestPath = PathEx.Combine(_directory, RequestName);
         _receiptPath = PathEx.Combine(_directory, ReceiptName);
@@ -36,18 +38,21 @@ internal sealed class CatalogJoinStore
             RequireFreshVolume();
     }
 
-    internal async Task<CatalogJoinRequest> PrepareAsync(Guid clusterId, CatalogNodeIdentity configured, CancellationToken token)
+    internal async Task<CatalogJoinRequest> PrepareAsync(Guid clusterId, CatalogNodeIdentity configured, CancellationToken token, int replicaCount = 0)
     {
         var request = await ReadRequestAsync(token).ConfigureAwait(false);
         if (request != null)
         {
-            return request.ClusterId == clusterId && request.Node == configured with { Incarnation = request.Node.Incarnation }
+            return request.Matches(clusterId, _rangeFormat, replicaCount) && request.Node == configured with { Incarnation = request.Node.Incarnation }
                 ? request
                 : throw new InvalidDataException("The configured cluster or advertised node differs from the durable join attempt.");
         }
 
         RequireFreshVolume();
-        var pending = new CatalogJoinRequest(clusterId, Guid.NewGuid(), CatalogMembership.AdmissionVersion, configured with { Incarnation = Guid.NewGuid() });
+        var local = configured with { Incarnation = Guid.NewGuid() };
+        var pending = _rangeFormat
+            ? CatalogJoinRequest.ForRange(clusterId, Guid.NewGuid(), local, replicaCount)
+            : new CatalogJoinRequest(clusterId, Guid.NewGuid(), CatalogMembership.AdmissionVersion, local);
         ValidateRequest(pending);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(pending, CatalogGenesisJsonContext.Default.CatalogJoinRequest);
         await PublishAsync(_requestPath, bytes, token).ConfigureAwait(false);
@@ -74,6 +79,9 @@ internal sealed class CatalogJoinStore
         var request = await ReadRequestAsync(token).ConfigureAwait(false)
                       ?? ThrowHelper.Throw<CatalogJoinRequest>(new InvalidDataException("A join receipt requires a durable local request."));
 
+        if (!reply.Matches(request))
+            throw new InvalidDataException("The seed returned an incompatible admission contract.");
+
         var receipt = ValidateReceipt(request, new CatalogJoinReceipt(admission, manifest, CatalogGenesisStore.ComputeDigest(manifest.Canonicalize())));
         var previous = await ReadReceiptAsync(token).ConfigureAwait(false);
         if (previous != null)
@@ -81,6 +89,15 @@ internal sealed class CatalogJoinStore
             return receipt.Admission == previous.Admission && string.Equals(receipt.Digest, previous.Digest, StringComparison.Ordinal)
                 ? previous
                 : throw new InvalidDataException("The seed returned conflicting committed join identities.");
+        }
+
+        if (_rangeFormat)
+        {
+            // The receipt permits seedless restart. Persist its voter directory first, preserving
+            // any newer checkpoint from a prior attempt interrupted before receipt publication.
+            var mirror = new CatalogJoinedReplica(new CatalogCheckpointStore(_directory, rangeFormat: true), receipt);
+            await mirror.RestoreAsync(token).ConfigureAwait(false);
+            await mirror.InstallAsync(reply, token).ConfigureAwait(false);
         }
 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, CatalogGenesisJsonContext.Default.CatalogJoinReceipt);
@@ -105,9 +122,9 @@ internal sealed class CatalogJoinStore
         }
     }
 
-    private static void ValidateRequest(CatalogJoinRequest request)
+    private void ValidateRequest(CatalogJoinRequest request)
     {
-        if (request.ClusterId == Guid.Empty || request.OperationId == Guid.Empty || request.ProtocolVersion != CatalogMembership.AdmissionVersion || request.KnownRevision != 0 ||
+        if (!request.Matches(request.ClusterId, _rangeFormat, request.ExpectedReplicaCount) || request.OperationId == Guid.Empty || request.KnownRevision != 0 ||
             request.Node?.TryAddAddresses([]) != true)
             throw new InvalidDataException("The cluster join request is invalid.");
     }

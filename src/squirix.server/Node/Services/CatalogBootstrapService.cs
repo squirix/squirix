@@ -207,10 +207,10 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         {
             if (placement.Learner is { Promotion: null } learner)
             {
-                if (learner.Proof == null && await _learners.ObserveAsync(placement.Plan, learner.Plan, token).ConfigureAwait(false) is { } proof)
+                if (learner.Proof == null && await _learners.ObserveAsync(placement.EffectivePlan, learner.Plan, token).ConfigureAwait(false) is { } proof)
                     return genesis with { Operation = CatalogOperation.LearnerReady, GenesisDigest = null, LearnerProof = proof };
 
-                if (learner.Proof != null && await _learners.ObservePromotionAsync(placement.Plan, learner, token).ConfigureAwait(false) is { } promotion)
+                if (learner.Proof != null && await _learners.ObservePromotionAsync(placement.EffectivePlan, learner, token).ConfigureAwait(false) is { } promotion)
                     return genesis with { Operation = CatalogOperation.LearnerPromoted, GenesisDigest = null, LearnerPromotion = promotion };
             }
         }

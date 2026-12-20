@@ -86,7 +86,16 @@ internal static class ServerHostingComposition
             return;
 
         // Resolved first so the container disposes the lock last, and so no other process touches the directory from here on.
-        _ = services.Require<DataDirectoryLock>();
+        if (services.Find<RangeVolume>() is { } volume)
+        {
+            await volume.InitializeAsync(cancellationToken).ConfigureAwait(false);
+            _ = RestrictDirectory(services, volume.DataDirectory);
+        }
+        else
+        {
+            _ = services.Require<DataDirectoryLock>();
+        }
+
         var registry = services.Find<ReplicaGroupRegistry>();
         var catalog = services.Find<CatalogHostState>();
         if (catalog == null)
@@ -136,6 +145,13 @@ internal static class ServerHostingComposition
 
         var replicated = FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled;
         var persistence = args.PersistenceOptions == null ? null : PersistenceOptionsResolver.Resolve(cluster, args.PersistenceOptions, replicated);
+        if (persistence != null && args.DynamicGenesis is { Version: GenesisManifest.RangeVersion } range)
+        {
+            var root = persistence.DataDir;
+            persistence = persistence with { DataDir = RangeVolume.Preflight(root, range.ClusterId) };
+            _ = services.Own(_ => RangeVolume.Acquire(root, range.ClusterId));
+        }
+
         var persistenceEnabled = persistence != null;
         var pressure = args.MemoryPressureOptions ?? OptionsResolver.Resolve(
             await PressureBootstrap.LoadAsync(cancellationToken, args.SettingsFilePath).ConfigureAwait(false),
@@ -305,30 +321,32 @@ internal static class ServerHostingComposition
     private static DataDirectoryLock AcquireDataDirectoryLock(IServiceProvider sp, string dataDir)
     {
         var directoryLock = RangeVolume.AcquireLegacyLock(dataDir);
-        var logger = sp.Require<IServerLoggerFactory>().CreateLogger<DataDirectoryLock>();
-
-        // Under the lock and before anything opens the files: data written by an earlier version may be readable by other users.
-        DataDirectoryPermissions.Outcome tightened;
         try
         {
-            tightened = DataDirectoryPermissions.TightenExisting(directoryLock.Directory);
+            var logger = RestrictDirectory(sp, directoryLock.Directory);
+            if (!directoryLock.IsEnforced)
+                StorageLog.DataDirectoryLockNotEnforced(logger, directoryLock.Directory);
+
+            return directoryLock;
         }
         catch
         {
             directoryLock.Dispose();
             throw;
         }
+    }
 
+    private static IServerLogger<DataDirectoryLock> RestrictDirectory(IServiceProvider sp, string directory)
+    {
+        var logger = sp.Require<IServerLoggerFactory>().CreateLogger<DataDirectoryLock>();
+        var tightened = DataDirectoryPermissions.TightenExisting(directory);
         if (tightened.Tightened > 0)
-            StorageLog.DataDirectoryPermissionsTightened(logger, directoryLock.Directory, tightened.Tightened);
+            StorageLog.DataDirectoryPermissionsTightened(logger, directory, tightened.Tightened);
 
         if (tightened.RootRefused)
-            StorageLog.DataDirectoryRootNotRestricted(logger, directoryLock.Directory);
+            StorageLog.DataDirectoryRootNotRestricted(logger, directory);
 
-        if (!directoryLock.IsEnforced)
-            StorageLog.DataDirectoryLockNotEnforced(logger, directoryLock.Directory);
-
-        return directoryLock;
+        return logger;
     }
 
     /// <summary>Registers persistence, follower-group storage, and the replica group registry on the service collection.</summary>
@@ -351,7 +369,8 @@ internal static class ServerHostingComposition
         }
 
         // Registered before every storage component: the container disposes in reverse order of creation, so the lock is released last.
-        _ = services.Own(sp => AcquireDataDirectoryLock(sp, persistence.DataDir));
+        if (args.DynamicGenesis?.Version != GenesisManifest.RangeVersion)
+            _ = services.Own(sp => AcquireDataDirectoryLock(sp, persistence.DataDir));
         _ = services.AddPersistenceServices(persistence, args.WaitForRecovery, args.MetricsEnabled);
 
         if (args.DynamicGenesis is { } genesis)
@@ -612,7 +631,7 @@ internal static class ServerHostingComposition
                 Election = sp.Find<ElectionTimerOptions>() ?? new ElectionTimerOptions(),
                 ElectionClock = sp.Require<TimeProvider>(),
                 QuorumReads = true,
-                EntryPolicy = new ReplicaEntryPolicy(genesis.ClusterId),
+                EntryPolicy = new ReplicaEntryPolicy(genesis.ClusterId, genesis.Version == GenesisManifest.RangeVersion, genesis.DataReplicaCount),
                 ExplicitMetadataGenesis = true,
                 MetadataGenesisVoters = sp.Require<CatalogReplicaLocator>().GetInitialMetadataVoters(),
             };

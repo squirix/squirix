@@ -223,7 +223,9 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
 
         var plan = placement?.Plan;
         var groupId = plan?.StorageId ?? CatalogLogCommand.GroupId;
-        var learner = metadata != null || string.Equals(placement?.Learner?.Plan.CandidateNodeId, local, StringComparison.Ordinal);
+        // Later replacements move earlier promotions into history. Only original voters
+        // may ever seed genesis, even when the most recent learner is another node.
+        var learner = metadata != null || (plan != null && !plan.Voters.AsSpan().Contains(local));
         using var guard = await _groupChanges.LockAsync(token).ConfigureAwait(false);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var groups = OpenedGroups;

@@ -69,7 +69,7 @@ public sealed class RangeGroupLifecycleTests
     private static CatalogCheckpoint Create()
     {
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Cluster, [Node("alpha"), Node("bravo"), Node("charlie")]);
-        var membership = CatalogMembership.Bootstrap(manifest, 1);
+        var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var directory = new CatalogGroupDirectory([Placement(Owner, 2), Placement(Spare, 4)], membership, 6);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         return new CatalogCheckpoint(Cluster, 6, null, membership)

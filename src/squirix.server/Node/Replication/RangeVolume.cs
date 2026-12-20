@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Storage;
 using Squirix.Server.Utils;
 
@@ -14,11 +15,16 @@ internal sealed class RangeVolume : IDisposable
     internal const string DataName = "range-data";
     internal const string PendingName = DescriptorName + ".pending";
     private const string TempName = PendingName + ".tmp";
+    private const int DescriptorSize = 29;
     private readonly DataDirectoryLock _lease;
+    private readonly VolumeState _state;
+    private readonly byte[] _agreement;
 
-    private RangeVolume(DataDirectoryLock lease)
+    private RangeVolume(DataDirectoryLock lease, VolumeState state, byte[] agreement)
     {
         _lease = lease;
+        _state = state;
+        _agreement = agreement;
         DataDirectory = Path.Join(lease.Directory, DataName);
     }
 
@@ -28,18 +34,56 @@ internal sealed class RangeVolume : IDisposable
 
     // Schema, partitioner, layout, policy, canonical format, durability, hash family, placement, protocol,
     // followed by the cluster UUID in network order. The exact same bytes bind the peer agreement.
-    internal static byte[] Agreement(Guid cluster)
-    {
-        if (cluster == Guid.Empty)
-            throw new InvalidDataException("A range volume requires a cluster UUID.");
+    internal static byte[] Agreement(Guid cluster) => CatalogJoinRequest.GetAgreement(cluster);
 
-        byte[] bytes = [.. "SQR3"u8, 1, 1, 1, 1, 3, 3, 3, 3, 2, .. cluster.ToByteArray(bigEndian: true)];
-        return bytes;
+    internal static string Preflight(string directory, Guid cluster)
+    {
+        var root = FilePathValidator.ResolveValidatedDirectoryPath(directory);
+        _ = Inspect(root, Agreement(cluster));
+        return Path.Join(root, DataName);
+    }
+
+    internal static Guid? ReadCluster(string directory)
+    {
+        var root = FilePathValidator.ResolveValidatedDirectoryPath(directory);
+        var marker = new FileInfo(Path.Join(root, DescriptorName));
+        if (!marker.Exists)
+        {
+            RejectRangeState(root);
+            return null;
+        }
+
+        if ((marker.Attributes & FileAttributes.ReparsePoint) != 0 || marker.Length != DescriptorSize)
+            throw new InvalidDataException("Invalid range cluster descriptor.");
+
+        Span<byte> bytes = stackalloc byte[DescriptorSize];
+        using var stream = marker.OpenRead();
+        stream.ReadExactly(bytes);
+        var cluster = new Guid(bytes[^16..], bigEndian: true);
+        if (Inspect(root, Agreement(cluster)) != VolumeState.Complete)
+            throw new InvalidDataException("Incomplete range cluster volume.");
+
+        return cluster;
     }
 
     internal static async Task<RangeVolume> OpenAsync(string directory, Guid cluster, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var volume = Acquire(directory, cluster);
+        try
+        {
+            await volume.InitializeAsync(token).ConfigureAwait(false);
+            return volume;
+        }
+        catch
+        {
+            volume.Dispose();
+            throw;
+        }
+    }
+
+    internal static RangeVolume Acquire(string directory, Guid cluster)
+    {
         var root = FilePathValidator.ResolveValidatedDirectoryPath(directory);
         var agreement = Agreement(cluster);
         var existing = Inspect(root, agreement);
@@ -51,33 +95,35 @@ internal sealed class RangeVolume : IDisposable
 
             // Repeat under the writer lock. A concurrent opener may have initialized another cluster.
             var state = Inspect(root, agreement);
-            if (state != VolumeState.Complete)
-            {
-                if (state < existing)
-                    throw new InvalidDataException("The cluster descriptor disappeared during startup.");
+            if (state < existing)
+                throw new InvalidDataException("The cluster descriptor disappeared during startup.");
 
-                token.ThrowIfCancellationRequested();
-                var pending = Path.Join(root, PendingName);
-                // Publish a durable intent before creating the subtree. Only an exact intent with
-                // no data can be resumed. A previously completed volume cannot be reinitialized.
-                if (state == VolumeState.Empty)
-                    await CatalogGenesisStore.PublishIdentityFileAsync(
-                        Path.Join(root, TempName), pending, agreement, token).ConfigureAwait(false);
-
-                token.ThrowIfCancellationRequested();
-                _ = DirectoryEx.CreateDirectory(Path.Join(root, DataName));
-                token.ThrowIfCancellationRequested();
-                _ = FileEx.PublishFile(pending, Path.Join(root, DescriptorName), TimeProvider.System);
-            }
-
-            token.ThrowIfCancellationRequested();
-            return new RangeVolume(lease);
+            return new RangeVolume(lease, state, agreement);
         }
         catch
         {
             lease.Dispose();
             throw;
         }
+    }
+
+    internal async Task InitializeAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_state == VolumeState.Complete)
+            return;
+
+        var root = _lease.Directory;
+        var pending = Path.Join(root, PendingName);
+        // Publish the durable intent before creating the subtree so only empty initialization can resume.
+        if (_state == VolumeState.Empty)
+            await CatalogGenesisStore.PublishIdentityFileAsync(
+                Path.Join(root, TempName), pending, _agreement, token).ConfigureAwait(false);
+
+        token.ThrowIfCancellationRequested();
+        _ = DirectoryEx.CreateDirectory(DataDirectory);
+        token.ThrowIfCancellationRequested();
+        _ = FileEx.PublishFile(pending, Path.Join(root, DescriptorName), TimeProvider.System);
     }
 
     internal static DataDirectoryLock AcquireLegacyLock(string directory)
@@ -97,8 +143,16 @@ internal sealed class RangeVolume : IDisposable
         }
     }
 
+    private static void RejectNestedMount(string root)
+    {
+        if (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(root)) is { } parent &&
+            (Path.Exists(Path.Join(parent, DescriptorName)) || Path.Exists(Path.Join(parent, PendingName))))
+            throw new InvalidDataException("A range cluster data subtree cannot be mounted independently.");
+    }
+
     private static void RejectRangeState(string root)
     {
+        RejectNestedMount(root);
         foreach (var name in new[] { DescriptorName, PendingName, TempName, DataName })
         {
             if (Path.Exists(Path.Join(root, name)))
@@ -108,6 +162,7 @@ internal sealed class RangeVolume : IDisposable
 
     private static VolumeState Inspect(string root, byte[] agreement)
     {
+        RejectNestedMount(root);
         var directory = new DirectoryInfo(root);
         directory.Refresh();
         if (!directory.Exists)

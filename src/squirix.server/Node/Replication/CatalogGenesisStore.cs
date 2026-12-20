@@ -38,6 +38,8 @@ internal sealed class CatalogGenesisStore
     internal static string ComputeDigest(GenesisManifest manifest)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest);
+        if (manifest.Version == GenesisManifest.RangeVersion)
+            bytes = [.. RangeVolume.Agreement(manifest.ClusterId), .. bytes];
         Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
         _ = SHA256.HashData(bytes, digest);
         return Convert.ToHexString(digest);

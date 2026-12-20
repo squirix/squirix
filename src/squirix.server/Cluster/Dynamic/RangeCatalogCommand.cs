@@ -17,6 +17,7 @@ internal enum RangeCatalogAction
     Drain,
     Retire,
     Policy,
+    EnrollHost,
 }
 
 internal sealed record RangeChange(
@@ -42,7 +43,8 @@ internal sealed record RangeCatalogCommand(
     ulong Decision = 0, HandoffLogPosition? Applied = null, HandoffLogPosition? Cleanup = null,
     Guid Group = default, RangeGroupLifecycleProof? Retirement = null, RangeCatalogPolicy? Policy = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Owners = default,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Ids = default)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Ids = default,
+    RangePlacementBudgetHost? Host = null)
 {
     internal bool HasShape()
     {
@@ -54,6 +56,7 @@ internal sealed record RangeCatalogCommand(
         {
             RangeCatalogAction.Initial => !Owners.IsDefaultOrEmpty && !Ids.IsDefaultOrEmpty && Ids.Length == Owners.Length &&
                 this == (empty with { Owners = Owners, Ids = Ids }),
+            RangeCatalogAction.EnrollHost => Host is { EnrolledAt: 0 } && this == (empty with { Host = Host }),
             RangeCatalogAction.Policy => Policy != null && this == (empty with { Policy = Policy }),
             RangeCatalogAction.Drain => Group != Guid.Empty && this == (empty with { Group = Group }),
             RangeCatalogAction.Retire => Retirement != null && this == (empty with { Retirement = Retirement }),

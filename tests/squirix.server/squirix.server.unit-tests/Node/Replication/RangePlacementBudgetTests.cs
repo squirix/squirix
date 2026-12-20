@@ -154,7 +154,7 @@ public sealed class RangePlacementBudgetTests
                 new(100, 100, 100, 100, 100), default, new(10, 10, 10, 10, 10)));
         }
 
-        var membership = new CatalogMembership(cluster, 2, admissions.ToImmutable());
+        var membership = new CatalogMembership(cluster, 2, admissions.ToImmutable(), rangeFormat: true);
         var plan = Plan();
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var state = new CatalogCheckpoint(cluster, 5, null, membership)

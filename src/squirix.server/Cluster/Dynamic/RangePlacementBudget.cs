@@ -16,7 +16,7 @@ internal readonly record struct RangePlacementResources(long Memory, long Disk, 
 /// <summary>Reserve external and in-flight work once. Per-replica demand includes promotion to leader during recovery.</summary>
 internal sealed record RangePlacementBudgetHost(
     string NodeId, Guid Incarnation, string Host, string Domain, bool Eligible, int ReplicaLimit, int LeaderLimit,
-    RangePlacementResources Capacity, RangePlacementResources Reserved, RangePlacementResources PerReplica)
+    RangePlacementResources Capacity, RangePlacementResources Reserved, RangePlacementResources PerReplica, ulong EnrolledAt = 0)
 {
     internal bool Fits(int count, int retained = 0) =>
         count <= ReplicaLimit &&
@@ -59,7 +59,45 @@ internal sealed record RangePlacementBudget(
         MinimumDomains == other.MinimumDomains && MinimumSurvivors == other.MinimumSurvivors &&
         Hosts.IsDefault == other.Hosts.IsDefault && Hosts.AsSpan().SequenceEqual(other.Hosts.AsSpan());
 
-    internal bool FitsExisting(CatalogCheckpoint state) => Project(state, null, null);
+    internal bool Extends(RangePlacementBudget prior, ulong previous)
+    {
+        if (Hosts.IsDefault || Hosts.Length < prior.Hosts.Length ||
+            !(this with { Hosts = prior.Hosts }).SameAs(prior) ||
+            !Hosts.AsSpan(0, prior.Hosts.Length).SequenceEqual(prior.Hosts.AsSpan()))
+            return false;
+
+        for (int i = prior.Hosts.Length; i < Hosts.Length; i++)
+        {
+            if (Hosts[i].EnrolledAt <= previous)
+                return false;
+            previous = Hosts[i].EnrolledAt;
+        }
+
+        return true;
+    }
+
+    internal bool FitsExisting(CatalogCheckpoint state)
+    {
+        if (!Project(state, null, null))
+            return false;
+
+        ulong previous = 0;
+        foreach (var host in Hosts)
+        {
+            if (host.EnrolledAt == 0 && previous == 0)
+                continue;
+
+            if (host.EnrolledAt <= previous || host.EnrolledAt > state.Revision ||
+                state.Membership?.FindAdmission(host.NodeId) is not { } admission ||
+                admission.OperationId == Guid.Empty || admission.Revision >= host.EnrolledAt ||
+                admission.Node.Incarnation != host.Incarnation)
+                return false;
+
+            previous = host.EnrolledAt;
+        }
+
+        return true;
+    }
 
     internal bool Allows(CatalogCheckpoint state, CatalogGroupPlan candidate)
     {
@@ -73,8 +111,9 @@ internal sealed record RangePlacementBudget(
     internal bool AllowsLearner(CatalogCheckpoint state, CatalogLearnerPlan learner)
     {
         if (state.Membership is not { } membership ||
-            state.Groups?.FindPlacement(learner.GroupId) is not { Proof: not null, Learner: null } placement ||
-            !learner.Matches(placement.Plan, membership) || RangeGroupLifecycle.IsDraining(state, learner.GroupId) ||
+            state.Groups?.FindPlacement(learner.GroupId) is not { Proof: not null } placement ||
+            !placement.CanAssign(learner, membership) ||
+            RangeGroupLifecycle.IsDraining(state, learner.GroupId) ||
             RangeDecisionLedger.Uses(state, learner.GroupId))
             return false;
 
@@ -114,6 +153,12 @@ internal sealed record RangePlacementBudget(
                 // A tombstone or a new configuration removes authority, not the physical copy.
                 // Retain every former replica until the catalog has explicit cleanup evidence.
                 bool retired = RangeGroupLifecycle.IsRetired(state, placement.Plan.GroupId);
+                foreach (var previous in placement.PriorLearners)
+                {
+                    if (previous.Plan.OperationId == proposed || !Retain(previous.Plan.ReplacedNodeId))
+                        return false;
+                }
+
                 if (placement.Learner is { Promotion: not null } promoted && !Retain(promoted.Plan.ReplacedNodeId))
                     return false;
 
@@ -146,7 +191,8 @@ internal sealed record RangePlacementBudget(
                 if (!Charge(pending.CandidateNodeId, false) || !HasSpread(replacement))
                     return false;
 
-                if (placement.PreferredVoter == pending.ReplacedNodeId && !ReserveLeadership(replacement[0]))
+                var preferred = replacement.Contains(placement.Plan.PreferredLeader) ? placement.Plan.PreferredLeader : replacement[0];
+                if (placement.PreferredVoter != preferred && !ReserveLeadership(preferred))
                     return false;
             }
         }

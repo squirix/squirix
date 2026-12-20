@@ -49,6 +49,14 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
             throw new InvalidDataException("Cluster genesis supports three through five data replicas.");
 
         PlacementBudget?.Validate();
+        if (PlacementBudget != null)
+        {
+            foreach (var host in PlacementBudget.Hosts)
+            {
+                if (host.EnrolledAt != 0)
+                    throw new InvalidDataException("A genesis host cannot claim a later placement decision.");
+            }
+        }
         if (PlacementBudget != null && PlacementBudget.ReplicaCount != DataReplicaCount)
             throw new InvalidDataException("Genesis data members do not match the placement replication factor.");
 
