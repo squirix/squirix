@@ -14,9 +14,6 @@ internal static class Program
 
     private static class SquirixServerProcess
     {
-        /// <summary>The Unix mode of a data directory the doctor probe creates: owner only (0700), as the server creates it.</summary>
-        private const UnixFileMode PrivateDirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-
         private const string DoctorDataDirectoryUnavailable =
             "Persistence is enabled without a data directory and the default data directory cannot be resolved, so run would refuse to start; see the Persistence line above.";
 
@@ -103,11 +100,14 @@ internal static class Program
             await WriteConsoleLineAsync(Console.Out, "  Configuration: valid").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, Configurator.IsListenPortAvailable(options.Uri) ? "  Listen port: available" : "  Listen port: NOT available (already in use)")
                          .ConfigureAwait(false);
-            var dataDirectory = await WritePersistenceStatusAsync(options, CancellationToken.None).ConfigureAwait(false);
+            var dataDirectory = await WritePersistenceStatusAsync(options).ConfigureAwait(false);
 
             // Hosting fails startup when it cannot resolve the default data directory, so doctor fails the same way.
             if (options.PersistenceEnabled && dataDirectory == null)
                 throw new InvalidOperationException(DoctorDataDirectoryUnavailable);
+
+            if (dataDirectory != null)
+                await WriteConsoleLineAsync(Console.Out, "  Data directory access: read-only inspection (write access not tested)").ConfigureAwait(false);
 
             var replicaMismatch = await WriteReplicaStatusAsync(dataDirectory, options, CancellationToken.None).ConfigureAwait(false);
             return replicaMismatch ? throw new InvalidOperationException(DoctorReplicaMismatch) : 0;
@@ -146,7 +146,7 @@ internal static class Program
             var options = await LoadOptionsAsync(command).ConfigureAwait(false);
             var server = await SquirixServer.StartAsync(options, CancellationToken.None).ConfigureAwait(false);
             await using var lifetime = server.ConfigureAwait(false);
-            await WriteRunServerStatusAsync(command, options, server.ManagementUri, CancellationToken.None).ConfigureAwait(false);
+            await WriteRunServerStatusAsync(command, options, server.ManagementUri).ConfigureAwait(false);
             if (server.RespUri is { } resp)
                 await WriteConsoleLineAsync(Console.Out, $"[Squirix.Server] RESP: {resp}").ConfigureAwait(false);
             await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, server.ApplicationStopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -173,14 +173,13 @@ internal static class Program
             return 0;
         }
 
-        /// <summary>Writes the persistence lines and probes the data directory hosting uses, including the default one when none is set.</summary>
+        /// <summary>Reports the effective persistence directory without creating or changing any files.</summary>
         /// <param name="options">The loaded server options.</param>
-        /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>
         /// The inspected data directory; <see langword="null" /> when persistence is disabled, or when no data directory is set and
         /// the default one cannot be resolved.
         /// </returns>
-        private static async Task<string?> WritePersistenceStatusAsync(SquirixServerOptions options, CancellationToken cancellationToken)
+        private static async Task<string?> WritePersistenceStatusAsync(SquirixServerOptions options)
         {
             if (!options.PersistenceEnabled)
             {
@@ -201,25 +200,6 @@ internal static class Program
 
             var source = string.IsNullOrWhiteSpace(options.DataDirectory) ? ", default" : string.Empty;
             await WriteConsoleLineAsync(Console.Out, $"  Persistence: enabled (data dir: {dataDirectory}{source})").ConfigureAwait(false);
-            try
-            {
-                _ = OperatingSystem.IsWindows()
-                    ? Directory.CreateDirectory(dataDirectory)
-                    : Directory.CreateDirectory(dataDirectory, PrivateDirectoryMode);
-                var probe = Configurator.ResolveValidatedFilePath(Path.Join(dataDirectory, ".squirix-doctor-probe"));
-                await File.WriteAllTextAsync(probe, string.Empty, cancellationToken).ConfigureAwait(false);
-                File.Delete(probe);
-                await WriteConsoleLineAsync(Console.Out, "  Data directory access: writable").ConfigureAwait(false);
-            }
-            catch (IOException ex)
-            {
-                await WriteConsoleLineAsync(Console.Out, $"  Data directory access: NOT writable ({ex.Message})").ConfigureAwait(false);
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                await WriteConsoleLineAsync(Console.Out, $"  Data directory access: NOT writable ({ex.Message})").ConfigureAwait(false);
-            }
-
             return dataDirectory;
         }
 
@@ -243,7 +223,7 @@ internal static class Program
             return report.HasMismatch;
         }
 
-        private static async Task WriteRunServerStatusAsync(SquirixServerCommand command, SquirixServerOptions options, Uri management, CancellationToken cancellationToken)
+        private static async Task WriteRunServerStatusAsync(SquirixServerCommand command, SquirixServerOptions options, Uri management)
         {
             await WriteConsoleLineAsync(Console.Out, "[Squirix.Server] Server is ready.").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  URL: {options.Uri}").ConfigureAwait(false);
@@ -251,7 +231,7 @@ internal static class Program
             if (options.MetricsEnabled && options.PrometheusMetricsEnabled)
                 await WriteConsoleLineAsync(Console.Out, $"  Metrics endpoint: {new Uri(management, options.PrometheusMetricsPath)}").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  Node ID: {options.NodeId}").ConfigureAwait(false);
-            _ = await WritePersistenceStatusAsync(options, cancellationToken).ConfigureAwait(false);
+            _ = await WritePersistenceStatusAsync(options).ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, $"  Settings: {ResolveSettingsPath(command) ?? "<defaults>"}").ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out).ConfigureAwait(false);
             await WriteConsoleLineAsync(Console.Out, "Client:").ConfigureAwait(false);

@@ -168,9 +168,27 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
 
         _ = await Assert.That(exitCode).IsEqualTo(0);
         _ = await Assert.That(output).Contains($"  Persistence: enabled (data dir: {dataDir}, default)", StringComparison.Ordinal);
-        _ = await Assert.That(output).Contains("  Data directory access: writable", StringComparison.Ordinal);
+        _ = await Assert.That(output).Contains("  Data directory access: read-only inspection", StringComparison.Ordinal);
+        _ = await Assert.That(Directory.Exists(dataDir)).IsFalse();
         _ = await Assert.That(output).Contains("  Replication: not activated", StringComparison.Ordinal);
         _ = await Assert.That(output).DoesNotContain("Error:", StringComparison.Ordinal);
+    }
+
+    /// <summary>The offline command must not create or overwrite a probe before refusing unknown data.</summary>
+    [Test]
+    public async Task DoctorPreservesUnrecognizedVolume(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-doctor-unknown");
+        var settings = await WriteSettingsAsync(dir, 3, cancellationToken);
+        var data = Directory.CreateDirectory(Path.Join(dir, "data"));
+        var probe = Path.Join(data.FullName, ".squirix-doctor-probe");
+        await File.WriteAllTextAsync(probe, "preserve", cancellationToken);
+
+        var (exit, output) = await RunDoctorAsync(settings, null, true, cancellationToken);
+        _ = await Assert.That(exit).IsEqualTo(1);
+        _ = await Assert.That(output).Contains("Missing range cluster descriptor", StringComparison.Ordinal);
+        _ = await Assert.That(await File.ReadAllTextAsync(probe, cancellationToken)).IsEqualTo("preserve");
+        _ = await Assert.That(data.GetFileSystemInfos().Length).IsEqualTo(1);
     }
 
     /// <summary>Verifies doctor reports a group fingerprint disagreeing with settings and exits with code 1.</summary>
@@ -440,10 +458,27 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
             return new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}:5001"), new Uri($"https://{id}:6001"), new Uri($"rediss://{id}:7001"));
         }
 
-        var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, new Guid(0x15a492b1, 0x65d2, 0x48ce, 0x91, 0xfd, 0x52, 0xaa, 0xf3, 0x76, 0x39, 0xa1), [Voter("n1"), Voter("n2"), Voter("n3")]);
+        static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
+            new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32,
+                new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+
+        var voters = new[] { Voter("n1"), Voter("n2"), Voter("n3") };
+        var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Guid.Parse(ClusterId), [.. voters])
+        {
+            InitialGroups = 1,
+            PlacementBudget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(voters[0]), Host(voters[1]), Host(voters[2])]),
+        }.Canonicalize();
+        using var volume = await RangeVolume.OpenAsync(dir, manifest.ClusterId, token);
+        dir = volume.DataDirectory;
         var file = await new CatalogGenesisStore(dir).AuthorizeAsync("n1", manifest, token);
         var members = CatalogMembership.Bootstrap(manifest, 1);
-        await new CatalogCheckpointStore(dir).WriteAsync(new CatalogCheckpoint(manifest.ClusterId, 1, null, members), token);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
+        {
+            Budget = manifest.PlacementBudget,
+            NamespaceQuota = RangeNamespaceQuota.From(manifest),
+        };
+        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 1, null, members) { Ranges = new RangeCatalogState(0, [], metadata) };
+        await new CatalogCheckpointStore(dir, rangeFormat: true).WriteAsync(checkpoint, token);
         var digest = mismatch ? new byte[32] : Convert.FromHexString(file.Digest);
         const string group = CatalogLogCommand.GroupId;
         var meta = new GroupLogMetadata(group, digest, 1, 9, string.Empty, 10, 7, GroupMemberState.Complete, false);
