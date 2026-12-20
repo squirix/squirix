@@ -63,7 +63,8 @@ internal readonly record struct QuorumContactState
         if (reply.ReplyTerm > Term)
             return Follow(reply.ReplyTerm);
 
-        if (Role != NodeRole.Leader || reply.RequestTerm != Term || reply.Verdict == QuorumProbeVerdict.Refused)
+        if (Role != NodeRole.Leader || reply.RequestTerm != Term || reply.Verdict == QuorumProbeVerdict.Refused ||
+            (reply.ReplyTerm != Term && reply.Verdict is QuorumProbeVerdict.Accepted or QuorumProbeVerdict.LogMismatch))
             return this;
 
         var bit = 1 << reply.Slot;

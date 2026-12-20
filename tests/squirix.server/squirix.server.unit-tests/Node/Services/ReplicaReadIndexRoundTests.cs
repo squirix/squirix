@@ -20,7 +20,7 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// The read-index rounds of a leader pipeline in term 2, led from slot 0: a round completes once enough followers to form a
 /// majority with the leader answered in the term to a request sent after the round started, and fails for good on a higher term or when the pipeline closes.
 /// </summary>
-public sealed class ReplicaReadIndexRoundTests : ServerUnitTestBase
+public sealed partial class ReplicaReadIndexRoundTests : ServerUnitTestBase
 {
     private const ulong Term = 2UL;
     private const int ThreeReplicas = 3;
@@ -163,7 +163,7 @@ public sealed class ReplicaReadIndexRoundTests : ServerUnitTestBase
         var gateway = new HeldGateway();
         var rounds = new ReplicaReadIndexRound(Term, ThreeReplicas, 0);
         var header = new ReplicaRpcHeader("n1", new byte[] { 9, 8, 7 }, 1, Term, "n1", "n1");
-        var sender = new ReplicaFollowerSender(rounds.Observing(gateway, ["n1", "n2", "n3"]), "n2", in header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System };
+        var sender = new ReplicaFollowerSender(rounds.Observing(gateway, ["n1", "n2", "n3"], in header), "n2", in header, 0, 0, HangGuard) { TimeProvider = TimeProvider.System };
         try
         {
             var idle = sender.TryEnqueueHeartbeat(0UL);

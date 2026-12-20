@@ -109,19 +109,24 @@ internal sealed class ReplicaReadIndexRound
         }
     }
 
-    /// <summary>Wraps the follower transport of the pipeline senders, so every reply counts toward the rounds started before its request.</summary>
+    /// <summary>Only the pipeline's own senders can contribute contact to the round active when they sent a request.</summary>
     /// <param name="inner">The follower transport.</param>
     /// <param name="members">The group members in slot order.</param>
+    /// <param name="header">The immutable request identity shared by this pipeline's follower senders.</param>
     /// <returns>The observing transport.</returns>
-    internal IReplicaRpcGateway Observing(IReplicaRpcGateway inner, string[] members)
+    internal IReplicaRpcGateway Observing(IReplicaRpcGateway inner, string[] members, in ReplicaRpcHeader header)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(members);
-        return new ObservingGateway(this, inner, members);
+        if (header.Term != _term || members.Length != _voting.SlotCount || header.LeaderNodeId != members[_leaderSlot] ||
+            header.SenderNodeId != header.LeaderNodeId || string.IsNullOrEmpty(header.GroupId))
+            throw new ArgumentException("Read observer requires the current pipeline identity.", nameof(header));
+
+        return new ObservingGateway(this, inner, members, in header);
     }
 
     /// <summary>Gets the ticket of a request about to be sent: the sequence number of the last round started.</summary>
-    /// <returns>The ticket; a reply counts only toward rounds whose sequence number is at most the ticket of its request.</returns>
+    /// <returns>The ticket; a reply counts only toward the exact round of its request.</returns>
     internal long Ticket() => Volatile.Read(ref _started);
 
     /// <summary>Counts a follower reply toward the round in flight, or fails every round on a higher term.</summary>
@@ -149,7 +154,7 @@ internal sealed class ReplicaReadIndexRound
         TaskCompletionSource? idle;
         lock (_sync)
         {
-            if (_current is not { } round || ticket < round.Sequence)
+            if (_current is not { } round || ticket != round.Sequence)
                 return;
 
             round.Acknowledged |= 1UL << slot;
@@ -279,12 +284,14 @@ internal sealed class ReplicaReadIndexRound
     [Immutable]
     private sealed class ObservingGateway : IReplicaRpcGateway
     {
+        private readonly ReplicaRpcHeader _header;
         private readonly IReplicaRpcGateway _inner;
         private readonly string[] _members;
         private readonly ReplicaReadIndexRound _rounds;
 
-        internal ObservingGateway(ReplicaReadIndexRound rounds, IReplicaRpcGateway inner, string[] members)
+        internal ObservingGateway(ReplicaReadIndexRound rounds, IReplicaRpcGateway inner, string[] members, in ReplicaRpcHeader header)
         {
+            _header = header;
             _rounds = rounds;
             _inner = inner;
             _members = members;
@@ -292,6 +299,10 @@ internal sealed class ReplicaReadIndexRound
 
         public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
         {
+            // A mismatched sender must not solicit a reply for another group on this pipeline's behalf.
+            if (header != _header)
+                return new FollowerLogAppendResult(false, FollowerLogRefusal.TopologyMismatch, 0, 0);
+
             var ticket = _rounds.Ticket();
             var result = await _inner.AppendEntriesAsync(nodeId, header, batch, cancellationToken).ConfigureAwait(false);
             var slot = Array.IndexOf(_members, nodeId);

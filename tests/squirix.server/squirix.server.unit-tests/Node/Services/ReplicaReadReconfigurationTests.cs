@@ -95,7 +95,8 @@ public sealed class ReplicaReadReconfigurationTests : ServerUnitTestBase
             {
                 Replies = (slot, _) => _heartbeats[slot - 1].Observed.TrySetResult(),
             };
-            var senders = ReplicaFollowerSenders.Create(rounds.Observing(this, _members), _members, 0, in status, in header, in timing, static _ => { });
+            var gateway = rounds.Observing(this, _members, in header);
+            var senders = ReplicaFollowerSenders.Create(gateway, _members, 0, in status, in header, in timing, static _ => { });
             var lagging = new ReplicaLaggingFollowers(status.GroupId, new ReplicaEligibility(_members.Length), new ReplicaRepairQueue(_members.Length), NullLogger.Instance);
             var applier = new ReplicaGroupApplier(new ReplicaOwnerTestKit.StubCache(), NullLogger.Instance);
             _pipeline = new ReplicaGroupCommitPipeline(applier, IFollowerLog.Mock(MockBehavior.Strict).Object, senders, ("n1", 0), lagging, in status, status.CurrentTerm)

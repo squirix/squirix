@@ -269,7 +269,8 @@ internal static class ReplicaReadinessProbe
         _ = eligibility.TryMarkCatchingUp(replicaIndex, in hint);
     }
 
-    private static ReplicaProbeResult Classify(in FollowerLogAppendResult response) =>
+    private static ReplicaProbeResult Classify(ulong requestTerm, in FollowerLogAppendResult response) =>
+        response.HasForeignLogTerm(requestTerm) ? new ReplicaProbeResult(ReplicaProbeKind.Refused, 0) :
         (response.Success, response.RefusalCode) switch
         {
             (true, _) => new ReplicaProbeResult(ReplicaProbeKind.Accepted, response.LastLogIndex),
@@ -308,7 +309,7 @@ internal static class ReplicaReadinessProbe
         if (observer.Election is { } election)
             RecordReply(election, target.Slot, header.Term, in response, observer.Voting);
 
-        return (target.Slot, Classify(in response));
+        return (target.Slot, Classify(header.Term, in response));
     }
 
     private static ReplicaProgress TailProgress(in FollowerLogStatus leader, ReadOnlyMemory<byte> fingerprint, ulong generation) =>

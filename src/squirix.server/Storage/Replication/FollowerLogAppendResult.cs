@@ -20,6 +20,11 @@ internal readonly record struct FollowerLogAppendResult(bool Success, string Ref
     /// <summary>Gets the local monotonic timestamp taken before sending the sampled request, or zero without a sample.</summary>
     internal long SentTimestamp { get; init; }
 
+    // A ready log must have persisted the requested term. An incomplete copy
+    // can still report an older durable term while awaiting repair.
+    internal bool HasForeignLogTerm(ulong requestTerm) =>
+        CurrentTerm != requestTerm && (Success || RefusalCode == FollowerLogRefusal.LogMismatch);
+
     /// <summary>Tells whether the reply shows that the sender is the current leader of the copy.</summary>
     /// <param name="requestTerm">The term of the append request.</param>
     /// <returns>
@@ -27,7 +32,6 @@ internal readonly record struct FollowerLogAppendResult(bool Success, string Ref
     /// leader only lacks entries or waits for a state transfer.
     /// </returns>
     internal bool ShowsLeader(ulong requestTerm) =>
-        Success ||
-        string.Equals(RefusalCode, FollowerLogRefusal.LogMismatch, StringComparison.Ordinal) ||
+        (CurrentTerm == requestTerm && (Success || RefusalCode == FollowerLogRefusal.LogMismatch)) ||
         (string.Equals(RefusalCode, FollowerLogRefusal.Incomplete, StringComparison.Ordinal) && CurrentTerm <= requestTerm);
 }

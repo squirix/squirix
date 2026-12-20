@@ -923,7 +923,7 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
                 Backlog.Complete(batch, in appendResult, _owner.NodeId);
 
                 // After the entries are answered: an observer that throws faults only this request task, never an acknowledged entry.
-                _owner.ReplyObserver?.Invoke(_owner.ReplicaIndex, result);
+                _owner.ReplyObserver?.Invoke(_owner.ReplicaIndex, appendResult);
             }
             finally
             {
@@ -972,7 +972,8 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             var accepted = false;
             try
             {
-                var result = await AppendAsync(heartbeat, CancellationToken.None).ConfigureAwait(false);
+                var reply = await AppendAsync(heartbeat, CancellationToken.None).ConfigureAwait(false);
+                var result = ValidateAppend(in heartbeat, in reply);
                 accepted = result.Success;
                 _owner.ReplyObserver?.Invoke(_owner.ReplicaIndex, result);
             }
@@ -987,12 +988,13 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         // requested term and a durable prefix covering every entry before crediting the queue.
         private static FollowerLogAppendResult ValidateAppend(in FollowerBatch batch, in FollowerLogAppendResult result)
         {
+            if (result.HasForeignLogTerm(batch.LeaderTerm))
+                return result with { Success = false, RefusalCode = FollowerLogRefusal.StaleTerm };
             if (!result.Success)
                 return result;
-            if (result.CurrentTerm != batch.LeaderTerm)
-                return result with { Success = false, RefusalCode = FollowerLogRefusal.StaleTerm };
 
-            return batch.Entries.Count > 0 && result.LastLogIndex < batch.Entries[^1].LogIndex
+            var required = batch.Entries.Count == 0 ? batch.PrevLogIndex : batch.Entries[^1].LogIndex;
+            return result.LastLogIndex < required
                 ? result with { Success = false, RefusalCode = FollowerLogRefusal.LogMismatch }
                 : result;
         }

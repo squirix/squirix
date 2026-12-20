@@ -203,7 +203,7 @@ internal static class ReplicaGroupCommitterStarts
             var replies = committer.CreateReplyObserver(committer.MemberPressure, (header.Term, status.VotingConfiguration));
             var log = committer.Log;
             return ReplicaFollowerSenders.Create(
-                rounds?.Observing(committer.Gateway, members) ?? committer.Gateway,
+                rounds?.Observing(committer.Gateway, members, in header) ?? committer.Gateway,
                 members,
                 leaderIndex,
                 in status,

@@ -204,6 +204,7 @@ internal static class ConformanceTestKit
     {
         private readonly TaskCompletionSource<FollowerLogAppendResult>?[] _busy;
         private readonly IReplicaRpcGateway _gateway;
+        private readonly ReplicaRpcHeader _header;
         private readonly int _leaderSlot;
         private readonly string[] _members;
         private readonly List<Task> _pending = [];
@@ -228,7 +229,8 @@ internal static class ConformanceTestKit
                 _members[slot] = string.Create(CultureInfo.InvariantCulture, $"node-{slot}");
 
             _round = new ReplicaReadIndexRound(term, replies.Length, leaderSlot);
-            _gateway = _round.Observing(this, _members);
+            _header = new ReplicaRpcHeader("probe", default, 1, term, _members[leaderSlot], _members[leaderSlot]);
+            _gateway = _round.Observing(this, _members, in _header);
             for (var slot = 0; slot < replies.Length; slot++)
             {
                 if (slot == leaderSlot || replies[slot] != FollowerReply.Busy)
@@ -294,7 +296,8 @@ internal static class ConformanceTestKit
 
         private void Send(int slot)
         {
-            var request = _gateway.AppendEntriesAsync(_members[slot], default, default, CancellationToken.None);
+            var batch = new FollowerBatch([], _header.LeaderNodeId, _term, 1, _term, 1);
+            var request = _gateway.AppendEntriesAsync(_members[slot], _header, batch, CancellationToken.None);
             lock (_sync)
                 _pending.Add(request);
         }

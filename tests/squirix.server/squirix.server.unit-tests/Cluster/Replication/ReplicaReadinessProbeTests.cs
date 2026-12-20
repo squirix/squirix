@@ -216,6 +216,39 @@ public sealed class ReplicaReadinessProbeTests
         _ = await Assert.That(refused.ParamName).IsEqualTo("budget.AnswersNeeded");
     }
 
+    /// <summary>A recycled index in another term grants neither a contact nor a verified prefix.</summary>
+    [Test]
+    [Arguments(1, true)]
+    [Arguments(1, false)]
+    [Arguments(3, true)]
+    [Arguments(3, false)]
+    public async Task ForeignTermDoesNotEndRoundOrAdmitReplica(int term, bool success)
+    {
+        var time = new FakeTimeProvider();
+        var options = new ElectionTimerOptions { ElectionTimeout = TimeSpan.FromMilliseconds(500), JitterSeed = 5UL };
+        var state = new ReplicaGroupState(3, options, time);
+        state.SetElectionDriven(true);
+        _ = state.BecomeLeader(2UL);
+        time.Advance(options.ElectionTimeout);
+        var followers = new ScriptedFollowers();
+        followers.Answer("n2", new FollowerLogAppendResult(success, success ? string.Empty : RefusalCodes.LogMismatch, (ulong)term, 3));
+        var healthy = followers.Hang("n3");
+        var probing = ProbeAsync(followers, [false, true, true], 1, CancellationToken.None, state, 2UL);
+        var waiting = !probing.IsCompleted;
+        var staleContact = state.HasQuorumContact(0, options.ElectionTimeout);
+        _ = healthy.TrySetResult(new FollowerLogAppendResult(true, string.Empty, 2, 3));
+        var results = await probing;
+        var eligibility = ReadyLeader(3);
+        var leader = new FollowerLogStatus(GroupId, Fingerprint, 1, 2, string.Empty, 3, 1, 1, 0, FollowerLogReadiness.Ready, GroupMemberState.Complete);
+        ReplicaReadinessProbe.ApplyAll(eligibility, 0, results, in leader, Fingerprint, 1, null);
+
+        _ = await Assert.That(waiting).IsTrue();
+        _ = await Assert.That(staleContact).IsFalse();
+        _ = await Assert.That(state.HighestObservedTerm).IsEqualTo(term > 2 ? 3UL : 2UL);
+        _ = await Assert.That((results[1].Kind, results[2].Kind)).IsEqualTo((ReplicaProbeKind.Refused, ReplicaProbeKind.Accepted));
+        _ = await Assert.That(eligibility.CanCountInWriteQuorum(1)).IsFalse();
+    }
+
     /// <summary>A follower given up at the launch of an elected leadership records no contact, so it cannot form a majority with the leader.</summary>
     /// <returns>An asynchronous operation.</returns>
     [Test]
@@ -228,7 +261,7 @@ public sealed class ReplicaReadinessProbeTests
         _ = state.BecomeLeader(2UL);
         time.Advance(options.ElectionTimeout);
         var followers = new ScriptedFollowers();
-        followers.Answer("n2", new FollowerLogAppendResult(true, string.Empty, 1, 3));
+        followers.Answer("n2", new FollowerLogAppendResult(true, string.Empty, 2, 3));
         _ = followers.Hang("n3");
         _ = followers.Hang("n4");
         _ = followers.Hang("n5");

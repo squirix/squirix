@@ -23,6 +23,25 @@ public sealed class QuorumContactModelTests
     }
 
     [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    public async Task OldDurableTermDoesNotConfirmCurrentProbe(int rf)
+    {
+        foreach (var verdict in new[] { QuorumProbeVerdict.Accepted, QuorumProbeVerdict.LogMismatch })
+        {
+            var leader = QuorumContactState.Start(rf).Advance();
+            for (int slot = 1; slot < rf; slot++)
+                leader = leader.Receive(new QuorumProbeReply(slot, 2, 1, verdict));
+            _ = await Assert.That(leader.HasWriteQuorum).IsFalse();
+            _ = await Assert.That(leader.HasRecentContact(1)).IsFalse();
+            _ = await Assert.That(leader.Advance().CheckQuorum().Role).IsEqualTo(NodeRole.Follower);
+            var repairing = leader.Receive(new QuorumProbeReply(1, 2, 1, QuorumProbeVerdict.Incomplete));
+            _ = await Assert.That(repairing.HasRecentContact(1)).IsTrue();
+            _ = await Assert.That(repairing.CanCountInWriteQuorum(1)).IsFalse();
+        }
+    }
+
+    [Test]
     public async Task PreviousTermReplyCannotRefreshContact()
     {
         var leader = QuorumContactState.Start(3)
