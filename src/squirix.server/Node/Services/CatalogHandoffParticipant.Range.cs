@@ -75,11 +75,12 @@ internal sealed partial class CatalogHandoffParticipant
         else if (request.Action == RangePeerAction.Export)
         {
             if (record == null || request.Record == null || !record.Encode().AsSpan().SequenceEqual(request.Record.Encode()) ||
-                reservation.Decision != 0 || leader.Applier.RangeParticipant is not RangeParticipant participant)
+                reservation.Decision != 0 || leader.Applier.RangeParticipant is not RangeParticipant participant ||
+                !leader.Registry.TryGetLog(leader.GroupId, out var sourceLog) || !sourceLog.Idempotency.OutcomesRebuilt)
                 return null;
 
             var part = await _sessions.ReadPartAsync(peer, request, pipeline.Term, participant.ExportAsync, token).ConfigureAwait(false);
-            if (part == null)
+            if (part == null || !sourceLog.Idempotency.OutcomesRebuilt)
                 return null;
 
             (bytes, length) = part.Value;

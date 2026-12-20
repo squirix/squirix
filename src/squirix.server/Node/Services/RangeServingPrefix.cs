@@ -17,7 +17,15 @@ internal sealed class RangeServingPrefix
     {
         _image = image;
         _replay = replay ?? image.Restore();
+        ControlPrefix = this;
     }
+
+    // Only validated data mutations may inherit the preceding control boundary. They cannot
+    // change frozen keys, their receipts, grants or floors. Never use this for serving reads.
+    internal RangeServingPrefix ControlPrefix { get; private init; }
+
+    internal RangeServingPrefix AfterMutation(RangeGroupImage image, RangeTransferReplay replay) =>
+        new(image, replay) { ControlPrefix = this.ControlPrefix };
 
     internal RangeGroupImage Image => _image;
 

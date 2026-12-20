@@ -54,7 +54,8 @@ internal sealed partial class RangeParticipant
             throw ServerOpContract.SlotTransferInProgress();
 
         var frontier = await _payload.PlanBatchAsync(id, prefix.Image, maximumKeys, byteBudget, token).ConfigureAwait(false);
-        if (Volatile.Read(ref _applying) || !ReferenceEquals(prefix, Volatile.Read(ref _current)) || !CanPlan(_catalog(), id))
+        // This is a cursor hint only. The export enumerates the exact interval again after freeze.
+        if (!SameControl(prefix) || !CanPlan(_catalog(), id))
             throw ServerOpContract.SlotTransferInProgress();
 
         return frontier;

@@ -61,14 +61,26 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             return;
 
         var copy = await _payload.PrepareAsync(id, prefix.Image.Applied, token).ConfigureAwait(false);
-        if (copy != null && !Volatile.Read(ref _applying) && ReferenceEquals(prefix, Volatile.Read(ref _current)))
+        if (copy != null && SameControl(prefix))
             Volatile.Write(ref _speculative, copy);
+    }
+
+    private bool SameControl(RangeServingPrefix prefix) =>
+        !Volatile.Read(ref _applying) && ReferenceEquals(prefix.ControlPrefix, Volatile.Read(ref _current)?.ControlPrefix) &&
+        !Volatile.Read(ref _applying);
+
+    internal void InvalidateForInstall()
+    {
+        Volatile.Write(ref _applying, true);
+        Volatile.Write(ref _current, null);
+        Volatile.Write(ref _speculative, null);
     }
 
     internal async Task<Stream> ExportAsync(RangeTransferRecord freeze, CancellationToken token)
     {
         var log = _log ?? throw ServerOpContract.SlotTransferInProgress();
-        var prefix = Volatile.Read(ref _current) ?? throw ServerOpContract.SlotTransferInProgress();
+        // Pin the durable control image, not a later unrelated write that may still await a flush.
+        var prefix = Volatile.Read(ref _current)?.ControlPrefix ?? throw ServerOpContract.SlotTransferInProgress();
         var status = await log.GetStatusAsync(token).ConfigureAwait(false);
         var pin = new RangeBatchPin(prefix.Image, status, prefix.Image.Applied, true, false)
         {
@@ -91,8 +103,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         }
 
         RangeBatchPin? Current() =>
-            !Volatile.Read(ref _applying) && ReferenceEquals(prefix, Volatile.Read(ref _current)) &&
-            ReferenceEquals(log, _log) ? pin : null;
+            SameControl(prefix) && ReferenceEquals(log, _log) ? pin : null;
     }
 
     internal RangeInstall? ValidateInstall(in GroupSnapshot snapshot)
@@ -130,9 +141,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
     public async ValueTask<RangeServingPrefix?> RestoreAsync(IFollowerLog log, ulong appliedIndex, CancellationToken token)
     {
-        Volatile.Write(ref _applying, true);
-        Volatile.Write(ref _current, null);
-        Volatile.Write(ref _speculative, null);
+        InvalidateForInstall();
         _log = log;
         if (!Guid.TryParseExact(log.GroupId, "N", out var id) || id != _group)
             throw new InvalidDataException("A range participant cannot restore another group.");
@@ -241,7 +250,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
         var replay = prefix.ForkReplay();
         replay.CompletePrefix(position);
-        var next = new RangeServingPrefix(image with { Applied = position }, replay);
+        var next = prefix.AfterMutation(image with { Applied = position }, replay);
         var effect = ReplicaCacheApplier.Resolve(in record, out var value, out var encodedLength);
         if (cache != null)
         {

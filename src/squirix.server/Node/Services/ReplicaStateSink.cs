@@ -164,6 +164,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         var work = _work[groupId];
         if (work.Cursor == null)
         {
+            if (work.Install != null && _appliers.For(groupId).RangeParticipant is RangeParticipant participant)
+                participant.InvalidateForInstall();
             await _appliers.WaitForReplayEffectsAsync(cancellationToken).ConfigureAwait(false);
             work.Cursor = (work.Install?.Walk(_entries) ?? _entries.EnumerateKeysAsync(groupId, CancellationToken.None))
                 .GetAsyncEnumerator(CancellationToken.None);

@@ -38,7 +38,19 @@ public sealed partial class RangeHandoffElectionTests
     /// <summary>A replacement resumes the committed chunk while a disjoint move can complete without that leader.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
-    public async Task ReplacesTargetDuringConcurrentMoves(CancellationToken token)
+    public Task ReplacesTargetDuringConcurrentMoves(CancellationToken token) =>
+        ExerciseConcurrentMovesAsync(false, false, token);
+
+    /// <summary>Two live reservations involve the same failing voter group in opposite roles or as both targets.</summary>
+    /// <param name="reverse">Move A to B while moving B to A, or move C to A while moving B to A.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public Task ReplacesSharedLeaderDuringConcurrentMoves(bool reverse, CancellationToken token) =>
+        ExerciseConcurrentMovesAsync(true, reverse, token);
+
+    private static async Task ExerciseConcurrentMovesAsync(bool shared, bool reverse, CancellationToken token)
     {
         using var root = new TempDirectory("range-election");
         await using var control = new Group(root, Metadata);
@@ -67,8 +79,16 @@ public sealed partial class RangeHandoffElectionTests
 
         clock.Advance(TimeSpan.FromSeconds(1));
         scheduler.Observe(true, HandoffPressure.None);
+        var other = shared ? Move(30, Right, A) : Independent;
+        if (reverse)
+        {
+            await ReserveAsync(other);
+            await DrainAsync(other);
+            other = Move(70, other.Successors[0], B);
+        }
+
         await ReserveAsync(Back);
-        await ReserveAsync(Independent);
+        await ReserveAsync(other);
         var stale = new RangeCatalogCommand(RangeCatalogAction.Abort, catalog.Revision, Back);
         await AdvanceAsync(Back);
         var held = AdvanceAsync(Back);
@@ -80,12 +100,23 @@ public sealed partial class RangeHandoffElectionTests
                 throw new InvalidOperationException("The first chunk was not held.");
             }
 
+            if (shared)
+            {
+                await AdvanceAsync(other);
+                var heldSource = groups[other.Parents[0].Owner].Read(RangeHandoffProof.Identity(Cluster, other));
+                _ = await Assert.That(heldSource!.Step).IsEqualTo(RangeTransferStep.Freeze);
+                _ = await Assert.That(held.IsCompleted).IsFalse();
+            }
+
             ulong oldTerm = a.Term;
             await a.IsolateAsync(token);
             _ = await Assert.That(a.Authorized).IsFalse();
             var frozen = RangeHandoffProof.Identity(Cluster, Back);
             _ = await Assert.That(() => a.Read(frozen)).Throws<InvalidOperationException>();
-            await DrainAsync(Independent);
+            if (shared)
+                await a.ReplaceAsync(token);
+            await DrainAsync(other);
+            _ = await Assert.That(held.IsCompleted).IsFalse();
             await control.IsolateAsync(token);
             await control.ReplaceAsync(token);
             catalog = await control.RecoverCatalogAsync(token);
@@ -95,8 +126,9 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That((await control.DecideAsync(catalog, conflict, token)).Revision).IsEqualTo(catalog.Revision);
             _ = await Assert.That(RangeHandoffWorker.Pending(catalog).Count).IsEqualTo(1);
             _ = await Assert.That(catalog.Ranges!.Routes[0]).IsEqualTo(First.Successors[0]);
-            _ = await Assert.That(catalog.Ranges.Routes[1]).IsEqualTo(Independent.Successors[0]);
-            await a.ReplaceAsync(token);
+            _ = await Assert.That(catalog.Ranges.Routes[1]).IsEqualTo(other.Successors[0]);
+            if (!shared)
+                await a.ReplaceAsync(token);
             _ = await Assert.That(a.Term).IsGreaterThan(oldTerm);
             _ = await Assert.That(a.Read(frozen)!.Sequence).IsEqualTo(1);
         }
@@ -108,7 +140,7 @@ public sealed partial class RangeHandoffElectionTests
 
         await DrainAsync(Back);
         _ = await Assert.That(catalog.Ranges!.Routes[0]).IsEqualTo(Back.Successors[0]);
-        _ = await Assert.That(catalog.Ranges.Routes[1]).IsEqualTo(Independent.Successors[0]);
+        _ = await Assert.That(catalog.Ranges.Routes[1]).IsEqualTo(other.Successors[0]);
         _ = await Assert.That(RangeHandoffWorker.Pending(catalog).Count).IsEqualTo(0);
         var final = a.Read(RangeHandoffProof.Identity(Cluster, Back))!;
         _ = await Assert.That(final.Step).IsEqualTo(RangeTransferStep.Publish);

@@ -3,10 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
-using Squirix.Server.Core;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -69,10 +68,11 @@ public sealed partial class RangeHandoffElectionTests
         var second = source.Read(other)!;
         _ = await Assert.That(second.Freeze.Index).IsGreaterThan(earlier.Freeze.Index);
 
+        await FinishAsync(other);
+        var retired = source.Read(other)!;
         await source.IsolateAsync(token);
         await source.ReplaceAsync(token);
-        await FinishAsync(other);
-        await source.RejectLaggingVoteAsync(second.Position, token);
+        await source.RejectLaggingVoteAsync(retired.Position, token);
         var pinned = await RestoreAsync(source, A);
         _ = await Assert.That(pinned.ForkReplay().Latest(other.Attempt)!.Step).IsEqualTo(RangeTransferStep.Retire);
         _ = await Assert.That(pinned.ForkReplay().Pins(earlier.Freeze.Index)).IsTrue();
@@ -101,6 +101,13 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(activation.Step).IsEqualTo(RangeTransferStep.Activate);
         _ = await Assert.That(activation.Seal).IsEqualTo(seal.Position);
         _ = await Assert.That(activation.Position.Term).IsEqualTo(target.Term);
+        var baseline = await target.LeaderLog.ReadRangeImageAsync(token);
+        _ = await Assert.That(async () => await RangeParticipantStage.RecoverAsync(baseline, activation,
+            async (index, ct) =>
+            {
+                var batch = await target.LeaderLog.ReadEntriesAsync(index, 1, ct);
+                return index == seal.Position.Index - 1 ? batch with { Entries = [] } : batch;
+            }, token)).Throws<InvalidDataException>();
         var restored = await RestoreAsync(target, B);
         _ = await Assert.That(restored.Image.Receipts.Length).IsEqualTo(1);
         _ = await Assert.That(restored.Image.Receipts[0].OutcomePayload.Span.SequenceEqual("removed"u8)).IsTrue();

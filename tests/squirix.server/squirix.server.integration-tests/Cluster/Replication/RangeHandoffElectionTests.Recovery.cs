@@ -87,7 +87,9 @@ public sealed partial class RangeHandoffElectionTests
         var activation = RangeHandoffProgress.ParticipantStep(catalog, identity, freeze, seal);
         if (cut >= 0)
         {
+            var held = await recipient.RestoreAsync(target.LeaderLog, seal.Position.Index, token);
             activation = activation with { Position = new(target.Index + 1, target.Term) };
+            _ = await Assert.That(recipient.Authorizes(activation)).IsTrue();
             await target.CommitRecoveryIntentAsync(activation, token);
             var apply = recipient.ApplyAsync(activation, token).AsTask();
             try
@@ -99,7 +101,7 @@ public sealed partial class RangeHandoffElectionTests
                 _ = await Assert.That(recipient.Capture(seal.Position.Index).IsEmpty).IsTrue();
                 _ = await Assert.That((await target.LeaderLog.GetStatusAsync(token)).LastAppliedIndex).IsEqualTo(seal.Position.Index);
                 foreach (var name in names)
-                    _ = await Assert.That(recovered.Covers(Cluster, seal.Position.Index, 1, seal.Position.Term, "cache", name)).IsFalse();
+                    _ = await Assert.That(held!.Covers(Cluster, seal.Position.Index, 1, seal.Position.Term, "cache", name)).IsFalse();
             }
             finally
             {
@@ -111,6 +113,7 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(committed.CommitIndex).IsEqualTo(activation.Position.Index);
             recovered = await candidate.ApplyAsync(RangeTransferRecord.Decode(committed.Entries[0].PayloadSpan), token);
             _ = await target.RecoveryCandidate.AdvanceAppliedAsync(activation.Position.Index, token);
+            _ = await Assert.That(recovered.ForkReplay().Pins(activation.Position.Index)).IsTrue();
             activation = recovered.ForkReplay().Latest(identity.Attempt)!;
             Observed(GeometryStep.Activate, activation);
         }
@@ -192,7 +195,8 @@ public sealed partial class RangeHandoffElectionTests
         }
 
         void Observed(GeometryStep step, RangeTransferRecord record) =>
-            events.Add(new(events.Count + 1, step, record.Group, record.Identity.SourceConfiguration, plan,
+            events.Add(new(events.Count + 1, step, record.Group,
+                record.Group == A ? record.Identity.SourceConfiguration : record.Identity.TargetConfiguration, plan,
                 Term: record.Position.Term, Applied: record.Position.Index, Recoverable: record.Identity == identity && record.Freeze == freeze.Position));
 
         void Decide(RangeCatalogCommand command, GeometryStep step)
@@ -216,7 +220,9 @@ public sealed partial class RangeHandoffElectionTests
             _ = await Assert.That(participant.Authorizes(record)).IsTrue();
             await group.CommitRecoveryIntentAsync(record, token);
             var state = await participant.ApplyAsync(record, token);
-            _ = await group.LeaderLog.AdvanceAppliedAsync(position.Index, token);
+            _ = await Assert.That((await group.LeaderLog.AdvanceAppliedAsync(position.Index, token)).Success).IsTrue();
+            if (record.Step is RangeTransferStep.Activate or RangeTransferStep.Seal)
+                _ = await Assert.That(state.ForkReplay().Pins(position.Index)).IsTrue();
             return state.ForkReplay().Latest(identity.Attempt)!;
         }
 
