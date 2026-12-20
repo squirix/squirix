@@ -72,7 +72,9 @@ internal sealed record RangePlacementBudget(
                 string.IsNullOrWhiteSpace(host.Host) || host.Host.Trim() != host.Host || !physical.Add(host.Host) ||
                 string.IsNullOrWhiteSpace(host.Domain) || host.Domain.Trim() != host.Domain ||
                 host.ReplicaLimit is < 1 or > 64 || host.LeaderLimit is < 1 or > 32 || host.LeaderLimit > host.ReplicaLimit ||
-                !host.Capacity.Positive || !host.PerReplica.Positive || !host.Reserved.Nonnegative || host.Foreground is { Valid: false })
+                !host.Capacity.Positive || !host.PerReplica.Positive || !host.Reserved.Nonnegative || host.Foreground is { Valid: false } ||
+                (host.EnrolledAt != 0 && (!CatalogNodeIdentity.IsValidNodeId(host.Host) || !CatalogNodeIdentity.IsValidNodeId(host.Domain) ||
+                    !host.Eligible || host.Foreground is not { Valid: true } || !host.Fits(1, copies: 1, admission: true))))
                 throw new InvalidDataException("Invalid or ambiguous range placement host.");
         }
     }
@@ -97,6 +99,17 @@ internal sealed record RangePlacementBudget(
         }
 
         return true;
+    }
+
+    // Both the operator preview and deterministic replay require the same prior join.
+    // A prepared host must be able to receive at least one learner alongside its staging copy.
+    internal RangePlacementBudget? Enroll(CatalogCheckpoint state, RangePlacementBudgetHost host, ulong index)
+    {
+        if (state.Ranges is not { Revision: > 0 } || index <= state.Revision || host.EnrolledAt != 0)
+            return null;
+
+        var next = this with { Hosts = Hosts.Add(host with { EnrolledAt = index }) };
+        return next.FitsExisting(state with { Revision = index }) ? next : null;
     }
 
     internal bool FitsExisting(CatalogCheckpoint state)

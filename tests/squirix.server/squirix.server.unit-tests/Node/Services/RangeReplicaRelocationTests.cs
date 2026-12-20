@@ -159,7 +159,8 @@ public sealed class RangeReplicaRelocationTests
         var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Guid.NewGuid(), [alpha, bravo, charlie]);
         var members = CatalogMembership.Bootstrap(manifest, 1).Admissions.Add(new CatalogAdmission(delta, Guid.NewGuid(), 5));
         var membership = new CatalogMembership(manifest.ClusterId, 5, members, rangeFormat: true);
-        var budget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(alpha), Host(bravo), Host(charlie), Host(delta) with { EnrolledAt = 6 }]);
+        var budget = new RangePlacementBudget(1, 3, 256, 3, 2,
+            [Host(alpha), Host(bravo), Host(charlie), Host(delta) with { EnrolledAt = 6, Foreground = new(100, 0, 100, 10) }]);
         var plan = new CatalogGroupPlan(Guid.NewGuid(), Group, "alpha", ["alpha", "bravo", "charlie"]);
         var placement = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Group, plan.OperationId, 2, 2, 1), 3);
         var policy = new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1) { Execution = new(false, true, false, false, false) };

@@ -41,7 +41,7 @@ internal sealed record CatalogNodeIdentity(string NodeId, Guid Incarnation, Uri 
         string.Equals(address.Scheme, scheme, StringComparison.Ordinal) &&
         addresses.Add((address.IdnHost.ToUpperInvariant(), address.Port));
 
-    private static bool IsValidNodeId(string? id)
+    internal static bool IsValidNodeId(string? id)
     {
         if (string.IsNullOrWhiteSpace(id) || id.Length > MaximumIdLength || !RedisHashSlot.IsWellFormedUtf16(id))
             return false;

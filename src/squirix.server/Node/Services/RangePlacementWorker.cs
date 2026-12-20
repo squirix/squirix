@@ -58,6 +58,24 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
             policy == (desired with { Revision = policy.Revision });
     }
 
+    internal async Task<SquirixPlacementHost> ReadHostAsync(string nodeId, CancellationToken token)
+    {
+        var (state, _) = await ReadCatalogAsync(token).ConfigureAwait(false);
+        return new SquirixPlacementHost(state, nodeId);
+    }
+
+    internal async Task<bool> EnrollHostAsync(SquirixPlacementHost edit, CancellationToken token)
+    {
+        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
+        if (edit.Update(state) is not { } update)
+            return false;
+
+        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
+            CatalogOperation.Range, null, null, null, Range: update);
+        var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
+        return applied.ClusterId == state.ClusterId && SquirixPlacementHost.Confirmed(applied, update);
+    }
+
     private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)> ReadCatalogAsync(CancellationToken token)
     {
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } leader)

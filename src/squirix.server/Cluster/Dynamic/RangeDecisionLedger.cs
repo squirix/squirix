@@ -55,10 +55,7 @@ internal static class RangeDecisionLedger
                 return state with { Revision = index, Ranges = ranges with { Revision = index, Routes = initial } };
             case RangeCatalogAction.EnrollHost:
                 // Only a committed placement decision can grant capacity. A join request cannot self-assign resources.
-                if (metadata.Budget is not { } budget || ranges.Revision == 0)
-                    return state;
-                var expanded = budget with { Hosts = budget.Hosts.Add(command.Host! with { EnrolledAt = index }) };
-                if (!expanded.FitsExisting(state with { Revision = index }))
+                if (metadata.Budget?.Enroll(state, command.Host!, index) is not { } expanded)
                     return state;
                 metadata = metadata with { Budget = expanded };
                 break;

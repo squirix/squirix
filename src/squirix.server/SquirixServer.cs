@@ -50,6 +50,27 @@ public sealed class SquirixServer : IAsyncDisposable
         return _handle.Placement().ApplyPolicyAsync(policy, cancellationToken);
     }
 
+    /// <summary>Reads an admitted node and its placement budget through a fresh catalog quorum barrier.</summary>
+    /// <param name="nodeId">The authenticated identifier of a node admitted after bootstrap.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The recorded budget or a blank enrollment bound to this admission and catalog revision.</returns>
+    /// <exception cref="InvalidOperationException">The host is not the catalog leader or the node has no join admission.</exception>
+    public Task<SquirixPlacementHost> ReadPlacementHostAsync(string nodeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        return _handle.Placement().ReadHostAsync(nodeId, cancellationToken);
+    }
+
+    /// <summary>Approves a joined host for placement without assigning any replicas or changing the voter set.</summary>
+    /// <param name="host">An enrollment from <see cref="ReadPlacementHostAsync"/> with operator-supplied capacity and foreground measurements.</param>
+    /// <param name="cancellationToken">Cancels the wait. Read the host again after an ambiguous outcome.</param>
+    /// <returns>True when the exact budget is confirmed. Invalid, stale or repeated enrollments return false.</returns>
+    public Task<bool> TryEnrollPlacementHostAsync(SquirixPlacementHost host, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        return _handle.Placement().EnrollHostAsync(host, cancellationToken);
+    }
+
     /// <summary>Starts the Squirix server host runtime using discovered settings or ephemeral defaults.</summary>
     /// <param name="cancellationToken">Cancellation token for server startup.</param>
     /// <returns>A server host lifetime handle.</returns>

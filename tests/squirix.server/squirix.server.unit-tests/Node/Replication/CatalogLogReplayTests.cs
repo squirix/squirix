@@ -379,11 +379,21 @@ public sealed class CatalogLogReplayTests
         _ = await Assert.That(grown.Groups.HasProof(extra.GroupId)).IsFalse();
         var learner = new CatalogLearnerPlan(Id(93), plans[0].GroupId, "d", "c");
         _ = await Assert.That(grown.Ranges.Metadata.Budget!.AllowsLearner(grown, learner)).IsFalse();
-        var host = manifest.PlacementBudget!.Hosts[0] with
+        var edit = new SquirixPlacementHost(grown, "d")
         {
-            NodeId = "d", Incarnation = join.Node.Incarnation, Host = "d", Domain = "d",
+            Host = "d", Domain = "d", ReplicaLimit = 64, LeaderLimit = 32,
+            Capacity = { MemoryBytes = 1L << 30, DiskBytes = 2L << 30, CpuTicksPerSecond = TimeSpan.TicksPerSecond,
+                NetworkBytesPerSecond = 16L << 20, FlushTicks = 10000 },
+            PerReplica = { MemoryBytes = 1L << 20, DiskBytes = 1L << 20, CpuTicksPerSecond = 1000,
+                NetworkBytesPerSecond = 1024, FlushTicks = 10 },
+            DiskBytesPerSecond = 16L << 20, ReservedDiskBytesPerSecond = 1L << 20,
+            ControlP99Ticks = 600000, ControlRequestsPerSecond = 10,
         };
-        var enroll = new RangeCatalogCommand(RangeCatalogAction.EnrollHost, 14, Host: host);
+        _ = await Assert.That(edit.AdmissionId).IsEqualTo(join.OperationId);
+        _ = await Assert.That(edit.Incarnation).IsEqualTo(join.Node.Incarnation);
+        _ = await Assert.That(edit.Enrolled).IsFalse();
+        var enroll = edit.Update(grown)!;
+        var host = enroll.Host!;
         var stale = enroll with { Host = host with { Incarnation = Id(4) } };
         _ = await Assert.That(RangeDecisionLedger.Apply(grown, stale, 15, 1) == grown).IsTrue();
         await AppendAsync(log, command with { Index = 15, Operation = CatalogOperation.Range, Range = enroll }, 14, token);
@@ -391,6 +401,16 @@ public sealed class CatalogLogReplayTests
         var eligible = await store.ReplayCommittedAsync(log, genesis, token);
         var reopened = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(log, genesis, token);
         _ = await Assert.That(reopened!.Ranges!.Metadata.Budget!.AllowsLearner(reopened, learner)).IsTrue();
+        var enrolled = new SquirixPlacementHost(reopened, "d");
+        _ = await Assert.That(enrolled.Enrolled).IsTrue();
+        _ = await Assert.That(enrolled.Incarnation).IsEqualTo(edit.Incarnation);
+        _ = await Assert.That(enrolled.Capacity.NetworkBytesPerSecond).IsEqualTo(edit.Capacity.NetworkBytesPerSecond);
+        _ = await Assert.That(enrolled.ControlP99Ticks).IsEqualTo(edit.ControlP99Ticks);
+        _ = await Assert.That(enrolled.ReservedDiskBytesPerSecond).IsEqualTo(edit.ReservedDiskBytesPerSecond);
+        _ = await Assert.That(SquirixPlacementHost.Confirmed(reopened, enroll)).IsTrue();
+        _ = await Assert.That(enrolled.Update(reopened)).IsNull();
+        _ = await Assert.That(edit.Update(reopened)).IsNull();
+        _ = await Assert.That(reopened.Groups!.Placements.Length).IsEqualTo(grown.Groups.Placements.Length);
         _ = await Assert.That(RangeDecisionLedger.Apply(eligible!, enroll with { ExpectedRevision = 15 }, 16, 1) == eligible).IsTrue();
         _ = await Assert.That(() => eligible!.ValidateSuccessor(grown with { Revision = 16 })).Throws<InvalidDataException>();
         var changed = manifest.PlacementBudget! with { GroupLimit = 200 };

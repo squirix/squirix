@@ -117,7 +117,7 @@ public sealed partial class RangePlacementIntentTests
         var intent = Move with { Kind = RangePlacementKind.Replica, Target = delta.NodeId };
         var learner = new CatalogLearnerPlan(intent.Id, Group, delta.NodeId, intent.SourceNode);
         _ = await Assert.That(state.Groups!.FindPlacement(Group)!.CanAssign(learner, members)).IsTrue();
-        var host = Host(delta) with { EnrolledAt = 6 };
+        var host = Host(delta) with { EnrolledAt = 6, Foreground = new(100, 0, 100, 10) };
         var conflict = budget with { Hosts = budget.Hosts.Add(host with { Domain = "bravo" }) };
         var blocked = WithBudget(state, conflict);
         _ = await Assert.That(conflict.FitsExisting(blocked)).IsTrue();
