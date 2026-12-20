@@ -17,6 +17,87 @@ public sealed class RangeAdaptivePlannerTests
     private static readonly Guid Range = Id(3);
     private static readonly Guid Neighbor = Id(6);
 
+    [Test]
+    public async Task AdministrativeSnapshotBindsClusterRevisionAndOnePolicyClass()
+    {
+        var state = new Trace().State;
+        var edit = new SquirixPlacementPolicy(state, "Unknown") { ObserveOnly = false, Leader = true };
+        _ = await Assert.That(state.Ranges!.Metadata.Policy.ObserveOnly).IsTrue();
+        _ = await Assert.That(edit.Update(state with { ClusterId = Guid.NewGuid() })).IsNull();
+        edit.Concurrency = 0;
+        _ = await Assert.That(edit.Update(state)).IsNull();
+        edit.Concurrency = 1;
+        var next = RangeDecisionLedger.Apply(state, edit.Update(state)!, 6, 3);
+        _ = await Assert.That(edit.Update(next)).IsNull();
+        var effective = new SquirixPlacementPolicy(next, "Unknown");
+        _ = await Assert.That(effective.PolicyRevision).IsEqualTo(6UL);
+        _ = await Assert.That(effective.CatalogRevision).IsEqualTo(6UL);
+        _ = await Assert.That(effective.ObserveOnly).IsFalse();
+        foreach (var kind in Enum.GetValues<RangePlacementKind>())
+            _ = await Assert.That(next.Ranges!.Metadata.Policy.Execution.Allows(kind)).IsEqualTo(kind == RangePlacementKind.Leader);
+    }
+
+    [Test]
+    public async Task PauseWinsOverDelayedPlanAndRequiresFreshEvidenceAfterResume()
+    {
+        var trace = new Trace(observeOnly: false, leader: true);
+        var state = trace.State;
+        var policy = state.Ranges!.Metadata.Policy;
+        for (int i = 0; i < 2; i++)
+            _ = await Assert.That(trace.Observe(trace.Next())).IsNull();
+        var samples = trace.Next();
+        var report = trace.Report(samples);
+        var proposal = RangePlacementWorker.Proposal(state, 2, report);
+        _ = await Assert.That(proposal?.Intent).IsNotNull();
+        _ = await Assert.That(RangePlacementWorker.Proposal(state, 3, report)).IsNull();
+        var accepted = proposal!.Intent!.Apply(state, 5);
+        accepted.Validate();
+        _ = await Assert.That(accepted.Ranges!.Metadata.Placement.Pending).IsEqualTo(proposal.Intent.Intent);
+
+        var stop = new RangeCatalogCommand(RangeCatalogAction.Policy, state.Revision, Policy: policy with { Paused = true });
+        var paused = RangeDecisionLedger.Apply(state, stop, 7, 2);
+        _ = await Assert.That(paused.Ranges!.Metadata.Policy.Paused).IsTrue();
+        _ = await Assert.That(paused.Ranges.Metadata.Policy.Revision).IsEqualTo(7UL);
+        _ = await Assert.That(proposal.Intent.Apply(paused, 8).Ranges!.Metadata.Placement.Pending).IsNull();
+        _ = await Assert.That(RangePlacementWorker.Proposal(paused, 2, report)).IsNull();
+        var draining = RangeDecisionLedger.Apply(accepted, stop with { ExpectedRevision = 5 }, 7, 2);
+        _ = await Assert.That(draining.Ranges!.Metadata.Placement.Pending).IsEqualTo(proposal.Intent.Intent);
+
+        var resume = stop with { ExpectedRevision = 7, Policy = policy with { Revision = 7 } };
+        var resumed = RangeDecisionLedger.Apply(paused, resume, 8, 3);
+        _ = await Assert.That(resumed.Ranges!.Metadata.Policy.Paused).IsFalse();
+        trace.State = resumed;
+        for (int i = 0; i < 2; i++)
+            _ = await Assert.That(trace.Observe(trace.Next(), 3)).IsNull();
+        var fresh = trace.Report(trace.Next(), 3);
+        _ = await Assert.That(RangePlacementWorker.Proposal(resumed, 3, fresh)?.Intent).IsNotNull();
+        _ = await Assert.That(RangePlacementFence.Fresh(trace.Clock, RangePlacementFence.OldestSample(samples))).IsFalse();
+    }
+
+    [Test]
+    public async Task RejectsInvalidAndConcurrentPolicyEditsAtomically()
+    {
+        var state = new Trace().State;
+        var policy = state.Ranges!.Metadata.Policy;
+        foreach (var invalid in new[]
+        {
+            policy with { Revision = 2 }, policy with { Version = 2 }, policy with { Low = 0 },
+            policy with { High = policy.Low }, policy with { High = 10000 },
+            policy with { Concurrency = 0 }, policy with { Concurrency = 5 },
+        })
+        {
+            var edit = new RangeCatalogCommand(RangeCatalogAction.Policy, state.Revision, Policy: invalid with { Paused = true });
+            _ = await Assert.That(ReferenceEquals(state, RangeDecisionLedger.Apply(state, edit, 5, 2))).IsTrue();
+        }
+
+        var first = new RangeCatalogCommand(RangeCatalogAction.Policy, state.Revision, Policy: policy with { Low = 2000 });
+        var next = RangeDecisionLedger.Apply(state, first, 5, 2);
+        var competing = first with { Policy = policy with { High = 9500 } };
+        _ = await Assert.That(ReferenceEquals(next, RangeDecisionLedger.Apply(next, competing, 6, 2))).IsTrue();
+        _ = await Assert.That(ReferenceEquals(next, RangeDecisionLedger.Apply(next, competing with { ExpectedRevision = 5 }, 6, 2))).IsTrue();
+        _ = await Assert.That(next.Ranges!.Metadata.Policy).IsEqualTo(policy with { Low = 2000, Revision = 5 });
+    }
+
     /// <summary>A new RF3 leader sends two copies instead of receiving one. Include client traffic on its new host.</summary>
     [Test]
     public async Task CountsFanoutAndClientTrafficBeforeRelocatingLeadership()
@@ -205,7 +286,7 @@ public sealed class RangeAdaptivePlannerTests
 
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
-    private sealed class Trace
+    internal sealed class Trace
     {
         private const long NetworkCapacity = 1L << 24;
         private readonly RangeAdaptivePlanner _planner;
@@ -245,7 +326,7 @@ public sealed class RangeAdaptivePlannerTests
 
         internal FakeTimeProvider Clock { get; } = new();
 
-        internal CatalogCheckpoint State { get; }
+        internal CatalogCheckpoint State { get; set; }
 
         internal RangePlacementIntent? Observe(RangeObservation[] windows, ulong term = 2) =>
             Report(windows, term).Choice;

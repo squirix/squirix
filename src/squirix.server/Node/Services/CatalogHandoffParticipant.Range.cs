@@ -63,6 +63,12 @@ internal sealed partial class CatalogHandoffParticipant
         var action = request.Action;
         if (request.Action == RangePeerAction.Append)
         {
+            // A staged chunk is replayable. Never delay the decision, activation or cleanup behind the data lane.
+            var staging = request.Record!.Step == RangeTransferStep.Chunk ? leader.Applier.RangeParticipant as RangeParticipant : null;
+            using var stage = staging?.Work.TryStage();
+            if (staging != null && stage == null)
+                return null;
+
             if (request.Precopy && request.Record!.Step == RangeTransferStep.Freeze && record == null &&
                 leader.Applier.RangeParticipant is RangeParticipant source)
             {

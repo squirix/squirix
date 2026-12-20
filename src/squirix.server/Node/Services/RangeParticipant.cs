@@ -73,7 +73,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             prefix.Image.Group != id.Parent.Owner || !prefix.Image.Owned.AsSpan().Contains(id.Parent))
             return;
 
-        var reservation = Work.Precopy.TryEnter();
+        var reservation = Work.Pressured ? null : Work.Precopy.TryEnter();
         if (reservation == null)
             return;
 
@@ -121,7 +121,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
         try
         {
-            using var export = Work.Export.TryEnter() ?? throw ServerOpContract.SlotTransferInProgress();
+            using var export = Work.Export.TryEnter(Work.Pressured) ?? throw ServerOpContract.SlotTransferInProgress();
             var candidate = Interlocked.Exchange(ref _speculative, null);
             using var reservation = candidate?.Lease;
             var copy = candidate == null ? null :

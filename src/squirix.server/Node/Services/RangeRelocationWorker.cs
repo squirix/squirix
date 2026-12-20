@@ -35,8 +35,7 @@ internal sealed class RangeRelocationWorker : NodeWorkerBase
     internal async Task ReconcileAsync(CancellationToken token)
     {
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is not { Tenure: { Authorized: true } tenure } metadata ||
-            metadata.Applier.Catalog?.Current is not { Ranges.Metadata.Placement.Pending: { } intent } current ||
-            intent.Kind is not (RangePlacementKind.Leader or RangePlacementKind.Replica))
+            metadata.Applier.Catalog?.Current is not { Ranges.Metadata.Placement.Pending: { } intent } current)
             return;
 
         if (_term != tenure.Term)
@@ -51,9 +50,12 @@ internal sealed class RangeRelocationWorker : NodeWorkerBase
             await metadata.ConfirmReadAsync(lifetime.Token).ConfigureAwait(false);
             if (!Current())
                 return;
-            var proposal = intent.Kind == RangePlacementKind.Leader
-                ? await _driver!.NextAsync(current, intent, _peers.ProbeLeadershipAsync, lifetime.Token).ConfigureAwait(false)
-                : await RangeReplicaRelocation.NextAsync(current, intent, _observer.ObserveRelocationAsync, lifetime.Token).ConfigureAwait(false);
+            var proposal = intent.Kind switch
+            {
+                RangePlacementKind.Leader => await _driver!.NextAsync(current, intent, _peers.ProbeLeadershipAsync, lifetime.Token).ConfigureAwait(false),
+                RangePlacementKind.Replica => await RangeReplicaRelocation.NextAsync(current, intent, _observer.ObserveRelocationAsync, lifetime.Token).ConfigureAwait(false),
+                _ => RangePlacementRangeDriver.Next(current, intent),
+            };
 
             if (proposal != null && Current())
                 _ = await metadata.CommitCatalogAsync(proposal, lifetime.Token).ConfigureAwait(false);

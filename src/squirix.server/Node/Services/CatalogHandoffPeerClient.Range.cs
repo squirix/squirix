@@ -16,7 +16,7 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class CatalogHandoffPeerClient
 {
-    internal RangeHandoffDriver.Peers RangePeers(CatalogHostState catalog, ReplicaGroupCommitters committers) =>
+    internal RangeHandoffDriver.Peers RangePeers(CatalogHostState catalog, ReplicaGroupCommitters committers, RangeReservationLoad? load) =>
         new(
             async (group, id, token) => (await DiscoverAsync(catalog, group, id, token).ConfigureAwait(false)).Frame.Record,
             async (command, precopy, token) =>
@@ -32,8 +32,17 @@ internal sealed partial class CatalogHandoffPeerClient
                     throw new RangeExportLimitException();
                 return receipt?.Record ?? throw ServerOpContract.CommitOutcomeUnknown();
             },
-            (command, token) => (committers.FindAuthorized(CatalogLogCommand.GroupId) ??
-                throw ServerOpContract.SlotTransferInProgress()).CommitCatalogAsync(command, token),
+            (command, token) =>
+            {
+                var leader = committers.FindAuthorized(CatalogLogCommand.GroupId) ?? throw ServerOpContract.SlotTransferInProgress();
+                if (command.Range is not { Action: RangeCatalogAction.Reserve, Change: { IsTransfer: true } change } reservation)
+                    return leader.CommitCatalogAsync(command, token);
+
+                if (catalog.Current is not { } state || state.Revision != reservation.ExpectedRevision ||
+                    leader.Tenure is not { Authorized: true } tenure || load == null)
+                    throw ServerOpContract.SlotTransferInProgress();
+                return leader.CommitCatalogAsync(command, load.Fence(state, tenure, change.Plan), token);
+            },
             async (freeze, token) =>
             {
                 var leader = await DiscoverAsync(catalog, freeze.Group, freeze.Identity, token).ConfigureAwait(false);
@@ -47,6 +56,9 @@ internal sealed partial class CatalogHandoffPeerClient
             })
         {
             GrantAsync = (proof, token) => AdvanceGrantAsync(catalog, proof, token),
+            CanReserve = (state, plan) => catalog.Current?.Revision == state.Revision &&
+                committers.FindAuthorized(CatalogLogCommand.GroupId)?.Tenure is { Authorized: true } tenure &&
+                load?.Allows(state, tenure.Term, plan) == true,
             GeometryAsync = (proof, token) => AdvanceGeometryAsync(catalog, proof, token),
             RetirementAsync = (group, revision, token) => ProveRetirementAsync(catalog, group, revision, token),
             PlanAsync = async (id, maximumKeys, byteBudget, token) =>

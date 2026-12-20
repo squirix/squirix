@@ -95,7 +95,11 @@ internal static class ReplicaGroupCommitterCommits
         /// <param name="cancellationToken">Cancellation token for admission before the commit is prepared.</param>
         /// <returns>The durable catalog at the applied command's revision.</returns>
         /// <exception cref="InvalidOperationException">The group has no catalog applier or failed to publish the committed revision.</exception>
-        internal async Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, CancellationToken cancellationToken)
+        internal Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command, CancellationToken cancellationToken) =>
+            committer.CommitCatalogAsync(command, null, cancellationToken);
+
+        internal async Task<CatalogCheckpoint> CommitCatalogAsync(CatalogLogCommand command,
+            RangePlacementFence? admission, CancellationToken cancellationToken)
         {
             if (committer.Applier.Catalog is not { } catalog || committer.Election == null)
                 throw new InvalidOperationException("A catalog command requires an elected metadata group committer.");
@@ -104,8 +108,15 @@ internal static class ReplicaGroupCommitterCommits
             using var catchUp = await committer.CatchUpGate.LockAsync(cancellationToken).ConfigureAwait(false);
             using var guard = await committer.Gate.LockAsync(cancellationToken).ConfigureAwait(false);
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, cancellationToken).ConfigureAwait(false);
+            if (admission is { } fence && !fence.Current(committer.Tenure, catalog.Current))
+                throw new OperationCanceledException("Placement observation expired while waiting for the catalog.");
+
             var stamped = command with { Term = committer.Tenure!.Term, Index = committer.PeekNextIndex() };
-            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.PrepareCatalog(stamped)).ConfigureAwait(false);
+            var prepared = factory.PrepareCatalog(stamped);
+            using var binding = admission is { } current
+                ? (committer.RunningPipeline ?? throw new RangePlacementExpiredException()).BindPlacement(prepared, current)
+                : null;
+            _ = await committer.CommitWithPreAppendResyncAsync(coordinator, prepared).ConfigureAwait(false);
 
             // A transfer participant may need this decision before the next periodic Raft heartbeat.
             if (command.Operation == CatalogOperation.Transfer)
@@ -222,6 +233,11 @@ internal static class ReplicaGroupCommitterCommits
 
                 await coordinator.CommitBatchAsync(run, committer.CommitBudget, CancellationToken.None).ConfigureAwait(false);
                 return run[^1].OutcomePayload;
+            }
+            catch (RangePlacementExpiredException)
+            {
+                // The coordinator released the exact reservation without touching either log.
+                throw;
             }
             catch (Exception error) when (IsPostAppendOutcome(error))
             {

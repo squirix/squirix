@@ -41,6 +41,7 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     private ulong _prevLogIndex;
     private ulong _prevLogTerm;
     private (IReadOnlyList<PreparedReplicaMutation>? Run, ulong CommitIndex, bool Started) _pendingAppend;
+    private PlacementAppend? _placement;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupCommitPipeline" /> class.</summary>
     /// <param name="applier">The committer's applier, which applies committed entries to memory in log order.</param>
@@ -79,6 +80,17 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
     }
 
     internal ReplicaEntryPolicy EntryPolicy { private get; init; }
+
+    // The catalog committer holds its gate until the coordinator completes. Keep admission
+    // local to one new intent, never on a recovered entry or a hot-path mutation.
+    internal IDisposable BindPlacement(PreparedReplicaMutation mutation, RangePlacementFence fence)
+    {
+        if (_placement != null || !mutation.IsControlRecord || mutation.Term != Term ||
+            !EntryPolicy.IsCatalogGroup(mutation.GroupId) || !fence.Current(Tenure, _applier.Catalog?.Current))
+            throw new RangePlacementExpiredException();
+
+        return _placement = new PlacementAppend(this, mutation, fence);
+    }
 
     /// <summary>Gets the group log index after the last entry this pipeline appended locally, or after the seeded status.</summary>
     /// <remarks>Read by the committer under its gate, between commits, once the commit that last appended has completed.</remarks>
@@ -208,6 +220,10 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
 
         var commitIndex = _commitIndex;
         var request = new FollowerLogAppendRequest(_selfId, first.Term, _prevLogIndex, _prevLogTerm, commitIndex, new ReadOnlyMemory<FollowerLogEntry>(entries));
+        if (_placement is { } pending && (count != 1 || !ReferenceEquals(first, pending.Mutation) ||
+            !pending.Fence.Current(Tenure, _applier.Catalog?.Current)))
+            throw new RangePlacementExpiredException();
+
         _pendingAppend = (mutations, commitIndex, false);
         try
         {
@@ -314,6 +330,27 @@ internal sealed class ReplicaGroupCommitPipeline : IReplicaCommitPipeline
         var failure = Task.FromException<ReplicaDurableAcknowledgement>(refused.Exception?.InnerException ?? new InvalidOperationException("Follower append was refused."));
         for (var i = position; i < enqueued.Length; i += senderCount)
             enqueued[i] = failure;
+    }
+
+    private sealed class PlacementAppend : IDisposable
+    {
+        private readonly ReplicaGroupCommitPipeline _pipeline;
+
+        internal PlacementAppend(ReplicaGroupCommitPipeline pipeline, PreparedReplicaMutation mutation, RangePlacementFence fence)
+        {
+            _pipeline = pipeline;
+            Mutation = mutation;
+            Fence = fence;
+        }
+
+        internal PreparedReplicaMutation Mutation { get; }
+        internal RangePlacementFence Fence { get; }
+
+        public void Dispose()
+        {
+            if (ReferenceEquals(_pipeline._placement, this))
+                _pipeline._placement = null;
+        }
     }
 
     private static ReplicaLocalAppends.Outcome Classify(in FollowerLogAppendResult result) =>

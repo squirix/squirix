@@ -136,7 +136,7 @@ internal sealed class ReplicaStateTransfers
         }
 
         var participant = committer.Applier.RangeParticipant as RangeParticipant;
-        using var export = participant?.Work.Snapshot.TryEnter();
+        using var export = participant?.Work.TrySnapshot(required: true);
         if (participant != null && export == null)
             return false;
 
@@ -183,6 +183,11 @@ internal sealed class ReplicaStateTransfers
         if (!voting.Members.AsSpan().SequenceEqual(members) || voting.CanVote(learner))
             return;
 
+        var work = (committer.Applier.RangeParticipant as RangeParticipant)?.Work;
+        using var catchUp = work?.TryCatchUp(learner: true);
+        if (work != null && catchUp == null)
+            return;
+
         var clock = committer.BudgetTimeProvider;
         var sender = new ReplicaFollowerSender(committer.Gateway, learner, in header, status.LastLogIndex, status.LastLogTerm, committer.CommitBudget)
         {
@@ -195,7 +200,7 @@ internal sealed class ReplicaStateTransfers
             return;
 
         using var pin = committer.TransferPin.Begin();
-        var session = new ReplicaEntryCatchUpSession(log, committer.Probe.SelfId, term) { EntryPolicy = committer.Registry.EntryPolicy };
+        var session = RangeHostWork.CatchUp(committer, log, term);
         var copied = await session.RunAsync(lease, token).ConfigureAwait(false);
         if (copied.Outcome is ReplicaCatchUpOutcome.Unseeded or ReplicaCatchUpOutcome.Incomplete or ReplicaCatchUpOutcome.Compacted)
         {
@@ -220,7 +225,7 @@ internal sealed class ReplicaStateTransfers
             return false;
 
         var participant = committer.Applier.RangeParticipant as RangeParticipant;
-        using var export = participant?.Work.Snapshot.TryEnter();
+        using var export = participant?.Work.TrySnapshot(required: true);
         if (participant != null && export == null)
             return false;
 

@@ -41,6 +41,8 @@ internal enum GeometryStep
     Serve = 15,
     Unfreeze = 16,
     Finish = 17,
+    Pause = 18,
+    Resume = 19,
 }
 
 /// <summary>Events describe observed successes. A rejected event invalidates the trace.</summary>

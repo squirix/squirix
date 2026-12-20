@@ -50,7 +50,11 @@ public sealed partial class RangeHandoffElectionTests
     public Task ReplacesSharedLeaderDuringConcurrentMoves(bool reverse, CancellationToken token) =>
         ExerciseConcurrentMovesAsync(true, reverse, token);
 
-    private static async Task ExerciseConcurrentMovesAsync(bool shared, bool reverse, CancellationToken token)
+    [Test]
+    public Task PausedCatalogRecoversAndDrainsAfterElection(CancellationToken token) =>
+        ExerciseConcurrentMovesAsync(false, false, token, pause: true);
+
+    private static async Task ExerciseConcurrentMovesAsync(bool shared, bool reverse, CancellationToken token, bool pause = false)
     {
         using var root = new TempDirectory("range-election");
         await using var control = new Group(root, Metadata);
@@ -115,6 +119,20 @@ public sealed partial class RangeHandoffElectionTests
                 _ = await Assert.That(held.IsCompleted).IsFalse();
             }
 
+            if (pause)
+            {
+                var previous = catalog.Ranges!.Metadata.Policy;
+                await ApplyAsync(new(RangeCatalogAction.Policy, catalog.Revision, Policy: previous with { Paused = true, Concurrency = 1 }));
+                _ = await Assert.That(catalog.Ranges.Metadata.Policy.Paused).IsTrue();
+                _ = await Assert.That(RangeHandoffWorker.Pending(catalog).Count).IsEqualTo(2);
+                // The held chunk occupies the only permit. Restore the second drain lane while
+                // keeping new proposals paused, and require the independent move to finish.
+                _ = await Assert.That(await driver.AdvanceAsync(catalog, RangeHandoffWorker.Pending(catalog), token)).IsFalse();
+                var stopped = catalog.Ranges.Metadata.Policy;
+                await ApplyAsync(new(RangeCatalogAction.Policy, catalog.Revision, Policy: stopped with { Concurrency = 2 }));
+                _ = await Assert.That(catalog.Ranges.Metadata.Policy.Paused).IsTrue();
+            }
+
             ulong oldTerm = a.Term;
             await a.IsolateAsync(token);
             _ = await Assert.That(a.Authorized).IsFalse();
@@ -127,6 +145,7 @@ public sealed partial class RangeHandoffElectionTests
             await control.IsolateAsync(token);
             await control.ReplaceAsync(token);
             catalog = await control.RecoverCatalogAsync(token);
+            _ = await Assert.That(catalog.Ranges!.Metadata.Policy.Paused).IsEqualTo(pause);
             var unchanged = await control.DecideAsync(catalog, stale, token);
             _ = await Assert.That(unchanged.Revision).IsEqualTo(catalog.Revision);
             var conflict = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, Move(60, First.Successors[0], D));
@@ -154,7 +173,18 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(final.Step).IsEqualTo(RangeTransferStep.Publish);
         _ = await Assert.That(final.Sequence).IsEqualTo(2);
         _ = await Assert.That(final.Position.Term).IsEqualTo(a.Term);
-        await projection.VerifyAsync(reverse ? 40 : 32, true);
+        if (pause)
+        {
+            var stopped = catalog.Ranges.Metadata.Policy;
+            _ = await Assert.That(stopped.Paused).IsTrue();
+            await ApplyAsync(new(RangeCatalogAction.Policy, catalog.Revision, Policy: stopped with { Paused = false }));
+            var replay = await control.RecoverCatalogAsync(token);
+            _ = await Assert.That(replay.Ranges!.Metadata.Policy.Paused).IsFalse();
+            _ = await Assert.That(replay.Ranges.Metadata.Policy.Revision).IsEqualTo(catalog.Revision);
+            _ = await Assert.That(RangeHandoffWorker.Pending(replay).Count).IsEqualTo(0);
+        }
+
+        await projection.VerifyAsync(pause ? 35 : reverse ? 40 : 32, true);
 
         async Task<CatalogCheckpoint> ApplyAsync(RangeCatalogCommand command)
         {
@@ -338,7 +368,15 @@ public sealed partial class RangeHandoffElectionTests
                 CatalogOperation.Range, null, null, null, Range: command);
             await CommitAsync(CatalogLogCodec.Encode(entry), token);
             var updated = RangeDecisionLedger.Apply(state, command, Index, Term);
-            if (updated.Revision == Index)
+            if (updated.Revision == Index && command.Action == RangeCatalogAction.Policy)
+            {
+                var previous = state.Ranges!;
+                var policy = command.Policy!.Value with { Revision = Index };
+                var expected = previous with { Metadata = previous.Metadata with { Policy = policy } };
+                _ = await Assert.That(updated).IsEqualTo(state with { Revision = Index, Ranges = expected });
+                _projection?.PolicyApplied(updated.Ranges!.Metadata.Policy, Term);
+            }
+            else if (updated.Revision == Index)
                 _projection?.CatalogApplied(updated, Term);
             return updated;
         }

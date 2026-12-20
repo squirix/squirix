@@ -146,14 +146,27 @@ public sealed class RangeGeometryFrameTests
         _ = await Assert.That(CatalogHandoffPeerClient.MatchesGeometry(request, Reserved, await call.WaitAsync(token))).IsTrue();
     }
 
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task SplitObservationIsBoundToFence(bool separable)
+    {
+        var observed = RoundTrip(Frame(Reserved, Fence, separable: separable));
+        _ = await Assert.That(observed.Separable).IsEqualTo((bool?)separable);
+        _ = await Assert.That(() => Frame(Reserved, separable: separable).ToByteArray()).Throws<InvalidDataException>();
+        var committed = Reserved with { Barrier = Fence.Position, Decision = 6, DecisionTerm = 4, Digest = Fence.FenceDigest() };
+        var apply = Fence with { Step = RangeGeometryStep.Apply, Position = new(7, 3), Decision = new(6, 4) };
+        _ = await Assert.That(() => Frame(committed, apply, separable: separable).ToByteArray()).Throws<InvalidDataException>();
+    }
+
     private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 
     private static RangeGeometryFrame RoundTrip(RangeGeometryFrame frame) => RangeGeometryFrame.Parser.ParseFrom(frame.ToByteArray());
 
-    private static RangeGeometryFrame Frame(RangeDecision proof, RangeGeometryRecord? item = null, ulong term = 3) => new()
+    private static RangeGeometryFrame Frame(RangeDecision proof, RangeGeometryRecord? item = null, ulong term = 3, bool? separable = null) => new()
     {
         Cluster = Cluster, Group = Parent.Owner, Attempt = proof.Change.Attempt,
         Reservation = proof.Reservation, Decision = proof.Decision, Published = proof.Published,
-        Term = item == null ? 0 : term, Record = item,
+        Term = item == null ? 0 : term, Record = item, Separable = separable,
     };
 }

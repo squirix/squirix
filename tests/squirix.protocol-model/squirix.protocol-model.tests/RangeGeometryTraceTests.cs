@@ -17,6 +17,45 @@ public sealed class RangeGeometryTraceTests
     private static readonly GeometrySpan Moved = Whole with { Id = Id(4), Owner = Target, Epoch = 2 };
     private static readonly GeometryPlan Move = new(Id(5), GeometryAction.Move, Whole, null, Moved, null, 1, 1);
 
+    [Test]
+    public async Task PauseSurvivesElectionAtEachCut()
+    {
+        for (int cut = 2; cut <= 10; cut++)
+        {
+            var history = Transfer();
+            ulong index = 2;
+            for (int i = 0; i < cut; i++)
+            {
+                if (history[i].Group == Catalog)
+                    index = history[i].Applied;
+            }
+
+            history.Insert(cut, new(0, GeometryStep.Pause, Catalog, 1, Term: 1, Applied: index + 1));
+            history.Insert(cut + 1, new(0, GeometryStep.Crash, Catalog, 1));
+            history.Insert(cut + 2, new(0, GeometryStep.Recover, Catalog, 1, Term: 2, Applied: index + 1, Recoverable: true));
+            for (int i = cut; i < history.Count; i++)
+            {
+                var item = history[i] with { Sequence = i + 1 };
+                if (i > cut + 2 && item.Group == Catalog)
+                    item = item with { Term = 2, Applied = item.Applied + 1 };
+                history[i] = item;
+            }
+
+            _ = await Assert.That(Valid(history)).IsEqualTo(cut > 2);
+            if (cut == 2)
+            {
+                history.Insert(5, new(6, GeometryStep.Resume, Catalog, 1, Term: 2, Applied: 4));
+                for (int i = 6; i < history.Count; i++)
+                {
+                    var item = history[i];
+                    history[i] = item with { Sequence = i + 1, Applied = item.Group == Catalog ? item.Applied + 1 : item.Applied };
+                }
+
+                _ = await Assert.That(Valid(history)).IsTrue();
+            }
+        }
+    }
+
     /// <summary>Every interrupted cut must fence the old owner and recover only the exact committed prefix.</summary>
     [Test]
     public async Task ElectionAtEveryTransferCut()

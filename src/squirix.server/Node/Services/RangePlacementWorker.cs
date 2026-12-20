@@ -8,7 +8,7 @@ using Squirix.Server.Node.Hosting;
 
 namespace Squirix.Server.Node.Services;
 
-/// <summary>Collects observations on the metadata leader only. Owns no mutation or election interface.</summary>
+/// <summary>Collects observations and proposes one eligible plan under the same metadata tenure.</summary>
 internal sealed class RangePlacementWorker : NodeWorkerBase
 {
     private readonly TimeProvider _clock;
@@ -16,19 +16,60 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
     private readonly ReplicaGroupRegistry _registry;
     private readonly RangeObservationExchange _exchange;
     private readonly RangeAdaptivePlanner _planner;
+    private readonly ReplicaGroupCommitters _committers;
     private RangeAdaptivePlanner.Report? _latest;
 
     internal RangePlacementWorker(TimeProvider clock, CatalogHostState catalog, ReplicaGroupRegistry registry,
-        RangeObservationExchange exchange, RangeAdaptivePlanner planner)
+        RangeObservationExchange exchange, RangeAdaptivePlanner planner, ReplicaGroupCommitters committers)
     {
         _clock = clock;
         _catalog = catalog;
         _registry = registry;
         _exchange = exchange;
         _planner = planner;
+        _committers = committers;
     }
 
     internal RangeAdaptivePlanner.Report? Latest => Volatile.Read(ref _latest);
+
+    internal async Task<SquirixPlacementPolicy> ReadPolicyAsync(CancellationToken token)
+    {
+        var (state, _) = await ReadCatalogAsync(token).ConfigureAwait(false);
+        string observation = "Unknown";
+        if (Latest is { OldestSample: { } oldest } report && report.Revision == state.Revision &&
+            report.Term == Term() && RangePlacementFence.Fresh(_clock, oldest))
+            observation = report.Admission?.ToString() ?? report.Status.ToString();
+
+        return new SquirixPlacementPolicy(state, observation);
+    }
+
+    internal async Task<bool> ApplyPolicyAsync(SquirixPlacementPolicy edit, CancellationToken token)
+    {
+        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
+        if (edit.Update(state) is not { Policy: { } desired } update)
+            return false;
+        if (state.Ranges!.Metadata.Policy == desired)
+            return true;
+
+        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
+            CatalogOperation.Range, null, null, null, Range: update);
+        var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
+        return applied.Ranges?.Metadata.Policy is { } policy && policy.Revision > state.Revision &&
+            policy == (desired with { Revision = policy.Revision });
+    }
+
+    private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)> ReadCatalogAsync(CancellationToken token)
+    {
+        if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } leader)
+        {
+            await leader.ConfirmReadAsync(token).ConfigureAwait(false);
+            if (leader.Applier.Catalog?.Current is { Ranges.Revision: > 0 } current &&
+                ReferenceEquals(leader.Tenure, tenure) && tenure.Authorized && Term() == tenure.Term)
+                return (current, leader);
+        }
+
+        throw new InvalidOperationException("Placement controls require the current catalog leader.");
+    }
 
     internal async Task ObserveAsync(CancellationToken token)
     {
@@ -41,11 +82,62 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
 
         var samples = await _exchange.CollectAsync(state, term, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        var report = _planner.Observe(state, term, samples ?? []);
+        var report = _planner.Observe(state, term, samples ?? [], forExecution: true) with
+        {
+            OldestSample = samples is { Length: > 0 } ? RangePlacementFence.OldestSample(samples) : null,
+        };
         if (Term() != term || _catalog.Current?.Revision != state.Revision)
+        {
             Volatile.Write(ref _latest, null);
-        else
-            Volatile.Write(ref _latest, report);
+            return;
+        }
+
+        Volatile.Write(ref _latest, report);
+        var withdrawal = _exchange.Reservations.Observe(state, term, samples);
+        if (samples == null || (withdrawal ?? Proposal(state, term, report)) is not { Intent: { } proposal } command)
+            return;
+
+        var veto = withdrawal == null ? RangePlacementAdmission.Check(state, proposal.Intent, samples, _clock) : RangePlacementAdmission.Veto.None;
+        if (veto != RangePlacementAdmission.Veto.None)
+        {
+            Volatile.Write(ref _latest, report with { Admission = veto });
+            return;
+        }
+
+        if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is not { Tenure: { Authorized: true } tenure } metadata ||
+            tenure.Term != term)
+            return;
+
+        var fence = new RangePlacementFence(tenure, state, _clock, report.OldestSample!.Value);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, tenure.Token);
+        try
+        {
+            await metadata.ConfirmReadAsync(lifetime.Token).ConfigureAwait(false);
+            if (fence.Current(metadata.Tenure, metadata.Applier.Catalog?.Current))
+                _ = await metadata.CommitCatalogAsync(command, fence, lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!token.IsCancellationRequested &&
+            (CatalogHandoffWorker.Retryable(error) || error is TimeoutException or OperationCanceledException))
+        {
+            // An ambiguous append is reconciled from the committed queue, never resubmitted from this sample.
+            Volatile.Write(ref _latest, null);
+        }
+    }
+
+    internal static CatalogLogCommand? Proposal(CatalogCheckpoint state, ulong term, RangeAdaptivePlanner.Report report)
+    {
+        if (term == 0 || report.Term != term || report.Revision != state.Revision ||
+            report.Status != RangePlacementHistory.Result.Accepted || report.Choice is not { } choice ||
+            choice.Id != Guid.Empty || state.Ranges?.Metadata.Placement is not { Pending: null } queue)
+            return null;
+
+        var intent = choice with { Id = Guid.NewGuid() };
+        if (!intent.HasShape() || !intent.Eligible(state))
+            return null;
+
+        return new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
+            CatalogOperation.PlacementIntent, null, null, null,
+            Intent: new RangePlacementIntentCommand(state.Revision, intent, AfterCooldown: queue.CompletedAt));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

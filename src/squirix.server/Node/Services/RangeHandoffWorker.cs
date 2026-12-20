@@ -49,6 +49,9 @@ internal sealed class RangeHandoffWorker
         // Recreate attempts on demand. A lost CAS is reconciled from the committed catalog.
         if (catalog.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false })
         {
+            if (RangePlacementRangeDriver.Fresh(catalog) is { } first)
+                work.Add(new(first, RangeBatchScheduler.Phase.Fresh));
+
             var latest = new Dictionary<Guid, RangeDecision>();
             foreach (var item in catalog.Ranges.Metadata.Decisions)
             {

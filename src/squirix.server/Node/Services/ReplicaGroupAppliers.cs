@@ -40,6 +40,7 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="snapshot">The local cache key walk used to clear absent target values.</param>
     /// <param name="catalog">Applied range decisions used to resolve replicated ownership.</param>
     /// <param name="payload">Access to the cache under the participant apply lease.</param>
+    /// <param name="rangeWork">Shared host scheduling limits for all range participants.</param>
     internal ReplicaGroupAppliers(
         ReplicaGroupRegistry registry,
         IRequestCache<StoredValue> local,
@@ -49,7 +50,8 @@ internal sealed class ReplicaGroupAppliers
         INodeLocator? owners = null,
         ICacheSnapshotReader<StoredValue>? snapshot = null,
         Func<CatalogCheckpoint?>? catalog = null,
-        RangeTransferPayload? payload = null)
+        RangeTransferPayload? payload = null,
+        RangeHostWork? rangeWork = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(local);
@@ -57,6 +59,7 @@ internal sealed class ReplicaGroupAppliers
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(metrics);
         _registry = registry;
+        RangeWork = rangeWork ?? new RangeHostWork();
         var cluster = registry.EntryPolicy.RangeCluster;
         var preview = registry.EntryPolicy.IsDynamic && !cluster.HasValue;
         _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics)
@@ -90,7 +93,7 @@ internal sealed class ReplicaGroupAppliers
 
     internal RangeTelemetry? Telemetry { get; init; }
 
-    internal RangeHostWork RangeWork { get; } = new();
+    internal RangeHostWork RangeWork { get; }
 
     /// <summary>Gets the identifier of this node, the node label of the metrics.</summary>
     internal string NodeId { get; }

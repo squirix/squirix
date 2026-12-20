@@ -13,6 +13,7 @@ using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -73,6 +74,69 @@ public sealed class CatalogCommitPipelineTests
         _ = await Assert.That(cache.Applied.ToArray()).IsEmpty();
     }
 
+    /// <summary>A decision delayed at the coordinator's last pre-append boundary cannot consume the next log index.</summary>
+    [Test]
+    public async Task PlacementExpiresAfterPreparationBeforeEitherLog(CancellationToken cancellationToken)
+    {
+        using var root = new TempDirectory("catalog-expired-placement");
+        var clock = new FakeTimeProvider();
+        var genesis = Manifest() with
+        {
+            Version = GenesisManifest.RangeVersion,
+            PlacementBudget = new RangePlacementBudget(1, 3, 32, 3, 2, [Host("n1", 1), Host("n2", 2), Host("n3", 3)]),
+        };
+        var file = await new CatalogGenesisStore(root).AuthorizeAsync("n1", genesis, cancellationToken);
+        await using var leader = await OpenAsync(root, cancellationToken);
+        await using var follower = await OpenAsync(Path.Join(root, "peer"), cancellationToken);
+        var cache = new StubCache();
+        var catalog = new CatalogReplicaState(new CatalogCheckpointStore(root, rangeFormat: true), file, leader);
+        var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, Group, "n1") { Catalog = catalog };
+        var profile = new ReplicaEntryPolicy(Cluster, true, 3);
+        var factory = new ReplicaMutationFactory(cache, Group, 2, clock, NullLogger.Instance) { EntryPolicy = profile };
+        using var tenure = new ReplicaLeaderTenure(2, new ReplicaDriverLease());
+        var pipeline = await CreatePipelineAsync(leader, follower, applier, profile, cancellationToken, tenure);
+        try
+        {
+            await using var coordinator = new ReplicaCommitCoordinator(new ReplicaCommitCoordinatorOptions(3, 0, 0, 2),
+                pipeline, new DelayPlacement(clock), leader.Idempotency)
+            {
+                BudgetTimeProvider = TimeProvider.System,
+                ObserveTimeProvider = TimeProvider.System,
+            };
+            // Write the current term barrier and replicate the identical entry under the fixed clock.
+            _ = await tenure.AppendNoopAsync(leader, await leader.GetLeaderTailAsync(cancellationToken), factory, "n1", cancellationToken);
+            _ = await coordinator.CommitAsync(factory.PrepareLeaderTerm(1), Budget, cancellationToken);
+            _ = await Assert.That(await tenure.IsAuthorizedAsync(coordinator, leader, null, cancellationToken)).IsTrue();
+            var intent = new RangePlacementIntent(Id(16), 1, 1, RangePlacementKind.Leader, Id(17), Guid.Empty,
+                "n2", 0, Guid.Empty, "n1", 9000, 9000, 5500, 0, 0, 120, 2);
+            var proposal = new CatalogLogCommand(CatalogLogCommand.RangeVersion, Cluster, 2, 2, CatalogOperation.PlacementIntent,
+                null, null, null, Intent: new(1, intent));
+            var mutation = factory.PrepareCatalog(proposal);
+            var fence = new RangePlacementFence(tenure, catalog.Current!, clock, clock.GetTimestamp());
+            using (pipeline.BindPlacement(mutation, fence))
+            {
+                _ = await Assert.That(fence.Current(tenure, catalog.Current)).IsTrue();
+                _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(
+                    coordinator.CommitAsync(mutation, Budget, CancellationToken.None).AsTask(), Budget, TimeProvider.System, cancellationToken);
+            }
+            _ = await Assert.That(fence.Current(tenure, catalog.Current)).IsFalse();
+            _ = await Assert.That((await leader.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
+            _ = await Assert.That((await follower.GetStatusAsync(cancellationToken)).LastLogIndex).IsEqualTo(1UL);
+            _ = await Assert.That(pipeline.NextLogIndex).IsEqualTo(2UL);
+            var mandatory = new CatalogLogCommand(CatalogLogCommand.RangeVersion, Cluster, 2, 2,
+                CatalogOperation.Genesis, file.Digest, null, null);
+            _ = await coordinator.CommitAsync(factory.PrepareCatalog(mandatory), Budget, cancellationToken);
+            _ = await Assert.That(catalog.Current!.Membership!.Admissions.Length).IsEqualTo(3);
+        }
+        finally
+        {
+            _ = await pipeline.CloseAsync();
+        }
+
+        static RangePlacementBudgetHost Host(string node, int incarnation) =>
+            new(node, Id(incarnation), node, node, true, 32, 16, new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
+    }
+
     /// <summary>The metadata applier refuses a local command whose index is occupied by different committed bytes.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
@@ -95,7 +159,8 @@ public sealed class CatalogCommitPipelineTests
     }
 
     private static async Task<ReplicaGroupCommitPipeline> CreatePipelineAsync(
-        FollowerLog leader, FollowerLog follower, ReplicaGroupApplier applier, ReplicaEntryPolicy profile, CancellationToken cancellationToken)
+        FollowerLog leader, FollowerLog follower, ReplicaGroupApplier applier, ReplicaEntryPolicy profile, CancellationToken cancellationToken,
+        ReplicaLeaderTenure? tenure = null)
     {
         byte[] fingerprint = [1, 2, 3];
         await leader.AdoptTopologyAsync(fingerprint, 1, cancellationToken);
@@ -109,7 +174,7 @@ public sealed class CatalogCommitPipelineTests
         };
         var lagging = new ReplicaLaggingFollowers(Group, new ReplicaEligibility(3), new ReplicaRepairQueue(3), NullLogger.Instance);
         var status = await leader.GetStatusAsync(cancellationToken);
-        return new ReplicaGroupCommitPipeline(applier, leader, senders, ("n1", 0), lagging, in status, 2) { EntryPolicy = profile };
+        return new ReplicaGroupCommitPipeline(applier, leader, senders, ("n1", 0), lagging, in status, 2) { EntryPolicy = profile, Tenure = tenure };
     }
 
     private static async Task<FollowerLog> OpenAsync(string directory, CancellationToken cancellationToken)
@@ -137,4 +202,21 @@ public sealed class CatalogCommitPipelineTests
         new Uri($"rediss://{name}.example:7200"));
 
     private static Guid Id(int value) => new(value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    private sealed class DelayPlacement : IReplicaCommitFaultHooks
+    {
+        private readonly FakeTimeProvider _clock;
+
+        internal DelayPlacement(FakeTimeProvider clock)
+        {
+            _clock = clock;
+        }
+
+        public ValueTask OnStageAsync(ReplicaCommitStage stage, PreparedReplicaMutation mutation, CancellationToken cancellationToken)
+        {
+            if (stage == ReplicaCommitStage.Prepared && mutation.LogIndex == 2)
+                _clock.Advance(RangeSamplingPolicy.MaximumAge + TimeSpan.FromTicks(1));
+            return ValueTask.CompletedTask;
+        }
+    }
 }

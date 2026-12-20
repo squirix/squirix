@@ -40,12 +40,14 @@ internal static class RangeObservationSet
         // The storage sweep cannot attribute a partial parent to either copy. Both groups
         // stay unknown, including their other ranges, until the overlay is removed.
         var excluded = new HashSet<Guid>();
-        var targets = new Dictionary<Guid, Guid>();
+        var targets = new Dictionary<Guid, (Guid Target, ulong Through)>();
         foreach (var overlay in ranges.Metadata.Overlays)
         {
             if (!routes.TryGetValue(overlay.Parent, out var parent) || parent.Owner != overlay.Source ||
-                parent.Epoch != overlay.Epoch || !targets.TryAdd(overlay.Parent, overlay.Target))
+                parent.Epoch != overlay.Epoch ||
+                (targets.TryGetValue(overlay.Parent, out var previous) && previous.Target != overlay.Target))
                 return false;
+            targets[overlay.Parent] = (overlay.Target, RangePartitioner.Hash(overlay.Key));
             _ = excluded.Add(overlay.Source);
             _ = excluded.Add(overlay.Target);
         }
@@ -94,10 +96,14 @@ internal static class RangeObservationSet
                 if (!reporting.Contains(row.Group) || !demand.Add((row.Group, row.Range)) ||
                     !routes.TryGetValue(row.Range, out var route) || !ValidDemand(row, route))
                     return false;
-                // A colocated target can apply the same parent and count transfer bytes.
-                if (route.Owner != row.Group && (row.Completed != 0 ||
-                    !targets.TryGetValue(row.Range, out var target) || target != row.Group))
-                    return false;
+                // The data path has already verified the full tuple. A hash can straddle the cursor.
+                if (route.Owner != row.Group)
+                {
+                    if (!targets.TryGetValue(row.Range, out var prefix) || prefix.Target != row.Group ||
+                        (row.Keys.Length > 0 && row.Keys[^1].Hash > prefix.Through) ||
+                        (row.Bins.Length > 0 && row.Bins[^1].Last > prefix.Through))
+                        return false;
+                }
             }
             if (sample.Storage == null)
                 continue;

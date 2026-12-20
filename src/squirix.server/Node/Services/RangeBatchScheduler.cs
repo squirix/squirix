@@ -17,6 +17,7 @@ internal sealed class RangeBatchScheduler
     private int _fairCursor;
     private int _preferred;
     private bool _rotate;
+    private bool _pressured;
 
     internal RangeBatchScheduler(TimeProvider clock, int maximum = 1)
     {
@@ -42,6 +43,7 @@ internal sealed class RangeBatchScheduler
         lock (_gate)
         {
             _throttle.Observe(progress, pressure);
+            _pressured = pressure != HandoffPressure.None;
             _rotate |= !progress && (pressure & HandoffPressure.Quorum) != 0;
         }
     }
@@ -53,7 +55,7 @@ internal sealed class RangeBatchScheduler
         {
             lease = null;
             if (catalog.Ranges is not { } ranges || catalog.Groups == null ||
-                _active.Count >= Math.Min(ranges.Metadata.Policy.Concurrency, _throttle.DrainLimit))
+                _active.Count >= (_pressured ? 1 : Math.Min(ranges.Metadata.Policy.Concurrency, _throttle.DrainLimit)))
                 return false;
 
             // Prefer durable work, but periodically rotate over all eligible proposals, even after successful steps.
@@ -82,7 +84,7 @@ internal sealed class RangeBatchScheduler
             var source = catalog.Groups.FindPlacement(selected.Identity.Parent.Owner)!;
             var target = catalog.Groups.FindPlacement(selected.Identity.Target)!;
             bool shared = source.EffectiveVoters.AsSpan().Contains(localNode) && target.EffectiveVoters.AsSpan().Contains(localNode);
-            lease = new Lease(this, selected, _throttle, shared);
+            lease = new Lease(this, selected, _throttle, shared, _pressured);
             _active.Add(lease);
             _preferred = fair ? 0 : _preferred + 1;
             _cursor = (best + 1) % candidates.Count;
@@ -112,7 +114,7 @@ internal sealed class RangeBatchScheduler
             return RangeHandoffProof.Find(catalog, id) is { Released: 0 } decision &&
                 (decision.Decision != 0) == (work.Phase == Phase.Decided);
 
-        if (!_throttle.CanStart || ranges.Metadata.Policy is { Paused: true } or { ObserveOnly: true } ||
+        if (_pressured || !_throttle.CanStart || ranges.Metadata.Policy is { Paused: true } or { ObserveOnly: true } ||
             (work.Phase != Phase.Fresh && work.Phase != Phase.Continuation) ||
             (work.Phase == Phase.Fresh) != (id.After == null) ||
             !ranges.Routes.AsSpan().Contains(id.Parent) || RangeGroupLifecycle.IsDraining(catalog, id.Target) ||
@@ -168,13 +170,13 @@ internal sealed class RangeBatchScheduler
     {
         private readonly RangeBatchScheduler _owner;
 
-        internal Lease(RangeBatchScheduler owner, Work work, CatalogHandoffThrottle throttle, bool shared)
+        internal Lease(RangeBatchScheduler owner, Work work, CatalogHandoffThrottle throttle, bool shared, bool pressured)
         {
             _owner = owner;
             Work = work;
             KeyBudget = throttle.KeyBudget;
             ByteBudget = throttle.ByteBudget;
-            ReadAhead = throttle.ReadAhead;
+            ReadAhead = pressured ? 1 : throttle.ReadAhead;
             AllowPrecopy = throttle.CanPrecopy;
             MayReuseLocal = shared;
         }

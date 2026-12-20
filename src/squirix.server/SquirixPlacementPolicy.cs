@@ -1,0 +1,87 @@
+using System;
+using Squirix.Server.Cluster.Dynamic;
+
+namespace Squirix.Server;
+
+/// <summary>A detached policy edit based on a quorum-confirmed catalog revision. Do not edit concurrently.</summary>
+public sealed class SquirixPlacementPolicy
+{
+    internal SquirixPlacementPolicy(CatalogCheckpoint state, string observation)
+    {
+        ClusterId = state.ClusterId;
+        CatalogRevision = state.Revision;
+        var metadata = state.Ranges!.Metadata;
+        var policy = metadata.Policy;
+        PolicyRevision = policy.Revision;
+        PendingOperation = metadata.Placement.Pending?.Id;
+        Observation = observation;
+        ObserveOnly = policy.ObserveOnly;
+        Paused = policy.Paused;
+        Concurrency = policy.Concurrency;
+        Low = policy.Low;
+        High = policy.High;
+        Leader = policy.Execution.Leader;
+        Replica = policy.Execution.Replica;
+        Transfer = policy.Execution.Transfer;
+        Split = policy.Execution.Split;
+        Merge = policy.Execution.Merge;
+    }
+
+    /// <summary>Gets the cluster to which this edit belongs.</summary>
+    public Guid ClusterId { get; }
+
+    /// <summary>Gets the catalog revision observed at the read barrier.</summary>
+    public ulong CatalogRevision { get; }
+
+    /// <summary>Gets the effective policy revision before local edits.</summary>
+    public ulong PolicyRevision { get; }
+
+    /// <summary>Gets the pending placement identifier, if any.</summary>
+    public Guid? PendingOperation { get; }
+
+    /// <summary>Gets the planner status or admission veto for this revision, or Unknown without a current sample.</summary>
+    public string Observation { get; }
+
+    /// <summary>Gets or sets whether to calculate recommendations without scheduling them.</summary>
+    public bool ObserveOnly { get; set; }
+
+    /// <summary>Gets or sets whether new plans are paused while accepted work drains.</summary>
+    public bool Paused { get; set; }
+
+    /// <summary>Gets or sets the transfer ceiling between one and four, subject to tighter host limits.</summary>
+    public int Concurrency { get; set; }
+
+    /// <summary>Gets or sets the cold threshold in basis points, above zero and below High.</summary>
+    public int Low { get; set; }
+
+    /// <summary>Gets or sets the hot threshold in basis points, above Low and below 10000.</summary>
+    public int High { get; set; }
+
+    /// <summary>Gets or sets whether to request voluntary elections.</summary>
+    public bool Leader { get; set; }
+
+    /// <summary>Gets or sets whether to relocate replicas through joint consensus.</summary>
+    public bool Replica { get; set; }
+
+    /// <summary>Gets or sets whether to transfer ranges.</summary>
+    public bool Transfer { get; set; }
+
+    /// <summary>Gets or sets whether to split ranges for subsequent transfer.</summary>
+    public bool Split { get; set; }
+
+    /// <summary>Gets or sets whether to consolidate cold neighbors.</summary>
+    public bool Merge { get; set; }
+
+    internal RangeCatalogCommand? Update(CatalogCheckpoint current)
+    {
+        var next = new RangeCatalogPolicy(1, PolicyRevision, ObserveOnly, Paused, Low, High, Concurrency)
+        {
+            Execution = new(Leader, Replica, Transfer, Split, Merge),
+        };
+        if (ClusterId != current.ClusterId || CatalogRevision != current.Revision || !next.ValidSettings ||
+            current.Ranges is not { Revision: > 0 } ranges || ranges.Metadata.Policy.Revision != PolicyRevision)
+            return null;
+
+        return new RangeCatalogCommand(RangeCatalogAction.Policy, CatalogRevision, Policy: next);
+    }
+}

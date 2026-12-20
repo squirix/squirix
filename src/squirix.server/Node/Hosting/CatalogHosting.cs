@@ -223,7 +223,7 @@ internal static class CatalogHosting
                 localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), clock);
             return new CatalogHandoffWorker(
                 catalog, committers, peers, clock, sp.Require<CatalogHandoffEvents>(), sp.Require<CatalogHandoffLoad>(),
-                sp.Require<TopologyOptions>(), peers.RangePeers(catalog, committers));
+                sp.Require<TopologyOptions>(), peers.RangePeers(catalog, committers, sp.Find<RangeObservationExchange>()?.Reservations));
         });
 
         if (manifest.Version == GenesisManifest.RangeVersion)

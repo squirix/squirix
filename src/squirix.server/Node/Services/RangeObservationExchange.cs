@@ -33,7 +33,10 @@ internal sealed class RangeObservationExchange : IRangeObservationPeer
         _telemetry = telemetry;
         _peers = peers;
         _clock = clock;
+        Reservations = new RangeReservationLoad(clock);
     }
+
+    internal RangeReservationLoad Reservations { get; }
 
     public RangeObservationFrame? Observe(string peer, RangeObservationFrame request, CancellationToken token)
     {

@@ -53,6 +53,7 @@ internal sealed partial class RangeParticipant
             !CanPlan(_catalog(), id))
             throw ServerOpContract.SlotTransferInProgress();
 
+        using var permit = Work.TryPlan() ?? throw ServerOpContract.SlotTransferInProgress();
         var frontier = await _payload.PlanBatchAsync(id, prefix.Image, maximumKeys, byteBudget, token).ConfigureAwait(false);
         // This is a cursor hint only. The export enumerates the exact interval again after freeze.
         if (!SameControl(prefix) || !CanPlan(_catalog(), id))

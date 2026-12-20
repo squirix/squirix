@@ -9,8 +9,13 @@ namespace Squirix.Server.Cluster.Dynamic;
 
 internal readonly record struct RangeCatalogPolicy(int Version, ulong Revision, bool ObserveOnly, bool Paused, int Low, int High, int Concurrency)
 {
+    internal const int MaximumObservedRanges = 4096;
+
     [JsonRequired]
     public RangePlacementExecution Execution { get; init; }
+
+    internal bool ValidSettings => Version == 1 && Low > 0 && High < 10000 && Low < High &&
+        Concurrency is >= 1 and <= 4;
 }
 
 internal readonly record struct RangeCatalogOverlay(
@@ -56,8 +61,7 @@ internal sealed record RangeCatalogMetadata(
         Budget?.Validate();
         Placement.Validate(checkpoint, Policy);
         NamespaceQuota?.Validate();
-        if (Policy.Version != 1 || Policy.Revision == 0 || Policy.Revision > checkpoint.Revision ||
-            Policy.Low <= 0 || Policy.High >= 10000 || Policy.Low >= Policy.High || Policy.Concurrency is < 1 or > 4 ||
+        if (!Policy.ValidSettings || Policy.Revision == 0 || Policy.Revision > checkpoint.Revision ||
             Retired.IsDefault || Overlays.IsDefault || Capacity.IsDefault)
             throw new InvalidDataException("Invalid range catalog policy or missing metadata.");
 

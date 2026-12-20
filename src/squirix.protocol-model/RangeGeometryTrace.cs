@@ -15,6 +15,7 @@ internal sealed class RangeGeometryTrace
     private readonly HashSet<Guid> _plans = [];
     private readonly HashSet<Guid> _ids = [];
     private long _sequence;
+    private bool _paused;
 
     internal RangeGeometryTrace(IEnumerable<GeometrySpan> initial)
     {
@@ -112,6 +113,14 @@ internal sealed class RangeGeometryTrace
 
         switch (item.Step)
         {
+            case GeometryStep.Pause:
+            case GeometryStep.Resume:
+                if (item.Group != Catalog || item.Term != group.Term || item.Applied <= group.Applied ||
+                    item.Plan != null || item.Authority != null)
+                    return false;
+                _paused = item.Step == GeometryStep.Pause;
+                group.Applied = item.Applied;
+                return true;
             case GeometryStep.Crash:
                 group.Down = true;
                 return true;
@@ -152,7 +161,7 @@ internal sealed class RangeGeometryTrace
         var target = plan.Successor.Owner;
         var move = plan.Action == GeometryAction.Move;
         if (item.Step == GeometryStep.Reserve)
-            return item.Group == Catalog && Reserve(plan);
+            return !_paused && item.Group == Catalog && Reserve(plan);
 
         if (!_pending.TryGetValue(plan.Attempt, out var pending) || pending.Plan != plan)
             return false;

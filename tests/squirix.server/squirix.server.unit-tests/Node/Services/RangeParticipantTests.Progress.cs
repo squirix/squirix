@@ -25,6 +25,34 @@ namespace Squirix.Server.UnitTests.Node.Services;
 
 public sealed partial class RangeParticipantTests
 {
+    [Test]
+    public async Task SplitUsesDistinctHashesWithinOwnerBarrier(CancellationToken token)
+    {
+        using var data = new TempDirectory("range-split-check");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var harness = new FusedWriteHarness(data, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, harness.Cache);
+        await AddAsync("cache", "one");
+        await AddAsync("other", "one");
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 2, token)).IsFalse();
+        await AddAsync("cache", "two");
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 2, token)).IsTrue();
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent, 1, token)).IsFalse();
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { Owner = Guid.NewGuid() }, 2, token)).IsFalse();
+        var boundary = Math.Max(RangePartitioner.Hash("one"), RangePartitioner.Hash("two"));
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { End = boundary }, 2, token)).IsFalse();
+        _ = await Assert.That(await payload.HasDistinctHashesAsync(Parent with { Start = boundary }, 2, token)).IsFalse();
+
+        async Task AddAsync(string scope, string name)
+        {
+            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(name), 1, null)
+                .WithReplicaOrigin(new ReplicaEntryOrigin(Source.GroupId, 1));
+            inventory.Set(new SlotKey(scope, name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
+            await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey(scope, name), entry, null, (true, null), token);
+        }
+    }
+
     /// <summary>A frozen tuple stays exportable across unrelated writes, but not across a reload of the same WAL position.</summary>
     /// <param name="restore">Reload the frozen prefix instead of applying an adjacent removal.</param>
     /// <param name="token">Test cancellation.</param>

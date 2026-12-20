@@ -19,6 +19,14 @@ internal sealed partial class CatalogHandoffParticipant : IRangeGeometryHandler
             return null;
 
         var record = await RangeGeometryDriver.AdvanceOwnerAsync(leader, request.Cluster, proof, token).ConfigureAwait(false);
+        bool? separable = null;
+        if (RangeGeometryDriver.NeedsSplitCheck(_catalog.Current, proof))
+        {
+            if (leader.Applier.RangeParticipant is not RangeParticipant participant)
+                return null;
+            separable = await participant.CheckSplitAsync(record, token).ConfigureAwait(false);
+        }
+
         if (!Current() || record.Cluster != request.Cluster || record.Position.Term > pipeline.Term ||
             record.Step != RangeGeometryDriver.Expected(proof) || !RangeParticipant.MatchesGeometry(proof, record))
             return null;
@@ -27,6 +35,7 @@ internal sealed partial class CatalogHandoffParticipant : IRangeGeometryHandler
         {
             Cluster = request.Cluster, Group = request.Group, Attempt = request.Attempt, Reservation = request.Reservation,
             Decision = request.Decision, Published = request.Published, Term = pipeline.Term, Record = record,
+            Separable = separable,
         };
 
         bool Current() => ReferenceEquals(pipeline, leader.RunningPipeline) &&

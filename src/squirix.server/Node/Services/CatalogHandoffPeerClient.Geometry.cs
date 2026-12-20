@@ -67,6 +67,14 @@ internal sealed partial class CatalogHandoffPeerClient
                 !updated.EffectiveVoters.AsSpan().Contains(node) || !MatchesGeometry(request, proof, reply))
                 throw ServerOpContract.SlotTransferInProgress();
 
+            if (RangeGeometryDriver.NeedsSplitCheck(latest, proof))
+            {
+                if (reply.Separable == null)
+                    throw ServerOpContract.SlotTransferInProgress();
+                if (reply.Separable == false)
+                    throw new RangeGeometryDriver.IndivisibleException();
+            }
+
             return reply.Record;
         }
     }

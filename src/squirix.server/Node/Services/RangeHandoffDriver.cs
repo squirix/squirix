@@ -39,6 +39,8 @@ internal sealed class RangeHandoffDriver
         internal Func<Guid, ulong, CancellationToken, Task<RangeGroupLifecycleProof>>? RetirementAsync { get; init; }
 
         internal Func<RangeTransferIdentity, int, int, CancellationToken, Task<RangeBatchFrontier>>? PlanAsync { get; init; }
+
+        internal Func<CatalogCheckpoint, Guid, bool>? CanReserve { get; init; }
     }
 
     internal static Peers Local(ReplicaGroupCommitters committers, Func<RangeTransferRecord, CancellationToken, Task<Stream>> export)
@@ -153,7 +155,7 @@ internal sealed class RangeHandoffDriver
     private async Task<bool> ReserveAsync(CatalogCheckpoint catalog, RangeBatchScheduler.Lease lease, CancellationToken token)
     {
         var id = lease.Work.Identity;
-        if (_peers.PlanAsync == null || !RangeParticipant.CanPlan(catalog, id))
+        if (_peers.PlanAsync == null || !RangeParticipant.CanPlan(catalog, id) || _peers.CanReserve?.Invoke(catalog, id.Plan) == false)
             return false;
 
         var page = await _peers.PlanAsync(id, lease.KeyBudget, lease.ByteBudget, token).ConfigureAwait(false);
@@ -166,7 +168,7 @@ internal sealed class RangeHandoffDriver
         {
             After = id.After, Through = page.Through,
         };
-        if (!RangeBatchLedger.ValidBounds(change))
+        if (!RangeBatchLedger.ValidBounds(change) || _peers.CanReserve?.Invoke(catalog, id.Plan) == false)
             return false;
 
         var command = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, change);

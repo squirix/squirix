@@ -18,9 +18,14 @@ internal sealed class RangeAdaptivePlanner
     }
 
     internal sealed record Report(ulong Revision, ulong Term, RangePlacementHistory.Result Status,
-        RangePlacementIntent? Choice, int Examined, int Indivisible, IReadOnlyDictionary<Rejection, int> Rejections);
+        RangePlacementIntent? Choice, int Examined, int Indivisible, IReadOnlyDictionary<Rejection, int> Rejections)
+    {
+        internal RangePlacementAdmission.Veto? Admission { get; init; }
 
-    internal Report Observe(CatalogCheckpoint state, ulong coordinatorTerm, RangeObservation[] windows)
+        internal long? OldestSample { get; init; }
+    }
+
+    internal Report Observe(CatalogCheckpoint state, ulong coordinatorTerm, RangeObservation[] windows, bool forExecution = false)
     {
         var frame = new RangePlacementFrame();
         var rejects = new Dictionary<Rejection, int>();
@@ -32,6 +37,13 @@ internal sealed class RangeAdaptivePlanner
             var status = _history.Advance(state, coordinatorTerm, windows, frame.Pressure, _clock);
             if (status != RangePlacementHistory.Result.Accepted)
                 return new(state.Revision, coordinatorTerm, status, null, 0, 0, rejects);
+
+            if (forExecution && state.Ranges?.Metadata is { Policy.ObserveOnly: false, Budget: { } budget })
+            {
+                var veto = RangePlacementAdmission.CheckWindow(budget, windows, _clock);
+                if (veto != RangePlacementAdmission.Veto.None)
+                    return Missing() with { Admission = veto };
+            }
 
             frame.IncludeGrowth(state, _history);
             var cut = new Cut(state, frame, rejects, _clock);

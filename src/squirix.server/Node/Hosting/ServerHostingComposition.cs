@@ -461,7 +461,7 @@ internal static class ServerHostingComposition
                 _ = services.Own(static sp => new RangeAdaptivePlanner(sp.Require<TimeProvider>()));
                 _ = services.RunService(static sp => new RangePlacementWorker(sp.Require<TimeProvider>(),
                     sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupRegistry>(),
-                    sp.Require<RangeObservationExchange>(), sp.Require<RangeAdaptivePlanner>()));
+                    sp.Require<RangeObservationExchange>(), sp.Require<RangeAdaptivePlanner>(), sp.Require<ReplicaGroupCommitters>()));
                 _ = services.Own(static sp => new RangeResourceSampler(sp.Require<TimeProvider>(),
                     sp.Find<ReplicaGroupRegistry>(), sp.Find<IReplicaStatusSource>(),
                     sp.Find<IReplicaRpcGateway>(), sp.Require<PayloadStore>(), sp.Require<CatalogHostState>()));
@@ -614,6 +614,9 @@ internal static class ServerHostingComposition
             sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster.HasValue
                 ? new RangeTransferPayload(sp.Require<NodeCache<SlotValue>>().Inventory, sp.Require<ICacheRawReader<StoredValue>>(),
                     (IReplicaCacheMutations<StoredValue>)sp.Require<OwnerCache>().Value)
+                : null,
+            sp.Find<CatalogHandoffLoad>() is { } load
+                ? new RangeHostWork(() => load.ObserveHost(sp.Require<ReplicaGroupCommitters>()))
                 : null)
         {
             Durability = sp.Require<IJournalCoordinator>(),

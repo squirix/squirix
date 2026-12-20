@@ -13,7 +13,8 @@ internal readonly record struct RangePlacementQueue(
     [property: JsonRequired] ulong CompletedAcceptedAt)
 {
     internal bool Pins(Guid group) =>
-        Pending is { Kind: RangePlacementKind.Leader or RangePlacementKind.Replica } intent && group == intent.Group;
+        Pending is { } intent && (group == intent.Group ||
+            (RangePlacementProgress.IsRange(intent) && Guid.TryParseExact(intent.Target, "N", out var target) && target == group));
 
     [JsonInclude]
     public RangeLeadershipOutcome? Leadership { get; init; }
@@ -28,9 +29,7 @@ internal readonly record struct RangePlacementQueue(
 
     internal void Validate(CatalogCheckpoint checkpoint, RangeCatalogPolicy policy)
     {
-        if ((Pending != null && Pins(Pending.Group) &&
-                (RangeGroupLifecycle.IsDraining(checkpoint, Pending.Group) || RangeDecisionLedger.Uses(checkpoint, Pending.Group))) ||
-            (Completed?.Kind == RangePlacementKind.Leader) != (Leadership != null) ||
+        if ((Completed?.Kind == RangePlacementKind.Leader) != (Leadership != null) ||
             (Leadership != null && !Leadership.Matches(Completed!)) ||
             (Promotion != null && (Completed?.Kind != RangePlacementKind.Replica ||
                 Promotion.OperationId != Completed.Id || Promotion.GroupId != Completed.Group ||
@@ -38,8 +37,23 @@ internal readonly record struct RangePlacementQueue(
             (Pending == null) != (AcceptedAt == 0) || (Completed == null) != (CompletedAt == 0) ||
             (Completed == null) != (CompletedAcceptedAt == 0) || CompletedAt > checkpoint.Revision ||
             (Pending != null && (AcceptedAt <= CompletedAt || Pending.Id == Completed?.Id || !Valid(Pending, AcceptedAt))) ||
-            (Completed != null && (CompletedAt <= CompletedAcceptedAt || !Valid(Completed, CompletedAcceptedAt))))
+            (Completed != null && (CompletedAt <= CompletedAcceptedAt || !Valid(Completed, CompletedAcceptedAt))) ||
+            (Pending != null && (!RangePlacementProgress.ValidHistory(checkpoint.Ranges!.Metadata, Pending, AcceptedAt, 0) ||
+                Conflicts(checkpoint, Pending))) ||
+            (Completed != null && !RangePlacementProgress.ValidHistory(checkpoint.Ranges!.Metadata, Completed, CompletedAcceptedAt, CompletedAt)))
             throw new InvalidDataException("Invalid placement intent or cooldown.");
+
+        static bool Conflicts(CatalogCheckpoint state, RangePlacementIntent intent)
+        {
+            if (!RangePlacementProgress.IsRange(intent))
+                return RangeGroupLifecycle.IsDraining(state, intent.Group) || RangeDecisionLedger.Uses(state, intent.Group);
+
+            return Busy(intent.Group) || (intent.Kind != RangePlacementKind.Merge && Busy(Guid.ParseExact(intent.Target, "N")));
+
+            bool Busy(Guid group) => RangeDecisionLedger.Configuration(state, group) == 0 ||
+                RangeGroupLifecycle.IsRetired(state, group) || RangeGroupLifecycle.IsDraining(state, group) ||
+                RangeDecisionLedger.Uses(state, group, intent.Id);
+        }
 
         static bool Recorded(CatalogGroupPlacement? placement, CatalogLearnerPromotion promoted)
         {
@@ -79,10 +93,12 @@ internal readonly record struct RangePlacementQueue(
 
 internal sealed record RangePlacementIntentCommand(
     ulong ExpectedRevision, RangePlacementIntent Intent, bool Complete = false, ulong AfterCooldown = 0,
-    bool AssignReplica = false, CatalogLearnerPromotion? Promoted = null, RangeLeadershipOutcome? Leadership = null)
+    bool AssignReplica = false, CatalogLearnerPromotion? Promoted = null, RangeLeadershipOutcome? Leadership = null,
+    bool WithdrawTransfer = false)
 {
     internal bool HasShape() => ExpectedRevision != 0 && Intent?.HasShape() == true &&
         (!(Complete || AssignReplica) || AfterCooldown == 0) &&
+        (!WithdrawTransfer || (Complete && Intent.Kind is RangePlacementKind.Transfer or RangePlacementKind.Colocate or RangePlacementKind.SplitAndMove)) &&
         ((Complete && Intent.Kind == RangePlacementKind.Leader) == (Leadership != null)) &&
         (Leadership == null || Leadership.Matches(Intent)) &&
         (!AssignReplica || (!Complete && Intent.Kind == RangePlacementKind.Replica)) &&
@@ -108,6 +124,9 @@ internal sealed record RangePlacementIntentCommand(
         {
             // Recovery may close the exact pending work even after an operator pause or policy change.
             if (queue.Pending != Intent ||
+                (RangePlacementProgress.IsRange(Intent) &&
+                    RangePlacementProgress.Resolve(state, Intent, out _) !=
+                        (WithdrawTransfer ? RangePlacementProgress.Step.Transfer : RangePlacementProgress.Step.Close)) ||
                 (Intent.Kind == RangePlacementKind.Leader && Leadership?.Current(state, Intent) != true) ||
                 (Intent.Kind == RangePlacementKind.Replica &&
                 !RangeReplicaRelocationState.CanClose(state, Intent, Promoted)))
@@ -122,7 +141,8 @@ internal sealed record RangePlacementIntentCommand(
         else
         {
             // The leader checks elapsed time before proposing. Replay checks only the committed generation.
-            if (queue.Pending != null || queue.CompletedAt != AfterCooldown || queue.Completed?.Id == Intent.Id || !Intent.Eligible(state))
+            if (queue.Pending != null || queue.CompletedAt != AfterCooldown || queue.Completed?.Id == Intent.Id ||
+                !RangePlacementProgress.Unused(ranges.Metadata, Intent.Id) || !Intent.Eligible(state))
                 return state;
 
             queue = queue with { Pending = Intent, AcceptedAt = index };

@@ -28,7 +28,10 @@ internal sealed class RangeGeometryFrame : WireMessage
     internal ulong Term { get; init; }
     internal RangeGeometryRecord? Record { get; init; }
 
-    internal bool IsRequest => Record == null && Term == 0 && ValidIdentity();
+    // Transport observation only. The durable decision remains the catalog's Commit or Abort.
+    internal bool? Separable { get; init; }
+
+    internal bool IsRequest => Record == null && Term == 0 && Separable == null && ValidIdentity();
 
     internal RangeDecision? Find(CatalogCheckpoint? state)
     {
@@ -50,7 +53,7 @@ internal sealed class RangeGeometryFrame : WireMessage
     {
         Validate();
         writer.Raw("SQR3"u8);
-        writer.Byte(1);
+        writer.Byte(2);
         writer.Byte((byte)'G');
         WriteGuid(ref writer, Cluster);
         WriteGuid(ref writer, Group);
@@ -59,6 +62,7 @@ internal sealed class RangeGeometryFrame : WireMessage
         writer.Unsigned(Decision);
         writer.Unsigned(Published);
         writer.Unsigned(Term);
+        writer.Byte(Separable switch { true => (byte)1, false => (byte)2, null => (byte)0 });
         if (Record != null)
             writer.Raw(Record.Encode());
     }
@@ -66,7 +70,7 @@ internal sealed class RangeGeometryFrame : WireMessage
     private static RangeGeometryFrame Read(ref WireReader reader)
     {
         if (reader.Remaining > 512 || !reader.ReadBytes(4, out _).Span.SequenceEqual("SQR3"u8) ||
-            reader.Byte() != 1 || reader.Byte() != (byte)'G')
+            reader.Byte() != 2 || reader.Byte() != (byte)'G')
             throw new InvalidDataException("Invalid range geometry envelope.");
 
         var frame = new RangeGeometryFrame
@@ -78,6 +82,13 @@ internal sealed class RangeGeometryFrame : WireMessage
             Decision = reader.Unsigned(),
             Published = reader.Unsigned(),
             Term = reader.Unsigned(),
+            Separable = reader.Byte() switch
+            {
+                0 => null,
+                1 => true,
+                2 => false,
+                _ => throw new InvalidDataException("Invalid split observation."),
+            },
             Record = reader.Remaining == 0 ? null : RangeGeometryRecord.Decode(reader.TailBytes(out _).Span),
         };
         frame.Validate();
@@ -93,6 +104,7 @@ internal sealed class RangeGeometryFrame : WireMessage
             return;
 
         if (!ValidIdentity() || Record is not { } item || Term < item.Position.Term || Term == 0 ||
+            (Separable != null && (item.Step != RangeGeometryStep.Fence || item.Change.Successors.Length != 2)) ||
             item.Cluster != Cluster || item.Group != Group || item.Change.Attempt != Attempt ||
             item.Reservation != Reservation || item.Decision.Index != Decision || item.Publication.Index != Published)
             throw new InvalidDataException("Geometry reply does not match its catalog positions.");

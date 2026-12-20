@@ -11,7 +11,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Pure committed catalog reducer. A failed compare-and-set consumes no placement or ownership rights.</summary>
 internal static class RangeDecisionLedger
 {
-    internal static bool Uses(CatalogCheckpoint state, Guid group)
+    internal static bool Uses(CatalogCheckpoint state, Guid group, Guid? exceptPlan = null)
     {
         if (state.Ranges == null)
             return false;
@@ -21,13 +21,14 @@ internal static class RangeDecisionLedger
 
         foreach (var overlay in state.Ranges.Metadata.Overlays)
         {
-            if (overlay.Source == group || overlay.Target == group)
+            if (overlay.Plan != exceptPlan && (overlay.Source == group || overlay.Target == group))
                 return true;
         }
 
         foreach (var record in state.Ranges.Metadata.Decisions)
         {
-            if (record.Released == 0 && (record.Change.Parents[0].Owner == group || record.Change.Successors[0].Owner == group))
+            if (record.Released == 0 && record.Change.Plan != exceptPlan &&
+                (record.Change.Parents[0].Owner == group || record.Change.Successors[0].Owner == group))
                 return true;
         }
 
@@ -62,9 +63,10 @@ internal static class RangeDecisionLedger
                 metadata = metadata with { Budget = expanded };
                 break;
             case RangeCatalogAction.Policy:
-                if (command.Policy!.Value.Revision != index)
+                // The caller knows the policy it read, never the eventual log index.
+                if (command.Policy is not { ValidSettings: true } desired || desired.Revision != metadata.Policy.Revision)
                     return state;
-                metadata = metadata with { Policy = command.Policy.Value };
+                metadata = metadata with { Policy = desired with { Revision = index } };
                 break;
             case RangeCatalogAction.Drain:
                 if (metadata.Placement.Pins(command.Group) || Uses(state, command.Group) || RangeGroupLifecycle.HoldsBootstrapShare(state, command.Group))
@@ -243,7 +245,7 @@ internal static class RangeDecisionLedger
 
         if (command.Action == RangeCatalogAction.Reserve)
         {
-            if (metadata.Placement.Pins(change.Parents[0].Owner) || metadata.Placement.Pins(change.Successors[0].Owner) ||
+            if (!RangePlacementProgress.CanReserve(state, change) ||
                 RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) || RangeGrantLedger.Uses(metadata, change.Successors[0].Owner) ||
                 RangeGrantLedger.Find(metadata, change.Attempt) != null)
                 return state;

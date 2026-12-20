@@ -19,7 +19,7 @@ internal enum RangeConfidence
 /// <summary>Version one uses ten-second monotonic windows. Never treat missing data as a cold range.</summary>
 internal readonly record struct RangeSamplingPolicy(int Version, ulong Revision, int MaximumRanges)
 {
-    internal const int MaximumCardinality = 4096;
+    internal const int MaximumCardinality = RangeCatalogPolicy.MaximumObservedRanges;
     internal const int MinimumRequests = 100;
     internal static readonly TimeSpan Duration = TimeSpan.FromSeconds(10);
     internal static readonly TimeSpan MaximumAge = TimeSpan.FromSeconds(20);
@@ -71,6 +71,7 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
     private Dictionary<(Guid Group, Guid Range), Counter> _active = [];
     private RangeSamplingPolicy _policy;
     private Dictionary<Guid, RangeRoute>? _bounds;
+    private Dictionary<Guid, (Guid Target, ulong Through)>? _prefixes;
     private long _start;
     private long _sequence;
     private bool _missing;
@@ -108,7 +109,9 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
                 case RangeClientOutcome.Success:
                     if (_bounds != null)
                     {
-                        if (!_bounds.TryGetValue(range, out var route) || route.Owner != group || hash < route.Start || hash >= route.End)
+                        if (!_bounds.TryGetValue(range, out var route) || hash < route.Start || hash >= route.End ||
+                            (route.Owner != group && (_prefixes == null || !_prefixes.TryGetValue(range, out var prefix) ||
+                             prefix.Target != group || hash > prefix.Through)))
                         {
                             _missing = true;
                             return;
@@ -183,6 +186,7 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
     internal RangeDemandWindow Rotate(RangeSamplingPolicy next, RangeCatalogState? catalog = null)
     {
         Dictionary<Guid, RangeRoute>? bounds = null;
+        Dictionary<Guid, (Guid Target, ulong Through)>? prefixes = null;
         if (catalog != null)
         {
             if (catalog.Routes.IsDefaultOrEmpty || catalog.Routes.Length > next.MaximumRanges)
@@ -192,6 +196,8 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
                 bounds = new(catalog.Routes.Length);
                 foreach (var route in catalog.Routes)
                     bounds.Add(route.Id, route);
+                foreach (var overlay in catalog.Metadata.Overlays)
+                    (prefixes ??= [])[overlay.Parent] = (overlay.Target, RangePartitioner.Hash(overlay.Key));
             }
         }
 
@@ -213,6 +219,7 @@ internal sealed class RangeTelemetry : IRangeDemandMeter
             _start = end;
             _policy = next;
             _bounds = bounds;
+            _prefixes = prefixes;
             _missing = false;
         }
 

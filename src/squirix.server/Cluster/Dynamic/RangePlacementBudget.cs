@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
+using System.Text.Json.Serialization;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
@@ -13,11 +14,22 @@ internal readonly record struct RangePlacementResources(long Memory, long Disk, 
     internal bool Nonnegative => Memory >= 0 && Disk >= 0 && Cpu >= 0 && Network >= 0 && Flush >= 0;
 }
 
+/// <summary>Operator-pinned disk write envelope and equal-load foreground control. Never learned from a slow window.</summary>
+internal sealed record RangeForegroundBudget(
+    long DiskBytesPerSecond, long ReservedDiskBytesPerSecond, long ControlP99Ticks, long ControlRequestsPerSecond)
+{
+    internal bool Valid => DiskBytesPerSecond > 0 && ReservedDiskBytesPerSecond >= 0 &&
+        ReservedDiskBytesPerSecond < DiskBytesPerSecond && ControlP99Ticks > 0 && ControlRequestsPerSecond > 0;
+}
+
 /// <summary>Reserve external and in-flight work once. Per-replica demand includes promotion to leader during recovery.</summary>
 internal sealed record RangePlacementBudgetHost(
     string NodeId, Guid Incarnation, string Host, string Domain, bool Eligible, int ReplicaLimit, int LeaderLimit,
     RangePlacementResources Capacity, RangePlacementResources Reserved, RangePlacementResources PerReplica, ulong EnrolledAt = 0)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RangeForegroundBudget? Foreground { get; init; }
+
     internal bool Fits(int count, int retained = 0, int copies = 0, bool admission = false) =>
         count <= ReplicaLimit &&
         FitsBytes(Capacity.Memory, Reserved.Memory, PerReplica.Memory, (Int128)count + retained + copies, admission) &&
@@ -60,7 +72,7 @@ internal sealed record RangePlacementBudget(
                 string.IsNullOrWhiteSpace(host.Host) || host.Host.Trim() != host.Host || !physical.Add(host.Host) ||
                 string.IsNullOrWhiteSpace(host.Domain) || host.Domain.Trim() != host.Domain ||
                 host.ReplicaLimit is < 1 or > 64 || host.LeaderLimit is < 1 or > 32 || host.LeaderLimit > host.ReplicaLimit ||
-                !host.Capacity.Positive || !host.PerReplica.Positive || !host.Reserved.Nonnegative)
+                !host.Capacity.Positive || !host.PerReplica.Positive || !host.Reserved.Nonnegative || host.Foreground is { Valid: false })
                 throw new InvalidDataException("Invalid or ambiguous range placement host.");
         }
     }

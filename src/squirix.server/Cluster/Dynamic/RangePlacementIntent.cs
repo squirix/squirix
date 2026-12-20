@@ -82,7 +82,10 @@ internal sealed record RangePlacementIntent(
                 return source.EffectiveVoters.AsSpan().Contains(SourceNode) && source.EffectiveVoters.AsSpan().Contains(Target);
             }
 
-            if (Kind == RangePlacementKind.SplitAndMove && (Boundary <= route.Start || Boundary >= route.End))
+            if (route.Epoch == ulong.MaxValue ||
+                (Kind is RangePlacementKind.SplitAndMove or RangePlacementKind.Colocate && route.Epoch == ulong.MaxValue - 1) ||
+                (Kind == RangePlacementKind.SplitAndMove && (Boundary <= route.Start || Boundary >= route.End ||
+                    map.Count >= RangeCatalogPolicy.MaximumObservedRanges)))
                 return false;
 
             var target = Kind == RangePlacementKind.Merge ? Group : Guid.ParseExact(Target, "N");
@@ -90,8 +93,8 @@ internal sealed record RangePlacementIntent(
                 return false;
 
             return Neighbor == Guid.Empty ||
-                (i > 0 && map[i - 1].Id == Neighbor && map[i - 1].Owner == target) ||
-                (i + 1 < map.Count && map[i + 1].Id == Neighbor && map[i + 1].Owner == target);
+                (i > 0 && map[i - 1].Id == Neighbor && map[i - 1].Owner == target && map[i - 1].Epoch != ulong.MaxValue) ||
+                (i + 1 < map.Count && map[i + 1].Id == Neighbor && map[i + 1].Owner == target && map[i + 1].Epoch != ulong.MaxValue);
         }
 
         return false;

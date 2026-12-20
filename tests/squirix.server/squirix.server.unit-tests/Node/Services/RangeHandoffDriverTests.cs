@@ -24,6 +24,25 @@ public sealed class RangeHandoffDriverTests
     private static readonly RangeChange Change = new(Id(6), Id(7), 1, 1, [Parent], [Successor]);
     private static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(Cluster, Change);
 
+    /// <summary>A frozen two-chunk export and the published ownership decision finish under continuous pressure.</summary>
+    [Test]
+    public async Task PressuredRecoveryDrainsAcrossCoordinatorChanges(CancellationToken token)
+    {
+        var run = new Run
+        {
+            Pressure = HandoffPressure.Foreground | HandoffPressure.Cpu | HandoffPressure.Storage |
+                HandoffPressure.Memory | HandoffPressure.Quorum,
+        };
+        for (int step = 0; step < 8 && run.Decision.Released == 0; step++)
+            _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+
+        _ = await Assert.That(run.Chunks).IsEqualTo(2);
+        _ = await Assert.That(run.Decision.Decision).IsGreaterThan(0UL);
+        _ = await Assert.That(run.Decision.Released).IsGreaterThan(run.Decision.Published);
+        _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Successor);
+        _ = await Assert.That(await run.StepAsync(token)).IsFalse();
+    }
+
     /// <summary>A frozen copy that outgrew its reservation reopens only after a catalog abort and participant cleanup.</summary>
     [Test]
     [Arguments(false)]
@@ -157,13 +176,17 @@ public sealed class RangeHandoffDriverTests
 
         internal bool StageFull { get; init; }
 
+        internal HandoffPressure Pressure { get; init; }
+
         internal byte[] Bytes { get; } = new byte[HandoffFields.ImageChunkBytes + 1];
 
         internal Task<bool> StepAsync(CancellationToken token)
         {
             var peers = new RangeHandoffDriver.Peers(ReadAsync, AppendAsync, DecideAsync,
                 (_, _) => OverLimit ? throw new RangeExportLimitException() : Task.FromResult<Stream>(new MemoryStream(Bytes, writable: false)));
-            var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), "a", peers);
+            var scheduler = new RangeBatchScheduler(TimeProvider.System);
+            scheduler.Observe(false, Pressure);
+            var driver = new RangeHandoffDriver(scheduler, "a", peers);
             var phase = Decision.Decision == 0 ? RangeBatchScheduler.Phase.Frozen : RangeBatchScheduler.Phase.Decided;
             return driver.AdvanceAsync(Catalog, [new(Identity, phase)], token);
         }

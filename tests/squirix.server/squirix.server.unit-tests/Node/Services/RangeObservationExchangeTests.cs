@@ -110,7 +110,7 @@ public sealed class RangeObservationExchangeTests
         var ranges = State.Ranges! with
         {
             Routes = [Route with { End = (UInt128)cut + 1 }, targetRoute, stable],
-            Metadata = State.Ranges!.Metadata with { Overlays = [overlay] },
+            Metadata = State.Ranges!.Metadata with { Overlays = [overlay, overlay with { Attempt = Id(22), Decision = 9 }] },
         };
         var state = State with
         {
@@ -123,6 +123,7 @@ public sealed class RangeObservationExchangeTests
         meter.Transfer(Group, Route.Id, 9);
         meter.Transfer(target, Route.Id, 12);
         meter.Applied(target, Route.Id, 19, false, null);
+        meter.Client(target, Route.Id, cut, true, 120, 10, 2, RangeClientOutcome.Success);
         clock.Advance(TimeSpan.FromSeconds(10));
         var window = meter.Rotate(sample.Demand.Policy, ranges);
         var storage = new RangeStorageEstimate(independent, stable.Id, 1, 20, 0) { Started = clock.GetTimestamp() };
@@ -136,6 +137,10 @@ public sealed class RangeObservationExchangeTests
         var c = a with { Node = "c" };
         _ = await Assert.That(RangeObservationSet.Valid(state, [a, b, c], clock)).IsTrue();
         _ = await Assert.That(b.TryStorage(Group, null, clock, out _)).IsFalse();
+        _ = await Assert.That(window.Complete).IsTrue();
+        _ = await Assert.That(Array.Find(window.Rows, row => row.Group == target)!.Completed).IsEqualTo(1L);
+        var conflict = ranges with { Metadata = ranges.Metadata with { Overlays = [overlay, overlay with { Target = independent }] } };
+        _ = await Assert.That(RangeObservationSet.Valid(state with { Ranges = conflict }, [a, b, c], clock)).IsFalse();
         _ = await Assert.That(b.TryStorage(target, null, clock, out _)).IsFalse();
         _ = await Assert.That(b.TryStorage(independent, null, clock, out var estimate)).IsTrue();
         _ = await Assert.That(estimate.Entries).IsEqualTo(1L);

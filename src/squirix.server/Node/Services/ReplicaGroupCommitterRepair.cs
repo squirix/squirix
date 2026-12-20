@@ -187,15 +187,16 @@ internal static class ReplicaGroupCommitterRepair
             var catchUpToken = linked.Token;
             AsyncLockHolder guard = default;
             ReplicaFollowerCatchUp? lease = null;
+            var work = (committer.Applier.RangeParticipant as RangeParticipant)?.Work;
+            using var repair = work?.TryCatchUp(learner: false);
+            if (work != null && repair == null)
+                return (new ReplicaCatchUpResult(ReplicaCatchUpOutcome.Yielded, 0, 0, 0, 0, 0), false, false);
             try
             {
                 (lease, guard) = await committer.AcquireCatchUpAsync(target.Sender, catchUpToken).ConfigureAwait(false);
                 if (lease == null)
                     return (new ReplicaCatchUpResult(ReplicaCatchUpOutcome.Yielded, 0, 0, 0, 0, 0), false, false);
-                var session = new ReplicaEntryCatchUpSession(target.Log, committer.Probe.SelfId, target.Term)
-                {
-                    EntryPolicy = committer.Registry.EntryPolicy,
-                };
+                var session = RangeHostWork.CatchUp(committer, target.Log, target.Term);
 
                 var result = await session.FinalizeAsync(lease, (ReplicaVerificationProbe.ProbeTimeout, committer.BudgetTimeProvider), catchUpToken).ConfigureAwait(false);
                 if (result.Outcome == ReplicaCatchUpOutcome.CaughtUp)

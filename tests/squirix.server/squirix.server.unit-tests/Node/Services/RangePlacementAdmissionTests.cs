@@ -1,0 +1,129 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Services;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.Node.Services.RangePlacementAdmission;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+public sealed class RangePlacementAdmissionTests
+{
+    private static readonly RangeForegroundBudget Control = new(16L << 20, 1L << 20, 600000, 10);
+
+    [Test]
+    public async Task BreachBreaksConsecutiveHealthyExecutionWindows()
+    {
+        var trace = new RangeAdaptivePlannerTests.Trace(observeOnly: false, spare: true);
+        var state = Configure(trace.State, Control);
+        var planner = new RangeAdaptivePlanner(trace.Clock);
+        _ = planner.Observe(state, 2, trace.MemoryWindow(), forExecution: true);
+        var bad = trace.MemoryWindow();
+        var demand = bad[0].Demand;
+        bad[0] = bad[0] with { Demand = demand with { Rows = [demand.Rows[0] with { Ambiguous = 1 }] } };
+        var blocked = planner.Observe(state, 2, bad, forExecution: true);
+        _ = await Assert.That(blocked.Admission).IsEqualTo(Veto.Foreground);
+        for (int i = 0; i < 2; i++)
+            _ = await Assert.That(planner.Observe(state, 2, trace.MemoryWindow(), forExecution: true).Choice).IsNull();
+        var recovered = planner.Observe(state, 2, trace.MemoryWindow(), forExecution: true);
+        _ = await Assert.That(recovered.Choice?.Kind).IsEqualTo(RangePlacementKind.Replica);
+    }
+
+    [Test]
+    public async Task AdmitsMeasuredReplicaMoveAfterBudgetRoundTrip()
+    {
+        var (trace, state, move, samples) = Candidate();
+        _ = await Assert.That(move.Kind).IsEqualTo(RangePlacementKind.Replica);
+        _ = await Assert.That(move.ReplicatedBytes).IsEqualTo(24L << 20);
+        var packed = RangeCatalogCodec.Pack(state.Ranges!, [], int.MaxValue);
+        var restored = RangeCatalogCodec.Read(packed, 1, state.Revision, out int consumed);
+        _ = await Assert.That(consumed).IsEqualTo(packed.Length);
+        _ = await Assert.That(restored.Metadata.Budget!.Hosts[3].Foreground).IsEqualTo(Control);
+        _ = await Assert.That(Check(state with { Ranges = restored }, move, samples, trace.Clock)).IsEqualTo(Veto.None);
+        _ = await Assert.That(Check(state, move, samples[..^1], trace.Clock)).IsEqualTo(Veto.Missing);
+        trace.Clock.Advance(RangeSamplingPolicy.MaximumAge + TimeSpan.FromSeconds(1));
+        _ = await Assert.That(Check(state, move, samples, trace.Clock)).IsEqualTo(Veto.Missing);
+    }
+
+    [Test]
+    public async Task RequiresPinnedControlAndSuccessfulForeground()
+    {
+        var (trace, state, move, windows) = Candidate();
+        Veto With(RangeForegroundBudget? budget) => Check(Configure(state, budget), move, windows, trace.Clock);
+        _ = await Assert.That(With(null)).IsEqualTo(Veto.Missing);
+        _ = await Assert.That(With(Control with { ControlP99Ticks = 500000 })).IsEqualTo(Veto.Latency);
+        _ = await Assert.That(With(Control with { ControlRequestsPerSecond = 11 })).IsEqualTo(Veto.Throughput);
+        _ = await Assert.That(With(Control with { DiskBytesPerSecond = 9L << 20 })).IsEqualTo(Veto.Disk);
+        _ = await Assert.That(() => Configure(state, Control with { DiskBytesPerSecond = 0 }).Validate())
+            .Throws<InvalidDataException>();
+        var demand = windows[0].Demand;
+        windows[0] = windows[0] with { Demand = demand with { Rows = [demand.Rows[0] with { Ambiguous = 1 }] } };
+        _ = await Assert.That(Check(state, move, windows, trace.Clock)).IsEqualTo(Veto.Foreground);
+    }
+
+    [Test]
+    public async Task CountsActualWritesAndForegroundEvenOnAnIdleLearner()
+    {
+        var (trace, state, move, windows) = Candidate();
+        var host = windows[3].Resources;
+        Veto With(RangeHostResources sample)
+        {
+            windows[3] = windows[3] with { Resources = sample };
+            return Check(state, move, windows, trace.Clock);
+        }
+
+        _ = await Assert.That(With(host with { DiskBytes = 150L << 20, CatalogDiskBytes = 150L << 20 })).IsEqualTo(Veto.Disk);
+        _ = await Assert.That(With(host with { DiskBytes = -1, CatalogDiskBytes = -1 })).IsEqualTo(Veto.Missing);
+        _ = await Assert.That(With(host with { NetworkBytes = 160L << 20, CatalogNetworkBytes = 160L << 20 })).IsEqualTo(Veto.Network);
+        _ = await Assert.That(With(host with { CpuTicks = host.WindowTicks })).IsEqualTo(Veto.Cpu);
+        _ = await Assert.That(With(host with { FlushTicks = 10000, CatalogFlushTicks = 10000 })).IsEqualTo(Veto.Flush);
+        _ = await Assert.That(With(host with { ResidentBytes = 900L << 20 })).IsEqualTo(Veto.Memory);
+        _ = await Assert.That(With(host)).IsEqualTo(Veto.None);
+        windows[1] = windows[1] with { Storage = null };
+        _ = await Assert.That(With(host)).IsEqualTo(Veto.Missing);
+    }
+
+    [Test]
+    public async Task RejectsLagOnlyAboveTwoSeconds()
+    {
+        var (trace, state, move, windows) = Candidate();
+        var host = windows[1].Resources;
+        Veto With(long ticks)
+        {
+            windows[1] = windows[1] with { Resources = host with { Groups = [host.Groups[0] with { LagTicks = ticks, LagEntries = 1 }] } };
+            return Check(state, move, windows, trace.Clock);
+        }
+
+        _ = await Assert.That(With(2 * TimeSpan.TicksPerSecond)).IsEqualTo(Veto.None);
+        _ = await Assert.That(With((2 * TimeSpan.TicksPerSecond) + 1)).IsEqualTo(Veto.Lag);
+    }
+
+    private static (RangeAdaptivePlannerTests.Trace Trace, CatalogCheckpoint State, RangePlacementIntent Intent, RangeObservation[] Samples) Candidate()
+    {
+        var trace = new RangeAdaptivePlannerTests.Trace(observeOnly: false, spare: true);
+        var state = Configure(trace.State, Control);
+        state.Validate();
+        var planner = new RangeAdaptivePlanner(trace.Clock);
+        _ = planner.Observe(state, 2, trace.MemoryWindow());
+        _ = planner.Observe(state, 2, trace.MemoryWindow());
+        var windows = trace.MemoryWindow();
+        var choice = planner.Observe(state, 2, windows).Choice ?? throw new InvalidOperationException("Expected a replica recommendation.");
+        return (trace, state, choice, windows);
+    }
+
+    private static CatalogCheckpoint Configure(CatalogCheckpoint state, RangeForegroundBudget? control)
+    {
+        var ranges = state.Ranges!;
+        var metadata = ranges.Metadata;
+        var budget = metadata.Budget!;
+        var hosts = budget.Hosts.ToBuilder();
+        for (int i = 0; i < hosts.Count; i++)
+            hosts[i] = hosts[i] with { Foreground = control };
+        var policy = metadata.Policy with { Execution = new(false, true, false, false, false) };
+        var next = metadata with { Budget = budget with { Hosts = hosts.ToImmutable() }, Policy = policy };
+        return state with { Ranges = ranges with { Metadata = next } };
+    }
+}

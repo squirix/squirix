@@ -18,6 +18,8 @@ internal sealed class CatalogHandoffLoad
     private TimeSpan? _processorTime;
     private long _sampleTime;
     private HandoffPressure _processPressure;
+    private HandoffPressure _hostPressure;
+    private long? _lastHostSample;
     private int _speculative;
 
     internal CatalogHandoffLoad(TimeProvider clock, in ReplicaLogCompactionPolicy retention)
@@ -70,6 +72,23 @@ internal sealed class CatalogHandoffLoad
             _sampleTime = now;
             _processorTime = cpu;
             return _processPressure;
+        }
+    }
+
+    internal HandoffPressure ObserveHost(ReplicaGroupCommitters committers)
+    {
+        lock (_sync)
+        {
+            long now = _clock.GetTimestamp();
+            if (_lastHostSample is { } last && _clock.GetElapsedTime(last, now) < TimeSpan.FromMilliseconds(50))
+                return _hostPressure;
+
+            var pressure = ObserveProcess();
+            foreach (var group in committers.LedCommitters)
+                pressure |= ObserveGroup(group);
+            _lastHostSample = now;
+            _hostPressure = pressure;
+            return pressure;
         }
     }
 

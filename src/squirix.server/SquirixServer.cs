@@ -6,6 +6,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Threading;
 using Squirix.Server.Utils;
 
@@ -31,6 +32,23 @@ public sealed class SquirixServer : IAsyncDisposable
 
     /// <summary>Gets the bound RESP address, or <see langword="null" /> when the listener is disabled.</summary>
     public Uri? RespUri => _handle.RespUri;
+
+    /// <summary>Reads placement controls on the local catalog leader through a fresh quorum barrier.</summary>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>A detached policy for the host administrator to inspect or edit.</returns>
+    /// <exception cref="InvalidOperationException">The host is not an active range catalog leader.</exception>
+    public Task<SquirixPlacementPolicy> ReadPlacementAsync(CancellationToken cancellationToken = default) =>
+        _handle.Placement().ReadPolicyAsync(cancellationToken);
+
+    /// <summary>Applies an in-process administrative edit if the observed catalog revision is still current.</summary>
+    /// <param name="policy">An edited snapshot from <see cref="ReadPlacementAsync"/>.</param>
+    /// <param name="cancellationToken">Cancels the wait. Read back the policy after an ambiguous outcome.</param>
+    /// <returns>True when the requested policy is confirmed. Invalid or conflicting edits return false.</returns>
+    public Task<bool> TryApplyPlacementAsync(SquirixPlacementPolicy policy, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        return _handle.Placement().ApplyPolicyAsync(policy, cancellationToken);
+    }
 
     /// <summary>Starts the Squirix server host runtime using discovered settings or ephemeral defaults.</summary>
     /// <param name="cancellationToken">Cancellation token for server startup.</param>
@@ -119,6 +137,17 @@ public sealed class SquirixServer : IAsyncDisposable
         internal Uri ManagementUri => _app.Services.Require<NativeClientService>().ManagementUri!;
 
         internal Uri? RespUri => _app.Services.Require<NativeClientService>().RespUri;
+
+        internal RangePlacementWorker Placement()
+        {
+            foreach (var service in _app.Services.All<INodeService>())
+            {
+                if (service is RangePlacementWorker placement)
+                    return placement;
+            }
+
+            throw new InvalidOperationException("Placement controls require a range cluster.");
+        }
 
         /// <summary>Stops the server application, then releases the owned host; repeated and concurrent calls share one disposal.</summary>
         /// <returns>A task that completes when shutdown completes or worker cleanup is deferred.</returns>

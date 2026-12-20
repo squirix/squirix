@@ -53,6 +53,10 @@ public sealed partial class RangeHandoffElectionTests
             }
         }
 
+        internal void PolicyApplied(RangeCatalogPolicy policy, ulong term) =>
+            _events.Add(new(_events.Count + 1, policy.Paused || policy.ObserveOnly ? GeometryStep.Pause : GeometryStep.Resume,
+                RangeGeometryTrace.Catalog, 1, Term: RelativeTerm(Metadata, term), Applied: policy.Revision));
+
         internal void CatalogApplied(CatalogCheckpoint state, ulong term)
         {
             ulong index = state.Revision;

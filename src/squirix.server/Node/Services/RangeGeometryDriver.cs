@@ -11,6 +11,13 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Each turn re-reads both durable prefixes. Lost replies never create a second barrier.</summary>
 internal static class RangeGeometryDriver
 {
+    internal sealed class IndivisibleException : Exception { }
+
+    internal static bool NeedsSplitCheck(CatalogCheckpoint? state, RangeDecision proof) =>
+        proof.Decision == 0 && proof.Change.Successors.Length == 2 &&
+        state?.Ranges?.Metadata.Placement.Pending is { Kind: RangePlacementKind.SplitAndMove } intent &&
+        intent.Id == proof.Change.Plan;
+
     internal static async Task<RangeGeometryRecord> AdvanceOwnerAsync(
         ReplicaGroupCommitter leader, Guid cluster, RangeDecision proof, CancellationToken token)
     {
@@ -48,7 +55,27 @@ internal static class RangeGeometryDriver
         if (peers.GeometryAsync == null || proof.Released != 0 || proof.Change.IsTransfer)
             return false;
 
-        var record = await peers.GeometryAsync(proof, token).ConfigureAwait(false);
+        RangeGeometryRecord record;
+        try
+        {
+            record = await peers.GeometryAsync(proof, token).ConfigureAwait(false);
+        }
+        catch (IndivisibleException) when (NeedsSplitCheck(catalog, proof))
+        {
+            var abort = new RangeCatalogCommand(RangeCatalogAction.Abort, catalog.Revision, proof.Change);
+            var state = await peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId,
+                0, 0, CatalogOperation.Range, null, null, null, Range: abort), token).ConfigureAwait(false);
+            if (state.Ranges != null)
+            {
+                foreach (var item in state.Ranges.Metadata.Decisions)
+                {
+                    if (item.Reservation == proof.Reservation && item.Change.SameAs(proof.Change))
+                        return item.Aborted;
+                }
+            }
+
+            return false;
+        }
         if (record.Cluster != catalog.ClusterId || record.Step != Expected(proof) ||
             !RangeParticipant.MatchesGeometry(proof, record))
             return false;
