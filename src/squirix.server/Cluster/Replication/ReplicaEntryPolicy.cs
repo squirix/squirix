@@ -83,10 +83,25 @@ internal readonly record struct ReplicaEntryPolicy
         ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var record) &&
         record.ClusterId == _clusterId && (record.SourceImage ? record.Intent.Source : record.Intent.Target) == group;
 
+    private bool IsRangeData(string groupId, in FollowerLogEntry entry)
+    {
+        if (!RangeMutationCodec.HasMarker(entry.PayloadSpan))
+            return IsLeaderNoop(in entry);
+        try
+        {
+            _ = RangeMutationCodec.Read(entry.Payload, new(entry.LogIndex, entry.Term), out var authority);
+            return authority.Cluster == _clusterId && Guid.TryParseExact(groupId, "N", out var group) && authority.Route.Owner == group;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+    }
+
     private bool IsGroupRecord(string groupId, in FollowerLogEntry entry) =>
         IsCatalogGroup(groupId)
             ? IsCatalogRecord(in entry)
-            : _rangeFormat ? IsLeaderNoop(in entry) : ReplicaLogCodec.IsWellFormed(entry.PayloadSpan, entry.LogIndex, entry.Term);
+            : _rangeFormat ? IsRangeData(groupId, in entry) : ReplicaLogCodec.IsWellFormed(entry.PayloadSpan, entry.LogIndex, entry.Term);
 
     private bool IsCatalogRecord(in FollowerLogEntry entry) =>
         CatalogLogCodec.TryDecode(in entry, out var command)

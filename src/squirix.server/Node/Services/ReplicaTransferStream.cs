@@ -94,11 +94,19 @@ internal sealed class ReplicaTransferStream
     /// <param name="snapshot">The group snapshot at the captured applied index.</param>
     /// <param name="walk">The walk over the stored entries of the node.</param>
     /// <param name="cancellationToken">Cancellation token of the pass; its cancellation ends the stream by throwing.</param>
+    /// <param name="frozen">The immutable physical range image captured with this snapshot.</param>
     /// <returns>How the stream ended, and the refusal code of the follower when it refused.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
-    internal Task<Result> RunAsync(in GroupSnapshot snapshot, ReplicaGroupEntries walk, CancellationToken cancellationToken)
+    internal Task<Result> RunAsync(in GroupSnapshot snapshot, ReplicaGroupEntries walk, CancellationToken cancellationToken,
+        ReplicaGroupEntries.Frozen? frozen = null)
     {
         ArgumentNullException.ThrowIfNull(walk);
+        if (!snapshot.RangeImage.IsEmpty && (frozen?.Matches(snapshot.RangeImage) != true ||
+            !snapshot.CatalogImage.IsEmpty || snapshot.GroupId != _header.GroupId || snapshot.LastIncludedTerm > _header.Term ||
+            snapshot.CommitIndex != snapshot.LastIncludedIndex || snapshot.VotingConfiguration is not { } voting ||
+            !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, voting.Index, snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)))
+            return Task.FromResult(new Result(ReplicaTransferOutcome.NotReady, string.Empty));
+
         int length;
         try
         {
@@ -109,7 +117,7 @@ internal sealed class ReplicaTransferStream
             return Task.FromResult(new Result(ReplicaTransferOutcome.SnapshotTooLarge, string.Empty));
         }
 
-        return RunGuardedAsync(snapshot, length, walk, cancellationToken);
+        return RunGuardedAsync(snapshot, length, walk, snapshot.RangeImage.IsEmpty ? null : frozen, cancellationToken);
     }
 
     private static bool IsTransportFault(Exception exception) => exception is ServerCallException or IOException or HttpRequestException or TimeoutException or InvalidOperationException;
@@ -231,6 +239,23 @@ internal sealed class ReplicaTransferStream
         return batch.Count == 0 ? null : await FlushAsync(transferId, batch, token).ConfigureAwait(false);
     }
 
+    private async Task<Result?> FrozenEntriesAsync(string transferId, ReplicaGroupEntries.Frozen frozen, CancellationToken token)
+    {
+        using var batch = new ReplicaTransferBatch();
+        await foreach (var item in frozen.ReadAsync(token).ConfigureAwait(false))
+        {
+            var size = ReplicaTransferBatch.SizeOf(item.CacheName, item.Key.Length, item.Payload.Length);
+            if (!batch.Fits(size) && await FlushAsync(transferId, batch, token).ConfigureAwait(false) is { } ended)
+                return ended;
+
+            var entry = batch.Add(item.CacheName, WireReader.Utf8.GetString(item.Key.Span), item.Key.Length,
+                item.Payload.ToArray(), item.ExpiresUtcTicks, size);
+            _checksum.Add(in entry);
+        }
+
+        return batch.Count == 0 ? null : await FlushAsync(transferId, batch, token).ConfigureAwait(false);
+    }
+
     private async Task<Result?> FinishAsync(string transferId, CancellationToken token)
     {
         var totals = _checksum.Totals;
@@ -257,9 +282,11 @@ internal sealed class ReplicaTransferStream
     /// <param name="snapshot">The captured snapshot to encode.</param>
     /// <param name="length">The size of its published image.</param>
     /// <param name="walk">The walk over the stored entries of the node.</param>
+    /// <param name="frozen">Sealed range entries, or null for a non-range snapshot.</param>
     /// <param name="cancellationToken">Cancellation token of the pass.</param>
     /// <returns>How the stream ended.</returns>
-    private async Task<Result> RunGuardedAsync(GroupSnapshot snapshot, int length, ReplicaGroupEntries walk, CancellationToken cancellationToken)
+    private async Task<Result> RunGuardedAsync(GroupSnapshot snapshot, int length, ReplicaGroupEntries walk,
+        ReplicaGroupEntries.Frozen? frozen, CancellationToken cancellationToken)
     {
         string? transferId = null;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, Draining);
@@ -281,9 +308,15 @@ internal sealed class ReplicaTransferStream
 
             return ended ??
                    await WipeAsync(transferId, linked.Token).ConfigureAwait(false) ??
-                   (snapshot.CatalogImage.IsEmpty ? await EntriesAsync(transferId, walk, linked.Token).ConfigureAwait(false) : null) ??
+                   (frozen != null ? await FrozenEntriesAsync(transferId, frozen, linked.Token).ConfigureAwait(false) :
+                       snapshot.CatalogImage.IsEmpty ? await EntriesAsync(transferId, walk, linked.Token).ConfigureAwait(false) : null) ??
                    await FinishAsync(transferId, linked.Token).ConfigureAwait(false) ??
                    new Result(ReplicaTransferOutcome.Transferred, string.Empty);
+        }
+        catch (InvalidDataException) when (transferId != null && frozen != null)
+        {
+            await AbortAsync(transferId).ConfigureAwait(false);
+            throw;
         }
         catch (Exception exception) when (transferId != null && IsTransportFault(exception))
         {

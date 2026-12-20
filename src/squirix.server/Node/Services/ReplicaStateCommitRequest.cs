@@ -3,7 +3,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
 
@@ -36,14 +35,21 @@ internal sealed class ReplicaStateCommitRequest<TState> : ReplicaCommitRequestBa
     }
 
     /// <inheritdoc />
-    /// <remarks>The fingerprint, which encodes and hashes the request, is computed only once an entry with the identity is found.</remarks>
-    internal override GroupIdempotencyLookup LookupRetained(IFollowerLog? log, out GroupIdempotencyRecord record)
+    internal override bool HasRangeAuthority(ReplicaGroupCommitter committer)
     {
-        record = default;
-        return log == null || log.Idempotency.Lookup(Scope, OperationId, [], out _) == GroupIdempotencyLookup.Miss
-            ? GroupIdempotencyLookup.Miss
-            : log.Idempotency.Lookup(Scope, OperationId, _fingerprint(_arguments), out record);
+        if (_arguments is not ReplicaAtomicRemove.Request removal)
+            return base.HasRangeAuthority(committer);
+
+        foreach (var key in removal.Keys)
+        {
+            if (!committer.HasRangeAuthority(Scope, key))
+                return false;
+        }
+
+        return true;
     }
+
+    protected override byte[] Fingerprint() => _fingerprint(_arguments);
 
     /// <inheritdoc />
     internal override ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken) =>

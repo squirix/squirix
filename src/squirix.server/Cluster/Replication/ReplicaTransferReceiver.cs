@@ -370,7 +370,7 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return Fail(group.Slot, ticket, RefusalCodes.ChecksumMismatch, term);
         }
 
-        if (!catalog && !_sink.ValidatesData(in snapshot))
+        if (!catalog && (snapshot.RangeImage.IsEmpty ? !_sink.ValidatesData(in snapshot) : !_sink.ValidatesRange(in snapshot)))
             return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
 
         var installed = await group.Log.CompleteStateInstallAsync(ticket.Snapshot, ticket.Leader, cancellationToken).ConfigureAwait(false);
@@ -427,11 +427,11 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             return ReplicaTransferReply.Accepted(term);
 
         // A malformed image ends the transfer before anything durable was written: the copy is untouched.
-        if (!ticket.TryDecode(_options.MaxSnapshotBytes, out var failure))
+        var catalog = _registry.EntryPolicy.IsCatalogGroup(ticket.Header.GroupId);
+        if (!ticket.TryDecode(_options.MaxSnapshotBytes, out var failure, catalog ? null : _registry.EntryPolicy.RangeCluster))
             return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, failure, "Snapshot");
 
         var snapshot = ticket.Snapshot;
-        var catalog = _registry.EntryPolicy.IsCatalogGroup(snapshot.GroupId);
         if (catalog == snapshot.CatalogImage.IsEmpty || (catalog && !_sink.ValidatesCatalog(in snapshot)))
             return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "snapshot-catalog-mismatch", "Snapshot");
 
@@ -512,12 +512,15 @@ internal sealed class ReplicaTransferReceiver : IDisposable
         if (ticket.Phase != ReplicaTransferPhase.Wipe)
             return Refuse(ticket.Header.GroupId, term, RefusalCodes.TransferStale);
 
+        var snapshot = ticket.Snapshot;
+        if (!snapshot.RangeImage.IsEmpty && !_sink.ValidatesRange(in snapshot))
+            return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
+
         // The incomplete record is durable in both metadata slots before the first key is removed; a repeated begin only publishes it again.
         if (!ticket.InstallBegun)
         {
             // An out-of-date mirror can omit a deleted key from the wipe. No incoming entry would reveal the error.
-            var snapshot = ticket.Snapshot;
-            if (snapshot.CatalogImage.IsEmpty && !_sink.ValidatesData(in snapshot))
+            if (snapshot.CatalogImage.IsEmpty && snapshot.RangeImage.IsEmpty && !_sink.ValidatesData(in snapshot))
                 return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
 
             var baseline = ticket.Baseline;
@@ -559,6 +562,10 @@ internal sealed class ReplicaTransferReceiver : IDisposable
 
         if (!ticket.Snapshot.CatalogImage.IsEmpty)
             return Fail(slot, ticket, RefusalCodes.ChecksumMismatch, term, "catalog-snapshot-cannot-write-cache-entries", "Entries");
+
+        var snapshot = ticket.Snapshot;
+        if (!snapshot.RangeImage.IsEmpty && !_sink.ValidatesRange(in snapshot))
+            return Fail(slot, ticket, RefusalCodes.TransferStale, term);
 
         // A resent batch is the batch the journal took in part: it continues from the first entry not written.
         var start = ticket.ResumeAt;

@@ -15,12 +15,12 @@ using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
-/// <summary>A single log effect for a canonical set of keys removed from one Redis slot.</summary>
+/// <summary>A single log effect for a canonical set of keys removed under a single authority.</summary>
 internal static class ReplicaAtomicRemove
 {
     internal const string Kind = "atomic-remove";
 
-    internal static string[] ValidateKeys(IReadOnlyList<string> keys)
+    internal static string[] ValidateKeys(IReadOnlyList<string> keys, bool range = false)
     {
         if (keys.Count is 0 or > AtomicSlotContract.MaximumKeys)
             throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid atomic remove key count.");
@@ -31,7 +31,7 @@ internal static class ReplicaAtomicRemove
         {
             if (!CacheKeyValidator.TryValidate(key, out _))
                 throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid atomic remove key.");
-            var next = RedisHashSlot.GetSlot(key);
+            var next = range ? 0 : RedisHashSlot.GetSlot(key);
             if (slot != -1 && slot != next)
                 throw new ServerCallException(FrameStatus.FailedPrecondition, AtomicSlotContract.CrossSlotDetail);
 
@@ -64,13 +64,13 @@ internal static class ReplicaAtomicRemove
             !string.Equals(record.CacheName, record.OperationScope, StringComparison.Ordinal))
             throw InvalidRecord();
 
-        var slot = RedisHashSlot.GetSlot(record.KeyPayload.Span);
+        var slot = record.RangeFramed ? 0 : RedisHashSlot.GetSlot(record.KeyPayload.Span);
         var keys = new string[size];
         var previous = string.Empty;
         for (var i = 0; i < keys.Length; i++)
         {
             var key = reader.Text();
-            if (!CacheKeyValidator.TryValidate(key, out _) || string.CompareOrdinal(previous, key) >= 0 || RedisHashSlot.GetSlot(key) != slot)
+            if (!CacheKeyValidator.TryValidate(key, out _) || string.CompareOrdinal(previous, key) >= 0 || (!record.RangeFramed && RedisHashSlot.GetSlot(key) != slot))
                 throw InvalidRecord();
             keys[i] = key;
             previous = key;

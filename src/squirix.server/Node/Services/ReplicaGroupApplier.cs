@@ -352,7 +352,7 @@ internal sealed class ReplicaGroupApplier
 
             if (RangeCluster is { } cluster)
             {
-                await ApplyRangeAsync(cluster, logIndex, term, canonicalPayload, cancellationToken).ConfigureAwait(false);
+                await ApplyRangeAsync(cluster, logIndex, term, canonicalPayload, outcomes, cancellationToken).ConfigureAwait(false);
                 _advanced.Notify(logIndex);
                 return;
             }
@@ -476,13 +476,19 @@ internal sealed class ReplicaGroupApplier
             : ThrowHelper.Throw<bool>(new ReplicaUnseededException("Replica replay is waiting for the retirement fence of a key owned by another group."));
     }
 
-    private async ValueTask ApplyRangeAsync(Guid cluster, ulong index, ulong term, ReadOnlyMemory<byte> payload, CancellationToken token)
+    private async ValueTask ApplyRangeAsync(Guid cluster, ulong index, ulong term, ReadOnlyMemory<byte> payload, GroupIdempotencyState? outcomes, CancellationToken token)
     {
         var position = new HandoffLogPosition(index, term);
         _pendingRangeBase ??= RangePrefix;
         Volatile.Write(ref _rangePrefix, null);
         RangeServingPrefix? next = null;
-        if (ReplicaEntryPolicy.IsRangeTransfer(payload.Span))
+        if (RangeMutationCodec.HasMarker(payload.Span))
+        {
+            if (RangeParticipant is not RangeParticipant participant || _pendingRangeBase == null)
+                throw new InvalidDataException("A range mutation needs a recovered participant.");
+            next = await participant.ApplyMutationAsync(new FollowerLogEntry(index, term, payload), _local, outcomes, token).ConfigureAwait(false);
+        }
+        else if (ReplicaEntryPolicy.IsRangeTransfer(payload.Span))
         {
             var record = RangeTransferRecord.Decode(payload.Span);
             var configuration = record.Group == record.Identity.Target ? record.Identity.TargetConfiguration : record.Identity.SourceConfiguration;

@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -94,6 +95,21 @@ internal sealed class RangeParticipant : IRangeParticipant
             ReferenceEquals(log, _log) ? pin : null;
     }
 
+    internal RangeInstall? ValidateInstall(in GroupSnapshot snapshot)
+    {
+        if (snapshot.RangeImage.IsEmpty || snapshot.GroupId != _group.ToString("N") ||
+            snapshot.VotingConfiguration is not { IsJoint: false } voting)
+            return null;
+
+        var image = RangeGroupImage.ReadBaseline(snapshot.RangeImage);
+        if (image.Group != _group || image.Cluster != _cluster || image.Configuration != voting.Index ||
+            image.Applied != new HandoffLogPosition(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
+            return null;
+
+        var install = new RangeInstall(image, _catalog, _payload);
+        return install.IsCurrent() ? install : null;
+    }
+
     public ReadOnlyMemory<byte> Capture(ulong applied)
     {
         var current = Volatile.Read(ref _current);
@@ -101,7 +117,15 @@ internal sealed class RangeParticipant : IRangeParticipant
             current.ForkReplay().Pins(applied))
             return default;
 
-        return current.Image.Pack();
+        try
+        {
+            return current.Image.Pack();
+        }
+        catch (GroupSnapshotTooLargeException)
+        {
+            // Keep the WAL until a complete checkpoint fits. Malformed images still fail explicitly.
+            return default;
+        }
     }
 
     public async ValueTask<RangeServingPrefix?> RestoreAsync(IFollowerLog log, ulong appliedIndex, CancellationToken token)
@@ -133,7 +157,11 @@ internal sealed class RangeParticipant : IRangeParticipant
 
             var entry = batch.Entries[0];
             var position = new HandoffLogPosition(entry.LogIndex, entry.Term);
-            if (ReplicaEntryPolicy.IsRangeTransfer(entry.PayloadSpan))
+            if (RangeMutationCodec.HasMarker(entry.PayloadSpan))
+            {
+                _ = await ApplyMutationAsync(entry, null, null, token).ConfigureAwait(false);
+            }
+            else if (ReplicaEntryPolicy.IsRangeTransfer(entry.PayloadSpan))
             {
                 var record = RangeTransferRecord.Decode(entry.PayloadSpan);
                 if (record.Position != position)
@@ -174,6 +202,65 @@ internal sealed class RangeParticipant : IRangeParticipant
         return next;
     }
 
+    internal byte[] PrepareMutation(ReplicaLogRecord record)
+    {
+        var prefix = Volatile.Read(ref _current);
+        if (prefix == null || Volatile.Read(ref _applying))
+            throw ServerOpContract.SlotTransferInProgress();
+
+        return RangeMutationAuthority.Prepare(prefix, _catalog(), record);
+    }
+
+    internal async ValueTask<RangeServingPrefix> ApplyMutationAsync(
+        FollowerLogEntry entry, IRequestCache<StoredValue>? cache, GroupIdempotencyState? outcomes, CancellationToken token)
+    {
+        Volatile.Write(ref _applying, true);
+        var position = new HandoffLogPosition(entry.LogIndex, entry.Term);
+        var prefix = _current ?? throw new ReplicaUnseededException("Missing range mutation prefix.");
+        var image = prefix.Image;
+        var record = RangeMutationCodec.Read(entry.Payload, position, out var authority);
+        if (position.Index != image.Applied.Index + 1 || !position.Follows(image.Applied) ||
+            authority != RangeMutationAuthority.Resolve(prefix, _catalog(), record))
+            throw new InvalidDataException("A committed mutation lacks the exact applied range authority.");
+
+        var receipt = ReplicaOutcomeRecovery.OutcomeOf(in record, true);
+        // System expiration has a reserved operation scope, not a routable client identity.
+        if (receipt.Kind == GroupRecordKind.UserMutation)
+        {
+            if (!RangeRejectionFloor.Allows(image.Floors, RangePartitioner.HashUtf8(record.KeyPayload.Span), record.OperationId))
+                throw new InvalidDataException("A committed mutation predates the retained range history.");
+
+            foreach (var prior in image.Receipts)
+            {
+                if (prior.OperationId == receipt.OperationId && prior.OperationScope == receipt.OperationScope)
+                    throw new InvalidDataException("Duplicate committed range operation.");
+            }
+
+            image = image with { Receipts = [.. image.Receipts, receipt] };
+        }
+
+        var replay = prefix.ForkReplay();
+        replay.CompletePrefix(position);
+        var next = new RangeServingPrefix(image with { Applied = position }, replay);
+        var effect = ReplicaCacheApplier.Resolve(in record, out var value, out var encodedLength);
+        if (cache != null)
+        {
+            if (value != null)
+            {
+                value = value.WithReplicaOrigin(new ReplicaEntryOrigin(_group, entry.LogIndex));
+                encodedLength = null;
+            }
+
+            await ReplicaCacheApplier.ExecuteAsync(cache, record, effect, value, encodedLength, true, token).ConfigureAwait(false);
+            outcomes?.RecordCommittedOutcome(in receipt);
+        }
+
+        Volatile.Write(ref _current, next);
+        if (cache != null)
+            Volatile.Write(ref _applying, false);
+        return next;
+    }
+
     private void Advance(HandoffLogPosition position, ReplicaVotingRecord? voting)
     {
         var image = _current?.Image;
@@ -211,6 +298,9 @@ internal sealed class RangeParticipant : IRangeParticipant
         var image = WithInitial(current.Image, _catalog()) with { Applied = record.Position };
         if (record.Step == RangeTransferStep.Freeze && !image.Owned.AsSpan().Contains(record.Identity.Parent))
             throw new InvalidDataException("Source does not hold the frozen generation.");
+
+        if (record.Step is RangeTransferStep.ReleaseFence or RangeTransferStep.Retire)
+            Volatile.Write(ref _speculative, null);
 
         if (record.Step != RangeTransferStep.Chunk)
             image = image with { History = [.. image.History, frame] };

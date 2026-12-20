@@ -95,14 +95,27 @@ internal sealed class ReplicaTransferTicket
     /// <summary>Decodes the received image and checks it against what the begin declared.</summary>
     /// <param name="maxSnapshotBytes">The largest image the decoder accepts.</param>
     /// <param name="failure">The validation failure, or <see langword="null" /> on success.</param>
+    /// <param name="rangeCluster">Expected data cluster for a range snapshot, or null for a catalog or slot snapshot.</param>
     /// <returns><see langword="true" /> when the image is valid and names the declared group, index, term and checksum.</returns>
-    internal bool TryDecode(int maxSnapshotBytes, out string? failure)
+    internal bool TryDecode(int maxSnapshotBytes, out string? failure, Guid? rangeCluster = null)
     {
         failure = "incomplete-snapshot-image";
         if (_image == null || !IsImageComplete)
             return false;
 
-        if (!GroupSnapshotStore.TryDecodePublished(_image, maxSnapshotBytes, out var snapshot, out _, out failure))
+        GroupSnapshot snapshot;
+        if (rangeCluster is { } cluster)
+        {
+            failure = "range-snapshot-mismatch";
+            if (!GroupSnapshotStore.TryDecodeRange(_image, maxSnapshotBytes, cluster, out snapshot, out _) ||
+                snapshot.CommitIndex != Baseline.Index || snapshot.LastIncludedTerm > Header.LeaderTerm ||
+                snapshot.VotingConfiguration is not { IsJoint: false } voting || !voting.CanVote(Header.LeaderNodeId) ||
+                snapshot.ConfigurationGeneration != Baseline.Generation || !snapshot.TopologyFingerprint.Span.SequenceEqual(Baseline.Fingerprint.Span) ||
+                (Baseline.EffectiveVoting is { } effective && effective.Index <= Baseline.Index && !voting.SameConfiguration(effective)) ||
+                RangeGroupImage.ReadBaseline(snapshot.RangeImage).Restore().Pins(Baseline.Index))
+                return false;
+        }
+        else if (!GroupSnapshotStore.TryDecodePublished(_image, maxSnapshotBytes, out snapshot, out _, out failure))
             return false;
 
         var checksum = BinaryPrimitives.ReadUInt32LittleEndian(_image.AsSpan(_image.Length - sizeof(uint)));

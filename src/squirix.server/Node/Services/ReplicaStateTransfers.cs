@@ -136,8 +136,9 @@ internal sealed class ReplicaStateTransfers
         }
 
         var ceiling = unseeded ? await CheckCeilingAsync(committer, target, cancellationToken).ConfigureAwait(false) : ReplicaTransferOutcome.Transferred;
+        await using var frozen = new ReplicaGroupEntries.Frozen(_entries);
         var (captured, snapshot) = ceiling == ReplicaTransferOutcome.Transferred
-            ? await committer.CaptureForTransferAsync((target.Pipeline, target.Term), _durability, pin, cancellationToken).ConfigureAwait(false)
+            ? await committer.CaptureForTransferAsync((target.Pipeline, target.Term), _durability, pin, cancellationToken, frozen).ConfigureAwait(false)
             : (ceiling, default);
         if (captured != ReplicaTransferOutcome.Transferred)
         {
@@ -147,7 +148,7 @@ internal sealed class ReplicaStateTransfers
 
         // Capture needs the commit gate while writes are excluded. Streaming needs neither gate and can run alongside writes.
         catchUpGate.Dispose();
-        var sent = await SendStateAsync(committer, (target, lease), (snapshot, unseeded, othersWait), cancellationToken).ConfigureAwait(false);
+        var sent = await SendStateAsync(committer, (target, lease), (snapshot, unseeded, othersWait, frozen), cancellationToken).ConfigureAwait(false);
         return sent == ReplicaTransferOutcome.Transferred;
     }
 
@@ -220,7 +221,8 @@ internal sealed class ReplicaStateTransfers
         if (!ceiling.Suffices || ceiling.Highest > header.Term)
             return false;
 
-        var (outcome, snapshot) = await committer.CaptureForTransferAsync((source.Pipeline, header.Term), _durability, pin, token).ConfigureAwait(false);
+        await using var frozen = new ReplicaGroupEntries.Frozen(_entries);
+        var (outcome, snapshot) = await committer.CaptureForTransferAsync((source.Pipeline, header.Term), _durability, pin, token, frozen).ConfigureAwait(false);
         if (outcome != ReplicaTransferOutcome.Transferred)
             return false;
 
@@ -233,7 +235,7 @@ internal sealed class ReplicaStateTransfers
             CeilingChecked = true,
             Replies = reply => committer.Election?.ObserveHigherTerm(reply.Term),
         };
-        var result = await stream.RunAsync(in snapshot, _entries, token).ConfigureAwait(false);
+        var result = await stream.RunAsync(in snapshot, _entries, token, frozen).ConfigureAwait(false);
         UpdateCooldown(committer.GroupId, learner, in result, clock);
         _metrics?.ReportTransfer(committer.Probe.SelfId, committer.GroupId, ReplicaTransferOutcomeNames.Of(result.Outcome), result.Reason);
         return result.Outcome == ReplicaTransferOutcome.Transferred;
@@ -317,10 +319,10 @@ internal sealed class ReplicaStateTransfers
     private async Task<ReplicaTransferOutcome> SendStateAsync(
         ReplicaGroupCommitter committer,
         (ReplicaCatchUpTarget Target, ReplicaFollowerCatchUp Lease) catchUp,
-        (GroupSnapshot Snapshot, bool CeilingChecked, bool OthersWait) state,
+        (GroupSnapshot Snapshot, bool CeilingChecked, bool OthersWait, ReplicaGroupEntries.Frozen Frozen) state,
         CancellationToken cancellationToken)
     {
-        var (snapshot, ceilingChecked, othersWait) = state;
+        var (snapshot, ceilingChecked, othersWait, frozen) = state;
         var ((slot, _, replicaFollowerSender, _, term), lease) = catchUp;
         var clock = committer.BudgetTimeProvider;
         var started = clock.GetTimestamp();
@@ -335,7 +337,7 @@ internal sealed class ReplicaStateTransfers
             Paused = () => ReplicaTransferLog.Paused(_log, committer.GroupId, lease.NodeId),
             OthersWait = othersWait ? static () => true : null,
         };
-        var result = await stream.RunAsync(in snapshot, _entries, cancellationToken).ConfigureAwait(false);
+        var result = await stream.RunAsync(in snapshot, _entries, cancellationToken, frozen).ConfigureAwait(false);
         UpdateCooldown(committer.GroupId, lease.NodeId, in result, clock);
         var name = ReplicaTransferOutcomeNames.Of(result.Outcome);
         var elapsed = clock.GetElapsedTime(started);

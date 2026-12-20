@@ -7,6 +7,7 @@ using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Testing;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -22,6 +23,41 @@ public sealed class RangePeerFrameTests
         0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 3, 5, null, HandoffBoundary.FromKey("cache", "last"u8));
     private static readonly HandoffLogPosition Point = new(8, 3);
     private static readonly RangeTransferRecord Freeze = new(Identity, Point, RangeTransferStep.Freeze, Point, 0, ReplicaTargetStageDigest.Empty);
+
+    /// <summary>A lost peer must release the spill without another request. A successful read renews the idle deadline.</summary>
+    /// <param name="renew">Read one more part before abandoning the session.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AbandonedExportExpiresWithoutTraffic(bool renew, CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        using var sessions = new CatalogHandoffParticipant.ExportSessions(clock);
+        var lease = CatalogHandoffParticipant.ExportSessions.IdleTimeout;
+        var session = Guid.NewGuid();
+        await using var spill = RangeParticipantStage.CreateSpill();
+        spill.SetLength((2 * HandoffFields.ImageChunkBytes) + 1);
+        string path = spill.Name;
+        _ = await Assert.That((await ReadAsync(0)).HasValue).IsTrue();
+        clock.Advance(lease / 2);
+        if (renew)
+            _ = await Assert.That((await ReadAsync(1)).HasValue).IsTrue();
+        clock.Advance(lease / 2);
+        _ = await Assert.That(spill.CanRead).IsEqualTo(renew);
+        if (renew)
+            clock.Advance(lease / 2);
+        _ = await Assert.That(spill.CanRead).IsFalse();
+        _ = await Assert.That(File.Exists(path)).IsFalse();
+        _ = await Assert.That((await ReadAsync(renew ? 2 : 1)).HasValue).IsFalse();
+
+        Task<(ReadOnlyMemory<byte> Bytes, long Length)?> ReadAsync(int part) =>
+            sessions.ReadPartAsync("a", new RangePeerFrame
+            {
+                Action = RangePeerAction.Export, Group = Identity.Parent.Owner, Identity = Identity,
+                Record = Freeze, Term = 4, Part = part, Session = session,
+            }, 4, (_, _) => Task.FromResult<Stream>(spill), token);
+    }
 
     /// <summary>A proposal needs its exact elected term and cannot be decoded as a slot operation.</summary>
     [Test]

@@ -13,22 +13,9 @@ namespace Squirix.Server.Node.Services;
 
 internal sealed partial class CatalogHandoffParticipant
 {
-    private readonly Dictionary<Guid, ExportLease> _exports = [];
-    private readonly Lock _leaseLock = new();
-    private int _reading;
-    private bool _disposed;
+    private readonly ExportSessions _sessions = new(TimeProvider.System);
 
-    public void Dispose()
-    {
-        lock (_leaseLock)
-        {
-            _disposed = true;
-            foreach (var lease in _exports.Values)
-                lease.Stream.Dispose();
-
-            _exports.Clear();
-        }
-    }
+    public void Dispose() => _sessions.Dispose();
 
     public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken token)
     {
@@ -65,7 +52,7 @@ internal sealed partial class CatalogHandoffParticipant
                 reservation.Decision != 0 || leader.Applier.RangeParticipant is not RangeParticipant participant)
                 return null;
 
-            var part = await ReadPartAsync(peer, request, pipeline.Term, participant.ExportAsync, token).ConfigureAwait(false);
+            var part = await _sessions.ReadPartAsync(peer, request, pipeline.Term, participant.ExportAsync, token).ConfigureAwait(false);
             if (part == null)
                 return null;
 
@@ -84,75 +71,127 @@ internal sealed partial class CatalogHandoffParticipant
             current.Change.SameAs(reservation.Change) && (current with { Change = reservation.Change }) == reservation;
     }
 
-    private async Task<(ReadOnlyMemory<byte> Bytes, long Length)?> ReadPartAsync(string peer, RangePeerFrame request,
-        ulong term, Func<RangeTransferRecord, CancellationToken, Task<Stream>> open, CancellationToken token)
+    internal sealed class ExportSessions : IDisposable
     {
-        Stream? source = null;
-        lock (_leaseLock)
+        internal static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(2);
+        private readonly TimeProvider _clock;
+        private readonly Dictionary<Guid, ExportLease> _exports = [];
+        private readonly Lock _leaseLock = new();
+        private int _reading;
+        private bool _disposed;
+
+        internal ExportSessions(TimeProvider clock)
         {
-            if (_disposed || _reading >= 4)
-                return null;
-
-            if (request.Part != 0)
-            {
-                if (!_exports.TryGetValue(request.Session, out var item) || item.Peer != peer || item.Term != term ||
-                    item.Identity != request.Identity || item.Freeze != request.Record!.Position || item.Next != request.Part)
-                    return null;
-
-                _ = _exports.Remove(request.Session);
-                source = item.Stream;
-            }
-            else if (_exports.ContainsKey(request.Session))
-            {
-                return null;
-            }
-            else if (_reading + _exports.Count >= 4)
-            {
-                using var entries = _exports.GetEnumerator();
-                if (!entries.MoveNext())
-                    return null;
-
-                var expired = entries.Current;
-                _ = _exports.Remove(expired.Key);
-                expired.Value.Stream.Dispose();
-            }
-
-            _reading++;
+            _clock = clock;
         }
 
-        try
-        {
-            source ??= await open(request.Record!, token).ConfigureAwait(false);
-            long length = source.Length;
-            long offset = (long)request.Part * HandoffFields.ImageChunkBytes;
-            if (length > (long)int.MaxValue * HandoffFields.ImageChunkBytes || offset > length || source.Position != offset)
-                return null;
-
-            var bytes = new byte[(int)Math.Min(HandoffFields.ImageChunkBytes, length - offset)];
-            await source.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-            if (source.Position < length)
-            {
-                lock (_leaseLock)
-                {
-                    if (_disposed || !_exports.TryAdd(request.Session, new ExportLease(peer, term, request.Identity,
-                        request.Record!.Position, request.Part + 1, source)))
-                        return null;
-
-                    source = null;
-                }
-            }
-
-            return (bytes, length);
-        }
-        finally
+        public void Dispose()
         {
             lock (_leaseLock)
-                _reading--;
+            {
+                _disposed = true;
+                foreach (var lease in _exports.Values)
+                    lease.Dispose();
 
-            if (source != null)
-                await source.DisposeAsync().ConfigureAwait(false);
+                _exports.Clear();
+            }
+        }
+
+        internal async Task<(ReadOnlyMemory<byte> Bytes, long Length)?> ReadPartAsync(string peer, RangePeerFrame request,
+            ulong term, Func<RangeTransferRecord, CancellationToken, Task<Stream>> open, CancellationToken token)
+        {
+            Stream? source = null;
+            lock (_leaseLock)
+            {
+                if (_disposed || _reading >= 4)
+                    return null;
+
+                if (request.Part != 0)
+                {
+                    if (!_exports.TryGetValue(request.Session, out var item) || item.Peer != peer || item.Term != term ||
+                        item.Identity != request.Identity || item.Freeze != request.Record!.Position || item.Next != request.Part)
+                        return null;
+
+                    _ = _exports.Remove(request.Session);
+                    item.Timeout?.Dispose();
+                    source = item.Stream;
+                }
+                else if (_exports.ContainsKey(request.Session))
+                {
+                    return null;
+                }
+                else if (_reading + _exports.Count >= 4)
+                {
+                    using var entries = _exports.GetEnumerator();
+                    if (!entries.MoveNext())
+                        return null;
+
+                    var expired = entries.Current;
+                    _ = _exports.Remove(expired.Key);
+                    expired.Value.Dispose();
+                }
+
+                _reading++;
+            }
+
+            try
+            {
+                source ??= await open(request.Record!, token).ConfigureAwait(false);
+                long length = source.Length;
+                long offset = (long)request.Part * HandoffFields.ImageChunkBytes;
+                if (length > (long)int.MaxValue * HandoffFields.ImageChunkBytes || offset > length || source.Position != offset)
+                    return null;
+
+                var bytes = new byte[(int)Math.Min(HandoffFields.ImageChunkBytes, length - offset)];
+                await source.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+                if (source.Position < length)
+                {
+                    lock (_leaseLock)
+                    {
+                        var lease = new ExportLease(peer, term, request.Identity, request.Record!.Position, request.Part + 1, source);
+                        if (_disposed || !_exports.TryAdd(request.Session, lease))
+                            return null;
+
+                        var session = request.Session;
+                        lease.Timeout = _clock.CreateTimer(_ => Expire(session, lease), null, IdleTimeout, Timeout.InfiniteTimeSpan);
+                        source = null;
+                    }
+                }
+
+                return (bytes, length);
+            }
+            finally
+            {
+                lock (_leaseLock)
+                    _reading--;
+
+                if (source != null)
+                    await source.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        private void Expire(Guid session, ExportLease lease)
+        {
+            lock (_leaseLock)
+            {
+                // A queued callback must never close a stream borrowed by a read or a renewed session.
+                if (!_exports.TryGetValue(session, out var current) || !ReferenceEquals(current, lease))
+                    return;
+
+                _ = _exports.Remove(session);
+                lease.Dispose();
+            }
+        }
+
+        private sealed record ExportLease(string Peer, ulong Term, RangeTransferIdentity Identity, HandoffLogPosition Freeze, int Next, Stream Stream) : IDisposable
+        {
+            internal ITimer? Timeout { get; set; }
+
+            public void Dispose()
+            {
+                Timeout?.Dispose();
+                Stream.Dispose();
+            }
         }
     }
-
-    private sealed record ExportLease(string Peer, ulong Term, RangeTransferIdentity Identity, HandoffLogPosition Freeze, int Next, Stream Stream);
 }

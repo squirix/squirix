@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -35,6 +36,8 @@ internal static class FollowerLogStateInstall
         {
             (false, _) => FollowerLogRefusal.NotReady,
             (true, true) => FollowerLogRefusal.TopologyMismatch,
+            _ when journal.RangeCluster.HasValue && (transfer.Index != transfer.Snapshot.LastIncludedIndex ||
+                transfer.Leader.Term < transfer.Snapshot.LastIncludedTerm) => FollowerLogRefusal.NotReady,
             _ when RefusesLeaderVoting(journal, owner, in transfer.Leader) => FollowerLogRefusal.TopologyMismatch,
             _ => RefuseTransfer(in meta, in transfer.Leader, (transfer.Index, FollowerLogAppend.EffectiveCommitIndex(owner))) ?? RefuseSnapshot(journal, owner, in transfer.Snapshot),
         };
@@ -50,9 +53,6 @@ internal static class FollowerLogStateInstall
 
     internal static GroupSnapshotCapture Capture(FollowerLogJournal journal, IFollowerLogContext owner, bool open)
     {
-        if (journal.RangeCluster.HasValue)
-            return GroupSnapshotCapture.Refused(GroupSnapshotCaptureOutcome.NotReady);
-
         var index = owner.Meta.LastAppliedIndex;
         var outcome = (open, owner.Meta.MemberState == GroupMemberState.Complete, index == 0UL) switch
         {
@@ -63,9 +63,15 @@ internal static class FollowerLogStateInstall
             _ when owner.Idempotency.HasUnresolvedThrough(index) => GroupSnapshotCaptureOutcome.UnresolvedOutcome,
             _ => GroupSnapshotCaptureOutcome.Captured,
         };
-        return outcome == GroupSnapshotCaptureOutcome.Captured
-            ? new GroupSnapshotCapture(outcome, FollowerLogSnapshot.BuildSnapshot(journal, owner, index))
-            : GroupSnapshotCapture.Refused(outcome);
+        if (outcome != GroupSnapshotCaptureOutcome.Captured)
+            return GroupSnapshotCapture.Refused(outcome);
+
+        var image = journal.RangeCluster is { } cluster
+            ? FollowerLogSnapshot.CaptureRange(journal, owner, index, cluster)
+            : FollowerLogSnapshot.BuildSnapshot(journal, owner, index);
+        return image is { } snapshot && (!journal.RangeCluster.HasValue || snapshot.VotingConfiguration is { IsJoint: false })
+            ? new GroupSnapshotCapture(outcome, snapshot)
+            : GroupSnapshotCapture.Refused(GroupSnapshotCaptureOutcome.NotReady);
     }
 
     internal static async Task<GroupSnapshotInstallResult> CompleteAsync(
@@ -113,8 +119,10 @@ internal static class FollowerLogStateInstall
         // Both restores precede the log replacement, so a fault during it cannot leave the in-memory map holding entries the transfer
         // discarded. The restore keeps every committed outcome whatever the idempotency capacity, which bounds new reservations only.
         owner.RestoreBaseline(SnapshotBaseline.From(in snapshot));
-        owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, []);
-        owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
+        var range = snapshot.RangeImage.IsEmpty ? null : RangeGroupImage.Unpack(snapshot.RangeImage.Span);
+        owner.Idempotency.RestoreFromSnapshot(range?.Receipts ?? snapshot.CommittedOutcomes, snapshot.CapturedUtc, []);
+        if (range == null)
+            owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
 
         // The log holds nothing above the baseline: the transferred state is the committed prefix, and the leader sends what follows.
         var length = await FollowerLogDurable.ReplaceLogAsync(journal, owner, default, null, cancellationToken).ConfigureAwait(false);
@@ -160,7 +168,7 @@ internal static class FollowerLogStateInstall
 
     private static string? RefuseSnapshot(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
     {
-        if (journal.RangeCluster.HasValue || !snapshot.RangeImage.IsEmpty)
+        if (!MatchesFormat(journal, owner, in snapshot))
             return FollowerLogRefusal.NotReady;
 
         var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
@@ -175,7 +183,7 @@ internal static class FollowerLogStateInstall
 
     private static string? RefuseCompletion(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
     {
-        if (journal.RangeCluster.HasValue || !snapshot.RangeImage.IsEmpty)
+        if (!MatchesFormat(journal, owner, in snapshot) || (journal.RangeCluster.HasValue && leader.Term < snapshot.LastIncludedTerm))
             return FollowerLogRefusal.NotReady;
 
         var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
@@ -191,6 +199,39 @@ internal static class FollowerLogStateInstall
             _ when IsMalformed(journal, owner, in snapshot) => FollowerLogRefusal.NotReady,
             _ => null,
         };
+    }
+
+    private static bool MatchesFormat(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
+    {
+        if (journal.RangeCluster is not { } cluster)
+            return snapshot.RangeImage.IsEmpty;
+
+        if (snapshot.RangeImage.IsEmpty || snapshot.VotingConfiguration is not { IsJoint: false } voting ||
+            snapshot.CommitIndex != snapshot.LastIncludedIndex || snapshot.CommittedOutcomes is not { Count: 0 } ||
+            !snapshot.CatalogImage.IsEmpty || !snapshot.SourceFenceImage.IsEmpty ||
+            !snapshot.TargetStageImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty)
+            return false;
+
+        // An uncommitted suffix may be replaced. A committed entry at this same index must agree with the baseline.
+        if (snapshot.LastIncludedIndex == FollowerLogAppend.EffectiveCommitIndex(owner))
+        {
+            var term = journal.TryGetEntryOffset(snapshot.LastIncludedIndex, out var location)
+                ? location.Term : journal.SnapshotBaseline.LastIncludedTerm;
+            if (term != snapshot.LastIncludedTerm)
+                return false;
+        }
+
+        try
+        {
+            var image = RangeGroupImage.Unpack(snapshot.RangeImage.Span);
+            return image.Cluster == cluster && image.Group.ToString("N") == owner.GroupId && image.Configuration == voting.Index &&
+                image.Applied.Index == snapshot.LastIncludedIndex && image.Applied.Term == snapshot.LastIncludedTerm &&
+                !image.Restore().Pins(snapshot.LastIncludedIndex);
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException or FormatException)
+        {
+            return false;
+        }
     }
 
     private static bool IsMalformed(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)

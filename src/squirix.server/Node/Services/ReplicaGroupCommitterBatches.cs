@@ -38,7 +38,7 @@ internal static class ReplicaGroupCommitterBatches
         /// <param name="refusal">The failure of a write with no retained entry.</param>
         internal void Refuse(ReplicaCommitRequestBase request, Exception refusal)
         {
-            if (!committer.TryReplayRetained(request))
+            if (committer.Registry.EntryPolicy.RangeCluster.HasValue || !committer.TryReplayRetained(request))
                 request.Fail(refusal);
         }
 
@@ -84,14 +84,34 @@ internal static class ReplicaGroupCommitterBatches
 
         /// <summary>Completes a request from a retained outcome, mismatch or unresolved identity.</summary>
         /// <param name="request">The request whose identity is being checked.</param>
+        /// <param name="afterAppend">A lost authority after submission cannot prove rejection.</param>
         /// <returns>Whether the request was completed.</returns>
         /// <exception cref="ArgumentOutOfRangeException">The lookup returned an unnamed result, recorded as the request's failure.</exception>
-        internal bool TryReplayRetained(ReplicaCommitRequestBase request)
+        internal bool TryReplayRetained(ReplicaCommitRequestBase request, bool afterAppend = false)
         {
             try
             {
                 var log = committer.Registry.TryGetLog(committer.GroupId, out var open) ? open : null;
-                switch (request.LookupRetained(log, out var record))
+                GroupIdempotencyRecord record;
+                GroupIdempotencyLookup lookup;
+                if (committer.Registry.EntryPolicy.RangeCluster.HasValue)
+                {
+                    var pipeline = committer.RunningPipeline;
+                    var prefix = committer.Applier.RangePrefix;
+                    if (log == null || pipeline == null || prefix == null || !request.HasRangeAuthority(committer))
+                        throw ServerOpContract.SlotTransferInProgress();
+
+                    lookup = request.LookupRange(prefix.Image, committer.Clock.GetUtcNow(), out record);
+                    if (!request.HasRangeAuthority(committer) || !ReferenceEquals(prefix, committer.Applier.RangePrefix) ||
+                        !ReferenceEquals(pipeline, committer.RunningPipeline))
+                        throw ServerOpContract.SlotTransferInProgress();
+                }
+                else
+                {
+                    lookup = request.LookupRetained(log, out record);
+                }
+
+                switch (lookup)
                 {
                     case GroupIdempotencyLookup.Found:
                         request.Succeed(record.OutcomePayload);
@@ -110,7 +130,7 @@ internal static class ReplicaGroupCommitterBatches
             }
             catch (Exception error)
             {
-                request.Fail(error);
+                request.Fail(afterAppend ? ServerOpContract.CommitOutcomeUnknown() : error);
             }
 
             return true;
@@ -247,7 +267,12 @@ internal static class ReplicaGroupCommitterBatches
             for (var i = 0; i < entries.Count; i++)
             {
                 var (request, mutation) = entries[i];
-                if (log != null && log.Idempotency.Lookup(mutation.OperationScope, mutation.OperationId, mutation.OperationFingerprint.Span, out var record) ==
+                if (committer.Registry.EntryPolicy.RangeCluster.HasValue)
+                {
+                    if (committer.TryReplayRetained(request, afterAppend: true))
+                        continue;
+                }
+                else if (log != null && log.Idempotency.Lookup(mutation.OperationScope, mutation.OperationId, mutation.OperationFingerprint.Span, out var record) ==
                     GroupIdempotencyLookup.Found)
                 {
                     request.Succeed(record.OutcomePayload);

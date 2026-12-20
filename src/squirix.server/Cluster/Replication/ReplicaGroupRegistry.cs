@@ -409,7 +409,7 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
             if (EntryPolicy.IsDynamic && ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan))
                 continue;
 
-            if (ReplicaLogCodec.DecodeBorrowed(entry.Payload) is not { } record || record.LogIndex != entry.LogIndex || record.Term != entry.Term)
+            if (RangeMutationCodec.ReadData(in entry) is not { } record || record.LogIndex != entry.LogIndex || record.Term != entry.Term)
             {
                 ReplicaGroupRegistryLog.TailPinSkipped(_log, groupId, entry.LogIndex, "its record cannot be read");
                 continue;

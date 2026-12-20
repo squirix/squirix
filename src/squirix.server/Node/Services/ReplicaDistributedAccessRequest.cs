@@ -3,7 +3,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
-using Squirix.Server.Storage.Replication;
 
 namespace Squirix.Server.Node.Services;
 
@@ -32,13 +31,7 @@ internal sealed class ReplicaDistributedAccessRequest : ReplicaCommitRequestBase
     internal void ReleasePayload() => Payload = null;
 
     /// <inheritdoc />
-    internal override GroupIdempotencyLookup LookupRetained(IFollowerLog? log, out GroupIdempotencyRecord record)
-    {
-        record = default;
-        return log == null || log.Idempotency.Lookup(Scope, OperationId, [], out _) == GroupIdempotencyLookup.Miss
-            ? GroupIdempotencyLookup.Miss
-            : log.Idempotency.Lookup(Scope, OperationId, ReplicaOperationFingerprints.DistributedAccess(OperationId, Scope, Key, _refresh), out record);
-    }
+    protected override byte[] Fingerprint() => ReplicaOperationFingerprints.DistributedAccess(OperationId, Scope, Key, _refresh);
 
     /// <inheritdoc />
     internal override async ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaMutationFactory factory, ulong index, CancellationToken cancellationToken)

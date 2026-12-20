@@ -4,9 +4,11 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Services;
 
@@ -166,7 +168,43 @@ internal abstract class ReplicaCommitRequestBase
     /// <param name="log">The owned group log, or <see langword="null" /> when it is not open.</param>
     /// <param name="record">The retained record when the lookup finds the outcome.</param>
     /// <returns>The lookup; a miss when no log is open or no entry is retained.</returns>
-    internal abstract GroupIdempotencyLookup LookupRetained(IFollowerLog? log, out GroupIdempotencyRecord record);
+    internal GroupIdempotencyLookup LookupRetained(IFollowerLog? log, out GroupIdempotencyRecord record)
+    {
+        record = default;
+        return log == null || log.Idempotency.Lookup(Scope, OperationId, [], out _) == GroupIdempotencyLookup.Miss
+            ? GroupIdempotencyLookup.Miss
+            : log.Idempotency.Lookup(Scope, OperationId, Fingerprint(), out record);
+    }
+
+    internal GroupIdempotencyLookup LookupRange(RangeGroupImage image, DateTimeOffset now, out GroupIdempotencyRecord record)
+    {
+        record = default;
+        foreach (var receipt in image.Receipts)
+        {
+            if (receipt.OperationScope != Scope || receipt.OperationId != OperationId)
+                continue;
+
+            if (receipt.Kind != GroupRecordKind.UserMutation || receipt.OperationFingerprint.IsEmpty || receipt.RoutingKey.IsEmpty)
+                return GroupIdempotencyLookup.Unresolved;
+            if (!receipt.OperationFingerprint.Span.SequenceEqual(Fingerprint()) ||
+                !receipt.RoutingKey.Span.SequenceEqual(WireReader.Utf8.GetBytes(Key)))
+                return GroupIdempotencyLookup.Mismatch;
+            if (!receipt.IsResolved || receipt.OutcomePayload.IsEmpty)
+                return GroupIdempotencyLookup.Unresolved;
+
+            record = receipt;
+            return GroupIdempotencyLookup.Found;
+        }
+
+        return ReplicaOperationWindow.CanStart(OperationId, now) &&
+            RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash(Key), OperationId)
+            ? GroupIdempotencyLookup.Miss
+            : GroupIdempotencyLookup.Unresolved;
+    }
+
+    internal virtual bool HasRangeAuthority(ReplicaGroupCommitter committer) => committer.HasRangeAuthority(Scope, Key);
+
+    protected abstract byte[] Fingerprint();
 
     /// <summary>Prepares the mutation of this write at a log index.</summary>
     /// <param name="factory">The running mutation factory.</param>

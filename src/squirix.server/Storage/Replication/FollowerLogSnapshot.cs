@@ -76,7 +76,7 @@ internal static class FollowerLogSnapshot
         return (GroupCompactionOutcome.Compacted, new GroupSnapshotCompaction(snapshot, previous, start, owner.Meta.CurrentTerm));
     }
 
-    private static GroupSnapshot? CaptureRange(FollowerLogJournal journal, IFollowerLogContext owner, ulong index, Guid cluster)
+    internal static GroupSnapshot? CaptureRange(FollowerLogJournal journal, IFollowerLogContext owner, ulong index, Guid cluster)
     {
         var capture = Volatile.Read(ref journal.RangeCapture);
         if (capture == null || journal.Voting.At(index) is not { } voting)
@@ -90,7 +90,7 @@ internal static class FollowerLogSnapshot
         var image = RangeGroupImage.Unpack(stable);
         var term = journal.EntryOffsets.TryGetValue(index, out var location) ? location.Term : journal.SnapshotBaseline.LastIncludedTerm;
         if (image.Cluster != cluster || image.Group.ToString("N") != owner.GroupId || image.Applied.Index != index ||
-            image.Applied.Term != term || image.Configuration != voting.Index)
+            image.Applied.Term != term || image.Configuration != voting.Index || image.Restore().Pins(index))
             return null;
 
         var receipts = new Dictionary<(string Scope, string Id), GroupIdempotencyRecord>();

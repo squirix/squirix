@@ -16,12 +16,14 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
     private readonly ReplicaGroupCommitters _committers;
     private readonly INodeLocator _owners;
     private readonly IClusterDirectAuthority _direct;
+    private readonly bool _range;
 
-    internal AtomicSlotRemove(ReplicaGroupCommitters committers, INodeLocator owners, IClusterDirectAuthority direct)
+    internal AtomicSlotRemove(ReplicaGroupCommitters committers, INodeLocator owners, IClusterDirectAuthority direct, bool range = false)
     {
         _committers = committers;
         _owners = owners;
         _direct = direct;
+        _range = range;
     }
 
     public async ValueTask<AtomicRemoveResponse> RemoveAsync(AtomicRemoveRequest request, ICacheRequestContext call, CancellationToken token)
@@ -31,7 +33,7 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
         if (request.OperationId.Length == 0)
             throw ServerOpContract.OperationIdRequired();
 
-        var keys = ReplicaAtomicRemove.ValidateKeys(request.Keys);
+        var keys = ReplicaAtomicRemove.ValidateKeys(request.Keys, _range);
         var group = _owners.GetOwner(cacheName, keys[0]);
         await RequireOneOwnerAsync(keys, cacheName, group, call, token).ConfigureAwait(false);
         var current = _committers.FindAuthorized(group) ?? ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.NoLeaderAuthority());

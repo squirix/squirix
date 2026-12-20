@@ -35,6 +35,11 @@ internal sealed class RangeTransferPayload
         _mutations = mutations;
     }
 
+    internal ReplicaEntryOrigin? CurrentOrigin(CacheKey key) => _raw.GetEntryRaw(key, CancellationToken.None)?.ReplicaOrigin;
+
+    internal ValueTask<bool> RemoveThroughAsync(CacheKey key, ReplicaEntryOrigin through) =>
+        _mutations.RemoveAsync(string.Empty, key, true, CancellationToken.None, null, through);
+
     internal async Task<RangePrecopy?> PrepareAsync(RangeTransferIdentity id, HandoffLogPosition anchor, CancellationToken token)
     {
         var bounds = new RangeBatchFrontier.Bounds(id);
@@ -46,7 +51,7 @@ internal sealed class RangeTransferPayload
                 continue;
 
             var entry = _raw.GetEntryRaw(new CacheKey(key.Namespace, key.Key), token);
-            if (entry == null || !copy.TryAdd(key, entry, EncodeItem(key, entry)))
+            if (entry == null || !copy.Fits(entry) || !copy.TryAdd(key, entry, EncodeItem(key, entry)))
                 break;
             count++;
         }

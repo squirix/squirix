@@ -18,6 +18,7 @@ internal static class ReplicaGroupCommitterTransfer
         /// <param name="durability">The node cache journal whose frames the applies appended.</param>
         /// <param name="pin">The hold of the transfer attempt; it is taken at the captured index before the gate is left.</param>
         /// <param name="cancellationToken">Cancellation token.</param>
+        /// <param name="frozen">The range physical image owned by this transfer pass.</param>
         /// <returns>The snapshot with <see cref="ReplicaTransferOutcome.Transferred" />, or the reason nothing was captured and no hold was taken.</returns>
         /// <remarks>
         /// <para>
@@ -37,7 +38,8 @@ internal static class ReplicaGroupCommitterTransfer
             (IReplicaCommitPipeline Pipeline, ulong Term) target,
             IJournalDurabilityCoordinator durability,
             ReplicaTransferPin.Session pin,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            ReplicaGroupEntries.Frozen? frozen = null)
         {
             ArgumentNullException.ThrowIfNull(durability);
             ArgumentNullException.ThrowIfNull(pin);
@@ -74,6 +76,26 @@ internal static class ReplicaGroupCommitterTransfer
                     return (ReplicaTransferOutcome.PendingApply, default);
 
                 snapshot = image;
+            }
+            else if (committer.Registry.EntryPolicy.RangeCluster is { } cluster)
+            {
+                var prefix = committer.Applier.RangePrefix;
+                if (prefix == null || frozen == null || snapshot.RangeImage.IsEmpty ||
+                    snapshot.LastIncludedIndex != snapshot.CommitIndex || snapshot.LastIncludedTerm > target.Term ||
+                    snapshot.VotingConfiguration is not { } voting || prefix.Image.Group.ToString("N") != snapshot.GroupId ||
+                    !prefix.Matches(cluster, prefix.Image.Group, voting.Index, new(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm)) ||
+                    !await frozen.CaptureAsync(prefix, snapshot.RangeImage, cancellationToken).ConfigureAwait(false))
+                    return (ReplicaTransferOutcome.NotReady, default);
+
+                status = await log.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+                if (!ReferenceEquals(committer.RunningPipeline, target.Pipeline) || committer.LeadershipRefusal(in status, target.Term) != null)
+                    return (ReplicaTransferOutcome.NotLeading, default);
+                if (!ReferenceEquals(prefix, committer.Applier.RangePrefix) || committer.Applier.AppliedIndex != snapshot.LastIncludedIndex)
+                    return (ReplicaTransferOutcome.PendingApply, default);
+            }
+            else if (!snapshot.RangeImage.IsEmpty)
+            {
+                return (ReplicaTransferOutcome.NotReady, default);
             }
 
             pin.Hold(snapshot.LastIncludedIndex);

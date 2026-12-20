@@ -58,6 +58,11 @@ internal interface IReplicaStateSink
     /// <returns>Whether the snapshot may replace local state, including keys absent from its image.</returns>
     bool ValidatesData(in GroupSnapshot snapshot) => snapshot.TargetStageImage.IsEmpty;
 
+    /// <summary>Checks a terminal range image against the held physical install and the current catalog proofs.</summary>
+    /// <param name="snapshot">The complete range snapshot at the sender's applied boundary.</param>
+    /// <returns>False unless the sink supports range-aware installation.</returns>
+    bool ValidatesRange(in GroupSnapshot snapshot) => false;
+
     /// <summary>Checks the incoming metadata snapshot without changing the live catalog.</summary>
     /// <param name="snapshot">The complete incoming Raft snapshot.</param>
     /// <returns>Whether the image describes this cluster at the exact snapshot boundary.</returns>

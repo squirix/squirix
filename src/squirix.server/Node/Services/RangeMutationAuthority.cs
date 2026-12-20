@@ -1,0 +1,73 @@
+using System;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Errors;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>Bind the complete effect set to the serving prefix both before append and during ordered replay.</summary>
+internal static class RangeMutationAuthority
+{
+    internal static RangeMutationCodec? Resolve(RangeServingPrefix prefix, CatalogCheckpoint? catalog, ReplicaLogRecord record)
+    {
+        var image = prefix.Image;
+        var key = WireReader.Utf8.GetString(record.KeyPayload.Span);
+        var hash = RangePartitioner.Hash(key);
+        if (!Owns(key))
+            return null;
+
+        if (record.EvictedKey != null && !Owns(record.EvictedKey))
+            return null;
+        if (record.MutationKind == ReplicaAtomicRemove.Kind)
+        {
+            foreach (var member in ReplicaAtomicRemove.ReadKeys(in record))
+            {
+                if (!Owns(member))
+                    return null;
+            }
+        }
+
+        foreach (var route in image.Owned)
+        {
+            if (route.Start <= hash && hash < route.End)
+                return new RangeMutationCodec(image.Cluster, route, image.Configuration);
+        }
+
+        // A published partial batch is served by its target before the parent map changes.
+        var replay = prefix.ForkReplay();
+        foreach (var item in replay.Participants)
+        {
+            var id = item.Identity;
+            if (item.Step == RangeTransferStep.Publish && id.Through != null && id.Target == image.Group &&
+                hash >= id.Start && hash < id.End && RangeServingPrefix.Inside(id, hash, record.CacheName, key) &&
+                !replay.IsClosed(id) && RangeHandoffProof.Find(catalog, id) is { } decision && RangeHandoffProof.Matches(decision, item, false))
+                return new RangeMutationCodec(image.Cluster,
+                    decision.Change.Successors[0], image.Configuration);
+        }
+
+        return null;
+
+        bool Owns(string member) =>
+            prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, record.CacheName, member);
+    }
+
+    internal static byte[] Prepare(RangeServingPrefix prefix, CatalogCheckpoint? catalog, ReplicaLogRecord record)
+    {
+        var codec = Resolve(prefix, catalog, record) ?? throw ServerOpContract.SlotTransferInProgress();
+        if (record.RecordKind == GroupRecordKinds.UserMutation &&
+            !RangeRejectionFloor.Allows(prefix.Image.Floors, RangePartitioner.HashUtf8(record.KeyPayload.Span), record.OperationId))
+            throw ServerOpContract.CommitOutcomeUnknown();
+
+        foreach (var receipt in prefix.Image.Receipts)
+        {
+            if (receipt.OperationScope == record.OperationScope && receipt.OperationId == record.OperationId)
+                throw ServerOpContract.CommitOutcomeUnknown();
+        }
+
+        return codec.Encode(record);
+    }
+}

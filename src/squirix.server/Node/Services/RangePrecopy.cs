@@ -25,6 +25,9 @@ internal sealed class RangePrecopy
         _anchor = anchor;
     }
 
+    internal bool Fits(NodeCacheEntry<StoredValue> entry) =>
+        _frames.Count < HandoffFields.MaximumPlannedKeys && entry.Value.EstimatedPayloadBytes <= HandoffPrecopy.MaximumBytes - _bytes;
+
     internal bool TryAdd(SlotKey key, NodeCacheEntry<StoredValue> entry, byte[] frame)
     {
         if (_frames.Count >= HandoffFields.MaximumPlannedKeys || frame.Length > HandoffPrecopy.MaximumBytes - _bytes ||

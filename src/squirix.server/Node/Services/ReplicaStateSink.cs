@@ -113,6 +113,18 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     public void ResetAppliedTo(string groupId, ulong index) => _appliers.For(groupId).ResetTo(index);
 
     /// <inheritdoc />
+    public bool ValidatesRange(in GroupSnapshot snapshot)
+    {
+        if (!_work.TryGetValue(snapshot.GroupId, out var work) ||
+            _appliers.For(snapshot.GroupId).RangeParticipant is not RangeParticipant participant ||
+            participant.ValidateInstall(in snapshot) is not { } install)
+            return false;
+
+        work.Install = install;
+        return true;
+    }
+
+    /// <inheritdoc />
     public bool ValidatesData(in GroupSnapshot snapshot) =>
         ReplicaGroupCommitterTransfer.CanTransfer(in snapshot, _appliers.For(snapshot.GroupId).Owners as ISlotEpochAuthority);
 
@@ -141,7 +153,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         if (work.Cursor == null)
         {
             await _appliers.WaitForReplayEffectsAsync(cancellationToken).ConfigureAwait(false);
-            work.Cursor = _entries.EnumerateKeysAsync(groupId, CancellationToken.None).GetAsyncEnumerator(CancellationToken.None);
+            work.Cursor = (work.Install?.Walk(_entries) ?? _entries.EnumerateKeysAsync(groupId, CancellationToken.None))
+                .GetAsyncEnumerator(CancellationToken.None);
         }
 
         // Never wait for other groups while holding our gate. Opposite snapshot installs can run concurrently.
@@ -161,14 +174,14 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
                 pending = cursor.Current;
                 work.PendingKey = pending;
             }
-            else if (!string.Equals(_entries.OwnerOf(pending.Namespace, pending.Key), groupId, StringComparison.Ordinal))
+            else if (work.Install == null && !string.Equals(_entries.OwnerOf(pending.Namespace, pending.Key), groupId, StringComparison.Ordinal))
             {
                 // A busy journal deferred this removal across a change of owner.
                 work.PendingKey = null;
                 continue;
             }
 
-            if (_journal.AtHighWater || !await TryRemoveAsync(pending).ConfigureAwait(false))
+            if (_journal.AtHighWater || !await TryRemoveAsync(pending, work.Install).ConfigureAwait(false))
                 return ReplicaWipeStep.JournalBusy;
 
             work.PendingKey = null;
@@ -249,6 +262,15 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         for (var i = 0; i < entries.Length; i++)
         {
             var key = Encoding.UTF8.GetString(entries[i].Key.Span);
+            if (_work[groupId].Install is { } install)
+            {
+                key = Squirix.Networking.Scurry.WireReader.Utf8.GetString(entries[i].Key.Span);
+                var entry = Decode(entries[i], out _);
+                install.RequireWritable(new CacheKey(entries[i].CacheName, key), entry.ReplicaOrigin);
+                keys[i] = key;
+                continue;
+            }
+
             var owner = _entries.OwnerOf(entries[i].CacheName, key);
             if (!string.Equals(owner, groupId, StringComparison.Ordinal))
                 throw new InvalidDataException("A transferred entry belongs to another group.");
@@ -259,12 +281,16 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
 
     /// <summary>Removes one key; a refusal of the journal quota leaves the key in place.</summary>
     /// <param name="current">The key to remove.</param>
+    /// <param name="install">The physical owner and upper revision for a range snapshot.</param>
     /// <returns><see langword="true" /> when the key is removed; <see langword="false" /> when the journal refused the removal.</returns>
-    private async ValueTask<bool> TryRemoveAsync(CacheKey current)
+    private async ValueTask<bool> TryRemoveAsync(CacheKey current, RangeInstall? install)
     {
         try
         {
-            _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, string.Empty, current, CancellationToken.None).ConfigureAwait(false);
+            if (install != null)
+                await install.RemoveAsync(current).ConfigureAwait(false);
+            else
+                _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, string.Empty, current, CancellationToken.None).ConfigureAwait(false);
             return true;
         }
         catch (JournalCapacityExceededException)
@@ -279,6 +305,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         /// <summary>Gets the running checksum of the entries written.</summary>
         internal ReplicaStateChecksum Checksum { get; } = new();
 
+        internal RangeInstall? Install { get; set; }
+
         /// <summary>Gets or sets the walk over the keys of the group; <see langword="null" /> before the first wipe step and after the last.</summary>
         /// <remarks>The walk holds no unmanaged resources and owns no pooled buffers.</remarks>
         internal IAsyncEnumerator<CacheKey>? Cursor { get; set; }
@@ -289,6 +317,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         /// <summary>Forgets the walk, the pending key and the checksum.</summary>
         internal void Reset()
         {
+            Install = null;
             Cursor = null;
             PendingKey = null;
             Checksum.Reset();

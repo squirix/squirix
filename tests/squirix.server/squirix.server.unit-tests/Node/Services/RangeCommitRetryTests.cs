@@ -1,0 +1,76 @@
+using System;
+using System.Threading.Tasks;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+/// <summary>Range retries use applied evidence even when the local idempotency table lacks the transferred operation.</summary>
+public sealed class RangeCommitRetryTests
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+    private static readonly string Operation = Guid.CreateVersion7(Now).ToString("N");
+    private static readonly byte[] Fingerprint = "request"u8.ToArray();
+    private static readonly Guid Target = Guid.NewGuid();
+    private static readonly RangeRoute Parent = new(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
+    private static readonly RangeTransferIdentity Identity = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Parent,
+        0, Parent.End, Target, 1, 1, null, null);
+
+    /// <summary>A transferred receipt beats the floor even when the original log index exceeds the destination tail.</summary>
+    [Test]
+    public async Task ImportedOutcomeIsExactAfterRestart()
+    {
+        var seal = new RangeTransferRecord(Identity, new(1, 1), RangeTransferStep.Seal, new(90, 8), 0,
+            ReplicaTargetStageDigest.Empty, Seal: new(1, 1));
+        var activation = seal with { Position = new(2, 1), Step = RangeTransferStep.Activate, Decision = new(80, 4) };
+        var image = Image() with
+        {
+            History = [seal.Encode(), activation.Encode()],
+            Grants = [new("cache", 1, 20, 2, 2, 1, [])],
+        };
+        var receipt = new GroupIdempotencyRecord("cache", Operation, Fingerprint, "outcome"u8.ToArray(),
+            GroupRecordKind.UserMutation, Now.UtcDateTime, Now.UtcDateTime, 89, 8) { RoutingKey = "same"u8.ToArray() };
+        var payload = new RangeTransferPayloadResult([receipt], [new(0, Parent.End, Now.ToUnixTimeMilliseconds())],
+            [new("cache", 1, 20, 18, 18, 5, [])]);
+        var imported = RangePayloadEffects.Import(image, activation, payload);
+        var recovered = RangeGroupImage.Unpack(imported.Pack());
+        var request = Request("same", Fingerprint);
+        _ = await Assert.That(request.LookupRange(recovered, Now.AddDays(1), out var result)).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(result.OutcomePayload.Span.SequenceEqual(receipt.OutcomePayload.Span)).IsTrue();
+        _ = await Assert.That(Request("same", [9]).LookupRange(recovered, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
+        _ = await Assert.That(Request("other", Fingerprint).LookupRange(recovered, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
+        var unresolved = recovered with { Receipts = [receipt with { ResolvedUtc = null }] };
+        _ = await Assert.That(request.LookupRange(unresolved, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+    }
+
+    /// <summary>A slot collision cannot merge independent range histories. Missing coverage or an expired window refuses admission.</summary>
+    [Test]
+    public async Task MissingOutcomeUsesExactHashInterval()
+    {
+        const string First = "{tag}one";
+        const string Second = "{tag}two";
+        _ = await Assert.That(RedisHashSlot.GetSlot(First)).IsEqualTo(RedisHashSlot.GetSlot(Second));
+        var a = RangePartitioner.Hash(First);
+        var b = RangePartitioner.Hash(Second);
+        _ = await Assert.That(a == b).IsFalse();
+        var boundary = Math.Max(a, b);
+        var image = Image() with { Floors = [new(0, boundary, Now.ToUnixTimeMilliseconds()), new(boundary, Parent.End, -1)] };
+        var blocked = Request(a < b ? First : Second, Fingerprint);
+        var fresh = Request(a < b ? Second : First, Fingerprint);
+        _ = await Assert.That(blocked.LookupRange(image, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        _ = await Assert.That(fresh.LookupRange(image, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(fresh.LookupRange(image with { Floors = [] }, Now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        _ = await Assert.That(fresh.LookupRange(image, Now.AddDays(1), out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+    }
+
+    private static RangeGroupImage Image() => new(Identity.Cluster, Target, 1, new(2, 1), [], [new(0, Parent.End, -1)], [], []);
+
+    private static ReplicaCommitRequestBase Request(string key, byte[] fingerprint) =>
+        new ReplicaStateCommitRequest<byte[]>(("cache", Operation, key), fingerprint, static value => value,
+            static (_, _, _, _) => throw new InvalidOperationException("Receipt replay must not prepare a mutation."));
+}

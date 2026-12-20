@@ -74,6 +74,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
     internal ReplicaExpiryQuorum? ExpiryQuorum { private get; init; }
 
+    internal RangeParticipant? RangeWriter { private get; init; }
     internal ReplicaEntryPolicy EntryPolicy { private get; init; }
 
     internal AtomicRemovalWriter AtomicRemovals => new(this);
@@ -84,7 +85,9 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         if (ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan))
             return RebuildControl(in entry);
 
-        var record = DecodeRecord(entry.Payload, entry.LogIndex);
+        var record = RangeMutationCodec.HasMarker(entry.PayloadSpan)
+            ? RangeMutationCodec.Read(entry.Payload, new(entry.LogIndex, entry.Term), out _)
+            : DecodeRecord(entry.Payload, entry.LogIndex);
         if (record.LogIndex != entry.LogIndex || record.Term != entry.Term)
             throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries the record of another position.");
 
@@ -557,6 +560,12 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
             throw;
         }
 
+        if (EntryPolicy.RangeCluster.HasValue && record.RecordKind != GroupRecordKinds.LeaderTerm)
+        {
+            var writer = RangeWriter ?? throw ServerOpContract.SlotTransferInProgress();
+            canonical = writer.PrepareMutation(DecodeRecord(canonical, index) with { RangeFramed = true });
+        }
+
         if (record.EvictedKey != null && canonical.Length > ReplicaTransferOptions.MessageBudgetBytes)
             throw new ServerCallException(FrameStatus.ResourceExhausted, "The eviction record exceeds the replication message budget.");
 
@@ -578,10 +587,10 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
         internal async ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaAtomicRemove.Request request, ulong index, CancellationToken token)
         {
-            if (_factory.SourceAuthority is not { } source)
+            if (_factory.SourceAuthority is { } source)
+                ReplicaAtomicRemove.RequireOwner(request.Owners, source, _factory._groupId, request.CacheName, request.Keys);
+            else if (_factory.RangeWriter == null)
                 throw new ServerCallException(FrameStatus.Unimplemented, "Atomic removals require a dynamic replica group.");
-
-            ReplicaAtomicRemove.RequireOwner(request.Owners, source, _factory._groupId, request.CacheName, request.Keys);
             var now = _factory._clock.GetUtcNow().UtcDateTime;
             var removed = await ReplicaAtomicRemove.CountLiveAsync(_factory._local, request.CacheName, request.Keys, now, _factory.ExpiryQuorum, token).ConfigureAwait(false);
             var record = new ReplicaLogRecord(
@@ -598,7 +607,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
                 ReplicaAtomicRemove.EncodeRemoved(removed),
                 0,
                 now.Ticks,
-                0);
+                0) { RangeFramed = _factory.EntryPolicy.RangeCluster.HasValue };
             return _factory.Build(request.CacheName, record, index, request.Keys[0]);
         }
     }

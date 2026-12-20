@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.IO;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
 using static Squirix.Server.Runtime.Contracts.HandoffFields;
 
@@ -12,7 +13,39 @@ namespace Squirix.Server.Cluster.Replication;
 /// <summary>Version 10 binds the existing mutation and outcome to one exact range authority.</summary>
 internal readonly record struct RangeMutationCodec(Guid Cluster, RangeRoute Route, ulong Configuration)
 {
-    private const int Limit = 16 * 1024 * 1024;
+    private const int Limit = ReplicaTransferOptions.MessageBudgetBytes;
+
+    internal static bool HasMarker(ReadOnlySpan<byte> payload) =>
+        payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] == 0;
+
+    internal static ReplicaLogRecord Read(ReadOnlyMemory<byte> bytes, HandoffLogPosition position, out RangeMutationCodec authority)
+    {
+        if (!HasMarker(bytes.Span) || bytes.Length > Limit)
+            throw new InvalidDataException("Missing range mutation frame.");
+
+        try
+        {
+            var reader = new WireReader(bytes.Span[8..]);
+            var cluster = ReadGuid(ref reader);
+            var id = ReadGuid(ref reader);
+            var owner = ReadGuid(ref reader);
+            var configuration = reader.Unsigned();
+            var epoch = reader.Unsigned();
+            var start = checked((ulong)RangeRetryCheckpoint.ReadBound(ref reader));
+            var end = RangeRetryCheckpoint.ReadBound(ref reader);
+            authority = new RangeMutationCodec(cluster, new RangeRoute(id, start, end, owner, epoch), configuration);
+            return authority.Decode(bytes, position);
+        }
+        catch (Exception error) when (error is ArgumentException or FormatException or OverflowException)
+        {
+            throw new InvalidDataException("Malformed range mutation.", error);
+        }
+    }
+
+    internal static ReplicaLogRecord? ReadData(in FollowerLogEntry entry) =>
+        HasMarker(entry.PayloadSpan)
+            ? Read(entry.Payload, new HandoffLogPosition(entry.LogIndex, entry.Term), out _)
+            : ReplicaLogCodec.DecodeBorrowed(entry.Payload);
 
     internal byte[] Encode(in ReplicaLogRecord mutation)
     {
@@ -62,7 +95,7 @@ internal readonly record struct RangeMutationCodec(Guid Cluster, RangeRoute Rout
 
         var result = ReplicaLogCodec.DecodeBorrowed(payload) ?? throw new InvalidDataException("Invalid range mutation.");
         Validate(result);
-        return result;
+        return result with { RangeFramed = true };
     }
 
     private static ulong ReadFinite(ref WireReader reader) =>

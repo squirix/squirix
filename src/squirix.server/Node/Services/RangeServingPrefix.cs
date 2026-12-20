@@ -94,7 +94,7 @@ internal sealed class RangeServingPrefix
         return false;
     }
 
-    private static bool Inside(RangeTransferIdentity transfer, ulong hash, string cache, string key)
+    internal static bool Inside(RangeTransferIdentity transfer, ulong hash, string cache, string key)
     {
         if (transfer.After == null && transfer.Through == null)
             return true;

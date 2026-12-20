@@ -23,18 +23,9 @@ internal sealed record RangeGroupImage(
     // Only the first seal (or unsealed abort) may carry the digest in place of its discarded chunks.
     internal Guid[] SummarizedAttempts { get; init; } = [];
 
-    internal RangeGroupImage Summarize(Guid attempt)
-    {
-        var frames = new List<ReadOnlyMemory<byte>>(History.Length);
-        foreach (var frame in History)
-        {
-            var record = RangeTransferRecord.Decode(frame.Span);
-            if (record.Step != RangeTransferStep.Chunk || record.Identity.Attempt != attempt)
-                frames.Add(frame);
-        }
-
-        return this with { History = [.. frames], SummarizedAttempts = [.. SummarizedAttempts, attempt] };
-    }
+    // The participant never keeps payload chunks in the in-memory control history.
+    internal RangeGroupImage Summarize(Guid attempt) =>
+        this with { SummarizedAttempts = [.. SummarizedAttempts, attempt] };
 
     internal byte[] Pack()
     {
@@ -72,7 +63,7 @@ internal sealed record RangeGroupImage(
         foreach (var frame in History)
         {
             if (frame.Length > GroupSnapshotStore.DefaultMaxSnapshotBytes - output.WrittenCount)
-                throw new InvalidDataException("Range snapshot requires a retained WAL prefix.");
+                throw new GroupSnapshotTooLargeException("Range snapshot requires a retained WAL prefix.");
 
             writer.Bytes(frame);
         }
@@ -87,7 +78,7 @@ internal sealed record RangeGroupImage(
 
         return output.WrittenCount <= GroupSnapshotStore.DefaultMaxSnapshotBytes
             ? output.WrittenSpan.ToArray()
-            : throw new InvalidDataException("Range snapshot exceeds the closed snapshot limit.");
+            : throw new GroupSnapshotTooLargeException("Range snapshot exceeds the closed snapshot limit.");
     }
 
     internal RangeTransferReplay Restore()

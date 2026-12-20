@@ -180,7 +180,7 @@ internal static class ReplicaOutcomeRecovery
                 : throw new InvalidDataException($"Committed replica log entry {index} carries an invalid voting configuration.");
 
         private static ReplicaLogRecord DecodeCommitted(ulong logIndex, ulong term, ReadOnlyMemory<byte> payload) =>
-            ReplicaLogCodec.DecodeBorrowed(payload) is { } decoded && decoded.LogIndex == logIndex && decoded.Term == term
+            RangeMutationCodec.ReadData(new FollowerLogEntry(logIndex, term, payload)) is { } decoded && decoded.LogIndex == logIndex && decoded.Term == term
                 ? decoded
                 : throw new InvalidDataException($"Committed group log entry {logIndex} does not carry a readable record of its position.");
 

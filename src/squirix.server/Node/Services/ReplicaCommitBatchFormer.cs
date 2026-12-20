@@ -171,6 +171,17 @@ internal sealed class ReplicaCommitBatchFormer
 
     private bool ReplayOrRefuse(ReplicaCommitRequestBase candidate, bool retained)
     {
+        if (_committer.Registry.EntryPolicy.RangeCluster.HasValue)
+        {
+            if (_committer.TryReplayRetained(candidate))
+                return true;
+
+            // A reservation in the log without an applied receipt cannot prove a committed outcome.
+            if (retained)
+                candidate.Fail(ServerOpContract.CommitOutcomeUnknown());
+            return retained;
+        }
+
         var dynamicGroup = _committer.Registry.EntryPolicy.IsDynamic;
         if (retained && (dynamicGroup || candidate.ReplayBeforePrepare) && _committer.TryReplayRetained(candidate))
             return true;
