@@ -60,8 +60,10 @@ public sealed partial class RangeHandoffElectionTests
         string[] names = ["abc", FindOther()];
         foreach (var name in names)
             await source.WriteRecoveryValueAsync(name, original, token);
+        string removed = FindOther("removed");
+        var compare = await source.ConditionalThenDeleteAsync(removed, original, cut < 1, token);
         var before = await sender.RestoreAsync(source.LeaderLog, source.Index, token);
-        _ = await Assert.That(before!.Image.Receipts.Length).IsEqualTo(2);
+        _ = await Assert.That(before!.Image.Receipts.Length).IsEqualTo(5);
         Decide(new(RangeCatalogAction.Reserve, catalog.Revision, change), GeometryStep.Reserve);
         var reserved = catalog;
         var freeze = await AppendAsync(source, sender, RangeHandoffProgress.ParticipantStep(catalog, identity, null, null));
@@ -102,6 +104,7 @@ public sealed partial class RangeHandoffElectionTests
                 _ = await Assert.That((await target.LeaderLog.GetStatusAsync(token)).LastAppliedIndex).IsEqualTo(seal.Position.Index);
                 foreach (var name in names)
                     _ = await Assert.That(held!.Covers(Cluster, seal.Position.Index, 1, seal.Position.Term, "cache", name)).IsFalse();
+                _ = await Assert.That(held!.Covers(Cluster, seal.Position.Index, 1, seal.Position.Term, "cache", removed)).IsFalse();
             }
             finally
             {
@@ -156,8 +159,23 @@ public sealed partial class RangeHandoffElectionTests
         _ = await Assert.That(async () => await Participant(C, survivor).RestoreAsync(log, target.Index, token)).Throws<ReplicaUnseededException>();
         catalog = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(terminal));
         var restored = await Participant(C, survivor).RestoreAsync(log, target.Index, token);
-        _ = await Assert.That(restored!.Image.Imports.Length).IsEqualTo(2);
-        _ = await Assert.That(restored.Image.Receipts.Length).IsEqualTo(2);
+        _ = await Assert.That(restored!.Image.Imports.Length).IsEqualTo(5);
+        _ = await Assert.That(restored.Image.Receipts.Length).IsEqualTo(5);
+        // Retry at the elected target using the actual operation ID and committed fingerprint.
+        // A missing value does not mean the earlier conditional update may run again.
+        var request = Retry(compare.OperationFingerprint.ToArray());
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_500);
+        _ = await Assert.That(restored.Covers(Cluster, target.Index, 1, target.Term, "cache", removed)).IsTrue();
+        _ = await Assert.That(request.LookupRange(restored.Image, now, out var saved)).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(saved.OutcomePayload)).IsTrue();
+        _ = await Assert.That(Retry([1]).LookupRange(restored.Image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
+        _ = await Assert.That(survivor.GetEntryRaw(new CacheKey("cache", removed), token)).IsNull();
+        _ = await Assert.That(survivor.Values.Count).IsEqualTo(2);
+
+        ReplicaCommitRequestBase Retry(byte[] fingerprint) =>
+            new ReplicaStateCommitRequest<byte[]>(("cache", compare.OperationId, removed), fingerprint, static value => value,
+                static (_, _, _, _) => throw new InvalidOperationException("A duplicate must not prepare a fresh write."));
+
         for (int i = 0; i < names.Length; i++)
         {
             _ = await Assert.That(restored.Covers(Cluster, target.Index, 1, target.Term, "cache", names[i])).IsTrue();
@@ -226,11 +244,11 @@ public sealed partial class RangeHandoffElectionTests
             return state.ForkReplay().Latest(identity.Attempt)!;
         }
 
-        static string FindOther()
+        static string FindOther(string prefix = "key")
         {
             for (int i = 0; i < 128; i++)
             {
-                string key = $"key-{i}";
+                string key = $"{prefix}-{i}";
                 if (RangePartitioner.Hash(key) < Left.End)
                     return key;
             }
@@ -282,6 +300,51 @@ public sealed partial class RangeHandoffElectionTests
             await cache.SetEntryAsync(operation, new CacheKey("cache", key), value.WithReplicaOrigin(new ReplicaEntryOrigin(A, Index)), null, (true, null), token);
         }
 
+        // X13/X22. Use the supported compare-update operation. Count the applied effect independently
+        // of the returned flag, then remove the key so replaying a write cannot go unnoticed.
+        internal async Task<ReplicaLogRecord> ConditionalThenDeleteAsync(string name, RecoveryCache cache, bool loseReply, CancellationToken token)
+        {
+            await WriteRecoveryValueAsync(name, cache, token);
+            var key = new CacheKey("cache", name);
+            var current = cache.Values[key];
+            var requested = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(42))
+            {
+                ExpectedVersion = new ReplicaEntryVersion(current.CurrentVersion),
+            };
+            var time = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000 + (long)Index);
+            var operation = Guid.CreateVersion7(time).ToString("N");
+            var decision = ReplicaMutationDecisions.DecideReplaceEntry(current, requested, time.UtcDateTime);
+            var encoded = new byte[decision.Entry!.EncodedLength];
+            _ = decision.Entry.WriteTo(encoded);
+            var cas = new ReplicaLogRecord(Index + 1, Term, operation, "cache",
+                ReplicaOperationFingerprints.ReplaceEntry(operation, "cache", name, requested),
+                GroupRecordKinds.UserMutation, "cache", System.Text.Encoding.UTF8.GetBytes(name), ReplicaMutationKinds.Update,
+                encoded, decision.Outcome, decision.ExpiresUtcTicks, time.UtcTicks, 0);
+            var codec = new RangeMutationCodec(Cluster, Left, 1);
+            await CommitAsync(codec.Encode(cas), token);
+            if (!loseReply)
+                _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(cas.OutcomePayload)).IsTrue();
+
+            var read = await RecoveryCandidate.ReadEntriesAsync(Index, 1, token);
+            _ = await Assert.That(read.CommitIndex).IsEqualTo(Index);
+            var actual = RangeMutationCodec.Read(read.Entries[0].Payload, new(Index, Term), out var authority);
+            _ = await Assert.That(authority).IsEqualTo(codec);
+            _ = ReplicaCacheApplier.Resolve(in actual, out var updated, out _);
+            cache.Values[key] = updated!.WithReplicaOrigin(new ReplicaEntryOrigin(A, Index));
+            _ = await Assert.That(cache.GetEntryRaw(key, token)!.Value.Integer).IsEqualTo(42L);
+            _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(ReplicaMutationDecisions.DecideReplaceEntry(
+                cache.Values[key], requested, time.UtcDateTime).Outcome)).IsFalse();
+
+            time = time.AddMilliseconds(1);
+            var removeId = Guid.CreateVersion7(time).ToString("N");
+            var deletion = ReplicaMutationDecisions.DecideRemove(cache.Values[key], time.UtcDateTime);
+            var remove = new ReplicaLogRecord(Index + 1, Term, removeId, "cache", ReplicaOperationFingerprints.Remove(removeId, "cache", name),
+                GroupRecordKinds.UserMutation, "cache", cas.KeyPayload, ReplicaMutationKinds.Remove, default, deletion.Outcome, 0, time.UtcTicks, 0);
+            await CommitAsync(codec.Encode(remove), token);
+            cache.Delete(key, token);
+            return cas;
+        }
+
         internal async Task CommitRecoveryIntentAsync(RangeTransferRecord command, CancellationToken token)
         {
             if (!Authorized || command.Group != _id || command.Position != new HandoffLogPosition(Index + 1, Term))
@@ -326,6 +389,12 @@ public sealed partial class RangeHandoffElectionTests
         internal TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) => Values.GetValueOrDefault(key);
+
+        internal void Delete(CacheKey key, CancellationToken token)
+        {
+            if (!_index.Remove(new SlotKey(key.Namespace, key.Key), token) || !Values.Remove(key))
+                throw new InvalidOperationException("Expected a live key for the committed deletion.");
+        }
 
         public ValueTask<bool> RemoveAsync(string operationId, CacheKey cacheKey, bool replicaApply, CancellationToken cancellationToken,
             object? scope = null, ReplicaEntryOrigin retiredThrough = default)
