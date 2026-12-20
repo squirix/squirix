@@ -1,0 +1,95 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.IO;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Cluster.Dynamic;
+
+internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRoute> Routes, RangeCatalogMetadata Metadata)
+{
+    internal void Validate(CatalogCheckpoint checkpoint)
+    {
+        if (checkpoint.Slots != null || !checkpoint.Transfers.IsDefaultOrEmpty || checkpoint.Membership == null ||
+            checkpoint.Groups?.Placements.Length > 256 || Revision > checkpoint.Revision || Routes.IsDefault ||
+            Routes.IsEmpty != (Revision == 0) || (!Routes.IsEmpty && !RangeRouteMap.TryCreate(checkpoint.ClusterId, Revision, Routes.AsSpan(), out _)))
+            throw new InvalidDataException("Invalid range catalog geometry or mixed catalog formats.");
+
+        var active = new Dictionary<Guid, RangeRoute>();
+        foreach (var route in Routes)
+        {
+            RequireReady(checkpoint, route.Owner, Revision);
+            active.Add(route.Id, route);
+        }
+
+        Metadata.Validate(checkpoint, active);
+    }
+
+    internal void ValidateSuccessor(RangeCatalogState next, Guid cluster, ulong previous)
+    {
+        var retired = new HashSet<Guid>(next.Metadata.Retired);
+        if (!retired.IsSupersetOf(Metadata.Retired) || next.Metadata.Policy.Revision < Metadata.Policy.Revision ||
+            (next.Metadata.Policy.Revision <= previous && next.Metadata.Policy != Metadata.Policy))
+            throw new InvalidDataException("Range checkpoint lost retirement or policy evidence.");
+
+        if (Revision == next.Revision)
+        {
+            if (!Routes.AsSpan().SequenceEqual(next.Routes.AsSpan()))
+                throw new InvalidDataException("Range map changed without advancing its revision.");
+        }
+        else
+        {
+            if (next.Revision <= previous)
+                throw new InvalidDataException("Range map revision regressed.");
+
+            var retained = new HashSet<Guid>();
+            foreach (var route in next.Routes)
+                retained.Add(route.Id);
+
+            foreach (var parent in Routes)
+            {
+                if (!retained.Contains(parent.Id) && !retired.Contains(parent.Id))
+                    throw new InvalidDataException("A range identity disappeared without retirement.");
+            }
+
+            if (Revision != 0 && (!RangeRouteMap.TryCreate(cluster, Revision, Routes.AsSpan(), out var map) ||
+                !RangeRouteMap.TryRefresh(ref map, cluster, next.Revision, next.Routes.AsSpan(), next.Metadata.Retired.AsSpan())))
+                throw new InvalidDataException("Range checkpoint contains stale geometry.");
+        }
+
+        RangeCatalogBalances.ValidateSuccessor(Metadata.Capacity, next.Metadata.Capacity, previous);
+        var starts = new Dictionary<Guid, ulong>();
+        foreach (var route in Routes)
+            starts.Add(route.Id, route.Start);
+
+        foreach (var overlay in Metadata.Overlays)
+        {
+            if (!retired.Contains(overlay.Parent))
+            {
+                if (!next.Metadata.Overlays.AsSpan().Contains(overlay))
+                    throw new InvalidDataException("An activated prefix lost its ownership proof.");
+
+                continue;
+            }
+
+            // Until there is durable evidence of an intervening transfer, all descendants
+            // intersecting the activated prefix must still name its target.
+            var start = starts[overlay.Parent];
+            var last = RangePartitioner.Hash(overlay.Key);
+            foreach (var route in next.Routes)
+            {
+                if (route.Start > last)
+                    break;
+                if (route.End > start && route.Owner != overlay.Target)
+                    throw new InvalidDataException("A retired range lost its activated prefix.");
+            }
+        }
+    }
+
+    internal static void RequireReady(CatalogCheckpoint checkpoint, Guid group, ulong at)
+    {
+        if (group == Guid.Empty || group == Guid.AllBitsSet || checkpoint.Groups?.FindPlacement(group) is not { Proof: not null } placement ||
+            placement.ReadyRevision >= at)
+            throw new InvalidDataException("Range metadata refers to an unready group.");
+    }
+}

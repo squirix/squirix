@@ -43,8 +43,11 @@ internal sealed class CatalogCheckpointStore
     private readonly string _tempPath;
     private readonly GroupSnapshotStore _logSnapshots;
 
-    internal CatalogCheckpointStore(string dataDirectory, string? checkpointName = null)
+    private readonly bool _rangeFormat;
+
+    internal CatalogCheckpointStore(string dataDirectory, string? checkpointName = null, bool rangeFormat = false)
     {
+        _rangeFormat = rangeFormat;
         var directory = FilePathValidator.ResolveValidatedDirectoryPath(dataDirectory);
         _firstPath = PathEx.Combine(directory, checkpointName == null ? FirstName : checkpointName + ".0");
         _secondPath = PathEx.Combine(directory, checkpointName == null ? SecondName : checkpointName + ".1");
@@ -52,16 +55,22 @@ internal sealed class CatalogCheckpointStore
         _logSnapshots = new GroupSnapshotStore(directory, CatalogLogCommand.GroupId);
     }
 
-    internal static CatalogCheckpoint Decode(ReadOnlySpan<byte> bytes)
+    internal static CatalogCheckpoint Decode(ReadOnlySpan<byte> bytes) => DecodeCore(bytes, false);
+
+    internal static CatalogCheckpoint DecodeRange(ReadOnlySpan<byte> bytes) => DecodeCore(bytes, true);
+
+    private static CatalogCheckpoint DecodeCore(ReadOnlySpan<byte> bytes, bool rangeFormat)
     {
         if (bytes.Length is < HeaderSize + ChecksumSize or > MaximumLength)
             throw new InvalidDataException("Catalog checkpoint length is invalid.");
 
-        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic || BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]) != Version)
+        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic ||
+            BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]) != (rangeFormat ? RangeCatalogCodec.Version : Version))
             throw new InvalidDataException("Catalog checkpoint format is invalid or unsupported.");
 
         var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[RangeCountOffset..]);
-        if (count is < 0 or > RedisHashSlot.Count || bytes.Length < HeaderSize + (count * RangeSize) + ChecksumSize)
+        if (rangeFormat ? bytes.Length > MaximumStateBytes :
+            count is < 0 or > RedisHashSlot.Count || bytes.Length < HeaderSize + (count * RangeSize) + ChecksumSize)
             throw new InvalidDataException("Catalog checkpoint range count does not match the file length.");
 
         var checksum = BinaryPrimitives.ReadUInt32LittleEndian(bytes[^ChecksumSize..]);
@@ -72,12 +81,14 @@ internal sealed class CatalogCheckpointStore
         var revision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[22..]);
         var slotRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[SlotRevisionOffset..]);
         var membershipRevision = BinaryPrimitives.ReadUInt64LittleEndian(bytes[MembershipRevisionOffset..]);
-        var slotBytes = count * RangeSize;
-        var slots = ReadSlots(bytes.Slice(HeaderSize, slotBytes), slotRevision, count);
+        var slotBytes = rangeFormat ? 0 : count * RangeSize;
+        var ranges = rangeFormat ? RangeCatalogCodec.Read(bytes[HeaderSize..^ChecksumSize], count, slotRevision, out slotBytes) : null;
+        var slots = rangeFormat ? null : ReadSlots(bytes.Slice(HeaderSize, slotBytes), slotRevision, count);
         var (membership, groups, transfers, voting, learners) = ReadState(bytes[(HeaderSize + slotBytes)..^ChecksumSize], cluster, membershipRevision, revision);
 
         var checkpoint = new CatalogCheckpoint(cluster, revision, slots, membership)
         {
+            Ranges = ranges,
             Groups = groups,
             Transfers = transfers,
             MetadataVoting = voting,
@@ -87,9 +98,9 @@ internal sealed class CatalogCheckpointStore
         return checkpoint;
     }
 
-    internal static CatalogCheckpoint DecodeSnapshot(GenesisManifest manifest, in GroupSnapshot snapshot)
+    internal static CatalogCheckpoint DecodeSnapshot(GenesisManifest manifest, in GroupSnapshot snapshot, bool rangeFormat = false)
     {
-        var checkpoint = Decode(snapshot.CatalogImage.Span);
+        var checkpoint = DecodeCore(snapshot.CatalogImage.Span, rangeFormat);
         if (checkpoint.Revision != snapshot.LastIncludedIndex || checkpoint.Membership == null ||
             !CatalogVotingProjection.Matches(checkpoint.MetadataVoting, snapshot.VotingConfiguration))
             throw new InvalidDataException("The metadata catalog image does not match the Raft snapshot boundary or voter set.");
@@ -163,6 +174,9 @@ internal sealed class CatalogCheckpointStore
 
     internal async Task WriteAsync(CatalogCheckpoint checkpoint, CancellationToken cancellationToken)
     {
+        if (_rangeFormat != (checkpoint.Ranges != null))
+            throw new InvalidDataException("Incompatible catalog checkpoint format.");
+
         checkpoint.Validate();
         var (previous, latestPath) = await ReadLatestAsync(cancellationToken).ConfigureAwait(false);
         previous?.ValidateSuccessor(checkpoint);
@@ -200,7 +214,7 @@ internal sealed class CatalogCheckpointStore
             throw new InvalidDataException("Catalog log refused to advance past its committed checkpoint.");
     }
 
-    private static async Task<CatalogCheckpoint?> ReadFileAsync(string path, CancellationToken cancellationToken)
+    private async Task<CatalogCheckpoint?> ReadFileAsync(string path, CancellationToken cancellationToken)
     {
         try
         {
@@ -215,7 +229,7 @@ internal sealed class CatalogCheckpointStore
             {
                 var read = await HandleEx.ReadExactAsync(handle, bytes.AsMemory(0, size), 0, cancellationToken).ConfigureAwait(false);
                 return read != null
-                    ? Decode(bytes.AsSpan(0, size))
+                    ? DecodeCore(bytes.AsSpan(0, size), _rangeFormat)
                     : throw new InvalidDataException("Catalog checkpoint was truncated.");
             }
             finally
@@ -245,17 +259,20 @@ internal sealed class CatalogCheckpointStore
                     learners),
                 CatalogCheckpointJsonContext.Default.Payload)
             : [];
+        if (checkpoint.Ranges is { } ranges)
+            return RangeCatalogCodec.Pack(ranges, state, MaximumStateBytes - HeaderSize - ChecksumSize);
+
         return state.Length <= MaximumStateBytes ? state : throw new InvalidDataException("Catalog state exceeds the checkpoint limit.");
     }
 
     private static void Encode(CatalogCheckpoint checkpoint, Span<byte> bytes, ReadOnlySpan<byte> state)
     {
         BinaryPrimitives.WriteUInt32LittleEndian(bytes, Magic);
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes[4..], Version);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes[4..], checkpoint.Ranges == null ? Version : RangeCatalogCodec.Version);
         _ = checkpoint.ClusterId.TryWriteBytes(bytes[6..], true, out _);
         BinaryPrimitives.WriteUInt64LittleEndian(bytes[22..], checkpoint.Revision);
-        BinaryPrimitives.WriteUInt64LittleEndian(bytes[SlotRevisionOffset..], checkpoint.Slots?.Revision ?? 0);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes[RangeCountOffset..], checkpoint.Slots?.Ranges.Length ?? 0);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes[SlotRevisionOffset..], checkpoint.Ranges?.Revision ?? checkpoint.Slots?.Revision ?? 0);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes[RangeCountOffset..], checkpoint.Ranges?.Routes.Length ?? checkpoint.Slots?.Ranges.Length ?? 0);
         BinaryPrimitives.WriteUInt64LittleEndian(bytes[MembershipRevisionOffset..], checkpoint.Membership?.Revision ?? 0);
 
         var offset = HeaderSize;
@@ -354,7 +371,7 @@ internal sealed class CatalogCheckpointStore
         if (durable is not { CatalogImage.IsEmpty: false } snapshot || snapshot.LastIncludedIndex != index)
             throw new InvalidDataException("The metadata snapshot does not match the retained log boundary.");
 
-        var checkpoint = DecodeSnapshot(manifest, in snapshot);
+        var checkpoint = DecodeSnapshot(manifest, in snapshot, _rangeFormat);
         await WriteAsync(checkpoint, token).ConfigureAwait(false);
         return checkpoint;
     }

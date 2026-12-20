@@ -5,9 +5,6 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-#if SQUIRIX_SERVER
-using Squirix.Server.Acorin.Primitives;
-#endif
 
 namespace Squirix.Tests;
 

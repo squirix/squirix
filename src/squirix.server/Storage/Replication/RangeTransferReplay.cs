@@ -1,0 +1,100 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Squirix.Server.Runtime.Contracts;
+
+namespace Squirix.Server.Storage.Replication;
+
+/// <summary>Validates an ordered committed prefix before exposing any recovered stage.</summary>
+internal sealed class RangeTransferReplay
+{
+    private readonly Dictionary<Guid, RangeTransferRecord> _latest = [];
+    private readonly Dictionary<Guid, ulong> _pins = [];
+    private readonly Guid _cluster;
+    private readonly Guid _group;
+    private readonly ulong _configuration;
+
+    internal RangeTransferReplay(Guid cluster, Guid group, ulong configuration)
+    {
+        if (cluster == Guid.Empty || group == Guid.Empty || configuration == 0)
+            throw new InvalidDataException("Missing range replay identity.");
+
+        _cluster = cluster;
+        _group = group;
+        _configuration = configuration;
+    }
+
+    internal HandoffLogPosition Last { get; private set; }
+
+    internal bool Pins(ulong index)
+    {
+        foreach (ulong first in _pins.Values)
+        {
+            if (first <= index)
+                return true;
+        }
+
+        return false;
+    }
+
+    internal RangeTransferRecord? Latest(Guid attempt) => _latest.GetValueOrDefault(attempt);
+
+    internal void CompletePrefix(HandoffLogPosition applied)
+    {
+        if (!applied.IsValid() || (applied != Last && !applied.Follows(Last)))
+            throw new InvalidDataException("Applied prefix contradicts transfer history.");
+
+        Last = applied;
+    }
+
+    internal void Append(ReadOnlySpan<byte> bytes, HandoffLogPosition expected)
+    {
+        var record = RangeTransferRecord.Decode(bytes);
+        var intent = record.Identity;
+        var source = intent.Parent.Owner == _group;
+        var previous = Latest(intent.Attempt);
+        if (previous == null)
+        {
+            foreach (var active in _pins.Keys)
+            {
+                if (intent.Overlaps(_latest[active].Identity))
+                    throw new InvalidDataException("Overlapping unreleased transfer attempts.");
+            }
+        }
+
+        if (record.Position != expected || !expected.Follows(Last) || intent.Cluster != _cluster || record.Group != _group ||
+            (source ? intent.SourceConfiguration : intent.TargetConfiguration) > _configuration ||
+            previous != null && (previous.Identity != intent || previous.Freeze != record.Freeze))
+            throw new InvalidDataException("Range record does not match the durable participant prefix.");
+
+        var count = previous?.Sequence ?? 0;
+        var digest = previous?.Digest ?? ReplicaTargetStageDigest.Empty;
+        bool staging = previous == null || previous.Step == RangeTransferStep.Chunk;
+        bool matches = record.Sequence == count && record.Digest == digest;
+        bool valid = record.Step switch
+        {
+            RangeTransferStep.Freeze => previous == null,
+            RangeTransferStep.Chunk => staging && record.Sequence == count,
+            RangeTransferStep.Seal => staging && matches,
+            RangeTransferStep.Activate => previous?.Step == RangeTransferStep.Seal && matches && previous.Seal == record.Seal,
+            RangeTransferStep.Publish => previous?.Step == RangeTransferStep.Activate && matches &&
+                previous.Seal == record.Seal && previous.Decision == record.Decision,
+            RangeTransferStep.Abort => (staging || previous?.Step == RangeTransferStep.Seal) && matches && record.Seal == previous?.Seal,
+            RangeTransferStep.ReleaseFence or RangeTransferStep.Retire => previous?.Step == RangeTransferStep.Freeze && matches,
+            _ => false,
+        };
+        if (!valid)
+            throw new InvalidDataException("Incomplete, reordered or conflicting range history.");
+
+        if (record.Step == RangeTransferStep.Chunk)
+            record = record with { Sequence = checked(count + 1), Digest = ReplicaTargetStageDigest.Extend(digest, record.Digest), Chunk = default };
+
+        if (record.Step is RangeTransferStep.Publish or RangeTransferStep.Abort or RangeTransferStep.Retire or RangeTransferStep.ReleaseFence)
+            _ = _pins.Remove(intent.Attempt);
+        else
+            _ = _pins.TryAdd(intent.Attempt, expected.Index);
+
+        _latest[intent.Attempt] = record;
+        Last = expected;
+    }
+}

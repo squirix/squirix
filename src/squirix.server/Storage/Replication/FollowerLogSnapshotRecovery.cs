@@ -29,6 +29,9 @@ internal static class FollowerLogSnapshotRecovery
             if (snapshot == null)
                 return 0UL;
 
+            if (!snapshot.Value.RangeImage.IsEmpty)
+                throw new InvalidDataException("Range recovery requires the range-aware apply path.");
+
             if (!string.Equals(snapshot.Value.GroupId, owner.GroupId, StringComparison.Ordinal))
             {
                 owner.Readiness = FollowerLogReadiness.Failed;

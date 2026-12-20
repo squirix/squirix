@@ -2,11 +2,7 @@ using System;
 using System.Buffers;
 using System.Text.Unicode;
 
-#if SQUIRIX_SERVER
-namespace Squirix.Server.Acorin.Primitives;
-#else
 namespace Squirix.Transport.Wire;
-#endif
 
 /// <summary>Partitioner 1 hashes the complete strict UTF-8 key, independently of local storage hashing.</summary>
 internal static class RangePartitioner

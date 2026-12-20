@@ -1,4 +1,5 @@
 using System;
+using Squirix.Transport.Wire;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Threading.Tasks;

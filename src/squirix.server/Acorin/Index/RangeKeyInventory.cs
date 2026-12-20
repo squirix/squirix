@@ -1,4 +1,5 @@
 using System;
+using Squirix.Transport.Wire;
 using System.Collections.Generic;
 using System.Text;
 using Squirix.Server.Acorin.Primitives;

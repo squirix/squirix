@@ -157,6 +157,9 @@ internal static class FollowerLogStateInstall
 
     private static string? RefuseSnapshot(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
     {
+        if (!snapshot.RangeImage.IsEmpty)
+            return FollowerLogRefusal.NotReady;
+
         var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
         return true switch
         {

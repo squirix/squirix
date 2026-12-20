@@ -101,7 +101,7 @@ internal static class CatalogHosting
         ReplicationActivationGuard.ThrowIfDisallowed(cluster.ReplicaCount, true, mtls, cluster.ReplicationEnabled);
         using var loaded = args.Certificate == null ? MtlsCertificate.Load(mtls, cluster.Uri.Port, true, cluster.NodeId) : null;
         var client = new CatalogSeedClient(args.Certificate ?? loaded!, TimeProvider.System);
-        using var directoryLock = DataDirectoryLock.Acquire(persistence.DataDir);
+        using var directoryLock = RangeVolume.AcquireLegacyLock(persistence.DataDir);
         var configured = new CatalogNodeIdentity(cluster.NodeId, Guid.Empty, join.PeerAddress, join.NativeAddress, join.RespAddress);
         var request = await store.PrepareAsync(clusterId, configured, token).ConfigureAwait(false);
         var saved = await store.ReadReceiptAsync(token).ConfigureAwait(false);

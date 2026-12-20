@@ -18,8 +18,11 @@ internal sealed class GroupSnapshotCheckpointStore
     private readonly IFollowerLogFaultHooks? _faults;
     private readonly ConcurrentDictionary<string, byte> _preparing = new(StringComparer.Ordinal);
 
-    internal GroupSnapshotCheckpointStore(string directory, string groupId, int maximum, IFollowerLogFaultHooks? faults)
+    private readonly Guid? _rangeCluster;
+
+    internal GroupSnapshotCheckpointStore(string directory, string groupId, int maximum, IFollowerLogFaultHooks? faults, Guid? rangeCluster = null)
     {
+        _rangeCluster = rangeCluster;
         _directory = directory;
         _groupId = groupId;
         _maximum = maximum;
@@ -35,6 +38,7 @@ internal sealed class GroupSnapshotCheckpointStore
     /// <returns>The verified generation, or null if the fallback changed.</returns>
     internal async Task<PreparedSnapshot?> PrepareAsync(GroupSnapshot snapshot, ulong previousIndex, CancellationToken cancellationToken)
     {
+        RequireFormat(snapshot);
         var pointers = GroupSnapshotPointers.Read(PointerPath);
         var (current, index) = await SelectCurrentAsync(pointers, cancellationToken).ConfigureAwait(false);
         if (previousIndex != index)
@@ -105,6 +109,7 @@ internal sealed class GroupSnapshotCheckpointStore
 
     internal async Task<GroupSnapshot> PublishAsync(GroupSnapshot snapshot, bool mirrored, ulong? previousIndex, CancellationToken cancellationToken)
     {
+        RequireFormat(snapshot);
         var pointers = GroupSnapshotPointers.Read(PointerPath);
         if (!mirrored && previousIndex.GetValueOrDefault() == 0UL && Array.TrueForAll(pointers, static pointer => pointer.Sequence == 0UL))
         {
@@ -179,6 +184,13 @@ internal sealed class GroupSnapshotCheckpointStore
         return default;
     }
 
+    private void RequireFormat(in GroupSnapshot snapshot)
+    {
+        if (snapshot.RangeImage.IsEmpty == _rangeCluster.HasValue ||
+            (_rangeCluster.HasValue && RangeGroupImage.Unpack(snapshot.RangeImage.Span).Cluster != _rangeCluster.Value))
+            throw new InvalidDataException("Snapshot belongs to another cluster or format family.");
+    }
+
     private async Task<GroupSnapshot?> ReadGenerationAsync(SnapshotPointer pointer, CancellationToken cancellationToken, bool materialize = true)
     {
         if (pointer.Sequence == 0UL || pointer.Generation == Guid.Empty)
@@ -205,7 +217,10 @@ internal sealed class GroupSnapshotCheckpointStore
             read += count;
         }
 
-        if (!GroupSnapshotStore.TryDecodePublished(bytes.Span, _maximum, out var snapshot, out var version, materialize))
+        var decoded = _rangeCluster is { } cluster
+            ? GroupSnapshotStore.TryDecodeRange(bytes.Span, _maximum, cluster, out var snapshot, out var version)
+            : GroupSnapshotStore.TryDecodePublished(bytes.Span, _maximum, out snapshot, out version, materialize);
+        if (!decoded)
         {
             return version != 0 && version != GroupSnapshotStore.PublishedVersion
                 ? throw new InvalidDataException($"Replica group snapshot at '{path}' uses format version {version}; version {GroupSnapshotStore.PublishedVersion} is required. Start with an empty data directory.")

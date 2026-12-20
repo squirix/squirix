@@ -18,6 +18,7 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
     {
     }
 
+    internal RangeCatalogState? Ranges { get; init; }
     internal CatalogGroupDirectory? Groups { get; init; }
     internal CatalogMetadataVoting? MetadataVoting { get; init; }
     internal ImmutableArray<CatalogLearnerAssignment> MetadataLearners { get; init; } = [];
@@ -44,6 +45,7 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
         if (Slots != null)
             Groups?.ValidateSlots(Slots);
 
+        Ranges?.Validate(this);
         CatalogTransferLedger.Validate(this);
     }
 
@@ -52,6 +54,10 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
         if (next.ClusterId != ClusterId || next.Revision <= Revision)
             throw new InvalidDataException("Catalog checkpoint rolled back or changed clusters.");
 
+        if ((Ranges == null) != (next.Ranges == null))
+            throw new InvalidDataException("A catalog cannot change format during recovery.");
+
+        Ranges?.ValidateSuccessor(next.Ranges!, ClusterId, Revision);
         ValidateMembershipSuccessor(next.Membership);
 
         CatalogMetadataVoting.ValidateSuccessor(MetadataVoting, next.MetadataVoting, Revision);

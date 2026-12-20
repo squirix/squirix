@@ -1,4 +1,5 @@
 using System;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Acorin.Primitives;
 

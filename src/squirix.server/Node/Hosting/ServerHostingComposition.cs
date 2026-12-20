@@ -304,7 +304,7 @@ internal static class ServerHostingComposition
     /// <returns>The held lock.</returns>
     private static DataDirectoryLock AcquireDataDirectoryLock(IServiceProvider sp, string dataDir)
     {
-        var directoryLock = DataDirectoryLock.Acquire(dataDir);
+        var directoryLock = RangeVolume.AcquireLegacyLock(dataDir);
         var logger = sp.Require<IServerLoggerFactory>().CreateLogger<DataDirectoryLock>();
 
         // Under the lock and before anything opens the files: data written by an earlier version may be readable by other users.
