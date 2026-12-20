@@ -459,13 +459,17 @@ internal static class ReplicaOwnerTestKit
         /// <summary>Gets or sets a hook that runs after every applied write.</summary>
         internal Action? OnApplied { get; set; }
 
+        internal Action? OnLookup { get; set; }
+
         public NodeCacheEntry<StoredValue>? GetEntryRaw(CacheKey key, CancellationToken cancellationToken) =>
             _entries.TryGetValue(key.Key, out var entry) ? entry : null;
 
         public ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null)
         {
             var key = cacheKey.Key;
-            return ValueTask.FromResult(_entries.TryGetValue(key, out var entry) ? entry : null);
+            _entries.TryGetValue(key, out var entry);
+            OnLookup?.Invoke();
+            return ValueTask.FromResult(entry);
         }
 
         public ValueTask<NodeCacheValueResult<StoredValue>> GetValueAsync(CacheKey cacheKey, CancellationToken cancellationToken, ICacheRequestContext? request = null) =>

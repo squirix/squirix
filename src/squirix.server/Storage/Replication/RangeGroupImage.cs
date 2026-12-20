@@ -95,6 +95,12 @@ internal sealed record RangeGroupImage(
                 activations.Add(record.Identity.Attempt, record);
         }
 
+        foreach (var record in replay.Participants)
+        {
+            if (record.Step == RangeTransferStep.Freeze && !Owned.AsSpan().Contains(record.Identity.Parent))
+                throw new InvalidDataException("A live source fence requires its exact owned parent.");
+        }
+
         var imported = new HashSet<int>();
         foreach (var import in Imports)
         {

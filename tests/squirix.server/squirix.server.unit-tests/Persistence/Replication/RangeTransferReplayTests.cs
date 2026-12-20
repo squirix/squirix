@@ -2,12 +2,15 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 
 namespace Squirix.Server.UnitTests.Persistence.Replication;
 
@@ -128,10 +131,64 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(replay.Pins(47)).IsTrue();
     }
 
+    /// <summary>A restored fence refuses the transferred prefix without disabling the rest of the owner.</summary>
+    [Test]
+    public async Task RecoveryRequiresMatchingStateAndCurrentBarrier()
+    {
+        var fence = new RangeTransferRecord(Intent, Freeze, RangeTransferStep.Freeze, Freeze, 0, ReplicaTargetStageDigest.Empty);
+        var image = new RangeGroupImage(Cluster, Source, 1, Freeze, [Parent], [new(0, Parent.End, -1)], [], [fence.Encode()])
+        {
+            Grants = [new("cache", 1, 10, 10, 10, 1, []), new("other", 1, 10, 10, 10, 0, [])],
+        };
+        var changed = image with { Owned = [Parent with { Epoch = 2 }] };
+        _ = await Assert.That(() => changed.Pack()).Throws<InvalidDataException>();
+        var bytes = image.Pack();
+        var applier = new ReplicaGroupApplier(new StubCache(), NullLogger.Instance, Source.ToString("N"));
+        applier.ResetTo(45);
+        applier.RecoverRangePrefix(Cluster, 1, Freeze, bytes);
+        var live = applier.RangePrefix!;
+        _ = await Assert.That(live.Covers(Cluster, 45, 1, 10, "cache", "abc")).IsFalse();
+        _ = await Assert.That(live.Covers(Cluster, 45, 1, 10, "other", "abc")).IsTrue();
+        _ = await Assert.That(live.Covers(Cluster, 45, 1, 10, "unknown", "abc")).IsFalse();
+        _ = await Assert.That(live.Covers(Cluster, 45, 1, 11, "other", "abc")).IsFalse();
+        _ = await Assert.That(live.Covers(Cluster, 45, 2, 10, "other", "abc")).IsFalse();
+        _ = await Assert.That(live.Covers(Cluster, 46, 1, 10, "other", "abc")).IsFalse();
+        _ = await Assert.That(() => applier.RecoverRangePrefix(Target, 1, Freeze, bytes)).Throws<InvalidDataException>();
+        _ = await Assert.That(applier.RangePrefix).IsNull();
+        applier.RecoverRangePrefix(Cluster, 1, Freeze, bytes);
+        applier.ResetTo(45);
+        _ = await Assert.That(applier.RangePrefix).IsNull();
+    }
+
+    /// <summary>Configuration generation stays fixed across changes in Raft voter membership.</summary>
+    [Test]
+    public async Task ReplacedVotersRecoverAtVotingIndex()
+    {
+        var old = Snapshot();
+        var image = RangeGroupImage.Unpack(old.RangeImage.Span) with { Configuration = 4, History = [] };
+        var current = old with
+        {
+            VotingConfiguration = new ReplicaVotingRecord(4, 2, ["a", "b", "d"], new ReplicaVotingConfiguration(3, 7, 7)),
+            RangeImage = image.Pack(),
+        };
+        const int Limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
+        var file = new byte[GroupSnapshotStore.ComputePublishedLength(current, Limit)];
+        GroupSnapshotStore.EncodePublished(file, current);
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(file, Limit, Cluster, out var recovered, out _)).IsTrue();
+        _ = await Assert.That(recovered.ConfigurationGeneration).IsEqualTo(1UL);
+        _ = await Assert.That(recovered.VotingConfiguration!.Index).IsEqualTo(4UL);
+        var stale = current with { RangeImage = old.RangeImage };
+        _ = await Assert.That(() => GroupSnapshotStore.ComputePublishedLength(stale, Limit)).Throws<InvalidDataException>();
+    }
+
     private static GroupSnapshot Snapshot()
     {
         var image = new RangeGroupImage(Cluster, Target, 1, new(5, 2), [], [], [], [First.Encode()]);
-        return new GroupSnapshot(Target.ToString("N"), new byte[32], 1, 2, 5, 5, [], DateTime.UnixEpoch) { RangeImage = image.Pack() };
+        return new GroupSnapshot(Target.ToString("N"), new byte[32], 1, 2, 5, 5, [], DateTime.UnixEpoch)
+        {
+            RangeImage = image.Pack(),
+            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
+        };
     }
 
     private static RangeTransferRecord Chunk(ulong index, int sequence, byte[] bytes) =>

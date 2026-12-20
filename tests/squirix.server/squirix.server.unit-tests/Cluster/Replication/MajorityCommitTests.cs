@@ -146,6 +146,29 @@ public sealed class MajorityCommitTests
         _ = await Assert.That(quorum.FindCommitIndex(0UL, ulong.MaxValue)).IsEqualTo(ulong.MaxValue);
     }
 
+    /// <summary>A delayed proof at a reused index cannot provide the final vote for a different proposal.</summary>
+    /// <param name="replicas">Voting group size.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    public async Task ReusedIndexRequiresExactFinalVote(int replicas)
+    {
+        var quorum = new ReplicaCommitQuorum(replicas, 3);
+        var replacement = CreateMutation(4, [2]);
+        var proof = CreateAcknowledgement(replacement);
+        int decisive = replicas / 2;
+        for (int i = 0; i < decisive; i++)
+            _ = await Assert.That(quorum.TryRecord(i, in proof, replacement)).IsTrue();
+
+        var other = CreateAcknowledgement(CreateMutation(4, [1]));
+        var stale = proof with { Term = proof.Term + 1 };
+        _ = await Assert.That(quorum.TryRecord(decisive, in other, replacement)).IsFalse();
+        _ = await Assert.That(quorum.TryRecord(decisive, in stale, replacement)).IsFalse();
+        _ = await Assert.That(quorum.FindCommitIndex(3, 4)).IsEqualTo(3UL);
+        _ = await Assert.That(quorum.TryRecord(decisive, in proof, replacement)).IsTrue();
+        _ = await Assert.That(quorum.FindCommitIndex(3, 4)).IsEqualTo(4UL);
+    }
+
     private static ReplicaDurableAcknowledgement CreateAcknowledgement(PreparedReplicaMutation mutation) => new(
         mutation.GroupId,
         mutation.Term,

@@ -426,6 +426,8 @@ internal static class ReplicaGroupCommitterCommits
                 NodeCacheEntry<StoredValue>? current;
                 try
                 {
+                    if (!committer.HasRangeAuthority(keys[i].CacheName, keys[i].Key))
+                        throw ServerOpContract.SlotTransferInProgress();
                     committer.Applier.SourceAuthority?.RequireServing(keys[i].CacheName, keys[i].Key);
                     (tombstone, current) = await factory.PrepareExpireAsync(keys[i].CacheName, keys[i].Key, firstIndex + ulong.CreateChecked(batch.Run.Count), cancellationToken).ConfigureAwait(false);
                 }

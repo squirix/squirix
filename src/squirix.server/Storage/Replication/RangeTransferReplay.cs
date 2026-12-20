@@ -24,6 +24,8 @@ internal sealed class RangeTransferReplay
         _configuration = configuration;
     }
 
+    internal Dictionary<Guid, RangeTransferRecord>.ValueCollection Participants => _latest.Values;
+
     internal HandoffLogPosition Last { get; private set; }
 
     internal bool Pins(ulong index)

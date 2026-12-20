@@ -918,10 +918,8 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
             try
             {
                 var result = await AppendAsync(request, CancellationToken.None).ConfigureAwait(false);
-                accepted = result.Success && result.CurrentTerm == request.LeaderTerm;
-                var appendResult = result.Success && !accepted
-                    ? result with { Success = false, RefusalCode = FollowerLogRefusal.StaleTerm }
-                    : result;
+                var appendResult = ValidateAppend(in request, in result);
+                accepted = appendResult.Success;
                 Backlog.Complete(batch, in appendResult, _owner.NodeId);
 
                 // After the entries are answered: an observer that throws faults only this request task, never an acknowledged entry.
@@ -943,7 +941,8 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
         {
             try
             {
-                var result = await AppendAsync(batch, cancellationToken).ConfigureAwait(false);
+                var reply = await AppendAsync(batch, cancellationToken).ConfigureAwait(false);
+                var result = ValidateAppend(in batch, in reply);
 
                 // A follower under catch-up gets no heartbeat: its catch-up replies are its contact with the leader. An accepted one also delivered
                 // the commit index it carried and ends the backoff of the refusals before it.
@@ -982,6 +981,20 @@ internal sealed class ReplicaFollowerSender : IAsyncDisposable
                 lock (_owner._sync)
                     _owner._commit.Note(heartbeat.LeaderCommitIndex, accepted);
             }
+        }
+
+        // Catch-up also acknowledges queued writes when the lease ends. Both paths need the
+        // requested term and a durable prefix covering every entry before crediting the queue.
+        private static FollowerLogAppendResult ValidateAppend(in FollowerBatch batch, in FollowerLogAppendResult result)
+        {
+            if (!result.Success)
+                return result;
+            if (result.CurrentTerm != batch.LeaderTerm)
+                return result with { Success = false, RefusalCode = FollowerLogRefusal.StaleTerm };
+
+            return batch.Entries.Count > 0 && result.LastLogIndex < batch.Entries[^1].LogIndex
+                ? result with { Success = false, RefusalCode = FollowerLogRefusal.LogMismatch }
+                : result;
         }
 
         /// <summary>Sends one append request bounded by the append timeout and canceled when the sender closes.</summary>

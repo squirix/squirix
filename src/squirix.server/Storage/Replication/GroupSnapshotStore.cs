@@ -511,7 +511,8 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             {
                 if (outcomes.Count != 0 || !snapshot.CatalogImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty ||
                     !snapshot.SourceFenceImage.IsEmpty || !snapshot.TargetStageImage.IsEmpty ||
-                    !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, snapshot.ConfigurationGeneration,
+                    snapshot.VotingConfiguration is not { } rangeVoting ||
+                    !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, rangeVoting.Index,
                         snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
                     throw new InvalidDataException("A range snapshot must cover its exact applied prefix without preview sections.");
 
@@ -738,10 +739,6 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 if (version == GroupSnapshotCodec.CatalogVersion && catalog.StartsWith("SQR3"u8))
                     return false;
 
-                if (version == GroupSnapshotCodec.RangeVersion &&
-                    !RangeGroupImage.Matches(catalog, group, header.Generation, header.LastIncludedIndex, header.LastIncludedTerm))
-                    return false;
-
                 tail = tail[..^(catalog.Length + sizeof(int))];
             }
             else if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
@@ -760,6 +757,10 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             }
 
             if (!TryReadVoting(tail, version, in header, out var voting))
+                return false;
+
+            if (version == GroupSnapshotCodec.RangeVersion && (voting == null ||
+                !RangeGroupImage.Matches(catalog, group, voting.Index, header.LastIncludedIndex, header.LastIncludedTerm)))
                 return false;
 
             decoded = new SnapshotTail(voting, fences, stages, catalog);

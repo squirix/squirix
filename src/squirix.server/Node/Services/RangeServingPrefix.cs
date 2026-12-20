@@ -1,0 +1,98 @@
+using System;
+using System.IO;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>Local ownership at an applied boundary. This never substitutes for the current leader barrier or ReadIndex.</summary>
+internal sealed class RangeServingPrefix
+{
+    private readonly RangeGroupImage _image;
+    private readonly RangeTransferReplay _replay;
+
+    private RangeServingPrefix(RangeGroupImage image)
+    {
+        _image = image;
+        _replay = image.Restore();
+    }
+
+    internal static RangeServingPrefix Recover(Guid cluster, string group, ulong configuration, HandoffLogPosition applied, ReadOnlySpan<byte> bytes)
+    {
+        var image = RangeGroupImage.Unpack(bytes);
+        if (!Guid.TryParseExact(group, "N", out var id) || image.Cluster != cluster || image.Group != id ||
+            image.Configuration != configuration || image.Applied != applied)
+            throw new InvalidDataException("Range ownership does not match the applied group boundary.");
+
+        return new RangeServingPrefix(image);
+    }
+
+    internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key)
+    {
+        if (cluster != _image.Cluster || applied != _image.Applied.Index || _image.Applied.Term != term ||
+            configuration != _image.Configuration || string.IsNullOrEmpty(key))
+            return false;
+
+        foreach (var grant in _image.Grants)
+        {
+            if (grant.Cache == cache)
+                return Owns(cache, key);
+        }
+
+        return false;
+    }
+
+    private bool Owns(string cache, string key)
+    {
+        var hash = RangePartitioner.Hash(key);
+        foreach (var route in _image.Owned)
+        {
+            if (hash < route.Start || hash >= route.End)
+                continue;
+
+            foreach (var record in _replay.Participants)
+            {
+                var transfer = record.Identity;
+                if (transfer.Start > hash || hash >= transfer.End)
+                    continue;
+
+                if (transfer.Parent.Owner == _image.Group)
+                {
+                    if (transfer.Parent != route || record.Step == RangeTransferStep.ReleaseFence)
+                        continue;
+                }
+                else if (record.Step is RangeTransferStep.Abort or RangeTransferStep.Publish)
+                {
+                    continue;
+                }
+
+                if (Inside(transfer, hash, cache, key))
+                    return false;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool Inside(RangeTransferIdentity transfer, ulong hash, string cache, string key)
+    {
+        if (transfer.After == null && transfer.Through == null)
+            return true;
+
+        var name = WireReader.Utf8.GetBytes(cache);
+        var bytes = WireReader.Utf8.GetBytes(key);
+        return (transfer.After == null || Compare(transfer.After) > 0) &&
+            (transfer.Through == null || Compare(transfer.Through) <= 0);
+
+        int Compare(HandoffBoundary cursor)
+        {
+            var other = Convert.FromHexString(cursor.Key);
+            return RangeTupleComparer.Compare(hash, name, bytes,
+                RangePartitioner.HashUtf8(other), Convert.FromHexString(cursor.Namespace), other);
+        }
+    }
+}

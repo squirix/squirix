@@ -176,6 +176,39 @@ public sealed class ReplicatedCacheQuorumReadTests : ServerUnitTestBase
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.FailedPrecondition, "stale-term"));
     }
 
+    /// <summary>A completed quorum round cannot authorize a hit or miss after the lookup observes a newer term.</summary>
+    /// <param name="hit">Whether the local entry exists.</param>
+    /// <param name="valueOnly">Whether to use the value-only lookup.</param>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    public async Task HigherTermInsideLookupRefusesResult(bool hit, bool valueOnly, CancellationToken cancellationToken)
+    {
+        var time = new FakeTimeProvider();
+        using var dir = new TempDirectory("squirix-quorum-read-lookup");
+        await using var registry = await OpenAsync(dir, time, cancellationToken);
+        var cache = new StubCache();
+        await using var committers = Lead(registry, new ScriptedGateway(), cache);
+        var committer = await AuthorizeAsync(registry, committers, cancellationToken);
+        if (hit)
+            await committer.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("b"), cancellationToken);
+
+        var state = registry.StateFor("n2");
+        cache.OnLookup = () => state.ObserveHigherTerm(3UL);
+        var replicated = new ReplicatedCache(cache, committers, true);
+        var key = new CacheKey(CacheName, "b");
+        Task reading = valueOnly
+            ? replicated.GetValueAsync(key, cancellationToken).AsTask()
+            : replicated.GetEntryAsync(key, cancellationToken).AsTask();
+        await PollAsync(time, reading);
+        var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(reading, HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(state.ReadRoute().HighestObservedTerm).IsEqualTo(3UL);
+        _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
+    }
+
     /// <summary>A leader that lost its authority in the led term, asked to fence a read directly, sends no read-index request and refuses the read.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

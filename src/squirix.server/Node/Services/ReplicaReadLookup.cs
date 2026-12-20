@@ -21,6 +21,7 @@ internal readonly struct ReplicaReadLookup
     private readonly ReplicaGroupCommitter? _leader;
     private readonly ReplicaGroupCommitPipeline? _pipeline;
     private readonly ReplicaSourceHandoffSlot? _generation;
+    private readonly RangeServingPrefix? _range;
     private readonly int _slot;
 
     internal ReplicaReadLookup(IRequestCache<StoredValue> inner, string cacheName, string key, ReplicaGroupCommitter? leader)
@@ -28,10 +29,11 @@ internal readonly struct ReplicaReadLookup
         _inner = inner;
         _cacheName = cacheName;
         _key = key;
+        _leader = leader;
         _pipeline = leader?.RunningPipeline;
+        _range = leader?.Applier.RangePrefix;
         if (leader?.Applier.SourceAuthority is { } authority)
         {
-            _leader = leader;
             _slot = RedisHashSlot.GetSlot(key);
             _generation = authority.Read(_slot);
         }
@@ -73,15 +75,17 @@ internal readonly struct ReplicaReadLookup
 
     private void RequireCurrent()
     {
-        if (_leader?.Applier.SourceAuthority is not { } authority)
-            return;
+        if (_leader?.Applier.SourceAuthority is { } authority)
+        {
+            // A return to this group can make Blocks false again. It never restores a previous slot generation.
+            if (!ReferenceEquals(authority.Read(_slot), _generation))
+                throw ServerOpContract.SlotTransferInProgress();
 
-        // A return to this group can make Blocks false again. It never restores a previous slot generation.
-        if (!ReferenceEquals(authority.Read(_slot), _generation))
-            throw ServerOpContract.SlotTransferInProgress();
+            authority.RequireServing(_cacheName, _key);
+        }
 
-        authority.RequireServing(_cacheName, _key);
-        if (_pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
+        if (_leader == null || !ReferenceEquals(_range, _leader.Applier.RangePrefix) || !_leader.HasRangeAuthority(_cacheName, _key) ||
+            _pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
             _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term)
             throw ServerOpContract.ReadQuorumUnconfirmed();
     }

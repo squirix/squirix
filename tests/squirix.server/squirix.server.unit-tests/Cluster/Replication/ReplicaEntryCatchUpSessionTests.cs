@@ -30,6 +30,46 @@ public sealed class ReplicaEntryCatchUpSessionTests : ServerUnitTestBase
 
     private static readonly byte[] Fingerprint = [9, 8, 7];
 
+    /// <summary>A successful probe from another leader term cannot release a queued write as durable.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    public async Task ReusedIndexCannotCreditPausedSender(CancellationToken cancellationToken)
+    {
+        using var dir = new TempDirectory("squirix-catch-up-reused");
+        await using var leader = await OpenAsync(Path.Join(dir, "leader"), cancellationToken);
+        await AppendAsync(leader, 1, 1, 1, cancellationToken);
+        var gateway = IReplicaRpcGateway.Mock(MockBehavior.Strict);
+        _ = gateway.AppendEntriesAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<FollowerBatch>(), Arg.Any<CancellationToken>())
+            .ReturnsAsync(static (_, _, batch, _) => Task.FromResult(batch.Entries.Count == 0
+                ? new FollowerLogAppendResult(true, string.Empty, 2, 1)
+                : new FollowerLogAppendResult(false, RefusalCodes.StaleTerm, 2, 1)));
+        await using var sender = CreateSender(gateway.Object);
+        Task<ReplicaDurableAcknowledgement> pending;
+        ReplicaCatchUpResult result;
+        using (var lease = await sender.BeginCatchUpAsync(cancellationToken))
+        {
+            pending = EnqueueAsync(sender, 1);
+            result = await BoundedAsync(new ReplicaEntryCatchUpSession(leader, "n1", 1).RunAsync(lease, cancellationToken), cancellationToken);
+        }
+
+        _ = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(pending, HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(result).IsEqualTo(new ReplicaCatchUpResult(ReplicaCatchUpOutcome.StaleTerm, 0, 0, 2, 0, 1));
+    }
+
+    /// <summary>A success that does not cover the sent entry cannot certify its durable append.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    public async Task ShortPrefixCannotAcknowledgeLiveAppend(CancellationToken cancellationToken)
+    {
+        var gateway = IReplicaRpcGateway.Mock(MockBehavior.Strict);
+        _ = gateway.AppendEntriesAsync(Arg.Any<string>(), Arg.Any<ReplicaRpcHeader>(), Arg.Any<FollowerBatch>(), Arg.Any<CancellationToken>())
+            .ReturnsAsync(static (_, _, batch, _) => Task.FromResult(new FollowerLogAppendResult(true, string.Empty, batch.LeaderTerm, batch.PrevLogIndex)));
+        await using var sender = CreateSender(gateway.Object);
+        var pending = EnqueueAsync(sender, 1);
+        var refusal = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(pending, HangGuard, TimeProvider.System, cancellationToken);
+        _ = await Assert.That(refusal.Message).Contains(FollowerLogRefusal.LogMismatch);
+    }
+
     /// <summary>A follower missing the leader's suffix gets it in one round after the first mismatch and is then confirmed at the target.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

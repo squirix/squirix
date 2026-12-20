@@ -44,6 +44,30 @@ public sealed class ReplicaReadIndexRoundTests : ServerUnitTestBase
         _ = await Assert.That((waited, await confirming.WaitAsync(HangGuard, TimeProvider.System, cancellationToken))).IsEqualTo((true, 7UL));
     }
 
+    /// <summary>Two groups in the same term and read round cannot pool votes from a shared follower.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    public async Task SharedVoterConfirmsOnlyItsOwnGroup(CancellationToken cancellationToken)
+    {
+        var left = new Leader(7UL, FiveReplicas);
+        var right = new Leader(9UL, FiveReplicas);
+        var first = left.ConfirmAsync(cancellationToken);
+        var second = right.ConfirmAsync(cancellationToken);
+        var a = await left.NextBeatAsync(cancellationToken);
+        var b = await right.NextBeatAsync(cancellationToken);
+        _ = await Assert.That(a).IsEqualTo(b);
+        left.Rounds.Observe(a, 1, Accepted(Term));
+        right.Rounds.Observe(b, 2, Accepted(Term));
+        _ = await Assert.That(first.IsCompleted || second.IsCompleted).IsFalse();
+
+        left.Rounds.Observe(a, 2, Accepted(Term));
+        _ = await Assert.That(await first.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(7UL);
+        right.Rounds.Observe(b, 1, Accepted(Term - 1));
+        _ = await Assert.That(second.IsCompleted).IsFalse();
+        right.Rounds.Observe(b, 1, Accepted(Term));
+        _ = await Assert.That(await second.WaitAsync(HangGuard, TimeProvider.System, cancellationToken)).IsEqualTo(9UL);
+    }
+
     /// <summary>An incomplete reply is no contact and does not confirm the round; the reply of another follower does.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]

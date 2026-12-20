@@ -21,6 +21,8 @@ internal readonly record struct ReplicaEntryPolicy
         _clusterId = clusterId != Guid.Empty ? clusterId : throw new ArgumentException("Dynamic replication requires a cluster identity.", nameof(clusterId));
     }
 
+    internal Guid? RangeCluster => _rangeFormat ? _clusterId : null;
+
     internal bool IsDynamic => _clusterId != Guid.Empty;
 
     internal static bool IsLeaderNoop(in FollowerLogEntry entry) =>

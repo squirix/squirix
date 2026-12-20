@@ -44,6 +44,7 @@ internal sealed class ReplicaGroupApplier
     private readonly ReplicationMetrics? _metrics;
     private readonly AppliedIndexSignal _advanced = new();
     private long _reseeds;
+    private RangeServingPrefix? _rangePrefix;
 
     /// <summary>The message of the inconsistent record last reported; it names the log index and the reason.</summary>
     private string? _lastReported;
@@ -74,6 +75,18 @@ internal sealed class ReplicaGroupApplier
     /// <summary>Gets the highest log index applied to memory: the seeded durable applied index, then the last entry applied.</summary>
     /// <remarks>Every entry at or below it has returned from its apply, so its cache journal frame is appended.</remarks>
     internal ulong AppliedIndex => _advanced.Index;
+
+    internal RangeServingPrefix? RangePrefix => Volatile.Read(ref _rangePrefix);
+
+    // Called under the apply driver lease after restoring the cache and policy at the same position.
+    internal void RecoverRangePrefix(Guid cluster, ulong configuration, HandoffLogPosition applied, ReadOnlySpan<byte> image)
+    {
+        Volatile.Write(ref _rangePrefix, null);
+        if (applied.Index != AppliedIndex)
+            throw new InvalidDataException("Range ownership precedes or exceeds the restored state.");
+
+        Volatile.Write(ref _rangePrefix, RangeServingPrefix.Recover(cluster, GroupId, configuration, applied, image));
+    }
 
     /// <summary>Gets how many times a state transfer reset the applied index, which lets the apply loop tell a stopped group that got a new copy.</summary>
     internal long Reseeds => Volatile.Read(ref _reseeds);
@@ -228,6 +241,7 @@ internal sealed class ReplicaGroupApplier
     /// <remarks>The caller holds the driver lease, so no apply or catch-up runs; the next catch-up then finds the durable applied index at this one.</remarks>
     internal void ResetTo(ulong index)
     {
+        Volatile.Write(ref _rangePrefix, null);
         _advanced.Notify(index);
         _recoveryRetirements = [];
         _seeded = SourceAuthority == null;
