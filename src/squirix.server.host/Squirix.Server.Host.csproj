@@ -38,5 +38,9 @@
         <Compile Include="..\squirix.server\Attributes\ImmutableAttribute.cs" Link="Attributes\ImmutableAttribute.cs"/>
     </ItemGroup>
 
+    <ItemGroup>
+        <Compile Include="..\squirix.server\Networking\Management\PairingStore.cs" Link="Management\PairingStore.cs"/>
+    </ItemGroup>
+
     <Import Project="..\shared\BuildMetadata.targets"/>
 </Project>

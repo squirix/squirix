@@ -126,6 +126,33 @@ does not authorize cache operations. Loopback diagnostics access, public readine
 and disabled metrics retain their existing behavior. Leaving the variable unset preserves
 the existing configuration without an API key.
 
+### Local monitoring pairing
+
+Pairing is opt-in. Set `SQUIRIX_PAIRING_DIRECTORY` to an existing persistent directory with Unix mode `0700`,
+owned by the account running the server and CLI. Set `SQUIRIX_PAIRING_ORIGIN` to the trusted HTTPS management
+origin. The management listener must use HTTPS. Windows pairing fails closed because this implementation
+validates Unix permissions.
+
+Run the server executable with `pair` (also through `docker exec`) to print one five-minute link to stdout. A
+subsequent `pair` replaces an unused ticket. Run `pair list` to print non-secret grant identifiers and `pair
+revoke <id>` to revoke one grant. Keep clipboard contents private. No automatic navigation occurs.
+
+The exchange accepts only `POST /monitoring/pair`, HTTP/1.1, one `Authorization: Pair <64 lowercase hex>` and
+one `Content-Length: 0`. Transfer encoding, duplicate authorization and duplicate content length are rejected
+before issuance. A successful response contains exactly 64 lowercase hexadecimal characters without a newline
+and includes `Cache-Control: no-store, no-cache`. Only SHA-256 verifiers persist. The new key has the same
+limited diagnostics access as a configured monitoring key.
+
+Storage holds one ticket and at most 64 individually revocable grants. Readers share a filesystem lock;
+mutations take an exclusive lock. Concurrent writer contention fails closed. State is bounded, fully read and validated before
+mutation, written in place under the lock and flushed before returning a credential. An interrupted write can
+require local state recovery; malformed state fails closed. Configured monitoring keys remain usable when
+pairing storage is unavailable. Use a persistent local filesystem that honors exclusive locks and flushes;
+cross-host shared filesystems are outside the verified contract.
+
+A lost response must not be retried automatically: inspect `pair list`, revoke the uncertain grant and issue a
+new ticket. Restarts reuse retained state. Never log links or returned credentials.
+
 ## Microsoft distributed caching
 
 The caching adapter provides `IDistributedCache` and integrates with Microsoft HybridCache as its secondary cache.

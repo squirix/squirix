@@ -44,10 +44,12 @@ internal sealed class NativeManagementEndpoint
     private readonly IServerLogger<NativeManagementEndpoint> _logger;
     private readonly IServiceProvider _services;
     private readonly MonitoringApiKey? _monitoringKey;
+    private readonly PairingStore? _pairing;
 
-    internal NativeManagementEndpoint(IServiceProvider services, Func<string, CancellationToken, ValueTask<bool>> authenticateBearer, IServerLogger<NativeManagementEndpoint> logger, MonitoringApiKey? monitoringKey = null)
+    internal NativeManagementEndpoint(IServiceProvider services, Func<string, CancellationToken, ValueTask<bool>> authenticateBearer, IServerLogger<NativeManagementEndpoint> logger, MonitoringApiKey? monitoringKey = null, PairingStore? pairing = null)
     {
         _services = services;
+        _pairing = pairing;
         _monitoringKey = monitoringKey;
         _logger = logger;
         _authenticateBearer = authenticateBearer;
@@ -55,6 +57,8 @@ internal sealed class NativeManagementEndpoint
 
     internal ValueTask<bool> CanAccessDetailsAsync(IPAddress? remote, string? bearer, CancellationToken cancellationToken, string? apiKey = null)
     {
+        if (apiKey != null && AuthenticatePairing(apiKey))
+            return ValueTask.FromResult(true);
         if (_monitoringKey != null && apiKey != null && _monitoringKey.Matches(apiKey))
             return ValueTask.FromResult(true);
         if (remote?.IsIPv4MappedToIPv6 == true)
@@ -127,6 +131,15 @@ internal sealed class NativeManagementEndpoint
         if (start is not [_, ['/', ..], ("HTTP/1.1" or "HTTP/1.0")])
             return (null, badRequest);
 
+        if (string.Equals(start[1], "/monitoring/pair", StringComparison.Ordinal))
+        {
+            if (!TryReadHeaders(lines, true, true, out _, out _) || !TryReadPairHeaders(lines, out var ticket))
+                return (null, badRequest);
+            if (!string.Equals(start[0], "POST", StringComparison.Ordinal) || !string.Equals(start[2], "HTTP/1.1", StringComparison.Ordinal))
+                return (null, Response.Empty("405 Method Not Allowed"));
+            return (new Request(start[1], null, null, false, ticket), null);
+        }
+
         var head = string.Equals(start[0], "HEAD", StringComparison.Ordinal);
         var supportedMethod = head || string.Equals(start[0], "GET", StringComparison.Ordinal);
         if (!TryReadHeaders(lines, string.Equals(start[2], "HTTP/1.1", StringComparison.Ordinal), supportedMethod, out var bearer, out var apiKey))
@@ -137,7 +150,7 @@ internal sealed class NativeManagementEndpoint
 
         var query = start[1].IndexOf('?', StringComparison.Ordinal);
         var path = query < 0 ? start[1] : start[1][..query];
-        return (new Request(path, bearer, apiKey, head), null);
+        return (new Request(path, bearer, apiKey, head, null), null);
     }
 
     private static async Task<(Request? Request, Response? Error)> ReadRequestAsync(Stream stream, CancellationToken cancellationToken)
@@ -158,6 +171,9 @@ internal sealed class NativeManagementEndpoint
                 var headerSize = delimiter >= 0 ? searchStart + delimiter : total;
                 if (headerSize > previous && HasInvalidHeaderBytes(buffer.AsSpan(previous, headerSize - previous)))
                     return (null, Response.Empty("400 Bad Request"));
+                if (delimiter >= 0 && total != headerSize + 4 &&
+                    Encoding.ASCII.GetString(buffer, 0, headerSize).StartsWith("POST /monitoring/pair ", StringComparison.Ordinal))
+                    return (null, Response.Empty("400 Bad Request"));
                 if (delimiter >= 0)
                     return ParseRequest(Encoding.ASCII.GetString(buffer, 0, headerSize));
             }
@@ -168,6 +184,33 @@ internal sealed class NativeManagementEndpoint
         {
             ArrayPool<byte>.Shared.Return(buffer, true);
         }
+    }
+
+    private static bool TryReadPairHeaders(string[] lines, out string? ticket)
+    {
+        ticket = null;
+        var lengthSeen = false;
+        for (var i = 1; i < lines.Length; i++)
+        {
+            var colon = lines[i].IndexOf(':', StringComparison.Ordinal);
+            var name = lines[i].AsSpan(0, colon);
+            var value = lines[i].AsSpan(colon + 1).Trim();
+            if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            {
+                if (lengthSeen)
+                    return false;
+                lengthSeen = true;
+            }
+
+            if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!value.StartsWith("Pair ", StringComparison.Ordinal) || !PairingStore.IsSecret(value[5..].ToString()))
+                    return false;
+                ticket = value[5..].ToString();
+            }
+        }
+
+        return lengthSeen && ticket != null;
     }
 
     private static bool TryReadHeaders(string[] lines, bool requireHost, bool rejectBody, out string? bearer, out string? apiKey)
@@ -246,8 +289,39 @@ internal sealed class NativeManagementEndpoint
         };
     }
 
+    private bool AuthenticatePairing(string credential)
+    {
+        try
+        {
+            return _pairing?.Authenticate(credential) == true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private Response RedeemPair(string ticket)
+    {
+        try
+        {
+            var credential = _pairing?.Redeem(ticket);
+            return credential == null
+                ? Response.Empty("401 Unauthorized")
+                : new Response(OkStatus, TextContentType, Encoding.ASCII.GetBytes(credential), true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return Response.Empty("503 Service Unavailable");
+        }
+    }
+
     private async ValueTask<Response> ExecuteAsync(Request request, IPAddress remote, CancellationToken cancellationToken)
     {
+        if (request.PairTicket != null)
+            return RedeemPair(request.PairTicket);
+        if (string.Equals(request.Path, "/monitoring/pair", StringComparison.Ordinal))
+            return Response.Empty("405 Method Not Allowed");
         _ = Probes.TryGetValue(request.Path, out var probe);
         if (string.Equals(probe, "/health", StringComparison.Ordinal))
             return new Response(OkStatus, JsonContentType, CompatibilityHealthBody, false);
@@ -282,7 +356,7 @@ internal sealed class NativeManagementEndpoint
         return response;
     }
 
-    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head);
+    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head, string? PairTicket);
 
     private readonly record struct Response(string Status, string? ContentType, ReadOnlyMemory<byte> Body, bool NoCache)
     {
