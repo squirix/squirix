@@ -1,23 +1,30 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Squirix.ProtocolModel.Tests;
 
-/// <summary>Composes independently scheduled catalog and data logs for two slots and a stationary control slot.</summary>
+/// <summary>Composes independently scheduled catalog and data logs for two ranges and a stationary control range.</summary>
 /// <remarks>
-/// Each slot has two addressable intervals. Data-group state represents the durable applied projection, while a catalog
+/// Each exercised range contains two tuples sharing one key hash. Data-group state represents the durable applied projection, while a catalog
 /// mirror and client read ticket can lag. A numbered fault removes the corresponding matrix guard for negative controls.
 /// </remarks>
 internal sealed class ParallelHandoff
 {
     private const int Keys = 6;
     private readonly DataGroup[] _data;
-    private readonly int[] _owner = [0, 0, 0, 0, 1, 1];
-    private readonly int[] _generation = [1, 1, 1, 1, 1, 1];
-    private readonly Move?[] _claims = new Move?[3];
+    private readonly GeometrySpan[] _ranges;
+    private readonly Guid[] _groups;
+    private readonly Cursor[] _tuples = new Cursor[Keys];
+    private readonly int[] _owner = new int[Keys];
+    private readonly ulong[] _generation = new ulong[Keys];
+    private readonly Move?[] _claims;
+    private readonly Cursor?[] _after;
+    private readonly Guid[] _destination;
+    private readonly HashSet<Guid> _lineages = [];
     private readonly List<Move> _history = [];
-    private readonly int[] _retiredThrough = new int[Keys / 2];
+    private readonly int[] _retiredThrough;
     private readonly List<Effect> _effects = [];
     private readonly int _fault;
     private int _revision;
@@ -25,15 +32,95 @@ internal sealed class ParallelHandoff
     private int _image;
     private int _tick;
 
-    internal ParallelHandoff(int replicas, int fault = 0)
+    internal ParallelHandoff(int replicas, int fault = 0, GeometrySpan[]? geometry = null)
     {
+        _ranges = geometry == null ? BaseRanges() : [.. geometry];
+        _ = new RangeGeometryTrace(_ranges);
+        _claims = new Move?[_ranges.Length];
+        _retiredThrough = new int[_ranges.Length];
+        _after = new Cursor?[_ranges.Length];
+        _destination = new Guid[_ranges.Length];
+        foreach (var span in _ranges)
+            _ = _lineages.Add(span.Id);
+        _groups = BindTuples();
         _fault = fault;
         Catalog = new RebalanceRaft(replicas);
         Transfers = new TransferProtocol(this);
         Placement = new PlacementProtocol(this);
         _data = [new DataGroup(replicas), new DataGroup(replicas), new DataGroup(replicas)];
         for (var key = 0; key < Keys; key++)
-            _data[_owner[key]].Authority[key] = 1;
+        {
+            var span = _ranges[RangeOf(key)];
+            _owner[key] = Array.IndexOf(_groups, span.Owner);
+            _generation[key] = span.Epoch;
+            _data[_owner[key]].Authority[key] = span.Epoch;
+        }
+    }
+
+    internal static GeometrySpan[] BaseRanges() =>
+    [
+        new(Id(1), 0, 1UL << 62, Id(10), 1),
+        new(Id(2), 1UL << 62, 1UL << 63, Id(10), 1),
+        new(Id(3), 1UL << 63, (UInt128)1 << 64, Id(11), 1),
+    ];
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private Guid[] BindTuples()
+    {
+        // Independent XXH3 vectors shared with tests/shared/RangePartitionerTests.cs.
+        (string Key, ulong Hash)[] vectors =
+        [
+            ("x{a}", 0x2D88A268C172E7DBUL), ("abc", 0x78AF5F94892F3950UL), ("a", 0xE6C632B61E964E1FUL),
+            (" Русский ", 0x020810BB5CE2AC37UL), ("{a}", 0xA40F7D1E8B07CD66UL), ("y{a}", 0xA6014D9CF4CBAE91UL),
+            ("é", 0xF7940A006CF10CB3UL), ("e\u0301", 0xDC0BA6F9447885A8UL), ("🍒", 0x95BA0995BB81CC48UL),
+        ];
+        var candidates = new List<(GeometrySpan Span, string Key, ulong Hash)>();
+        foreach (var span in _ranges)
+        {
+            foreach (var vector in vectors)
+            {
+                if (vector.Hash < span.Start || vector.Hash >= span.End)
+                    continue;
+                candidates.Add((span, vector.Key, vector.Hash));
+                break;
+            }
+        }
+
+        foreach (var first in candidates)
+        {
+            foreach (var second in candidates)
+            {
+                if (first.Span.Id == second.Span.Id || first.Span.Owner != second.Span.Owner)
+                    continue;
+                foreach (var control in candidates)
+                {
+                    if (control.Span.Owner == first.Span.Owner)
+                        continue;
+                    Bind(0, first.Key, first.Hash);
+                    Bind(2, second.Key, second.Hash);
+                    Bind(4, control.Key, control.Hash);
+                    var alternate = 12;
+                    while (Array.Exists(_ranges, span => span.Owner == Id(alternate)))
+                        alternate++;
+                    return [first.Span.Owner, control.Span.Owner, Id(alternate)];
+                }
+            }
+        }
+
+        throw new ArgumentException("The schedule needs two source ranges and a different owner's control range with mapped keys.");
+
+        void Bind(int index, string key, ulong hash)
+        {
+            _tuples[index] = new Cursor(hash, "cache", key);
+            _tuples[index + 1] = new Cursor(hash, "other", key);
+        }
+    }
+
+    private int RangeOf(int key)
+    {
+        var hash = _tuples[key].Hash;
+        return Array.FindIndex(_ranges, span => span.Start <= hash && hash < span.End);
     }
 
     internal RebalanceRaft Catalog { get; }
@@ -50,11 +137,58 @@ internal sealed class ParallelHandoff
 
     internal int Owner(int key) => _owner[key];
 
-    internal int Generation(int key) => _generation[key];
+    internal ulong Generation(int key) => _generation[key];
 
-    internal bool SlotRoutable(int slot) => _owner[slot * 2] == _owner[(slot * 2) + 1];
+    internal bool RangeRoutable(int key) => _after[RangeOf(key)] == null;
 
-    internal Move Plan(int key, int target) => new(key, Owner(key), target, Generation(key), ++_tick);
+    internal Move Plan(int key, int target)
+    {
+        var range = RangeOf(key);
+        var cursor = _tuples[key];
+        var more = Array.Exists(_tuples, other => other.Hash == cursor.Hash && other.CompareTo(cursor) > 0);
+        var batch = new Batch(_ranges[range], _after[range], more ? cursor : null, _groups[target]);
+        return new Move(key, Owner(key), target, Generation(key), ++_tick, batch);
+    }
+
+    private bool Matches(Move move)
+    {
+        var range = RangeOf(move.Key);
+        var batch = move.Batch;
+        if (batch.Parent != _ranges[range] || batch.Parent.Owner != _groups[move.Source] || batch.Parent.Epoch != move.Epoch ||
+            batch.Target != _groups[move.Target] || batch.After != _after[range] ||
+            (batch.After != null && batch.Target != _destination[range]))
+            return false;
+
+        // Every model batch carries exactly one tuple. No missing prefix or extra tuple may hide in the interval.
+        var matched = false;
+        for (int i = 0; i < Keys; i++)
+        {
+            var tuple = _tuples[i];
+            if (tuple.Hash < batch.Parent.Start || tuple.Hash >= batch.Parent.End ||
+                (batch.After is { } lower && tuple.CompareTo(lower) <= 0) || (batch.Through is { } upper && tuple.CompareTo(upper) > 0))
+                continue;
+            if (i != move.Key || (batch.Through != null && batch.Through != tuple))
+                return false;
+            matched = true;
+        }
+
+        return matched;
+    }
+
+    private void Publish(Move move)
+    {
+        var range = RangeOf(move.Key);
+        _after[range] = move.Batch.Through;
+        _destination[range] = move.Batch.Target;
+        if (_after[range] != null)
+            return;
+
+        Guid next;
+        do
+            next = Id(checked(100 + ++_tick));
+        while (!_lineages.Add(next));
+        _ranges[range] = move.Batch.Parent with { Id = next, Epoch = checked(move.Epoch + 1), Owner = move.Batch.Target };
+    }
 
     internal bool Write(int group, int key, int? value) => Raft(group).Append(() => ApplyWrite(group, key, value));
 
@@ -169,7 +303,7 @@ internal sealed class ParallelHandoff
         }
     }
 
-    internal bool RestoreOldSnapshot(int group, int key, int generation, int value, bool expiration = false)
+    internal bool RestoreOldSnapshot(int group, int key, ulong generation, int value, bool expiration = false)
     {
         if ((generation < Generation(key) || _data[group].Values[key] == null) &&
             !Broken(expiration ? 23 : 10))
@@ -191,7 +325,21 @@ internal sealed class ParallelHandoff
     }
 
     [StructLayout(LayoutKind.Auto)]
-    internal readonly record struct ReadTicket(int Group, int Key, int Term, int Configuration, int Generation, int Invocation);
+    internal readonly record struct ReadTicket(int Group, int Key, int Term, int Configuration, ulong Generation, int Invocation);
+
+    internal readonly record struct Cursor(ulong Hash, string Cache, string Key) : IComparable<Cursor>
+    {
+        public int CompareTo(Cursor other)
+        {
+            var order = Hash.CompareTo(other.Hash);
+            if (order != 0)
+                return order;
+            order = Encoding.UTF8.GetBytes(Cache).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(other.Cache));
+            return order != 0 ? order : Encoding.UTF8.GetBytes(Key).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(other.Key));
+        }
+    }
+
+    internal sealed record Batch(GeometrySpan Parent, Cursor? After, Cursor? Through, Guid Target);
 
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct ReadProof(ReadTicket Request, int Committed, int? CachedValue);
@@ -236,18 +384,18 @@ internal sealed class ParallelHandoff
 
         internal bool Collect(Move move) => _model.Catalog.Append(() =>
         {
-            if (!move.Released || _model._claims[move.Key / 2] != null)
+            if (!move.Released || _model._claims[_model.RangeOf(move.Key)] != null)
                 return false;
 
-            var slot = move.Key / 2;
-            _model._retiredThrough[slot] = Math.Max(_model._retiredThrough[slot], move.Id);
+            var range = _model.RangeOf(move.Key);
+            _model._retiredThrough[range] = Math.Max(_model._retiredThrough[range], move.Id);
             return _model._history.Remove(move);
         });
 
         internal bool ReplayAfterCollection(Move move) => _model.Catalog.Append(() =>
         {
-            var slot = move.Key / 2;
-            if (_model._claims[slot] != null || (!_model.Broken(16) && move.Id <= _model._retiredThrough[slot]))
+            var range = _model.RangeOf(move.Key);
+            if (_model._claims[range] != null || (!_model.Broken(16) && move.Id <= _model._retiredThrough[range]))
                 return false;
 
             _model._owner[move.Key] = move.Source;
@@ -258,12 +406,14 @@ internal sealed class ParallelHandoff
 
         private bool ApplyClaim(Move move)
         {
-            var current = _model._claims[move.Key / 2];
-            if (move.Source == move.Target || _model.Generation(move.Key) != move.Epoch ||
+            var range = _model.RangeOf(move.Key);
+            var current = _model._claims[range];
+            if (move.Source == move.Target || move.Epoch == ulong.MaxValue || _model.Generation(move.Key) != move.Epoch ||
+                _model.Owner(move.Key) != move.Source || !_model.Matches(move) ||
                 (!_model.Broken(1) && !_model.Broken(3) && current != null))
                 return false;
 
-            _model._claims[move.Key / 2] = move;
+            _model._claims[range] = move;
             _model._history.Add(move);
             _model._revision++;
             return true;
@@ -322,6 +472,7 @@ internal sealed class ParallelHandoff
             CopyResults(source, move);
             move.Seal = new SealProof(
                 move.Id,
+                move.Batch,
                 move.Epoch,
                 move.Fence,
                 move.Image,
@@ -368,7 +519,7 @@ internal sealed class ParallelHandoff
                 return false;
 
             _model._data[move.Source].Fence[move.Key] = 0;
-            _model._claims[move.Key / 2] = null;
+            _model._claims[_model.RangeOf(move.Key)] = null;
             return true;
         });
 
@@ -399,6 +550,7 @@ internal sealed class ParallelHandoff
 
             _model._generation[move.Key]++;
             _model._owner[move.Key] = move.Target;
+            _model.Publish(move);
             target.Authority[move.Key] = _model.Generation(move.Key);
             target.Fence[move.Key] = 0;
             move.Activated = true;
@@ -417,8 +569,9 @@ internal sealed class ParallelHandoff
             source.Fence[move.Key] = 0;
             source.Values[move.Key] = null;
             move.Released = true;
-            if (ReferenceEquals(_model._claims[move.Key / 2], move))
-                _model._claims[move.Key / 2] = null;
+            var range = _model.RangeOf(move.Key);
+            if (ReferenceEquals(_model._claims[range], move))
+                _model._claims[range] = null;
 
             return true;
         });
@@ -457,15 +610,16 @@ internal sealed class ParallelHandoff
             return value;
         }
 
-        private bool Current(Move move) => ReferenceEquals(_model._claims[move.Key / 2], move);
+        private bool Current(Move move) => ReferenceEquals(_model._claims[_model.RangeOf(move.Key)], move) && _model.Matches(move);
     }
 
-    internal sealed record SealProof(int Attempt, int Epoch, int Fence, int Image, int SourceConfiguration, int TargetConfiguration, int? Content);
+    internal sealed record SealProof(int Attempt, Batch Batch, ulong Epoch, int Fence, int Image, int SourceConfiguration, int TargetConfiguration, int? Content);
 
     internal sealed class Move
     {
-        internal Move(int key, int source, int target, int epoch, int id)
+        internal Move(int key, int source, int target, ulong epoch, int id, Batch batch)
         {
+            Batch = batch;
             Key = key;
             Source = source;
             Target = target;
@@ -479,7 +633,9 @@ internal sealed class ParallelHandoff
 
         internal int Target { get; }
 
-        internal int Epoch { get; }
+        internal ulong Epoch { get; }
+
+        internal Batch Batch { get; }
 
         internal int Id { get; }
 
@@ -521,9 +677,9 @@ internal sealed class ParallelHandoff
 
         internal RebalanceRaft Raft { get; }
 
-        internal int[] Authority { get; } = new int[Keys];
+        internal ulong[] Authority { get; } = new ulong[Keys];
 
-        internal int[] Revoked { get; } = new int[Keys];
+        internal ulong[] Revoked { get; } = new ulong[Keys];
 
         internal int[] Fence { get; } = new int[Keys];
 

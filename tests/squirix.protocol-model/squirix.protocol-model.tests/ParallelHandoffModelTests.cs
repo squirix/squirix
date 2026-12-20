@@ -29,8 +29,58 @@ public sealed partial class ParallelHandoffModelTests
     [MethodDataSource(nameof(Schedules))]
     public async Task ParallelTransferPreservesSafety(int row, int replicas)
     {
-        _ = await Assert.That(Exercise(row, new ParallelHandoff(replicas))).IsTrue();
-        _ = await Assert.That(Exercise(row, new ParallelHandoff(replicas, row))).IsFalse();
+        _ = await Assert.That(Replay(row, replicas, ParallelHandoff.BaseRanges())).IsTrue();
+    }
+
+    /// <summary>A continuation must name the exact predecessor, including the namespace and key at a shared hash.</summary>
+    /// <param name="replicas">The number of voters.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    public async Task ClaimAndSealBindTheExactLineageAndCursor(int replicas)
+    {
+        var geometry = ParallelHandoff.BaseRanges();
+        var old = new ParallelHandoff(replicas, geometry: geometry).Plan(0, 1);
+        geometry[0] = geometry[0] with { Id = new Guid(91, 0, 0, new byte[8]) };
+        var m = new ParallelHandoff(replicas, geometry: geometry);
+        _ = await Assert.That(m.Placement.Claim(old)).IsFalse();
+        var skipped = m.Plan(1, 1);
+        _ = await Assert.That(m.Placement.Claim(skipped)).IsFalse();
+        var first = m.Plan(0, 1);
+        var cursor = first.Batch.Through ?? throw new InvalidOperationException();
+        var variants = new[]
+        {
+            first.Batch with { Parent = old.Batch.Parent },
+            first.Batch with { Through = cursor with { Cache = "other" } },
+            first.Batch with { Through = cursor with { Key = cursor.Key + "!" } },
+        };
+        foreach (var batch in variants)
+        {
+            var stale = new ParallelHandoff.Move(first.Key, first.Source, first.Target, first.Epoch, first.Id, batch);
+            _ = await Assert.That(m.Placement.Claim(stale)).IsFalse();
+        }
+
+        Require(m.Placement.Claim(first) && m.Transfers.Freeze(first) && m.Transfers.Seal(first));
+        var seal = first.Seal ?? throw new InvalidOperationException();
+        m.Catalog.Failover();
+        foreach (var batch in variants)
+            _ = await Assert.That(m.Transfers.Decide(first, seal with { Batch = batch })).IsFalse();
+        Complete(m, first);
+        _ = await Assert.That(m.Placement.Claim(skipped)).IsFalse();
+        _ = await Assert.That(m.Placement.Claim(m.Plan(1, 2))).IsFalse();
+        var tail = Freeze(m, 1);
+        _ = await Assert.That(tail.Batch.After == cursor && tail.Batch.Through == null).IsTrue();
+        Complete(m, tail);
+        var published = m.Plan(0, 0).Batch.Parent;
+        _ = await Assert.That(m.RangeRoutable(0) && m.Owner(0) == 1 && m.Owner(1) == 1).IsTrue();
+        _ = await Assert.That(published.Id != geometry[0].Id && published.Epoch == geometry[0].Epoch + 1).IsTrue();
+    }
+
+    internal static bool Replay(int row, int replicas, GeometrySpan[] geometry)
+    {
+        var guarded = Exercise(row, new ParallelHandoff(replicas, 0, geometry));
+        var broken = Exercise(row, new ParallelHandoff(replicas, row, geometry));
+        return guarded && !broken;
     }
 
     private static bool Exercise(int row, ParallelHandoff m) => row switch
@@ -107,12 +157,14 @@ public sealed partial class ParallelHandoffModelTests
         {
             var revision = m.Revision;
             var delayedOwner = m.Owner(2);
+            var before = m.Generation(2);
+            var control = m.Generation(4);
             var a = Freeze(m, 0);
             Complete(m, Freeze(m, 2));
             m.Catalog.Failover();
             var accepted = m.Placement.PublishPlan(revision, delayedOwner, 2);
             Complete(m, a);
-            return !accepted && m.Owner(2) == 1 && m.Generation(2) == 2 && m.Generation(4) == 1;
+            return !accepted && m.Owner(2) == 1 && m.Generation(2) == before + 1 && m.Generation(4) == control;
         }
 
         internal static bool CursorHole(ParallelHandoff m)
@@ -122,9 +174,9 @@ public sealed partial class ParallelHandoffModelTests
             Complete(m, last);
             m.Catalog.Failover();
             var skips = m.Placement.TerminateRange(first, last);
-            var sameSlot = m.Placement.Claim(m.Plan(1, 1));
-            return !skips && !sameSlot && m.Owner(0) == 0 && m.Owner(2) == 1 &&
-                !m.SlotRoutable(1) && m.Transfers.TryRecover(first);
+            var sameRange = m.Placement.Claim(m.Plan(1, 1));
+            return !skips && !sameRange && m.Owner(0) == 0 && m.Owner(2) == 1 &&
+                !m.RangeRoutable(2) && m.Transfers.TryRecover(first);
         }
 
         internal static bool DisplacedAcknowledgment(ParallelHandoff m)
@@ -190,6 +242,8 @@ public sealed partial class ParallelHandoffModelTests
             var seal = a.Seal;
             Require(seal != null);
             var mixed = m.Transfers.Decide(a, b) ||
+                m.Transfers.Decide(a, seal with { Batch = seal.Batch with { Parent = b.Batch.Parent } }) ||
+                m.Transfers.Decide(a, seal with { Batch = seal.Batch with { Through = b.Batch.Through } }) ||
                 m.Transfers.Decide(a, seal with { TargetConfiguration = seal.TargetConfiguration + 1 }) ||
                 m.Transfers.Decide(a, seal with { Content = 128 }) ||
                 m.Transfers.Decide(a, seal with { Image = seal.Image + 1 });
@@ -232,13 +286,14 @@ public sealed partial class ParallelHandoffModelTests
 
         internal static bool SnapshotAges(ParallelHandoff m)
         {
+            var before = m.Generation(0);
             Require(m.Write(0, 0, 10));
             Complete(m, Freeze(m, 0));
             Require(m.Write(1, 0, 20));
             Complete(m, Freeze(m, 2));
             m.Catalog.Failover();
             m.Raft(1).Failover();
-            var regressed = m.RestoreOldSnapshot(1, 0, 1, 10);
+            var regressed = m.RestoreOldSnapshot(1, 0, before, 10);
             return !regressed && Value(m, 1, 0, 20) && m.Read(0, 0) == null;
         }
 
@@ -263,6 +318,7 @@ public sealed partial class ParallelHandoffModelTests
             var old = Freeze(m, 0);
             Complete(m, old);
             var b = Freeze(m, 2);
+            Complete(m, Freeze(m, 1));
             Complete(m, Freeze(m, 0, 0));
             Require(m.Write(0, 0, 30));
             m.Raft(0).Failover();
