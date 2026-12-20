@@ -195,7 +195,7 @@ public sealed partial class RangeHandoffElectionTests
     private static CatalogNodeIdentity Node(string name) =>
         new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
 
-    private sealed class Group : IReplicaVoteGateway, IReplicaLeadership, IAsyncDisposable
+    private sealed partial class Group : IReplicaVoteGateway, IReplicaLeadership, IAsyncDisposable
     {
         private static readonly string[] Members = ["a", "b", "c"];
         private static readonly ElectionTimerOptions Options = new()
@@ -330,8 +330,9 @@ public sealed partial class RangeHandoffElectionTests
             _isolated = false;
             var status = await _logs[_leader].GetStatusAsync(token);
             _ = await Assert.That(status.CommitIndex).IsEqualTo(Index);
-            _replay = new RangeTransferReplay(Cluster, _id, 1);
-            for (ulong i = 1; i <= status.CommitIndex; i++)
+            var baseline = _id == Metadata ? null : await ((IFollowerLog)_logs[_leader]).ReadRangeImageAsync(token);
+            _replay = baseline?.Restore() ?? new RangeTransferReplay(Cluster, _id, 1);
+            for (ulong i = (baseline?.Applied.Index ?? 0) + 1; i <= status.CommitIndex; i++)
             {
                 var batch = await _logs[_leader].ReadEntriesAsync(i, 1, token);
                 var entry = batch.Entries[0];

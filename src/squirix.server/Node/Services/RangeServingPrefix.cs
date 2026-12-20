@@ -34,6 +34,9 @@ internal sealed class RangeServingPrefix
     internal bool Matches(Guid cluster, Guid group, ulong configuration, HandoffLogPosition applied) =>
         _image.Cluster == cluster && _image.Group == group && _image.Configuration == configuration && _image.Applied == applied;
 
+    internal bool CanReconfigure(ulong applied, ulong configuration) =>
+        _image.Applied.Index == applied && _image.Configuration == configuration && !_replay.Pins(applied);
+
     internal RangeTransferReplay ForkReplay() => _replay.Fork();
 
     internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key)

@@ -50,6 +50,12 @@ internal static class ReplicaGroupCommitterVoting
             if (!view.HasAuthority || view.Term != term || committer.IsRetiring)
                 return;
 
+            // A committed but unapplied freeze, or an uncommitted tail, cannot be certified by the old prefix.
+            if (committer.Applier.RangeCluster.HasValue &&
+                (status.LastLogIndex != status.CommitIndex || committer.Applier.AppliedIndex != status.CommitIndex ||
+                 committer.Applier.RangePrefix?.CanReconfigure(status.CommitIndex, status.VotingConfiguration.Index) != true))
+                return;
+
             // Fence read-index rounds and close the old coordinator before the new voting record is durable.
             election.Voting.SuspendAuthority();
             await committer.RetireCoordinatorAsync(false).ConfigureAwait(false);
