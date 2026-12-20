@@ -41,6 +41,8 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
             payloads.AttachKeyedIndex(this);
     }
 
+    internal bool MeasureBacking { get; init; }
+
     public void Dispose()
     {
         lock (_writeLock)
@@ -103,8 +105,16 @@ internal sealed class KeyedSlotIndex<T> : IDisposable
             throw new OverflowException("Acorin record revisions are exhausted.");
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         using var encoded = new EncodedKey(in lookup, prepared.Bytes.IsEmpty ? stackalloc byte[StackKeySize] : [], prepared.Bytes);
+
+        // Reserve the optional measurement column before publishing anything in the backing index.
+        var sizes = MeasureBacking ? _slots.PageFor(node.Slot).PrepareBackingSizes() : null;
         if (WriteRecord(encoded.Bytes, in node, in stored, revision, recovering, prepared.Hash))
+        {
+            if (sizes != null)
+                sizes[SlotPageBase.OffsetOf(node.Slot)] = HeaderSize + encoded.Bytes.Length + stored.Memory.Length;
+
             return SlotPayload<T>.AsGeneric(SlotValue.FromReference(revision, stored.Kind));
+        }
 
         var previous = SlotPayload<T>.AsStored(node.Value);
         if (previous.IsReference)

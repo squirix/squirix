@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,6 +38,8 @@ internal sealed partial class RangeParticipant : IRangeParticipant
     }
 
     internal bool IsRetired => _catalog() is { } state && RangeGroupLifecycle.IsRetired(state, _group);
+
+    internal RangeTelemetry? Telemetry { get; init; }
 
     internal RangeHostWork Work { get; init; } = new();
 
@@ -304,12 +307,14 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         FollowerLogEntry entry, IRequestCache<StoredValue>? cache, GroupIdempotencyState? outcomes, CancellationToken token)
     {
         Volatile.Write(ref _applying, true);
+        long started = Telemetry == null || cache == null ? 0 : Stopwatch.GetTimestamp();
         var position = new HandoffLogPosition(entry.LogIndex, entry.Term);
         var prefix = _current ?? throw new ReplicaUnseededException("Missing range mutation prefix.");
         var image = prefix.Image;
         var record = RangeMutationCodec.Read(entry.Payload, position, out var authority);
+        var catalog = _catalog();
         if (position.Index != image.Applied.Index + 1 || !position.Follows(image.Applied) ||
-            authority != RangeMutationAuthority.Resolve(prefix, _catalog(), record))
+            authority != RangeMutationAuthority.Resolve(prefix, catalog, record))
             throw new InvalidDataException("A committed mutation lacks the exact applied range authority.");
 
         var effect = ReplicaCacheApplier.Resolve(in record, out var value, out var encodedLength);
@@ -344,6 +349,14 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
             await ReplicaCacheApplier.ExecuteAsync(cache, record, effect, value, encodedLength, true, token).ConfigureAwait(false);
             outcomes?.RecordCommittedOutcome(in receipt);
+            if (Telemetry is { } meter)
+            {
+                Guid? victim = record.EvictedKey is { } evicted
+                    ? RangeMutationAuthority.RouteFor(prefix, catalog, record.CacheName, evicted)?.Route.Id ?? Guid.Empty
+                    : null;
+                meter.Applied(_group, authority.Route.Id, entry.Payload.Length,
+                    receipt.Kind == GroupRecordKind.Expiration && effect == ReplicaEffectKind.Delete, victim, Stopwatch.GetElapsedTime(started).Ticks);
+            }
         }
 
         Volatile.Write(ref _current, next);
@@ -377,6 +390,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
     private async ValueTask<RangeServingPrefix> ApplyCoreAsync(RangeTransferRecord record, bool restoring, CancellationToken token)
     {
+        long started = Telemetry == null || restoring ? 0 : Stopwatch.GetTimestamp();
         var current = _current ?? throw new ReplicaUnseededException("The participant has not recovered its voting prefix.");
         var proof = RequireProof(record);
         var configuration = _group == record.Identity.Target ? record.Identity.TargetConfiguration : record.Identity.SourceConfiguration;
@@ -433,6 +447,9 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         {
             image = Add(image, proof.Change.Successors[0]);
         }
+
+        if (!restoring)
+            Telemetry?.Transfer(_group, record.Identity.Parent.Id, frame.Length, Stopwatch.GetElapsedTime(started).Ticks);
 
         var next = current.AfterTransfer(image, replay);
         Volatile.Write(ref _current, next);

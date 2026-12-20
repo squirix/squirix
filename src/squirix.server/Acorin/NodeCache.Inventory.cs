@@ -23,6 +23,13 @@ internal sealed partial class NodeCache<T>
             _groups = groups;
         }
 
+        internal int PartitionCount => _groups.Length;
+
+        internal long StorageRevision(int partition) => _groups[partition].StorageRevision;
+
+        internal bool TryReadStorage(int partition, int offset, int pages, Span<StorageCell> cells, out StoragePage page) =>
+            _groups[partition].TryReadStorage(offset, pages, cells, out page);
+
         internal async IAsyncEnumerable<(SlotKey Key, SlotEntry<T> Entry)> EnumerateSlotAsync(int slot, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var group in _groups)

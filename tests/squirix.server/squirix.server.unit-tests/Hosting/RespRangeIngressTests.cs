@@ -24,7 +24,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Hosting;
 
 /// <summary>Exercises the RESP ingress pipeline up to the encoded peer boundary without starting a listener.</summary>
-public sealed class RespRangeIngressTests
+public sealed partial class RespRangeIngressTests
 {
     private const string Key = "one{shared}界";
     private const string Other = "two{shared}界";
@@ -172,7 +172,7 @@ public sealed class RespRangeIngressTests
         _ = await Assert.That(authority.Frames.Count).IsEqualTo(0);
     }
 
-    private static async Task<ServerApplication> CreateHostAsync(TestJwtCredentials? credentials, CancellationToken token)
+    private static async Task<ServerApplication> CreateHostAsync(TestJwtCredentials? credentials, CancellationToken token, MeasuredOwner? owner = null)
     {
         var services = TestNodeBuilder.CreateServices(false);
         _ = await services.ConfigureNodeAsync(
@@ -185,6 +185,8 @@ public sealed class RespRangeIngressTests
                 JwtAudience = credentials?.Audience,
             },
             cancellationToken: token);
+        if (owner != null)
+            _ = services.AddSingleton<IAtomicSlotRemove>(owner).AddSingleton<IRangeDemandMeter>(owner.Meter);
         return services.BuildNode();
     }
 
@@ -227,6 +229,8 @@ public sealed class RespRangeIngressTests
         internal Queue<string> Replies { get; } = [];
         internal bool RejectNextRoute { get; set; }
         internal bool LoseNextReply { get; set; }
+        internal bool Local { get; init; }
+        internal CacheCommands? Recipient { get; init; }
         internal CancellationTokenSource? CancelAtResolution { get; init; }
 
         public Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken) =>
@@ -245,7 +249,7 @@ public sealed class RespRangeIngressTests
                 return ValueTask.FromResult<RespRangeRoute?>(null);
             }
 
-            return ValueTask.FromResult<RespRangeRoute?>(new RespRangeRoute(Destination, Hint(keys[0])));
+            return ValueTask.FromResult<RespRangeRoute?>(new RespRangeRoute(Local ? null : Destination, Hint(keys[0])));
         }
 
         public Task<RespForwardReply> ForwardAsync(string nodeId, RespForwardFrame frame, CancellationToken token)
@@ -254,6 +258,8 @@ public sealed class RespRangeIngressTests
                 throw new InvalidOperationException("Unexpected RESP forwarding destination.");
 
             Frames.Add(RespForwardFrame.Parser.ParseFrom(frame.ToByteArray()));
+            if (Recipient != null)
+                return Recipient.ExecuteForwardedAsync(Frames[^1], token);
             if (LoseNextReply)
             {
                 LoseNextReply = false;

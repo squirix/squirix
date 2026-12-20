@@ -15,6 +15,7 @@ internal sealed class SlotPage<T> : SlotPageBase
     private long[]? _versions;
     private long[]? _deadlines;
     private int[]? _generations;
+    private int[]? _backedSizes;
     private EvictionNode<T>?[]? _policies;
     private FrozenDictionary<string, string>?[]? _tags;
 
@@ -31,6 +32,11 @@ internal sealed class SlotPage<T> : SlotPageBase
         var plain = Volatile.Read(ref _plain);
         return Volatile.Read(ref _packed) is { } packed ? packed.Read(offset) : plain![offset];
     }
+
+    // Accessed only under the group lock. A resident replacement ignores the prior backing size.
+    internal int BackedSize(int offset) => _backedSizes?[offset] ?? 0;
+
+    internal int[] PrepareBackingSizes() => _backedSizes ??= new int[Length];
 
     internal void StorePayload(int offset, SlotPayload<T> payload, bool full = false)
     {

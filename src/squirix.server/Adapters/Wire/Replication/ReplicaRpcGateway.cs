@@ -10,7 +10,7 @@ namespace Squirix.Server.Adapters.Wire.Replication;
 
 /// <summary>Owner-side replication RPCs and candidate-side election RPCs over pooled internode channels.</summary>
 [Immutable]
-internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGateway
+internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGateway, IReplicaTrafficSource
 {
     private readonly IServerClientPool _pool;
 
@@ -22,12 +22,15 @@ internal sealed class ReplicaRpcGateway : IReplicaRpcGateway, IReplicaVoteGatewa
         _pool = pool;
     }
 
+    public ReplicaTraffic Traffic { get; } = new();
+
     /// <inheritdoc />
     public async Task<FollowerLogAppendResult> AppendEntriesAsync(string nodeId, ReplicaRpcHeader header, FollowerBatch batch, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
         using var lease = _pool.LeaseChannel(nodeId, cancellationToken);
         var request = MapRequest(in header, in batch);
+        Traffic.Sending(header.GroupId, batch.Entries);
         var sentTimestamp = TimeProvider.System.GetTimestamp();
         var response = await lease.Client.SendAsync(PeerOperation.AppendReplicaEntries, request, AppendReplicaEntriesResponse.Parser, lease.Token).ConfigureAwait(false);
         return MapAppendResponse(response, sentTimestamp);

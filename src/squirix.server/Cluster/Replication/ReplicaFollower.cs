@@ -97,6 +97,8 @@ internal sealed class ReplicaFollower
         // The bytes are stored as received and every later reader decodes them at the entry position, so a payload that is not a canonical
         // record at its position refuses the whole batch before anything is written or any term, offer, or leader is touched.
         var entries = batch.Entries as FollowerLogEntry[] ?? [.. batch.Entries];
+        if (entries.Length > 0 && log is FollowerLog local)
+            ReplicaTraffic.Record(local.Resources, entries);
         for (var i = 0; i < entries.Length; i++)
         {
             if (!_groups.EntryPolicy.IsWellFormed(groupId, in entries[i]))

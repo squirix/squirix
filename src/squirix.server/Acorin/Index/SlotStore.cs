@@ -48,7 +48,7 @@ internal sealed class SlotStore<T>
             Inventory = new KeyInventory();
 
         if (payloads != null)
-            Keyed = new KeyedSlotIndex<T>(payloads, _slots, writeLock, timeProvider, attachIndex);
+            Keyed = new KeyedSlotIndex<T>(payloads, _slots, writeLock, timeProvider, attachIndex) { MeasureBacking = indexRedisSlots };
     }
 
     /// <summary>Gets the number of published nodes under the group lock.</summary>
@@ -57,6 +57,12 @@ internal sealed class SlotStore<T>
     internal KeyedSlotIndex<T>? Keyed { get; }
 
     internal KeyInventory? Inventory { get; }
+
+    internal SlotPage<T>? StoragePage(int page) => page < _slots.PageCount ? _slots.ReadPage((page << SlotPageBase.IndexBits) + 1) : null;
+
+    internal int PageCount => _slots.PageCount;
+
+    internal int StorageLimit(int page) => _slots.StorageLimit(page);
 
     /// <summary>Links a node whose key is not stored; call under the cache lock.</summary>
     /// <param name="key">The key.</param>
@@ -401,8 +407,13 @@ internal sealed class SlotStore<T>
         private readonly ScanKeyInventory _scanKeys = new();
         private readonly RangeKeyInventory _ranges = new();
 
+        private long _membershipRevision;
+
+        internal long MembershipRevision => Volatile.Read(ref _membershipRevision);
+
         internal void Add(RangeKeyInventory.Position position)
         {
+            Volatile.Write(ref _membershipRevision, _membershipRevision + 1);
             var key = position.Key;
             _ranges.Add(position);
             _slots.Add(PreviewSlotHash.GetSlot(key.Key), key);
@@ -411,6 +422,7 @@ internal sealed class SlotStore<T>
 
         internal void Remove(SlotKey key)
         {
+            Volatile.Write(ref _membershipRevision, _membershipRevision + 1);
             _ranges.Remove(key);
             _slots.Remove(PreviewSlotHash.GetSlot(key.Key), key);
             _scanKeys.Remove(key);

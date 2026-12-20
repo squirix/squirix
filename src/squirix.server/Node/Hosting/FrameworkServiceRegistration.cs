@@ -29,7 +29,8 @@ internal static class FrameworkServiceRegistration
             sp.Find<BinaryCallObserver>(),
             sp.Find<IClusterTopologyDiscovery>(),
             sp.Find<IClusterKeyScan>(),
-            sp.Find<IAtomicSlotRemove>()));
+            sp.Find<IAtomicSlotRemove>(),
+            sp.Find<IRangeDemandMeter>()));
 
         _ = services.Own(static sp => new CacheCommands(
             sp.Require<CacheRequestDispatcher>(),

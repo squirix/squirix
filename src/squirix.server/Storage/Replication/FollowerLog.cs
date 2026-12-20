@@ -95,7 +95,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         GroupId = groupId;
         var paths = FollowerLogPaths.Create(persistenceRoot, groupId);
         var snapshot = new GroupSnapshotStore(persistenceRoot, groupId, options.MaxSnapshotBytes, _faults, rangeCluster);
-        _journal = new FollowerLogJournal(paths, snapshot, new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log), options.LocalNodeId)
+        var metadata = new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log) { Resources = _durability.Resources };
+        _journal = new FollowerLogJournal(paths, snapshot, metadata, options.LocalNodeId)
         {
             RangeCluster = rangeCluster,
         };
@@ -191,6 +192,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
 
     /// <summary>Gets the number of flushes of the group log file and of the metadata file this log completed.</summary>
     internal long FlushCount => _durability.FlushCount + Metadata.FlushCount;
+
+    internal GroupResourceCounters Resources => _durability.Resources;
 
     /// <summary>Gets the durable idempotency state of the replica group.</summary>
     internal GroupIdempotencyState Idempotency { get; }

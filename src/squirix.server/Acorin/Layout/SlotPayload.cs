@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
 using Squirix.Server.Acorin.Primitives;
+using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Acorin.Layout;
 
@@ -15,6 +16,15 @@ namespace Squirix.Server.Acorin.Layout;
 internal readonly record struct SlotPayload<T>(SlotKey Key, T? Value)
 {
     internal SlotKey FullKey => IsPacked ? Key with { Key = KeyText(Value) } : Key;
+
+    internal (ulong Hash, int Length) MeasureKey()
+    {
+        if (!IsPacked)
+            return (RangePartitioner.Hash(Key.Key), Encoding.UTF8.GetByteCount(Key.Key));
+
+        var bytes = KeyBytes(Value);
+        return (RangePartitioner.HashUtf8(bytes), bytes.Length);
+    }
 
     private bool IsPacked => typeof(T) == typeof(SlotValue) && AsStored(Value).IsPageRecord;
 

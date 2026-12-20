@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -66,6 +67,8 @@ internal sealed class GroupMetadataStore : IDisposable
 
     /// <summary>Gets the number of record flushes completed by <see cref="Publish" />, the first publish that creates the file included. Written under the log gate; read cross-thread.</summary>
     internal long FlushCount => Volatile.Read(ref _flushCount);
+
+    internal GroupResourceCounters? Resources { get; init; }
 
     /// <summary>Gets the commit index in the last successfully published record.</summary>
     internal ulong DurableCommitIndex => Volatile.Read(ref _durableCommitIndex);
@@ -165,7 +168,10 @@ internal sealed class GroupMetadataStore : IDisposable
         GroupMetadataSlots.Encode(_slot, next, in meta);
         _faults.OnMetaPublishing();
         RandomAccess.Write(handle, _slot, offset);
+        long start = Stopwatch.GetTimestamp();
         RandomAccess.FlushToDisk(handle);
+        Resources?.RecordFlush(Stopwatch.GetElapsedTime(start).Ticks);
+        Resources?.RecordWrite(_slot.Length);
         _ = Interlocked.Increment(ref _flushCount);
         _currentSlot = target;
         _sequence = next;
@@ -199,7 +205,10 @@ internal sealed class GroupMetadataStore : IDisposable
             _faults.OnMetaPublishing();
             using var temp = FileEx.OpenPrivate(_tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
             RandomAccess.Write(temp, image.AsSpan(0, GroupMetadataSlots.FileSize), 0);
+            long start = Stopwatch.GetTimestamp();
             RandomAccess.FlushToDisk(temp);
+            Resources?.RecordFlush(Stopwatch.GetElapsedTime(start).Ticks);
+            Resources?.RecordWrite(GroupMetadataSlots.FileSize);
             _ = Interlocked.Increment(ref _flushCount);
         }
         finally

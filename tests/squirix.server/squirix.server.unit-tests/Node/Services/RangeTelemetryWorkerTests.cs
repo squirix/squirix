@@ -1,0 +1,139 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Testing;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+public sealed class RangeTelemetryWorkerTests
+{
+    private static readonly Guid Group = Guid.NewGuid();
+    private static readonly Guid Range = Guid.NewGuid();
+
+    private static GroupLeaderView Live(ulong term) => new(true, true, false, term, term, default);
+
+    [Test]
+    public async Task ElectionAndLostSampleRequireNewContinuousWindows(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var meter = new RangeTelemetry(clock);
+        var state = State();
+        var resources = Sample(2);
+        bool fail = false;
+        using var worker = new RangeTelemetryWorker("a", clock, () => state, meter,
+            _ => fail ? throw new IOException("Log closing.") : ValueTask.FromResult(resources));
+        await worker.SampleAsync(token);
+        _ = await Assert.That(meter.Latest).IsNull();
+
+        for (int i = 0; i < 100; i++)
+            meter.Client(Group, Range, (ulong)i, false, 32, 10, 0, RangeClientOutcome.Success);
+        await Tick();
+        var warm = meter.Latest!;
+        _ = await Assert.That(warm.Demand.Rows[0].Bins.Length).IsEqualTo(1);
+        _ = await Assert.That(warm.Demand.Rows[0].Bins[0].Reads).IsEqualTo(100L);
+        _ = await Assert.That(warm.Demand.Rows[0].Bins[0].Bytes).IsEqualTo(3200L);
+        _ = await Assert.That(warm.Confidence(state, Group, Range, clock, Live(2))).IsEqualTo(RangeConfidence.Ready);
+        _ = await Assert.That(warm.Confidence(state, Group, Group, clock, Live(2))).IsEqualTo(RangeConfidence.Missing);
+        _ = await Assert.That(warm.Confidence(state with { Revision = state.Revision + 1 }, Group, Range, clock, Live(2))).IsEqualTo(RangeConfidence.Missing);
+
+        _ = await Assert.That(warm.Confidence(state, Group, Range, clock, default)).IsEqualTo(RangeConfidence.Missing);
+        _ = await Assert.That(warm.Confidence(state, Group, Range, clock, Live(3))).IsEqualTo(RangeConfidence.Missing);
+        _ = await Assert.That(warm.Confidence(state, Group, Range, clock, Live(2) with { HasAuthority = false })).IsEqualTo(RangeConfidence.Missing);
+        _ = await Assert.That(warm.Confidence(state, Group, Range, clock, Live(2) with { HighestObservedTerm = 3 })).IsEqualTo(RangeConfidence.Missing);
+        resources = Sample(3);
+        await Tick();
+        _ = await Assert.That(meter.Latest).IsNull();
+        await Tick();
+        _ = await Assert.That(meter.Latest!.Confidence(state, Group, Range, clock, Live(3))).IsEqualTo(RangeConfidence.Idle);
+        fail = true;
+        await Tick();
+        _ = await Assert.That(meter.Latest).IsNull();
+        fail = false;
+        await Tick();
+        _ = await Assert.That(meter.Latest).IsNull();
+        await Tick();
+        _ = await Assert.That(meter.Latest!.Confidence(state, Group, Range, clock, Live(3))).IsEqualTo(RangeConfidence.Idle);
+        _ = await Assert.That(warm.Confidence(state, Group, Range, clock, Live(2))).IsEqualTo(RangeConfidence.Stale);
+
+        async Task Tick()
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            await worker.SampleAsync(token);
+        }
+    }
+
+    [Test]
+    public async Task FollowerAndPartialResourceCountersCannotDeclareColdness(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var state = State();
+        var meter = new RangeTelemetry(clock);
+        using var worker = new RangeTelemetryWorker("b", clock, () => state, meter, _ => ValueTask.FromResult(Sample(1)));
+        await worker.SampleAsync(token);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await worker.SampleAsync(token);
+        var follower = meter.Latest!;
+        _ = await Assert.That(follower.Confidence(state, Group, Range, clock, Live(1))).IsEqualTo(RangeConfidence.Missing);
+        var partial = follower with { Node = "a", Resources = Sample(1) with { Complete = false } };
+        _ = await Assert.That(partial.Confidence(state, Group, Range, clock, Live(1))).IsEqualTo(RangeConfidence.Missing);
+        var gap = follower with { Node = "a", Resources = Sample(1) with { WindowTicks = TimeSpan.FromSeconds(25).Ticks } };
+        _ = await Assert.That(gap.Confidence(state, Group, Range, clock, Live(1))).IsEqualTo(RangeConfidence.Missing);
+    }
+
+    [Test]
+    public async Task StorageRequiresFreshCompleteLocalCoverage(CancellationToken token)
+    {
+        var clock = new FakeTimeProvider();
+        var state = State();
+        var meter = new RangeTelemetry(clock);
+        var other = Guid.NewGuid();
+        int calls = 0;
+        using var worker = new RangeTelemetryWorker("a", clock, () => state, meter,
+            _ => ValueTask.FromResult(Sample(2)), (_, _) => ValueTask.FromResult<RangeStorageEstimate[]?>(
+                ++calls == 1 ? null :
+                [
+                    new(Group, Range, 1, 23, 19) { Started = clock.GetTimestamp() },
+                    new(other, Guid.NewGuid(), 0, 0, 0) { Started = clock.GetTimestamp() },
+                ]));
+        await worker.SampleAsync(token);
+        await worker.MeasureStorageAsync(token);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await worker.MeasureStorageAsync(token);
+        clock.Advance(TimeSpan.FromSeconds(9));
+        await worker.SampleAsync(token);
+        var window = meter.Latest!;
+        _ = await Assert.That(window.Storage!.Length).IsEqualTo(1);
+        _ = await Assert.That(window.TryStorage(Group, null, clock, out var group)).IsTrue();
+        _ = await Assert.That(group.ResidentBytes).IsEqualTo(23L);
+        _ = await Assert.That(group.BackedBytes).IsEqualTo(19L);
+        var changed = window.Storage![0] with { MembershipChanges = 1 };
+        var churn = window with { Storage = [changed] };
+        _ = await Assert.That(churn.TryStorage(Group, null, clock, out var approximate)).IsTrue();
+        _ = await Assert.That(approximate.MembershipChanges).IsEqualTo(1L);
+        var uncertain = window with { Storage = [changed with { Entries = 0 }] };
+        _ = await Assert.That(uncertain.TryStorage(Group, Range, clock, out _)).IsFalse();
+        _ = await Assert.That(window.TryStorage(Group, Range, clock, out var item)).IsTrue();
+        _ = await Assert.That(item.Entries).IsEqualTo(1L);
+        _ = await Assert.That(window.TryStorage(other, null, clock, out _)).IsFalse();
+        clock.Advance(TimeSpan.FromSeconds(12));
+        _ = await Assert.That(window.TryStorage(Group, Range, clock, out _)).IsFalse();
+    }
+
+    private static RangeHostResources Sample(ulong term) => new(TimeSpan.FromSeconds(10).Ticks, 0, 0, 0, 0, 0, 0,
+        [new RangeGroupResources(Group, "a", term, 0, 0, 0, 0, 0, true) { TransferBytes = 0 }], true) { TransferBytes = 0 };
+
+    private static CatalogCheckpoint State() => new(Guid.NewGuid(), 8, null, null)
+    {
+        Ranges = new RangeCatalogState(8, [new RangeRoute(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],
+            new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])),
+    };
+}

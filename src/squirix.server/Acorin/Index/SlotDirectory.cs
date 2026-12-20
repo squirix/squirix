@@ -22,6 +22,10 @@ internal sealed class SlotDirectory<T>
 
     internal SlotEnumerator<T> GetEnumerator() => new(_pages, _pageCount);
 
+    internal int PageCount => _pageCount;
+
+    internal int StorageLimit(int page) => _space[page].Used == 0 ? 0 : _space[page].Created;
+
     internal long? DeferredDeadline(int slot)
     {
         var offset = SlotPageBase.OffsetOf(slot);

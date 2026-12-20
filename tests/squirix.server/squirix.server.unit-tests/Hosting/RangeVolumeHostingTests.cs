@@ -1,15 +1,24 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Composition;
+using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Manifest;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Mtls;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -19,6 +28,66 @@ namespace Squirix.Server.UnitTests.Hosting;
 /// <summary>Exercises range identity selection before any storage component opens.</summary>
 public sealed class RangeVolumeHostingTests
 {
+    /// <summary>Resolve the production v2 worker graph on a fresh volume without binding sockets or starting election timers.</summary>
+    [Test]
+    public async Task RangeManifestSharesTelemetryAndCatalogWithTheSamplingWorker(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-telemetry-host");
+        using var settings = new TempDirectory("range-telemetry-settings");
+        var manifest = Manifest();
+        var local = manifest.RequireMember("a") with
+        {
+            NativeAddress = new Uri("https://127.0.0.1:6000"),
+            PeerAddress = new Uri("https://127.0.0.1:5100"),
+            RespAddress = new Uri("rediss://127.0.0.1:7200"),
+        };
+        manifest = manifest with { Voters = manifest.Voters.SetItem(0, local) };
+        var topology = new TopologyOptions(new ServerPeer { NodeId = local.NodeId, Uri = local.NativeAddress })
+        {
+            NodeId = local.NodeId,
+            Uri = local.NativeAddress,
+            ReplicaCount = manifest.DataReplicaCount,
+            ReplicationEnabled = true,
+            AutomaticFailoverEnabled = true,
+            QuorumReadsEnabled = true,
+        };
+        var ca = Path.Join(settings, "ca.crt");
+        var certificate = Path.Join(settings, "node.pfx");
+        await File.WriteAllTextAsync(ca, SharedClusterCertificates.ClusterAuthority.ExportCertificatePem(), token);
+        await File.WriteAllBytesAsync(certificate, SharedClusterCertificates.GetNodePfx(local.NodeId), token);
+        using var material = MtlsCertificate.Create(
+            SharedClusterCertificates.CreateNodeCertificate(local.NodeId), SharedClusterCertificates.CreateTrustAnchor());
+        var args = new CompositionArgs
+        {
+            DynamicGenesis = manifest,
+            RangeAdmission = true,
+            PersistenceOptions = new PersistenceOptions { DataDir = root },
+            MtlsOptions = new MtlsOptions { CaPath = ca, CertPfxPath = certificate, InternalListenPort = local.PeerAddress.Port },
+            Certificate = material,
+        };
+        var services = new NodeServices().Use<IServerLoggerFactory>(NullLoggerFactory.Instance);
+        await ServerHostingComposition.ConfigureBuilderAsync(services, topology, args, token);
+        await using var application = ServerApplication.Build(services);
+        var provider = application.Services;
+        await ServerHostingComposition.OpenStorageAsync(provider, token);
+        var sampler = provider.Require<RangeResourceSampler>();
+        var catalog = provider.Require<CatalogHostState>();
+        var telemetry = provider.Require<RangeTelemetry>();
+        var worker = provider.All<INodeService>().OfType<RangeTelemetryWorker>().Single();
+        _ = await Assert.That(catalog.Manifest.ClusterId).IsEqualTo(manifest.ClusterId);
+        _ = await Assert.That(ReferenceEquals(provider.Require<IRangeDemandMeter>(), telemetry)).IsTrue();
+        _ = await Assert.That(await sampler.CaptureAsync(token)).IsEqualTo(RangeHostResources.Missing);
+
+        // The real worker must invalidate this same meter before the first map has committed.
+        var policy = new RangeSamplingPolicy(1, 1, 1);
+        var before = telemetry.Rotate(policy);
+        await worker.SampleAsync(token);
+        var after = telemetry.Rotate(policy);
+        _ = await Assert.That(after.Sequence).IsEqualTo(before.Sequence + 2);
+        _ = await Assert.That(after.Policy.Valid).IsFalse();
+        _ = await Assert.That(telemetry.Latest).IsNull();
+    }
+
     /// <summary>A cold voter resolves its identity beneath the original volume lock without seeds or a manifest.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]

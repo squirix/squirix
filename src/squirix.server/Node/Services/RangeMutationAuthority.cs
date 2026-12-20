@@ -16,7 +16,6 @@ internal static class RangeMutationAuthority
     {
         var image = prefix.Image;
         var key = WireReader.Utf8.GetString(record.KeyPayload.Span);
-        var hash = RangePartitioner.Hash(key);
         if (!Owns(key))
             return null;
 
@@ -31,6 +30,16 @@ internal static class RangeMutationAuthority
             }
         }
 
+        return RouteFor(prefix, catalog, record.CacheName, key);
+
+        bool Owns(string member) =>
+            prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, record.CacheName, member);
+    }
+
+    internal static RangeMutationCodec? RouteFor(RangeServingPrefix prefix, CatalogCheckpoint? catalog, string cache, string key)
+    {
+        var image = prefix.Image;
+        var hash = RangePartitioner.Hash(key);
         foreach (var route in image.Owned)
         {
             if (route.Start <= hash && hash < route.End)
@@ -43,16 +52,13 @@ internal static class RangeMutationAuthority
         {
             var id = item.Identity;
             if (item.Step == RangeTransferStep.Publish && id.Through != null && id.Target == image.Group &&
-                hash >= id.Start && hash < id.End && RangeServingPrefix.Inside(id, hash, record.CacheName, key) &&
+                hash >= id.Start && hash < id.End && RangeServingPrefix.Inside(id, hash, cache, key) &&
                 !replay.IsClosed(id) && RangeHandoffProof.Find(catalog, id) is { } decision && RangeHandoffProof.Matches(decision, item, false))
                 return new RangeMutationCodec(image.Cluster,
                     decision.Change.Successors[0], image.Configuration);
         }
 
         return null;
-
-        bool Owns(string member) =>
-            prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, record.CacheName, member);
     }
 
     internal static byte[] Prepare(RangeServingPrefix prefix, CatalogCheckpoint? catalog, ReplicaLogRecord record)

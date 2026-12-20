@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
@@ -36,6 +37,8 @@ internal sealed class GroupLogDurability : IDisposable
 
     /// <summary>Gets the number of flushes of the live log that <see cref="Flush" /> completed. Written by the durability worker; read cross-thread.</summary>
     internal long FlushCount => Volatile.Read(ref _flushCount);
+
+    internal GroupResourceCounters Resources { get; } = new();
 
     /// <summary>Gets the number of times <see cref="Write" /> sized the file after writing. Written by the durability worker; read cross-thread.</summary>
     internal long SetLengthCount => Volatile.Read(ref _setLengthCount);
@@ -112,9 +115,11 @@ internal sealed class GroupLogDurability : IDisposable
     internal void Flush()
     {
         var handle = ThrowHelper.Required(_handle, LogNotOpenMessage);
+        long start = Stopwatch.GetTimestamp();
         try
         {
             RandomAccess.FlushToDisk(handle);
+            Resources.RecordFlush(Stopwatch.GetElapsedTime(start).Ticks);
         }
         catch
         {
@@ -173,6 +178,7 @@ internal sealed class GroupLogDurability : IDisposable
         // Any failure below leaves the file length unknown until a later write sizes it again.
         ForgetKnownLength();
         RandomAccess.Write(handle, data.Span, fileOffset);
+        Resources.RecordWrite(data.Length);
 
         // A failed appending can leave valid frames beyond the in-memory logical end; sizing the file to the
         // intended new end truncates any stale suffix so recovery never accepts it. When the write starts exactly at

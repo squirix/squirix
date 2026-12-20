@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Disk;
 using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire.Replication;
@@ -443,6 +444,18 @@ internal static class ServerHostingComposition
             CatalogHosting.RegisterBootstrap(services, persistence.DataDir, genesis, cluster.NodeId, joined, args.MetadataReplacement);
             RegisterWorkers(services);
             AddReplicaElection(services);
+            if (genesis.Version == GenesisManifest.RangeVersion)
+            {
+                _ = services.Own(static sp => new RangeTelemetry(sp.Require<TimeProvider>()));
+                _ = services.Own<IRangeDemandMeter>(static sp => sp.Require<RangeTelemetry>());
+                _ = services.Own(static sp => new RangeResourceSampler(sp.Require<TimeProvider>(),
+                    sp.Find<ReplicaGroupRegistry>(), sp.Find<IReplicaStatusSource>(),
+                    sp.Find<IReplicaRpcGateway>(), sp.Require<PayloadStore>(), sp.Require<CatalogHostState>()));
+                _ = services.Own(static sp => new RangeStorageSampler(sp.Require<NodeCache<SlotValue>>(), sp.Require<TimeProvider>()));
+                _ = services.RunService(static sp => new RangeTelemetryWorker(sp.Require<TopologyOptions>().NodeId, sp.Require<TimeProvider>(),
+                    () => sp.Require<CatalogHostState>().Current, sp.Require<RangeTelemetry>(),
+                    sp.Require<RangeResourceSampler>().CaptureAsync, sp.Require<RangeStorageSampler>().CaptureAsync));
+            }
         }
 
         internal static void RegisterLeaders(NodeServices services)
@@ -590,6 +603,7 @@ internal static class ServerHostingComposition
                 : null)
         {
             Durability = sp.Require<IJournalCoordinator>(),
+            Telemetry = sp.Find<RangeTelemetry>(),
         });
 
         /// <summary>Registers the verification of the followers of the led groups, with its retry schedule.</summary>

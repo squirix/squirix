@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,6 +23,7 @@ internal sealed class CacheRequestDispatcher
     private readonly IClusterTopologyDiscovery? _topology;
     private readonly IClusterKeyScan? _scan;
     private readonly IAtomicSlotRemove? _atomicRemove;
+    private readonly IRangeDemandMeter? _demand;
 
     internal CacheRequestDispatcher(
         RoutedCacheOperations<StoredValue> operations,
@@ -30,7 +32,8 @@ internal sealed class CacheRequestDispatcher
         BinaryCallObserver? observer = null,
         IClusterTopologyDiscovery? topology = null,
         IClusterKeyScan? scan = null,
-        IAtomicSlotRemove? atomicRemove = null)
+        IAtomicSlotRemove? atomicRemove = null,
+        IRangeDemandMeter? demand = null)
     {
         _operations = operations;
         _admission = admission;
@@ -39,6 +42,7 @@ internal sealed class CacheRequestDispatcher
         _topology = topology;
         _scan = scan;
         _atomicRemove = atomicRemove;
+        _demand = demand;
     }
 
     internal bool HasSoleOwner => _operations.Reads.HasSoleOwner;
@@ -194,12 +198,79 @@ internal sealed class CacheRequestDispatcher
     {
         var call = context.Call;
         call.Deadline = context.Deadline;
-        var (decision, lease) = await _admission.AcquireAsync(operationName, call, call.RequestAborted).ConfigureAwait(false);
-        if (!decision.IsAccepted)
-            return BinaryResponse.FromError(ServerOpContract.TooManyRequests(decision.RejectReason ?? "unknown"));
+        // Forwarded RESP and Native direct requests converge here only on local dispatch.
+        var meter = call.ClusterDirectHint?.Range != null ? _demand : null;
+        long started = meter == null ? 0 : Stopwatch.GetTimestamp();
+        long queued = 0;
+        var outcome = RangeClientOutcome.Failed;
+        WireMessage? payload = null;
+        try
+        {
+            var (decision, lease) = await _admission.AcquireAsync(operationName, call, call.RequestAborted).ConfigureAwait(false);
+            if (meter != null)
+                queued = Stopwatch.GetElapsedTime(started).Ticks;
+            if (!decision.IsAccepted)
+            {
+                outcome = RangeClientOutcome.Refused;
+                return BinaryResponse.FromError(ServerOpContract.TooManyRequests(decision.RejectReason ?? "unknown"));
+            }
 
-        using (lease)
-            return await InvokeAdmittedAsync(call, request, method).ConfigureAwait(false);
+            using (lease)
+            {
+                var response = await InvokeAdmittedAsync(call, request, method).ConfigureAwait(false);
+                outcome = RangeClientOutcome.Success;
+                payload = response.Payload;
+                return response;
+            }
+        }
+        catch (SquirixException error) when (meter != null && error.Code == SquirixErrorCode.CommitOutcomeUnknown)
+        {
+            outcome = RangeClientOutcome.Ambiguous;
+            throw;
+        }
+        catch (ServerCallException error) when (meter != null)
+        {
+            outcome = error.Message switch
+            {
+                "range_namespace_grant_exhausted" => RangeClientOutcome.LocalGrant,
+                "range_namespace_capacity_exhausted" => RangeClientOutcome.Capacity,
+                ServerOpContract.CommitOutcomeUnknownDetail => RangeClientOutcome.Ambiguous,
+                ServerOpContract.NoLeaderAuthorityDetail or ServerOpContract.LeaderChangedDetail => RangeClientOutcome.Refused,
+                _ when StaleRouteSignals.TryReadStale(error, out _) => RangeClientOutcome.Refused,
+                _ => error.RefusedBeforeAppend ? RangeClientOutcome.Refused : RangeClientOutcome.Failed,
+            };
+            throw;
+        }
+        finally
+        {
+            if (meter != null && call.DirectCall is { Hint.Range: { } range } direct &&
+                Guid.TryParseExact(direct.Hint.GroupId, "N", out var group))
+            {
+                long elapsed = Stopwatch.GetElapsedTime(started).Ticks;
+                var write = direct.Operation is not (BinaryOperation.GetEntry or BinaryOperation.GetValue or
+                    BinaryOperation.GetExpiration or BinaryOperation.GetDistributed);
+                long bytes = outcome == RangeClientOutcome.Success ? Measure(request, payload) : 0;
+                meter.Client(group, range.RangeId, range.Hash, write, bytes, elapsed, queued, outcome);
+            }
+        }
+    }
+
+    private static long Measure<TRequest>(TRequest request, WireMessage? response)
+    {
+        try
+        {
+            var message = request switch
+            {
+                WireMessage single => single,
+                ValueTuple<IAtomicSlotRemove, AtomicRemoveRequest> atomic => atomic.Item2,
+                _ => null,
+            };
+            return message == null ? -1 : (long)message.CalculateSize() + (response?.CalculateSize() ?? 0);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.IO.InvalidDataException or OverflowException)
+        {
+            return -1;
+        }
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
