@@ -21,6 +21,7 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <param name="LearnerProof">The verified catch-up barrier of a pending learner.</param>
 /// <param name="LearnerPromotion">The final committed configuration of the assigned learner.</param>
 /// <param name="Transfer">The conditional transition for a slot transfer.</param>
+/// <param name="Range">The version 2 range transition and expected catalog revision.</param>
 [Immutable]
 internal sealed record CatalogLogCommand(
     int Version,
@@ -37,13 +38,18 @@ internal sealed record CatalogLogCommand(
     CatalogLearnerPlan? Learner = null,
     CatalogLearnerProof? LearnerProof = null,
     CatalogLearnerPromotion? LearnerPromotion = null,
-    CatalogTransferCommand? Transfer = null)
+    CatalogTransferCommand? Transfer = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RangeCatalogCommand? Range = null)
 {
     internal const int CurrentVersion = 1;
+    internal const int RangeVersion = 2;
     internal const string GroupId = "cluster-catalog";
 
-    internal bool HasShape() => (Operation == CatalogOperation.Transfer || Transfer == null) && Operation switch
+    internal bool HasShape() => (Operation == CatalogOperation.Range || Range == null) &&
+        (Version != RangeVersion || Operation is not (CatalogOperation.PublishSlots or CatalogOperation.Transfer)) &&
+        (Operation == CatalogOperation.Transfer || Transfer == null) && Operation switch
     {
+        CatalogOperation.Range => Version == RangeVersion && HasNoAdmission() && HasNoPlacement() && Range?.HasShape() == true,
         CatalogOperation.Genesis => this is { GenesisDigest.Length: 64, Join: null, AuthenticatedNode: null } && HasNoPlacement(),
         CatalogOperation.Admit => this is { GenesisDigest: null, Join: not null, AuthenticatedNode.Length: > 0 } && HasNoPlacement(),
         CatalogOperation.DeclareGroup => HasNoAdmission() && this is { Plan: not null, Proof: null, InitialOwners.IsDefault: true, Learner: null, LearnerProof: null, LearnerPromotion: null },

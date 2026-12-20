@@ -92,7 +92,14 @@ public sealed class RangeCatalogCheckpointTests
         };
         RejectSuccessor(checkpoint, retired);
         var published = retired with { Routes = [replacement with { Owner = Target }, state.Routes[1]] };
-        checkpoint.ValidateSuccessor(checkpoint with { Revision = 14, Ranges = published });
+        RejectSuccessor(checkpoint, published);
+        var change = new RangeChange(Id(10), Id(81), 1, 1, [state.Routes[0]], [published.Routes[0]]);
+        var proof = new RangeDecision(change, 14, new(7, 2), new(8, 2), new string('b', 64), 15,
+            Applied: new(9, 2), Published: 16);
+        var proven = published with { Revision = 16, Metadata = published.Metadata with { Decisions = [proof] } };
+        var after = checkpoint with { Revision = 16, Ranges = proven };
+        after.Validate();
+        checkpoint.ValidateSuccessor(after);
     }
 
     /// <summary>Conserved totals alone cannot authorize reservation loss or misdirect a terminal credit.</summary>

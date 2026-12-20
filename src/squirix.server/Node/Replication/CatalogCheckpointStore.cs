@@ -45,6 +45,8 @@ internal sealed class CatalogCheckpointStore
 
     private readonly bool _rangeFormat;
 
+    internal bool RangeFormat => _rangeFormat;
+
     internal CatalogCheckpointStore(string dataDirectory, string? checkpointName = null, bool rangeFormat = false)
     {
         _rangeFormat = rangeFormat;
@@ -161,7 +163,7 @@ internal sealed class CatalogCheckpointStore
                 if (entry.LogIndex != position + 1)
                     throw new InvalidDataException("Catalog replay cannot cross a gap in the committed suffix.");
 
-                checkpoint = CatalogLogApply.Apply(checkpoint, genesis, in entry);
+                checkpoint = CatalogLogApply.Apply(checkpoint, genesis, in entry, _rangeFormat);
                 position = entry.LogIndex;
             }
 

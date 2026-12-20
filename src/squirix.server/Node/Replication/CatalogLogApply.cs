@@ -9,15 +9,30 @@ namespace Squirix.Server.Node.Replication;
 /// <summary>Applies one committed metadata record to the current immutable catalog view.</summary>
 internal static class CatalogLogApply
 {
-    internal static CatalogCheckpoint? Apply(CatalogCheckpoint? state, CatalogGenesisFile genesis, in FollowerLogEntry entry)
+    internal static CatalogCheckpoint Apply(CatalogCheckpoint? state, CatalogGenesisFile genesis, in FollowerLogEntry entry, bool rangeFormat = false)
     {
+        var next = Reduce(state, genesis, in entry, rangeFormat);
+        if (!rangeFormat)
+            return next;
+
+        var ranges = next.Ranges ?? new RangeCatalogState(0, [],
+            new RangeCatalogMetadata(new RangeCatalogPolicy(1, entry.LogIndex, true, false, 4000, 8000, 1), [], [], []));
+        return next with { Revision = entry.LogIndex, Ranges = ranges };
+    }
+
+    private static CatalogCheckpoint Reduce(CatalogCheckpoint? state, CatalogGenesisFile genesis, in FollowerLogEntry entry, bool rangeFormat)
+    {
+        if (state != null && (state.Ranges != null) != rangeFormat)
+            throw new InvalidDataException("A committed catalog cannot change format.");
+
         if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan))
             return ApplyVoting(state, genesis.Manifest, in entry);
         if (ReplicaEntryPolicy.IsLeaderNoop(in entry))
             return state ?? new CatalogCheckpoint(genesis.Manifest.ClusterId, entry.LogIndex, null, null);
 
         var command = CatalogLogCodec.Decode(in entry);
-        return command.ClusterId == genesis.Manifest.ClusterId && command.HasShape()
+        return command.Version == (rangeFormat ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion) &&
+            command.ClusterId == genesis.Manifest.ClusterId && command.HasShape()
             ? ApplyCatalogCommand(state, genesis, command)
             : throw new InvalidDataException("Catalog command targets a different cluster or has an invalid shape.");
     }
@@ -41,6 +56,9 @@ internal static class CatalogLogApply
                 CatalogOperation.DeclareGroup => DeclareGroup(state, membership, command),
                 CatalogOperation.GroupReady => MarkReady(state, membership, command),
                 CatalogOperation.PublishSlots => PublishSlots(state, command),
+                CatalogOperation.Range => RangeDecisionLedger.Apply(state, command.Range!, command.Index),
+                CatalogOperation.AssignLearner when RangeDecisionLedger.Uses(state, command.Learner!.GroupId) ||
+                    RangeGroupLifecycle.IsDraining(state, command.Learner.GroupId) => state,
                 CatalogOperation.AssignLearner when CatalogTransferLedger.Uses(state.Transfers, command.Learner!.GroupId) => state,
                 CatalogOperation.AssignLearner => state with { Groups = state.Groups?.AssignLearner(command.Learner, membership, command.Index) },
                 CatalogOperation.LearnerReady => state with { Groups = state.Groups?.RecordLearnerProof(command.LearnerProof!, membership, command.Index) },
@@ -64,7 +82,10 @@ internal static class CatalogLogApply
     private static CatalogCheckpoint PublishGenesis(CatalogCheckpoint? state, CatalogGenesisFile genesis, CatalogLogCommand command) =>
         state?.Membership != null
             ? state
-            : new CatalogCheckpoint(command.ClusterId, command.Index, null, CatalogMembership.Bootstrap(genesis.Manifest, command.Index));
+            : new CatalogCheckpoint(command.ClusterId, command.Index, null, CatalogMembership.Bootstrap(genesis.Manifest, command.Index))
+            {
+                Ranges = state?.Ranges,
+            };
 
     private static CatalogCheckpoint DeclareGroup(CatalogCheckpoint state, CatalogMembership membership, CatalogLogCommand command)
     {

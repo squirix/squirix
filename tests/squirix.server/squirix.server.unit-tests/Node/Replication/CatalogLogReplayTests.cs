@@ -11,6 +11,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -256,6 +257,51 @@ public sealed class CatalogLogReplayTests
         var entry = new FollowerLogEntry(configuration.Index, configuration.Term, ReplicaVotingRecordCodec.Encode(configuration));
         var request = new FollowerLogAppendRequest("a", configuration.Term, status.LastLogIndex, status.LastLogTerm, status.CommitIndex, new[] { entry });
         _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+    }
+
+    /// <summary>A new term and delayed abort cannot erase a committed geometry barrier or publish it prematurely.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RangeDecisionSurvivesNewTermAndCommittedReplay(CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-range-replay");
+        var genesis = await CreateGenesisAsync(directory, token);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        var plan = new CatalogGroupPlan(Id(30), Id(31), "a", ["a", "b", "c"]);
+        var root = new RangeRoute(Id(32), 0, RangeBoundaryCodec.EndOfSpace, plan.GroupId, 1);
+        var split = new RangeChange(Id(33), Id(34), 1, 1, [root],
+            [root with { Id = Id(35), End = 100, Epoch = 2 }, root with { Id = Id(36), Start = 100, Epoch = 2 }]);
+        var basis = new CatalogLogCommand(2, Cluster, 1, 1, CatalogOperation.Range, null, null, null);
+        await using (var log = OpenLog(directory))
+        {
+            await log.OpenSeededAsync(token);
+            await AppendAsync(log, Genesis(genesis, 1) with { Version = 2 }, 0, token);
+            await AppendAsync(log, basis with { Index = 2, Operation = CatalogOperation.DeclareGroup, Plan = plan }, 1, token);
+            await AppendAsync(log, basis with { Index = 3, Operation = CatalogOperation.GroupReady,
+                Proof = new CatalogGroupProof(plan.GroupId, plan.OperationId, 2, 2, 1) }, 2, token);
+            await AppendAsync(log, basis with { Index = 4,
+                Range = new(RangeCatalogAction.Initial, 3, Owners: [plan.GroupId], Ids: [root.Id]) }, 3, token);
+            await AppendAsync(log, basis with { Index = 5, Range = new(RangeCatalogAction.Reserve, 4, split) }, 4, token);
+            await AppendAsync(log, basis with { Index = 6, Range = new(RangeCatalogAction.Commit, 5, split,
+                Barrier: new(4, 2), Digest: new string('a', 64)) }, 5, token);
+            _ = await Assert.That(await store.ReplayCommittedAsync(log, genesis, token)).IsNull();
+            _ = await log.AdvanceCommitAsync(5, token);
+            var pending = await store.ReplayCommittedAsync(log, genesis, token);
+            _ = await Assert.That(pending!.Ranges!.Metadata.Decisions[0].Decision).IsEqualTo(0UL);
+            _ = await log.AdvanceCommitAsync(6, token);
+            await AppendAsync(log, basis with { Index = 7, Term = 2, Range = new(RangeCatalogAction.Abort, 6, split) }, 6, token);
+            _ = await log.AdvanceCommitAsync(7, token);
+        }
+
+        await using var reopened = OpenLog(directory);
+        await reopened.OpenAsync(token);
+        var checkpoint = await store.ReplayCommittedAsync(reopened, genesis, token);
+        var decision = checkpoint!.Ranges!.Metadata.Decisions[0];
+        _ = await Assert.That(checkpoint.Revision).IsEqualTo(7UL);
+        _ = await Assert.That(decision.Decision).IsEqualTo(6UL);
+        _ = await Assert.That(decision.Aborted).IsFalse();
+        _ = await Assert.That(decision.Released).IsEqualTo(0UL);
+        _ = await Assert.That(checkpoint.Ranges.Routes[0]).IsEqualTo(root);
     }
 
     private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken)

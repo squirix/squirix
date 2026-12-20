@@ -10,7 +10,9 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
 {
     internal void Validate(CatalogCheckpoint checkpoint)
     {
-        if (checkpoint.Slots != null || !checkpoint.Transfers.IsDefaultOrEmpty || checkpoint.Membership == null ||
+        if (checkpoint.Slots != null || !checkpoint.Transfers.IsDefaultOrEmpty ||
+            (checkpoint.Membership == null && (!Routes.IsEmpty || checkpoint.Groups != null || !Metadata.Capacity.IsEmpty ||
+                !Metadata.Overlays.IsEmpty || !Metadata.Decisions.IsEmpty || !Metadata.Retired.IsEmpty || !Metadata.Lifecycle.IsEmpty)) ||
             checkpoint.Groups?.Placements.Length > 256 || Revision > checkpoint.Revision || Routes.IsDefault ||
             Routes.IsEmpty != (Revision == 0) || (!Routes.IsEmpty && !RangeRouteMap.TryCreate(checkpoint.ClusterId, Revision, Routes.AsSpan(), out _)))
             throw new InvalidDataException("Invalid range catalog geometry or mixed catalog formats.");

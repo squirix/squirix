@@ -35,4 +35,7 @@ internal enum CatalogOperation
 
     /// <summary>Commits the metadata prefix held by the nonvoting learner.</summary>
     MetadataLearnerReady = 11,
+
+    /// <summary>Applies an exact range catalog transition.</summary>
+    Range = 12,
 }

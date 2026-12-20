@@ -46,6 +46,8 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
             Groups?.ValidateSlots(Slots);
 
         Ranges?.Validate(this);
+        RangeDecisionLedger.Validate(this);
+        RangeGroupLifecycle.Validate(this);
         CatalogTransferLedger.Validate(this);
     }
 
@@ -58,6 +60,9 @@ internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, Catalog
             throw new InvalidDataException("A catalog cannot change format during recovery.");
 
         Ranges?.ValidateSuccessor(next.Ranges!, ClusterId, Revision);
+        if (Ranges != null)
+            RangeDecisionLedger.ValidateSuccessor(Ranges, next.Ranges!, Revision, ClusterId);
+        RangeGroupLifecycle.ValidateSuccessor(this, next);
         ValidateMembershipSuccessor(next.Membership);
 
         CatalogMetadataVoting.ValidateSuccessor(MetadataVoting, next.MetadataVoting, Revision);

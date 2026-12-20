@@ -39,7 +39,9 @@ internal static class CatalogLogCodec
         try
         {
             var decoded = JsonSerializer.Deserialize(data[Marker.Length..], CatalogCheckpointJsonContext.Default.Command);
-            if (decoded is not { Version: CatalogLogCommand.CurrentVersion } || decoded.Index != entry.LogIndex || decoded.Term != entry.Term)
+            if (decoded is not { Version: CatalogLogCommand.CurrentVersion or CatalogLogCommand.RangeVersion } ||
+                decoded.Index != entry.LogIndex || decoded.Term != entry.Term ||
+                (decoded.Version == CatalogLogCommand.RangeVersion && !decoded.HasShape()))
                 return false;
 
             command = decoded;

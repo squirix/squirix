@@ -83,5 +83,5 @@ internal sealed class CatalogReplicaState
             PublishedRevision?.Notify(checkpoint.Revision);
     }
 
-    private CatalogCheckpoint DecodeImage(in GroupSnapshot snapshot) => CatalogCheckpointStore.DecodeSnapshot(_genesis.Manifest, in snapshot);
+    private CatalogCheckpoint DecodeImage(in GroupSnapshot snapshot) => CatalogCheckpointStore.DecodeSnapshot(_genesis.Manifest, in snapshot, _store.RangeFormat);
 }

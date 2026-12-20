@@ -29,6 +29,12 @@ internal sealed record RangeCatalogMetadata(
     ImmutableArray<RangeCatalogOverlay> Overlays,
     ImmutableArray<RangeCatalogCapacity> Capacity)
 {
+    [JsonRequired]
+    public ImmutableArray<RangeGroupLifecycle> Lifecycle { get; init; } = [];
+
+    [JsonRequired]
+    public ImmutableArray<RangeDecision> Decisions { get; init; } = [];
+
     internal void Validate(CatalogCheckpoint checkpoint, Dictionary<Guid, RangeRoute> active)
     {
         if (Policy.Version != 1 || Policy.Revision == 0 || Policy.Revision > checkpoint.Revision ||
