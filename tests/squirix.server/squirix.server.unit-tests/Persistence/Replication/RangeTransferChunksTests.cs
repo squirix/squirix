@@ -98,9 +98,103 @@ public sealed class RangeTransferChunksTests
         _ = await Assert.That(RangeTransferChunks.ValidateSuffix(prefix, anchor, replaced)).IsNull();
     }
 
+    /// <summary>A blocked append permits exactly the configured lookahead and retains its own bytes.</summary>
+    /// <param name="readAhead">Additional source frames allowed.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(1)]
+    [Arguments(3)]
+    public async Task ReadAheadPreservesBorrowedFrameAndOrder(int readAhead, CancellationToken token)
+    {
+        const int size = HandoffFields.ImageChunkBytes;
+        var image = new byte[(5 * size) + 1];
+        for (int i = 0; i < 6; i++)
+            image[i * size] = (byte)(i + 1);
+        using var source = new MemoryStream(image);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var transfer = RangeTransferChunks.SendAsync(Fence, source, image.Length, SendAsync, token, readAhead);
+        var started = calls;
+        var consumed = source.Position;
+        release.SetResult();
+        var result = await transfer;
+        _ = await Assert.That(started).IsEqualTo(1);
+        _ = await Assert.That(consumed).IsEqualTo((readAhead + 1L) * size);
+        _ = await Assert.That(calls).IsEqualTo(6);
+        _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(result, result, source, token)).IsTrue();
+
+        async ValueTask SendAsync(int sequence, ReadOnlyMemory<byte> bytes, string hash, CancellationToken cancellation)
+        {
+            var expected = calls++;
+            await release.Task.WaitAsync(cancellation);
+            _ = await Assert.That(sequence).IsEqualTo(expected);
+            _ = await Assert.That(bytes.Span[0]).IsEqualTo((byte)(expected + 1));
+            _ = await Assert.That(hash).IsEqualTo(ReplicaTargetStageDigest.Hash(bytes.Span));
+        }
+    }
+
+    /// <summary>Failed or cancelled staging must drain the outstanding borrowed read before the caller regains the stream.</summary>
+    /// <param name="cancel">Cancel the caller instead of failing the append.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FailedAppendDrainsPendingRead(bool cancel, CancellationToken token)
+    {
+        using var source = new BlockingSecondRead();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var calls = 0;
+        var transfer = RangeTransferChunks.SendAsync(Fence, source, source.Length, SendAsync, timeout.Token, 3);
+        if (cancel)
+            _ = await Assert.That(async () => { _ = await transfer; }).Throws<OperationCanceledException>();
+        else
+            _ = await Assert.That(async () => { _ = await transfer; }).Throws<IOException>();
+        _ = await Assert.That(calls).IsEqualTo(1);
+        _ = await Assert.That(source.Drained).IsTrue();
+
+        ValueTask SendAsync(int sequence, ReadOnlyMemory<byte> bytes, string hash, CancellationToken cancellation)
+        {
+            calls++;
+            if (cancel)
+            {
+                timeout.Cancel();
+                cancellation.ThrowIfCancellationRequested();
+            }
+
+            throw new IOException("Append rejected.");
+        }
+    }
+
     private static RangeTransferRecord Seal(RangeTransferManifest manifest)
     {
         var seal = new HandoffLogPosition((ulong)manifest.Count + 1, 2);
         return new RangeTransferRecord(Identity, seal, RangeTransferStep.Seal, Position, manifest.Count, manifest.Digest, Seal: seal);
+    }
+
+    private sealed class BlockingSecondRead : MemoryStream
+    {
+        internal BlockingSecondRead()
+            : base(new byte[(3 * HandoffFields.ImageChunkBytes) + 1])
+        {
+        }
+
+        internal bool Drained { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position == 0)
+                return await base.ReadAsync(buffer, cancellationToken);
+
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                return 0;
+            }
+            finally
+            {
+                Drained = true;
+            }
+        }
     }
 }

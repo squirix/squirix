@@ -37,11 +37,13 @@ internal sealed class RangeTransferChunks
     // The caller pins a dedicated source view. The send callback borrows the buffer until its await completes.
     internal static ValueTask<RangeTransferManifest> SendAsync(
         RangeTransferRecord fence, Stream source, long length,
-        Func<int, ReadOnlyMemory<byte>, string, CancellationToken, ValueTask> send, CancellationToken token)
+        Func<int, ReadOnlyMemory<byte>, string, CancellationToken, ValueTask> send, CancellationToken token, int readAhead = 1)
     {
         RequireFence(fence);
         ArgumentNullException.ThrowIfNull(send);
-        return StreamAsync(fence.Identity, fence.Position, source, length, send, token);
+        ArgumentOutOfRangeException.ThrowIfLessThan(readAhead, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(readAhead, 3);
+        return StreamAsync(fence.Identity, fence.Position, source, length, send, token, readAhead);
     }
 
     internal async ValueTask AppendAsync(RangeTransferRecord record, HandoffLogPosition expected, CancellationToken token)
@@ -149,39 +151,81 @@ internal sealed class RangeTransferChunks
 
     private static async ValueTask<RangeTransferManifest> StreamAsync(
         RangeTransferIdentity identity, HandoffLogPosition freeze, Stream source, long length,
-        Func<int, ReadOnlyMemory<byte>, string, CancellationToken, ValueTask>? send, CancellationToken token)
+        Func<int, ReadOnlyMemory<byte>, string, CancellationToken, ValueTask>? send, CancellationToken token, int readAhead = 0)
     {
         if (length < 0 || length > (long)int.MaxValue * ImageChunkBytes)
             throw new InvalidDataException("Unsupported range image length.");
 
-        var buffer = ArrayPool<byte>.Shared.Rent(ImageChunkBytes);
+        var count = checked((int)((length + ImageChunkBytes - 1) / ImageChunkBytes));
+        var width = Math.Clamp(count, 1, readAhead + 1);
+        using var window = width > 1 ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+        var buffers = new byte[width][];
+        var reads = new Task[width];
+        Task tail = Task.CompletedTask;
         try
         {
             var digest = ReplicaTargetStageDigest.Empty;
-            var count = 0;
-            long remaining = length;
-            while (remaining > 0)
+            for (var i = 0; i < width; i++)
             {
+                buffers[i] = ArrayPool<byte>.Shared.Rent(ImageChunkBytes);
+                if (width > 1)
+                    reads[i] = tail = ReadAfterAsync(tail, Part(i), window!.Token);
+            }
+
+            for (var sequence = 0; sequence < count; sequence++)
+            {
+                var cell = sequence % width;
+                var part = Part(sequence);
+                if (width == 1)
+                    await source.ReadExactlyAsync(part, token).ConfigureAwait(false);
+                else
+                    await reads[cell].ConfigureAwait(false);
+
                 token.ThrowIfCancellationRequested();
-                var part = buffer.AsMemory(0, (int)Math.Min(remaining, ImageChunkBytes));
-                await source.ReadExactlyAsync(part, token).ConfigureAwait(false);
                 var hash = ReplicaTargetStageDigest.Hash(part.Span);
                 digest = ReplicaTargetStageDigest.Extend(digest, hash);
                 if (send != null)
-                    await send(count, part, hash, token).ConfigureAwait(false);
-                count++;
-                remaining -= part.Length;
+                    await send(sequence, part, hash, token).ConfigureAwait(false);
+
+                // Only recycle a frame once its durable append has stopped borrowing it.
+                if (width > 1 && sequence < count - width)
+                    reads[cell] = tail = ReadAfterAsync(tail, Part(sequence + width), window!.Token);
             }
 
             token.ThrowIfCancellationRequested();
-            if (await source.ReadAsync(buffer.AsMemory(0, 1), token).ConfigureAwait(false) != 0)
+            if (await source.ReadAsync(buffers[0].AsMemory(0, 1), token).ConfigureAwait(false) != 0)
                 throw new InvalidDataException("Trailing bytes after the range export.");
 
             return new RangeTransferManifest(identity, freeze, length, count, digest);
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            try
+            {
+                if (!tail.IsCompleted)
+                    await window!.CancelAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                // A failed send wins over a speculative read failure. Drain even if cancellation callbacks throw.
+                await tail.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                foreach (var buffer in buffers)
+                {
+                    if (buffer != null)
+                        ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+                }
+            }
+        }
+
+        Memory<byte> Part(int index) =>
+            buffers[index % width].AsMemory(0, (int)Math.Min(length - ((long)index * ImageChunkBytes), ImageChunkBytes));
+
+        // A Stream has one cursor. Serialize reads with each other while overlapping them with the current send.
+        async Task ReadAfterAsync(Task previous, Memory<byte> destination, CancellationToken cancellation)
+        {
+            await previous.ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+            await source.ReadExactlyAsync(destination, cancellation).ConfigureAwait(false);
         }
     }
 

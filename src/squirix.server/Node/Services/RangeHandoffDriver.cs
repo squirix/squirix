@@ -28,7 +28,7 @@ internal sealed class RangeHandoffDriver
     // Only authenticated leaders may implement these calls. Null denotes a proven absent attempt, never an unavailable peer.
     internal sealed record Peers(
         Func<Guid, RangeTransferIdentity, CancellationToken, Task<RangeTransferRecord?>> ReadAsync,
-        Func<RangeTransferRecord, CancellationToken, Task<RangeTransferRecord>> AppendAsync,
+        Func<RangeTransferRecord, bool, CancellationToken, Task<RangeTransferRecord>> AppendAsync,
         Func<CatalogLogCommand, CancellationToken, Task<CatalogCheckpoint>> DecideAsync,
         Func<RangeTransferRecord, CancellationToken, Task<Stream>> ExportAsync);
 
@@ -39,7 +39,7 @@ internal sealed class RangeHandoffDriver
 
         return new Peers(
             (group, id, token) => ReadLocalAsync(Require(group.ToString("N")), group, id, token),
-            (command, token) => Require(command.Group.ToString("N")).CommitRangeTransferAsync(command, token),
+            (command, _, token) => Require(command.Group.ToString("N")).CommitRangeTransferAsync(command, token),
             (command, token) => Require(CatalogLogCommand.GroupId).CommitCatalogAsync(command, token),
             export);
     }
@@ -85,7 +85,7 @@ internal sealed class RangeHandoffDriver
             var step = RangeHandoffProgress.Next(catalog, id, source, target, null);
             if (step == Step.Copy)
             {
-                export = await CopyAsync(source!, target, true, token).ConfigureAwait(false);
+                export = await CopyAsync(source!, target, true, lease.ReadAhead, token).ConfigureAwait(false);
                 var seal = new RangeTransferRecord(id, default, RangeTransferStep.Seal, source!.Position, export.Count, export.Digest);
                 await AppendAsync(seal, token).ConfigureAwait(false);
                 return true;
@@ -96,7 +96,7 @@ internal sealed class RangeHandoffDriver
                 target is { Step: RangeTransferStep.Seal } && source.Identity == id && target.Identity == id &&
                 source.Position == source.Freeze && target.Freeze == source.Position)
             {
-                export = await CopyAsync(source, null, false, token).ConfigureAwait(false);
+                export = await CopyAsync(source, null, false, 1, token).ConfigureAwait(false);
                 step = RangeHandoffProgress.Next(catalog, id, source, target, export);
             }
 
@@ -118,7 +118,7 @@ internal sealed class RangeHandoffDriver
                 };
             }
 
-            await AppendAsync(RangeHandoffProgress.ParticipantStep(catalog, id, source, target), token).ConfigureAwait(false);
+            await AppendAsync(RangeHandoffProgress.ParticipantStep(catalog, id, source, target), token, step == Step.Freeze && lease.AllowPrecopy).ConfigureAwait(false);
             return true;
         }
     }
@@ -156,7 +156,7 @@ internal sealed class RangeHandoffDriver
     }
 
     private async Task<RangeTransferManifest> CopyAsync(RangeTransferRecord source, RangeTransferRecord? previous,
-        bool send, CancellationToken token)
+        bool send, int readAhead, CancellationToken token)
     {
         await using var stream = await _peers.ExportAsync(source, token).ConfigureAwait(false);
         var resume = previous?.Sequence ?? 0;
@@ -179,14 +179,14 @@ internal sealed class RangeHandoffDriver
 
             var chunk = new RangeTransferRecord(source.Identity, default, RangeTransferStep.Chunk, source.Position, sequence, digest, bytes);
             await AppendAsync(chunk, cancellation).ConfigureAwait(false);
-        }, token).ConfigureAwait(false);
+        }, token, readAhead).ConfigureAwait(false);
 
         return manifest.Count >= resume ? manifest : throw new InvalidDataException("The export is shorter than its committed prefix.");
     }
 
-    private async Task AppendAsync(RangeTransferRecord proposal, CancellationToken token)
+    private async Task AppendAsync(RangeTransferRecord proposal, CancellationToken token, bool precopy = false)
     {
-        var result = await _peers.AppendAsync(proposal, token).ConfigureAwait(false);
+        var result = await _peers.AppendAsync(proposal, precopy, token).ConfigureAwait(false);
         var expected = proposal with
         {
             Position = result.Position,

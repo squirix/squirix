@@ -19,13 +19,13 @@ internal sealed partial class CatalogHandoffPeerClient
     internal RangeHandoffDriver.Peers RangePeers(CatalogHostState catalog, ReplicaGroupCommitters committers) =>
         new(
             async (group, id, token) => (await DiscoverAsync(catalog, group, id, token).ConfigureAwait(false)).Frame.Record,
-            async (command, token) =>
+            async (command, precopy, token) =>
             {
                 var leader = await DiscoverAsync(catalog, command.Group, command.Identity, token).ConfigureAwait(false);
                 var request = new RangePeerFrame
                 {
                     Action = RangePeerAction.Append, Group = command.Group, Identity = command.Identity,
-                    Record = command, Term = leader.Frame.Term,
+                    Record = command, Term = leader.Frame.Term, Precopy = precopy,
                 };
                 var receipt = await ContactRangeAsync(leader.Node, request, token).ConfigureAwait(false);
                 return receipt?.Record ?? throw ServerOpContract.CommitOutcomeUnknown();

@@ -31,6 +31,7 @@ internal sealed class RangePeerFrame : WireMessage
     internal required Guid Group { get; init; }
     internal required RangeTransferIdentity Identity { get; init; }
     internal RangeTransferRecord? Record { get; init; }
+    internal bool Precopy { get; init; }
     internal ulong Term { get; init; }
     internal int Part { get; init; }
     internal long Length { get; init; }
@@ -40,6 +41,7 @@ internal sealed class RangePeerFrame : WireMessage
     internal static bool HasMarker(ReadOnlySpan<byte> body) => body.StartsWith("SQR3"u8);
 
     internal bool IsRequest() => Identity.IsValid() && Identity.Start == Identity.Parent.Start && Identity.End == Identity.Parent.End &&
+        (!Precopy || (Action == RangePeerAction.Append && Record?.Step == RangeTransferStep.Freeze)) &&
         (Group == Identity.Parent.Owner || Group == Identity.Target) && Length == 0 && Bytes.IsEmpty && Action switch
         {
             RangePeerAction.Read => Record == null && Term == 0 && Part == 0 && Session == Guid.Empty,
@@ -58,6 +60,7 @@ internal sealed class RangePeerFrame : WireMessage
         writer.Raw("SQR3"u8);
         writer.Byte(1);
         writer.Byte((byte)Action);
+        writer.Boolean(Precopy);
         WriteGuid(ref writer, Group);
         writer.Unsigned(Term);
         writer.Unsigned(checked((ulong)Part));
@@ -100,6 +103,7 @@ internal sealed class RangePeerFrame : WireMessage
             throw new InvalidDataException("Invalid range peer envelope.");
 
         var action = (RangePeerAction)reader.Byte();
+        bool precopy = reader.Boolean();
         var group = ReadGuid(ref reader);
         var term = reader.Unsigned();
         var part = checked((int)reader.Unsigned());
@@ -141,7 +145,7 @@ internal sealed class RangePeerFrame : WireMessage
         return new RangePeerFrame
         {
             Action = action, Group = group, Identity = id, Record = record, Term = term, Part = part,
-            Length = length, Session = session, Bytes = bytes,
+            Length = length, Session = session, Bytes = bytes, Precopy = precopy,
         };
     }
 }

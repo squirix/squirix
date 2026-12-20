@@ -31,6 +31,7 @@ public sealed class RangePeerFrameTests
         var bytes = Frame(4, command).ToByteArray();
         var parsed = RangePeerFrame.Parser.ParseFrom(bytes);
         _ = await Assert.That(parsed.IsRequest()).IsTrue();
+        _ = await Assert.That(parsed.Precopy).IsTrue();
         _ = await Assert.That(parsed.Identity).IsEqualTo(Identity);
         _ = await Assert.That(parsed.Record).IsEqualTo(command);
         _ = await Assert.That(Frame(0, command).IsRequest()).IsFalse();
@@ -41,7 +42,7 @@ public sealed class RangePeerFrameTests
 
         static RangePeerFrame Frame(ulong term, RangeTransferRecord record) => new()
         {
-            Identity = Identity, Group = Identity.Parent.Owner, Term = term, Action = RangePeerAction.Append, Record = record,
+            Identity = Identity, Group = Identity.Parent.Owner, Term = term, Action = RangePeerAction.Append, Record = record, Precopy = true,
         };
     }
 

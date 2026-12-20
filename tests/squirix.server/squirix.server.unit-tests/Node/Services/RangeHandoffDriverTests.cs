@@ -153,7 +153,7 @@ public sealed class RangeHandoffDriverTests
             return Task.FromResult(latest);
         }
 
-        private Task<RangeTransferRecord> AppendAsync(RangeTransferRecord command, CancellationToken token)
+        private Task<RangeTransferRecord> AppendAsync(RangeTransferRecord command, bool precopy, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             var log = command.Group == Source ? _source : _target;

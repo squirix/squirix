@@ -35,7 +35,7 @@ public sealed class RangeHandoffWorkerTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int reads = 0;
         bool stopped = false;
-        var peers = new RangeHandoffDriver.Peers(ReadAsync, (_, _) => throw new InvalidOperationException(),
+        var peers = new RangeHandoffDriver.Peers(ReadAsync, (_, _, _) => throw new InvalidOperationException(),
             (_, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException());
         var worker = new RangeHandoffWorker(clock, "a", 0, peers);
         var running = worker.RunAsync(() => catalog, () => HandoffPressure.Foreground, term.Token);

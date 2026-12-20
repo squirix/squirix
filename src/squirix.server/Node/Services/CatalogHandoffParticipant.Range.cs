@@ -49,7 +49,7 @@ internal sealed partial class CatalogHandoffParticipant
         long length = 0;
         if (request.Action == RangePeerAction.Append)
         {
-            if (request.Record!.Step == RangeTransferStep.Freeze && record == null &&
+            if (request.Precopy && request.Record!.Step == RangeTransferStep.Freeze && record == null &&
                 leader.Applier.RangeParticipant is RangeParticipant source)
             {
                 await source.PrepareAsync(request.Identity, token).ConfigureAwait(false);
