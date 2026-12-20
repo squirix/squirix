@@ -19,6 +19,7 @@ internal static class CatalogLogApply
             new RangeCatalogMetadata(new RangeCatalogPolicy(1, entry.LogIndex, true, false, 4000, 8000, 1), [], [], [])
             {
                 Budget = genesis.Manifest.PlacementBudget,
+                NamespaceQuota = RangeNamespaceQuota.From(genesis.Manifest),
             });
         return next with { Revision = entry.LogIndex, Ranges = ranges };
     }

@@ -35,12 +35,13 @@ internal readonly record struct ReplicaEntryPolicy
         record.OutcomePayload.Span.SequenceEqual("\0\0\0\0\0"u8);
 
     internal static bool IsControlRecord(ReadOnlySpan<byte> payload) =>
-        IsRangeTransfer(payload) || RangeGeometryRecord.HasMarker(payload) ||
+        IsRangeTransfer(payload) || RangeGeometryRecord.HasMarker(payload) || RangeRetryRecord.HasMarker(payload) ||
         ReplicaVotingRecordCodec.HasMarker(payload) || CatalogLogCodec.HasMarker(payload) ||
         ReplicaSourceHandoffCodec.HasMarker(payload) || ReplicaTargetStageCodec.HasMarker(payload);
 
     internal static bool IsRangeTransfer(ReadOnlySpan<byte> payload) =>
-        payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] != 0 && !RangeGeometryRecord.HasMarker(payload);
+        payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] != 0 &&
+        !RangeGeometryRecord.HasMarker(payload) && !RangeRetryRecord.HasMarker(payload);
 
     internal bool IsCatalogGroup(string group) => IsDynamic && string.Equals(group, CatalogLogCommand.GroupId, StringComparison.Ordinal);
 
@@ -50,12 +51,27 @@ internal readonly record struct ReplicaEntryPolicy
         return IsDynamic switch
         {
             true when ReplicaVotingRecordCodec.HasMarker(payload) => IsVotingRecord(in entry),
+            true when RangeRetryRecord.HasMarker(payload) => _rangeFormat && IsRetryCollection(groupId, in entry),
             true when RangeGeometryRecord.HasMarker(payload) => _rangeFormat && IsGeometry(groupId, in entry),
             true when IsRangeTransfer(payload) => _rangeFormat && IsRangeParticipant(groupId, in entry),
             true when ReplicaSourceHandoffCodec.HasMarker(payload) => !_rangeFormat && IsSourceHandoffRecord(groupId, in entry),
             true when ReplicaTargetStageCodec.HasMarker(payload) => !_rangeFormat && IsTargetStageRecord(groupId, in entry),
             _ => IsGroupRecord(groupId, in entry),
         };
+    }
+
+    private bool IsRetryCollection(string groupId, in FollowerLogEntry entry)
+    {
+        try
+        {
+            var record = RangeRetryRecord.Decode(entry.PayloadSpan);
+            return record.Position.Index == entry.LogIndex && record.Position.Term == entry.Term &&
+                record.Cluster == _clusterId && Guid.TryParseExact(groupId, "N", out var group) && record.Group == group;
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
     }
 
     private bool IsGeometry(string groupId, in FollowerLogEntry entry)

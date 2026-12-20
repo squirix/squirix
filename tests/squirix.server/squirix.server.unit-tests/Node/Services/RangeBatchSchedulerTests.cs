@@ -17,6 +17,72 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Permits for concurrent steps are independent of Raft authority.</summary>
 public sealed class RangeBatchSchedulerTests
 {
+    /// <summary>AR34: every shared voter stores both the source spool and target stage until cleanup.</summary>
+    [Test]
+    public async Task ReservesBothCopiesUntilCleanupAcrossTenures()
+    {
+        var state = Catalog();
+        var ranges = state.Ranges!;
+        var budget = ranges.Metadata.Budget!;
+        var host = budget.Hosts[1] with { Reserved = new(0, 71, 0, 0, 0) };
+        budget = budget with { Hosts = budget.Hosts.SetItem(1, host) };
+        state = state with { Ranges = ranges with { Metadata = ranges.Metadata with { Budget = budget } } };
+        var first = Candidate(state, 0, 1);
+        var reverse = Candidate(state, 1, 0);
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var scheduler = new RangeBatchScheduler(clock, 4);
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            scheduler.Observe(true, HandoffPressure.None);
+        }
+
+        using (Take(scheduler, state, first))
+        {
+            _ = await Assert.That(scheduler.TryAcquire(state, [reverse], "a", out _)).IsFalse();
+            using var independent = Take(scheduler, state, Candidate(state, 3, 4));
+        }
+
+        var pending = Reserve(state, first);
+        _ = await Assert.That(pending.Revision).IsEqualTo(state.Revision + 1);
+        _ = await Assert.That(Reserve(pending, reverse).Revision).IsEqualTo(pending.Revision);
+        var change = pending.Ranges!.Metadata.Decisions[0].Change;
+        var aborted = RangeDecisionLedger.Apply(pending, new(RangeCatalogAction.Abort, pending.Revision, change), pending.Revision + 1, 3);
+        _ = await Assert.That(aborted.Ranges!.Metadata.Decisions[0].Aborted).IsTrue();
+        _ = await Assert.That(Reserve(aborted, reverse).Revision).IsEqualTo(aborted.Revision);
+        var successor = new RangeBatchScheduler(TimeProvider.System);
+        using (Take(successor, aborted, first with { Phase = Phase.Decided }))
+            _ = await Assert.That(budget.FitsExisting(aborted)).IsTrue();
+
+        var cleaned = RangeDecisionLedger.Apply(aborted,
+            new(RangeCatalogAction.Release, aborted.Revision, change, Decision: aborted.Revision, Cleanup: new(4, 2)), aborted.Revision + 1, 3);
+        _ = await Assert.That(Reserve(cleaned, reverse).Revision).IsEqualTo(cleaned.Revision + 1);
+    }
+
+    /// <summary>AR34: peer rebuild remains available under speculative and outbound snapshot pressure.</summary>
+    [Test]
+    public async Task SnapshotAndRepairReservationsAreIndependent()
+    {
+        var host = new RangeHostWork();
+        using var snapshot = host.Snapshot.TryEnter() ?? throw new InvalidOperationException();
+        _ = await Assert.That(host.Snapshot.TryEnter()).IsNull();
+        using var first = host.Precopy.TryEnter();
+        using var second = host.Precopy.TryEnter();
+        using var third = host.Precopy.TryEnter();
+        using var fourth = host.Precopy.TryEnter();
+        _ = await Assert.That(host.Precopy.TryEnter()).IsNull();
+        using var mandatory = host.Export.TryEnter();
+        _ = await Assert.That(mandatory).IsNotNull();
+        using var inbound = host.Rebuild.TryEnter();
+        _ = await Assert.That(inbound).IsNotNull();
+        _ = await Assert.That(host.Rebuild.TryEnter()).IsNull();
+        snapshot.Dispose();
+        using var repair = host.Snapshot.TryEnter();
+        _ = await Assert.That(repair).IsNotNull();
+        snapshot.Dispose();
+        _ = await Assert.That(host.Snapshot.TryEnter()).IsNull();
+    }
+
     /// <summary>A blocked sender cannot consume the next group's permit or release somebody else's work.</summary>
     [Test]
     public async Task ReverseAndIndependentPermitsSurviveStalledSender()

@@ -19,7 +19,14 @@ internal static class RangePayloadEffects
         RequireApplied(image, activation, RangeTransferStep.Activate, replay);
         var interval = activation.Identity;
         var bounds = new RangeBatchFrontier.Bounds(interval);
+        if (image.Quota is { } quota)
+        {
+            foreach (var source in payload.SourceGrants)
+                image = quota.Materialize(image, source.Cache);
+        }
+
         var policies = CheckPolicies(image, payload.SourceGrants, activation);
+        image = RangeOccupiedCharges.Credit(image, activation, payload);
         var floors = MergeFloors(image.Floors, payload.Floors, interval);
         var receipts = new List<GroupIdempotencyRecord>(image.Receipts);
         var imports = new List<RangeReceiptImport>(image.Imports);
@@ -57,7 +64,8 @@ internal static class RangePayloadEffects
     internal static RangeGroupImage Retire(RangeGroupImage image, RangeTransferRecord retirement) =>
         Retire(image, retirement, image.Restore());
 
-    internal static RangeGroupImage Retire(RangeGroupImage image, RangeTransferRecord retirement, RangeTransferReplay replay)
+    internal static RangeGroupImage Retire(
+        RangeGroupImage image, RangeTransferRecord retirement, RangeTransferReplay replay, GroupIdempotencyState? outcomes = null)
     {
         RequireApplied(image, retirement, RangeTransferStep.Retire, replay);
         var bounds = new RangeBatchFrontier.Bounds(retirement.Identity);
@@ -73,7 +81,10 @@ internal static class RangePayloadEffects
             var imported = origins.TryGetValue(i, out var origin);
             var position = imported ? origin.Activation : new HandoffLogPosition(receipt.LogIndex, receipt.Term);
             if (retirement.Freeze.Follows(position) && bounds.Contains(RangeBatchFrontier.ReceiptPosition(receipt)))
+            {
+                outcomes?.ForgetCollected(in receipt);
                 continue;
+            }
 
             if (imported)
                 imports.Add(origin with { Receipt = receipts.Count });
@@ -106,7 +117,7 @@ internal static class RangePayloadEffects
         {
             if (!policies.Add(grant.Cache) || !local.TryGetValue(grant.Cache, out var target) ||
                 grant.Configuration == 0 || target.Configuration != grant.Configuration ||
-                grant.Capacity <= 0 || target.Capacity != grant.Capacity)
+                (grant.Capacity <= 0 && image.Quota?.Limit != 0) || target.Capacity != grant.Capacity)
                 throw new InvalidDataException("Source and target namespace policies differ.");
 
             foreach (var move in grant.History)

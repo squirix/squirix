@@ -64,7 +64,7 @@ internal sealed class ReplicaGroupAppliers
             Owners = owners,
             RangeCluster = groupId == CatalogLogCommand.GroupId ? null : cluster,
             RangeParticipant = cluster.HasValue && catalog != null && payload != null && Guid.TryParseExact(groupId, "N", out var data)
-                ? new RangeParticipant(cluster.Value, data, catalog, payload, PersistRangeSourceAsync)
+                ? new RangeParticipant(cluster.Value, data, catalog, payload, PersistRangeSourceAsync) { Work = RangeWork }
                 : null,
             SourceAuthority = preview && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
                 ? new ReplicaSourceAuthority(owners as ISlotEpochAuthority, groupId)
@@ -87,6 +87,8 @@ internal sealed class ReplicaGroupAppliers
 
     /// <summary>Gets the identifiers of the served groups, in registry order.</summary>
     internal IReadOnlyList<string> GroupIds => _registry.GroupIds;
+
+    internal RangeHostWork RangeWork { get; } = new();
 
     /// <summary>Gets the identifier of this node, the node label of the metrics.</summary>
     internal string NodeId { get; }

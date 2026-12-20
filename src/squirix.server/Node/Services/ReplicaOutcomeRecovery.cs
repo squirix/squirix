@@ -148,6 +148,14 @@ internal static class ReplicaOutcomeRecovery
             if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
                 return ValidateVotingRecord(logIndex, term, payload.Span);
 
+            if (RangeRetryRecord.HasMarker(payload.Span))
+            {
+                var collection = RangeRetryRecord.Decode(payload.Span);
+                return collection.Position.Index == logIndex && collection.Position.Term == term
+                    ? true
+                    : throw new InvalidDataException("A committed receipt collection has a different log position.");
+            }
+
             if (RangeGeometryRecord.HasMarker(payload.Span))
             {
                 var geometry = RangeGeometryRecord.Decode(payload.Span);

@@ -31,6 +31,16 @@ internal static class RangeGrantCheckpoint
             writer.Unsigned((ulong)grant.Initial);
             writer.Unsigned((ulong)grant.Effective);
             writer.Unsigned((ulong)grant.Charged);
+            writer.ItemCount(grant.Occupied.Length, Limit / 20);
+            foreach (var occupied in grant.Occupied)
+            {
+                WriteGuid(ref writer, occupied.Attempt);
+                WritePosition(ref writer, occupied.Position);
+                writer.Byte((byte)occupied.Step);
+                writer.Unsigned((ulong)occupied.Units);
+                Require(writer.Written <= Limit);
+            }
+
             writer.ItemCount(grant.History.Length, Limit / 48);
             foreach (var move in grant.History)
             {
@@ -77,6 +87,14 @@ internal static class RangeGrantCheckpoint
                 int initial = int.CreateChecked(reader.Unsigned());
                 int effective = int.CreateChecked(reader.Unsigned());
                 int charged = int.CreateChecked(reader.Unsigned());
+                var occupied = new List<RangeOccupiedMove>();
+                int movements = reader.ItemCount(reader.Remaining / 20);
+                for (int j = 0; j < movements; j++)
+                {
+                    occupied.Add(new RangeOccupiedMove(ReadGuid(ref reader), ReadPosition(ref reader),
+                        (RangeTransferStep)reader.Byte(), int.CreateChecked(reader.Unsigned())));
+                }
+
                 int length = reader.ItemCount(reader.Remaining / 48);
                 var history = new List<RangeGrantOperation>();
                 for (int j = 0; j < length; j++)
@@ -88,7 +106,7 @@ internal static class RangeGrantCheckpoint
                         ReadOptionalPosition(ref reader), reader.Boolean(), ReadOptionalPosition(ref reader), ReadPosition(ref reader)));
                 }
 
-                grants.Add(new RangeGrantState(cache, configuration, capacity, initial, effective, charged, [.. history]));
+                grants.Add(new RangeGrantState(cache, configuration, capacity, initial, effective, charged, [.. history]) { Occupied = [.. occupied] });
             }
 
             Require(reader.Remaining == 0);
@@ -110,7 +128,8 @@ internal static class RangeGrantCheckpoint
         foreach (var grant in grants)
         {
             Require(!string.IsNullOrWhiteSpace(grant.Cache) && caches.Add(grant.Cache) && grant.Configuration > 0 &&
-                    grant.Capacity > 0 && grant.Initial >= 0 && grant.Initial <= grant.Capacity &&
+                    (grant.Capacity > 0 || (grant.Capacity == 0 && grant.History.Length == 0)) &&
+                    grant.Initial >= 0 && grant.Initial <= grant.Capacity &&
                     grant.Charged >= 0 && grant.Charged <= grant.Effective);
             long balance = grant.Initial;
             RangeGrantOperation? previous = null;
@@ -145,7 +164,8 @@ internal static class RangeGrantCheckpoint
                 revision++;
             }
 
-            Require(balance == grant.Effective);
+            balance += RangeOccupiedMove.Validate(grant, applied);
+            Require(balance == grant.Effective && balance <= grant.Capacity);
         }
     }
 

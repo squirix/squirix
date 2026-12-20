@@ -116,7 +116,7 @@ internal sealed class RangeBatchScheduler
             (work.Phase != Phase.Fresh && work.Phase != Phase.Continuation) ||
             (work.Phase == Phase.Fresh) != (id.After == null) ||
             !ranges.Routes.AsSpan().Contains(id.Parent) || RangeGroupLifecycle.IsDraining(catalog, id.Target) ||
-            ranges.Metadata.Budget?.FitsExisting(catalog) != true)
+            ranges.Metadata.Budget is not { } budget)
             return false;
 
         var proposed = new RangeChange(id.Plan, id.Attempt, id.SourceConfiguration, id.TargetConfiguration,
@@ -141,14 +141,22 @@ internal sealed class RangeBatchScheduler
                 reserved++;
         }
 
+        Span<(Guid Source, Guid Target)> pending = stackalloc (Guid, Guid)[5];
+        pending[0] = (id.Parent.Owner, id.Target);
+        int count = 1;
         foreach (var active in _active)
         {
+            var other = active.Work.Identity;
             if (active.Work.Phase is Phase.Fresh or Phase.Continuation &&
-                RangeHandoffProof.Find(catalog, active.Work.Identity) == null)
+                RangeHandoffProof.Find(catalog, other) == null)
+            {
+                pending[count++] = (other.Parent.Owner, other.Target);
                 reserved++;
+            }
         }
 
-        return reserved < Math.Min(_throttle.Limit, ranges.Metadata.Policy.Concurrency);
+        return reserved < Math.Min(_throttle.Limit, ranges.Metadata.Policy.Concurrency) &&
+            budget.AllowsTransfers(catalog, pending[..count]);
 
         bool Ready(Guid group, ulong configuration) =>
             catalog.Groups!.FindPlacement(group) is { Proof: { } proof, Learner: not { Promotion: null } } placement &&

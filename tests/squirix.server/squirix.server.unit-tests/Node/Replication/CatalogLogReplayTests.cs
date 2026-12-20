@@ -285,12 +285,16 @@ public sealed class CatalogLogReplayTests
             await AppendAsync(log, basis with { Index = 4,
                 Range = new(RangeCatalogAction.Initial, 3, Owners: [plan.GroupId], Ids: [root.Id]) }, 3, token);
             await AppendAsync(log, basis with { Index = 5, Range = new(RangeCatalogAction.Reserve, 4, split) }, 4, token);
+            var fence = new RangeGeometryRecord(Cluster, split, 5, RangeGeometryStep.Fence, new(4, 2), new(4, 2));
             await AppendAsync(log, basis with { Index = 6, Range = new(RangeCatalogAction.Commit, 5, split,
-                Barrier: new(4, 2), Digest: new string('a', 64)) }, 5, token);
+                Barrier: fence.Position, Digest: fence.FenceDigest()) }, 5, token);
             _ = await Assert.That(await store.ReplayCommittedAsync(log, genesis, token)).IsNull();
             _ = await log.AdvanceCommitAsync(5, token);
             var pending = await store.ReplayCommittedAsync(log, genesis, token);
             _ = await Assert.That(pending!.Ranges!.Metadata.Decisions[0].Decision).IsEqualTo(0UL);
+            var forged = RangeDecisionLedger.Apply(pending, new(RangeCatalogAction.Commit, 5, split,
+                Barrier: fence.Position, Digest: new string('a', 64)), 6, 1);
+            _ = await Assert.That(forged.Ranges!.Metadata.Decisions[0].Decision).IsEqualTo(0UL);
             _ = await log.AdvanceCommitAsync(6, token);
             await AppendAsync(log, basis with { Index = 7, Term = 2, Range = new(RangeCatalogAction.Abort, 6, split) }, 6, token);
             _ = await log.AdvanceCommitAsync(7, token);
@@ -420,6 +424,34 @@ public sealed class CatalogLogReplayTests
         _ = await Assert.That(policy.IsWellFormed(CatalogLogCommand.GroupId, in next)).IsTrue();
         var started = CatalogLogApply.Apply(restored, genesis, in next, rangeFormat: true);
         _ = await Assert.That(started.Membership!.Admissions.Length).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments(1)]
+    [Arguments(3)]
+    [Arguments(101)]
+    public async Task InitialQuotaCannotGrowWhenGroupsAreAdded(int limit, CancellationToken token)
+    {
+        using var directory = new TempDirectory("catalog-range-quota");
+        var manifest = RangeManifest(4) with { NamespaceCapacity = limit };
+        var store = new CatalogGenesisStore(directory);
+        var genesis = await store.AuthorizeAsync("a", manifest, token);
+        var restored = (await store.ReadAsync(token))!;
+        _ = await Assert.That(restored.Manifest.NamespaceCapacity).IsEqualTo(limit);
+        var entry = new FollowerLogEntry(1, 1, CatalogLogCodec.Encode(Genesis(genesis, 1) with { Version = 2 }));
+        var state = CatalogLogApply.Apply(null, restored, in entry, rangeFormat: true);
+        var quota = state.Ranges!.Metadata.NamespaceQuota!.Value;
+        RangeGroupAdmission.RequireAgreement(manifest, state);
+        _ = await Assert.That(() => RangeGroupAdmission.RequireAgreement(manifest with { NamespaceCapacity = limit + 1 }, state))
+            .Throws<InvalidDataException>();
+
+        var total = 0;
+        foreach (var group in RangeGroupAdmission.Initial(manifest))
+            total += quota.Initial(Cluster, group.GroupId);
+        _ = await Assert.That(total).IsEqualTo(limit);
+        _ = await Assert.That(quota.Initial(Cluster, Id(199))).IsEqualTo(0);
+        _ = await Assert.That((manifest with { NamespaceCapacity = null }).Canonicalize().NamespaceCapacity).IsNull();
+        _ = await Assert.That(() => (manifest with { NamespaceCapacity = 0 }).Canonicalize()).Throws<InvalidDataException>();
     }
 
     private static GenesisManifest RangeManifest(int count)

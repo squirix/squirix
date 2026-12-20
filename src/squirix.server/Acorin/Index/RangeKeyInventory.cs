@@ -12,6 +12,8 @@ internal sealed class RangeKeyInventory
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly SortedSet<Position> _keys = [];
 
+    internal int Count => _keys.Count;
+
     internal static int Compare(SlotKey left, SlotKey right) => Position.For(left).CompareTo(Position.For(right));
 
     internal void Add(Position position) => _ = _keys.Add(position);

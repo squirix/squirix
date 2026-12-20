@@ -18,7 +18,10 @@ namespace Squirix.Server.Node.Services;
 
 /// <summary>Source grants document accounting only. Transferring capacity requires a separate committed debit and credit.</summary>
 internal sealed record RangeTransferPayloadResult(
-    GroupIdempotencyRecord[] Receipts, RangeRejectionFloor[] Floors, RangeGrantState[] SourceGrants);
+    GroupIdempotencyRecord[] Receipts, RangeRejectionFloor[] Floors, RangeGrantState[] SourceGrants)
+{
+    internal Dictionary<string, List<string>> Entries { get; init; } = new(StringComparer.Ordinal);
+}
 
 /// <summary>Materializes one isolated participant image while the caller owns the apply lease and the interval is fenced.</summary>
 internal sealed partial class RangeTransferPayload
@@ -67,16 +70,28 @@ internal sealed partial class RangeTransferPayload
     }
 
     internal async Task<long> ExportAsync(
-        RangeTransferRecord freeze, Func<RangeBatchPin?> current, Stream destination, CancellationToken token, RangePrecopy? copy = null)
+        RangeTransferRecord freeze, Func<RangeBatchPin?> current, Stream destination, CancellationToken token,
+        RangePrecopy? copy = null, long maximumBytes = long.MaxValue)
     {
         var pin = current();
         if (pin == null || !pin.Covers(freeze, allowFloors: true) || !destination.CanSeek || destination.Length != 0 || destination.Position != 0)
             throw new InvalidDataException("A fresh range export requires a pinned source prefix.");
 
+        var remaining = new Dictionary<string, (RangeGrantState Grant, int Count)>(StringComparer.Ordinal);
+        if (pin.Image.Quota is { Limit: > 0 })
+        {
+            foreach (var grant in pin.Image.Grants)
+            {
+                var count = RangeOccupiedCharges.Debit(grant, freeze);
+                if (count > 0)
+                    remaining.Add(grant.Cache, (grant, count));
+            }
+        }
+
         // A zero-chunk seal is meaningful only for this exact applied freeze and an unadvanced retry floor.
         if (await RangeBatchFrontier.CanSealEmptyAsync(_inventory, freeze, current, token).ConfigureAwait(false))
         {
-            if (!ReferenceEquals(pin, current()))
+            if (remaining.Count != 0 || !ReferenceEquals(pin, current()))
                 throw new InvalidDataException("A fresh absence proof requires the same frozen generation.");
             return 0;
         }
@@ -104,9 +119,9 @@ internal sealed partial class RangeTransferPayload
             receipts.Add(receipt);
         }
 
-        await WriteFrameAsync(destination, freeze.Encode(), token).ConfigureAwait(false);
-        await WriteFrameAsync(destination, RangeRetryCheckpoint.Pack(floors, receipts), token).ConfigureAwait(false);
-        await WriteFrameAsync(destination, RangeGrantCheckpoint.Pack(interval.Parent.Owner, freeze.Position, pin.Image.Grants), token).ConfigureAwait(false);
+        await WriteFrameAsync(destination, freeze.Encode(), maximumBytes, token).ConfigureAwait(false);
+        await WriteFrameAsync(destination, RangeRetryCheckpoint.Pack(floors, receipts), maximumBytes, token).ConfigureAwait(false);
+        await WriteFrameAsync(destination, RangeGrantCheckpoint.Pack(interval.Parent.Owner, freeze.Position, pin.Image.Grants), maximumBytes, token).ConfigureAwait(false);
         await foreach (var key in _inventory.EnumerateRangeKeysAsync(interval.Start, interval.End, true, token).ConfigureAwait(false))
         {
             if (!bounds.Contains(RangeKeyInventory.Position.For(key)))
@@ -116,9 +131,24 @@ internal sealed partial class RangeTransferPayload
             if (entry == null || !IsSource(entry.ReplicaOrigin, freeze))
                 throw new InvalidDataException("The frozen source inventory no longer matches the cache.");
 
+            if (pin.Image.Quota is { Limit: > 0 })
+            {
+                if (!remaining.TryGetValue(key.Namespace, out var units) || !units.Grant.Keys.Contains(key.Key))
+                    throw new InvalidDataException("A frozen value has no matching capacity debit.");
+                if (units.Count == 1)
+                    _ = remaining.Remove(key.Namespace);
+                else
+                    remaining[key.Namespace] = (units.Grant, units.Count - 1);
+            }
+
             var encoded = copy?.Find(key, entry) ?? EncodeItem(key, entry);
+            if (encoded.Length > maximumBytes - destination.Position)
+                throw new RangeExportLimitException();
             await destination.WriteAsync(encoded, token).ConfigureAwait(false);
         }
+
+        if (remaining.Count != 0)
+            throw new InvalidDataException("The frozen inventory omitted a charged key.");
 
         if (!ReferenceEquals(pin, current()))
             throw new InvalidDataException("Range export was invalidated before completion.");
@@ -178,6 +208,7 @@ internal sealed partial class RangeTransferPayload
         foreach (var grant in grants)
             _ = policies.Add(grant.Cache);
         var entriesStart = verified.Position;
+        var payload = new RangeTransferPayloadResult(receipts, floors, grants);
         RangeKeyInventory.Position? previous = null;
         while (verified.Position < verified.Length)
         {
@@ -187,11 +218,14 @@ internal sealed partial class RangeTransferPayload
             if (!policies.Contains(key.Namespace) || !bounds.Contains(position) || (previous.HasValue && position.CompareTo(previous.Value) <= 0))
                 throw new InvalidDataException("Out-of-order or foreign transfer tuple.");
 
+            if (!payload.Entries.TryGetValue(key.Namespace, out var entries))
+                payload.Entries.Add(key.Namespace, entries = []);
+            entries.Add(key.Key);
             previous = position;
         }
 
         verified.Position = entriesStart;
-        return (new RangeTransferPayloadResult(receipts, floors, grants), frozen);
+        return (payload, frozen);
     }
 
     // isCurrent also verifies that a collocated source has persisted its freeze before any local change.
@@ -306,8 +340,10 @@ internal sealed partial class RangeTransferPayload
         return restored;
     }
 
-    private static async Task WriteFrameAsync(Stream destination, byte[] bytes, CancellationToken token)
+    private static async Task WriteFrameAsync(Stream destination, byte[] bytes, long maximumBytes, CancellationToken token)
     {
+        if ((long)bytes.Length + sizeof(int) > maximumBytes - destination.Position)
+            throw new RangeExportLimitException();
         var size = new byte[sizeof(int)];
         BinaryPrimitives.WriteInt32LittleEndian(size, ReplicaHandoffImageCodec.CheckedLength(bytes.Length));
         await destination.WriteAsync(size, token).ConfigureAwait(false);

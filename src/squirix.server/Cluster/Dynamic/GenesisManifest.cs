@@ -30,6 +30,10 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal int? InitialGroups { get; init; }
 
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal int? NamespaceCapacity { get; init; }
+
     [JsonIgnore]
     internal int DataReplicaCount => Voters.Length + (DataMembers.IsDefault ? 0 : DataMembers.Length);
 
@@ -39,8 +43,8 @@ internal sealed record GenesisManifest(int Version, Guid ClusterId, ImmutableArr
     internal GenesisManifest Canonicalize()
     {
         if (Version is not (CurrentVersion or RangeVersion) || ClusterId == Guid.Empty ||
-            (Version == CurrentVersion && (PlacementBudget != null || InitialGroups != null)) ||
-            (Version == RangeVersion && (PlacementBudget == null || InitialGroups is < 1 or > 256)))
+            (Version == CurrentVersion && (PlacementBudget != null || InitialGroups != null || NamespaceCapacity != null)) ||
+            (Version == RangeVersion && (PlacementBudget == null || NamespaceCapacity is <= 0 || InitialGroups is < 1 or > 256)))
             throw new InvalidDataException("Cluster genesis version or identity is invalid.");
         if (Voters.IsDefault || Voters.Length != MetadataVoters)
             throw new InvalidDataException("Cluster genesis requires three metadata voters.");

@@ -99,6 +99,16 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
             return false;
 
         work.Reset();
+        if (_appliers.For(groupId).RangeParticipant is RangeParticipant participant)
+        {
+            work.Rebuild = participant.Work.Rebuild.TryEnter();
+            if (work.Rebuild == null)
+            {
+                _appliers.For(groupId).DriverLease.EndLeading();
+                return false;
+            }
+        }
+
         return true;
     }
 
@@ -321,6 +331,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
 
         internal RangeInstall? Install { get; set; }
 
+        internal IDisposable? Rebuild { get; set; }
+
         internal GroupSnapshot Baseline { get; set; }
 
         /// <summary>Gets or sets the walk over the keys of the group; <see langword="null" /> before the first wipe step and after the last.</summary>
@@ -338,6 +350,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
             Cursor = null;
             PendingKey = null;
             Checksum.Reset();
+            Rebuild?.Dispose();
+            Rebuild = null;
         }
     }
 }

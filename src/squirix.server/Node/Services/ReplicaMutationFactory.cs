@@ -64,6 +64,8 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         SelectCapacityVictim = selectCapacityVictim;
     }
 
+    internal Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? InspectGrant { get; init; }
+
     internal Func<CacheKey, CacheKey?>? SelectCapacityVictim { get; }
 
     internal ReplacementAdmission<StoredValue>? ReplacementAdmission { private get; init; }
@@ -528,10 +530,11 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
     /// <exception cref="ServerCallException">The insertion and its eviction exceed the replication message budget.</exception>
     private PreparedReplicaMutation Build(string scope, ReplicaLogRecord record, ulong index, string? key = null, PreparedJournalEntryBase? entry = null)
     {
-        if (SelectCapacityVictim != null && key != null && entry != null &&
+        if ((RangeWriter != null || SelectCapacityVictim != null) && key != null && entry != null &&
             (string.Equals(record.MutationKind, ReplicaMutationKinds.Set, StringComparison.Ordinal) || string.Equals(record.MutationKind, ReplicaMutationKinds.TryAdd, StringComparison.Ordinal)))
         {
-            var victim = SelectCapacityVictim(new CacheKey(record.CacheName, key));
+            var address = new CacheKey(record.CacheName, key);
+            var victim = RangeWriter != null ? RangeWriter.SelectVictim(address, InspectGrant) : SelectCapacityVictim!(address);
             if (victim is { } chosen)
                 SourceAuthority?.RequireServing(chosen.Namespace, chosen.Key);
 

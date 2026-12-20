@@ -45,6 +45,32 @@ internal sealed class Eviction<T>
         return scope.Victim()?.Occupant.Key ?? key;
     }
 
+    // The catalog can still name the source during activation. Use the actual policy membership
+    // under the store lock, and let the caller decide whether its committed grant is exhausted.
+    internal (bool Exists, SlotKey? Victim)? InspectGrantLocked(SlotKey key, string group)
+    {
+        if (!HasCapacity || _scopes == null || _groupForKey == null)
+            return null;
+
+        if (_store.TryGetLocked(key, out var slot))
+        {
+            if (slot.Policy is not { } member || member.Scope.Key != (key.Namespace, group) ||
+                !slot.ReplicaOrigin.IsKnown || slot.ReplicaOrigin.Group != member.Scope.ReplicaGroup)
+                return null;
+
+            return (true, null);
+        }
+
+        if (!_scopes.TryGetValue((key.Namespace, group), out var scope) || scope.Victim() is not { } victim)
+            return (false, null);
+
+        var occupant = victim.Occupant;
+        if (!ReferenceEquals(occupant.Policy, victim) || !occupant.ReplicaOrigin.IsKnown || occupant.ReplicaOrigin.Group != scope.ReplicaGroup)
+            return null;
+
+        return (false, occupant.Key);
+    }
+
     internal (SlotKey Key, long Stamp)? SelectPressureVictimLocked(string group)
     {
         if (!_eviction.EvictOnMemoryPressure || !_scopes!.TryGetValue((string.Empty, group), out var scope))

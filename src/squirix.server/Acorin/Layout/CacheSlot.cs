@@ -45,6 +45,8 @@ internal readonly record struct CacheSlot<T>
 
     internal DateTime? ExpiresUtc => _cells.Deadline(Offset);
 
+    internal EntryOrigin ReplicaOrigin => _cells.Origin(Offset);
+
     internal T? Value => SlotPayload<T>.Unpack(RawPayload.Value);
 
     internal long Version => _cells.Version(Offset);

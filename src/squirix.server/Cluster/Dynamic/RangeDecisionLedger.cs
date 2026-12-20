@@ -238,7 +238,9 @@ internal static class RangeDecisionLedger
         {
             if (found >= 0 || !TryReplace(state, change, index, out _))
                 return state;
-            if (!RangeBatchLedger.CanContinue(metadata, change))
+            if (!RangeBatchLedger.CanContinue(metadata, change) ||
+                (change.IsTransfer && metadata.Budget is { } budget &&
+                    !budget.AllowsTransfer(state, change.Parents[0].Owner, change.Successors[0].Owner)))
                 return state;
 
             records = records.Add(new RangeDecision(change, index));

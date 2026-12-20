@@ -207,6 +207,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the local cache pipeline used for prepare reads and memory applies.</summary>
     internal IRequestCache<StoredValue> Local { get; }
 
+    internal Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? InspectGrant { get; init; }
+
     internal Func<CacheKey, CacheKey?>? SelectCapacityVictim { get; init; }
 
     internal ReplacementAdmission<StoredValue>? ReplacementAdmission { get; init; }

@@ -66,6 +66,21 @@ internal static class ServerHostingComposition
             cluster.AutomaticFailoverEnabled || cluster.QuorumReadsEnabled || args.FoundationOnly))
             throw new InvalidOperationException("Replicated or multi-node hosting requires a catalog identity.");
 
+        if (args.DynamicGenesis is { Version: GenesisManifest.RangeVersion } manifest)
+        {
+            if (args.Eviction?.Capacity is { } local && local != manifest.NamespaceCapacity)
+                throw new InvalidOperationException("The local entry limit conflicts with the catalog namespace capacity.");
+            if (manifest.NamespaceCapacity is { } limit && args.Eviction?.Capacity == null)
+            {
+                args.Eviction = new EvictionOptions
+                {
+                    Capacity = limit,
+                    Policy = args.Eviction?.Policy ?? EvictionPolicyType.Lru,
+                    EvictOnMemoryPressure = args.Eviction?.EvictOnMemoryPressure == true,
+                };
+            }
+        }
+
         var topology = CatalogHosting.ConfigureTopology(cluster, args.DynamicGenesis, args.DynamicJoinReceipt);
         await ConfigureBuilderCoreAsync(services, topology, args, cancellationToken).ConfigureAwait(false);
     }
@@ -522,6 +537,7 @@ internal static class ServerHostingComposition
                     ? null
                     : new ReplicaSourceImageCopy(physical, sp.Require<CatalogHandoffEvents>()),
                 TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
+                InspectGrant = physical.HasCapacity ? physical.InspectGrant : null,
                 SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,
                 ReplacementAdmission = sp.Find<ReplacementAdmission<StoredValue>>(),
                 Recovery = sp.Require<IJournalCoordinator>(),

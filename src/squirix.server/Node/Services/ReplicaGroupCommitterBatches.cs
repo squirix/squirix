@@ -157,6 +157,8 @@ internal static class ReplicaGroupCommitterBatches
                 }
 
                 var (coordinator, factory) = await starting.ConfigureAwait(false);
+                if (committer.Registry.EntryPolicy.RangeCluster.HasValue && committer.Applier.RangeParticipant is RangeParticipant participant)
+                    await participant.CollectRetriesAsync(committer, coordinator, factory).ConfigureAwait(false);
                 former = new ReplicaCommitBatchFormer(committer, factory);
                 await former.FormAsync(self, budget.Token).ConfigureAwait(false);
                 if (former.Entries.Count > 0)

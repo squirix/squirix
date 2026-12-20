@@ -35,7 +35,8 @@ internal static class RangeGroupAdmission
             return;
 
         if (manifest.Version != GenesisManifest.RangeVersion || manifest.PlacementBudget is not { } expected ||
-            checkpoint.Ranges?.Metadata.Budget is not { } actual || !actual.Extends(expected, 0))
+            checkpoint.Ranges?.Metadata.NamespaceQuota != RangeNamespaceQuota.From(manifest) ||
+            checkpoint.Ranges.Metadata.Budget is not { } actual || !actual.Extends(expected, 0))
             throw new InvalidDataException("Range checkpoint placement budget differs from authorized genesis.");
     }
 

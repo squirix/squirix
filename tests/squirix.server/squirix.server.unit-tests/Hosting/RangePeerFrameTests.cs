@@ -59,6 +59,27 @@ public sealed class RangePeerFrameTests
             }, 4, (_, _) => Task.FromResult<Stream>(spill), token);
     }
 
+    /// <summary>A new term may take over one source spill, but must never duplicate it.</summary>
+    [Test]
+    public async Task ResumedExportReclaimsIdleReservation(CancellationToken token)
+    {
+        using var sessions = new CatalogHandoffParticipant.ExportSessions(new FakeTimeProvider());
+        using var old = new MemoryStream(new byte[HandoffFields.ImageChunkBytes + 1]);
+        var first = await sessions.ReadPartAsync("a", Request(4), 4, (_, _) => Task.FromResult<Stream>(old), token);
+        _ = await Assert.That(first.HasValue).IsTrue();
+        _ = await Assert.That(old.CanRead).IsTrue();
+        var resumed = await sessions.ReadPartAsync("b", Request(5), 5, (_, _) =>
+            old.CanRead ? throw new InvalidOperationException("The old export is still charged.") : Task.FromResult<Stream>(new MemoryStream()), token);
+        _ = await Assert.That(resumed.HasValue).IsTrue();
+        _ = await Assert.That(old.CanRead).IsFalse();
+
+        static RangePeerFrame Request(ulong term) => new()
+        {
+            Action = RangePeerAction.Export, Group = Identity.Parent.Owner, Identity = Identity,
+            Record = Freeze, Term = term, Part = 0, Session = Guid.NewGuid(),
+        };
+    }
+
     /// <summary>A proposal needs its exact elected term and cannot be decoded as a slot operation.</summary>
     [Test]
     public async Task AppendRequiresTermAndUnstampedPosition()
@@ -80,6 +101,30 @@ public sealed class RangePeerFrameTests
         {
             Identity = Identity, Group = Identity.Parent.Owner, Term = term, Action = RangePeerAction.Append, Record = record, Precopy = true,
         };
+    }
+
+    /// <summary>AR34: the sender's explicit refusal is distinct from an empty image, and the relay checks its own limit.</summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task RejectsOverBudgetSpool(bool refused, CancellationToken token)
+    {
+        _ = await Assert.That(async () =>
+        {
+            await using var unexpected = await CatalogHandoffPeerClient.ReceiveExportAsync(Freeze, 4, Send, token, maximumBytes: 1);
+        }).Throws<RangeExportLimitException>();
+
+        Task<RangePeerFrame?> Send(RangePeerFrame request, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var response = new RangePeerFrame
+            {
+                Action = refused ? RangePeerAction.ExportTooLarge : RangePeerAction.Export,
+                Group = request.Group, Identity = request.Identity, Term = 4, Session = request.Session,
+                Record = Freeze, Length = refused ? 0 : 2, Bytes = refused ? default : new byte[2],
+            };
+            return Task.FromResult<RangePeerFrame?>(RangePeerFrame.Parser.ParseFrom(response.ToByteArray()));
+        }
     }
 
     /// <summary>No export may splice a later term, another session or a changed source barrier.</summary>

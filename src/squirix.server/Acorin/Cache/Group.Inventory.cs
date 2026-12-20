@@ -46,7 +46,7 @@ internal sealed partial class Group<T>
         {
             var inventory = _store.Inventory ??
                             Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Range traversal requires a complete catalog key index."));
-            return inventory.CopyRangeKeys(start, end, after, page);
+            return inventory.CopyRangeKeys(_store.Count, start, end, after, page);
         }
     }
 

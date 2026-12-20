@@ -26,6 +26,9 @@ internal interface ICacheOwner<T> : ICacheStore<T>, ICacheSnapshotReader<T>
 
     CacheKey? SelectCapacityVictim(CacheKey key);
 
+    /// <summary>Checks membership and selects a local replacement independently of the configured cluster ceiling.</summary>
+    (bool Exists, CacheKey? Victim) InspectGrant(CacheKey key, string group);
+
     CacheKey? SelectPressureVictim(string group);
 
     /// <summary>Stores an entry only when the key is absent, as the apply step of a journaled mutation whose capacity victim was already decided.</summary>

@@ -77,7 +77,9 @@ internal sealed class MemoryEvictionService : NodeWorkerBase
             if (_nextGroup >= leaders.Count)
                 _nextGroup = 0;
             var leader = leaders[_nextGroup++];
-            if (_groups.FindAuthorized(leader.GroupId) == leader && _cache.SelectPressureVictim(leader.GroupId) is { } candidate)
+            if (_groups.FindAuthorized(leader.GroupId) == leader &&
+                _cache.SelectPressureVictim(leader.GroupId) is { } candidate &&
+                leader.HasRangeAuthority(candidate.Namespace, candidate.Key))
                 return await leader.CommitRemoveAsync(Guid.CreateVersion7(leader.Clock.GetUtcNow()).ToString("N"), candidate.Namespace, candidate.Key, token).ConfigureAwait(false);
         }
 

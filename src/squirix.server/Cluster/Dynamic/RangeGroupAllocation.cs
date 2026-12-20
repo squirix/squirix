@@ -34,6 +34,8 @@ internal static class RangeGroupAllocation
         return plans.MoveToImmutable();
     }
 
+    internal static Guid InitialGroupId(Guid clusterId, int ordinal) => GroupId(clusterId, InitialId(clusterId, ordinal, 1));
+
     internal static Guid InitialRangeId(Guid clusterId, int ordinal) => InitialId(clusterId, ordinal, 2);
 
     internal static CatalogGroupPlan CreateOnline(Guid clusterId, Guid operationId, string preferred, ImmutableArray<string> voters)

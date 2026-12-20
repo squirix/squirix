@@ -22,6 +22,7 @@ internal enum RangePeerAction : byte
     Append,
     Export,
     Plan,
+    ExportTooLarge,
 }
 
 /// <summary>One authenticated request or its term-bound reply. The handoff operation has a distinct range envelope.</summary>
@@ -160,7 +161,9 @@ internal sealed class RangePeerFrame : WireMessage
         }
 
         var bytes = reader.Bytes(out _);
-        if (!id.IsValid() || (group != owner && group != target) || action is < RangePeerAction.Read or > RangePeerAction.Plan ||
+        if (!id.IsValid() || (group != owner && group != target) || action is < RangePeerAction.Read or > RangePeerAction.ExportTooLarge ||
+            (action == RangePeerAction.ExportTooLarge && (part != 0 || !bytes.IsEmpty || length != 0 || precopy ||
+                record is not { Step: RangeTransferStep.Freeze } || term == 0 || session == Guid.Empty || group != owner)) ||
             (through != null && !(id with { Through = through }).IsValid()) ||
             bytes.Length > ImageChunkBytes || reader.Remaining != 0)
             throw new InvalidDataException("Malformed range peer frame.");

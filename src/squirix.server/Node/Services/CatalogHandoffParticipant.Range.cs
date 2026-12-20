@@ -60,6 +60,7 @@ internal sealed partial class CatalogHandoffParticipant
 
         ReadOnlyMemory<byte> bytes = default;
         long length = 0;
+        var action = request.Action;
         if (request.Action == RangePeerAction.Append)
         {
             if (request.Precopy && request.Record!.Step == RangeTransferStep.Freeze && record == null &&
@@ -79,16 +80,23 @@ internal sealed partial class CatalogHandoffParticipant
                 !leader.Registry.TryGetLog(leader.GroupId, out var sourceLog) || !sourceLog.Idempotency.OutcomesRebuilt)
                 return null;
 
-            var part = await _sessions.ReadPartAsync(peer, request, pipeline.Term, participant.ExportAsync, token).ConfigureAwait(false);
-            if (part == null || !sourceLog.Idempotency.OutcomesRebuilt)
-                return null;
+            try
+            {
+                var part = await _sessions.ReadPartAsync(peer, request, pipeline.Term, participant.ExportAsync, token).ConfigureAwait(false);
+                if (part == null || !sourceLog.Idempotency.OutcomesRebuilt)
+                    return null;
 
-            (bytes, length) = part.Value;
+                (bytes, length) = part.Value;
+            }
+            catch (RangeExportLimitException) when (request.Part == 0)
+            {
+                action = RangePeerAction.ExportTooLarge;
+            }
         }
 
         return Current() ? new RangePeerFrame
         {
-            Identity = request.Identity, Group = request.Group, Action = request.Action,
+            Identity = request.Identity, Group = request.Group, Action = action,
             Record = record, Term = pipeline.Term, Part = request.Part, Bytes = bytes, Length = length, Session = request.Session,
         } : null;
 
@@ -104,7 +112,7 @@ internal sealed partial class CatalogHandoffParticipant
         private readonly TimeProvider _clock;
         private readonly Dictionary<Guid, ExportLease> _exports = [];
         private readonly Lock _leaseLock = new();
-        private int _reading;
+        private readonly HashSet<Guid> _reading = [];
         private bool _disposed;
 
         internal ExportSessions(TimeProvider clock)
@@ -130,7 +138,7 @@ internal sealed partial class CatalogHandoffParticipant
             Stream? source = null;
             lock (_leaseLock)
             {
-                if (_disposed || _reading >= 4)
+                if (_disposed || _reading.Count >= 4 || _reading.Contains(request.Identity.Attempt))
                     return null;
 
                 if (request.Part != 0)
@@ -147,18 +155,28 @@ internal sealed partial class CatalogHandoffParticipant
                 {
                     return null;
                 }
-                else if (_reading + _exports.Count >= 4)
+                else
                 {
-                    using var entries = _exports.GetEnumerator();
-                    if (!entries.MoveNext())
-                        return null;
+                    // Replacement coordinators own the same physical reservation. Reclaim a
+                    // previous idle session for this attempt before opening a second spool.
+                    Guid? displaced = null;
+                    foreach (var (session, existing) in _exports)
+                    {
+                        if (existing.Identity.Attempt == request.Identity.Attempt)
+                        {
+                            displaced = session;
+                            break;
+                        }
 
-                    var expired = entries.Current;
-                    _ = _exports.Remove(expired.Key);
-                    expired.Value.Dispose();
+                        if (_reading.Count + _exports.Count >= 4)
+                            displaced ??= session;
+                    }
+
+                    if (displaced.HasValue && _exports.Remove(displaced.Value, out var expired))
+                        expired.Dispose();
                 }
 
-                _reading++;
+                _ = _reading.Add(request.Identity.Attempt);
             }
 
             try
@@ -189,11 +207,16 @@ internal sealed partial class CatalogHandoffParticipant
             }
             finally
             {
-                lock (_leaseLock)
-                    _reading--;
-
-                if (source != null)
-                    await source.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    if (source != null)
+                        await source.DisposeAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (_leaseLock)
+                        _ = _reading.Remove(request.Identity.Attempt);
+                }
             }
         }
 

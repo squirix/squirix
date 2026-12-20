@@ -15,7 +15,7 @@ internal sealed partial class RangeParticipant
             !id.IsValid() || id.Through != null || id.Start != id.Parent.Start || id.End != id.Parent.End ||
             !ranges.Routes.AsSpan().Contains(id.Parent) || id.Parent.Epoch == ulong.MaxValue ||
             ranges.Metadata.Policy is { Paused: true } or { ObserveOnly: true } ||
-            ranges.Metadata.Budget?.FitsExisting(catalog) != true || RangeGroupLifecycle.IsDraining(catalog, id.Target) ||
+            ranges.Metadata.Budget?.AllowsTransfer(catalog, id.Parent.Owner, id.Target) != true || RangeGroupLifecycle.IsDraining(catalog, id.Target) ||
             !Ready(id.Parent.Owner, id.SourceConfiguration) || !Ready(id.Target, id.TargetConfiguration))
             return false;
 

@@ -32,6 +32,9 @@ internal sealed record RangeCatalogMetadata(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RangePlacementBudget? Budget { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RangeNamespaceQuota? NamespaceQuota { get; init; }
+
     [JsonRequired]
     public ImmutableArray<RangeGroupLifecycle> Lifecycle { get; init; } = [];
 
@@ -41,6 +44,7 @@ internal sealed record RangeCatalogMetadata(
     internal void Validate(CatalogCheckpoint checkpoint, Dictionary<Guid, RangeRoute> active)
     {
         Budget?.Validate();
+        NamespaceQuota?.Validate();
         if (Policy.Version != 1 || Policy.Revision == 0 || Policy.Revision > checkpoint.Revision ||
             Policy.Low <= 0 || Policy.High >= 10000 || Policy.Low >= Policy.High || Policy.Concurrency is < 1 or > 4 ||
             Retired.IsDefault || Overlays.IsDefault || Capacity.IsDefault)

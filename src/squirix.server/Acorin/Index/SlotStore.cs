@@ -416,8 +416,14 @@ internal sealed class SlotStore<T>
             _scanKeys.Remove(key);
         }
 
-        internal int CopyRangeKeys(ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page) =>
-            _ranges.CopyRangeKeys(start, end, after, page);
+        internal int CopyRangeKeys(int stored, ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page)
+        {
+            // Both counts belong to the same writer lock. A partial rebuild cannot prove an empty interval.
+            if (_ranges.Count != stored)
+                throw new InvalidOperationException("The range key inventory does not cover the physical store.");
+
+            return _ranges.CopyRangeKeys(start, end, after, page);
+        }
 
         internal SlotKey[] CopySlotKeys(int slot) =>
             _slots.TryGetKeys(slot, out var keys) ? [.. keys] : [];

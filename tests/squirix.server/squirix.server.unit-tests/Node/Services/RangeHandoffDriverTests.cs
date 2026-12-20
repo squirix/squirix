@@ -24,6 +24,24 @@ public sealed class RangeHandoffDriverTests
     private static readonly RangeChange Change = new(Id(6), Id(7), 1, 1, [Parent], [Successor]);
     private static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(Cluster, Change);
 
+    /// <summary>A frozen copy that outgrew its reservation reopens only after a catalog abort and participant cleanup.</summary>
+    [Test]
+    public async Task OverflowAfterFreezeAbortsAndReleases(CancellationToken token)
+    {
+        var run = new Run { OverLimit = true };
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(run.Decision.Aborted).IsTrue();
+        _ = await Assert.That(run.Decision.Released).IsEqualTo(0UL);
+        _ = await Assert.That(run.Chunks).IsEqualTo(0);
+        for (int step = 0; step < 3; step++)
+            _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+
+        _ = await Assert.That(run.Decision.Released).IsGreaterThan(0UL);
+        _ = await Assert.That(run.Decision.Published).IsEqualTo(0UL);
+        _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
+    }
+
     /// <summary>A late target can rely on a completed local retirement only for the same committed transfer.</summary>
     [Test]
     public async Task LaggingTargetAcceptsOnlyMatchingAppliedRetirement()
@@ -133,12 +151,14 @@ public sealed class RangeHandoffDriverTests
 
         internal bool AbortFirst { get; set; }
 
+        internal bool OverLimit { get; init; }
+
         internal byte[] Bytes { get; } = new byte[HandoffFields.ImageChunkBytes + 1];
 
         internal Task<bool> StepAsync(CancellationToken token)
         {
             var peers = new RangeHandoffDriver.Peers(ReadAsync, AppendAsync, DecideAsync,
-                (_, _) => Task.FromResult<Stream>(new MemoryStream(Bytes, writable: false)));
+                (_, _) => OverLimit ? throw new RangeExportLimitException() : Task.FromResult<Stream>(new MemoryStream(Bytes, writable: false)));
             var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), "a", peers);
             var phase = Decision.Decision == 0 ? RangeBatchScheduler.Phase.Frozen : RangeBatchScheduler.Phase.Decided;
             return driver.AdvanceAsync(Catalog, [new(Identity, phase)], token);

@@ -1,0 +1,226 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+public sealed partial class RangeParticipantTests
+{
+    /// <summary>AR17. The committed cutoff survives a cold restart without consulting the recovery clock.</summary>
+    [Test]
+    public async Task ReceiptCollectionReplaysFromDurableLog(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-collection-log");
+        using var data = new TempDirectory("range-collection-cache");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var harness = new FusedWriteHarness(data, journal);
+        var mutation = Removal(2);
+        var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
+        var item = new RangeRetryRecord(Cluster, Source.GroupId, 1, new(3, 2), receipt.ResolvedUtc!.Value.Ticks);
+        var entry = new FollowerLogEntry(3, 2, item.Encode());
+        var policy = new ReplicaEntryPolicy(Cluster, true, 3);
+        _ = await Assert.That(policy.IsWellFormed(Source.StorageId, entry)).IsTrue();
+        _ = await Assert.That(policy.IsWellFormed(Target.StorageId, entry)).IsFalse();
+        _ = await Assert.That(policy.IsWellFormed(Source.StorageId, new FollowerLogEntry(3, 3, item.Encode()))).IsFalse();
+        _ = await Assert.That(ReplicaEntryPolicy.IsRangeTransfer(entry.PayloadSpan)).IsFalse();
+        _ = await Assert.That(ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan)).IsTrue();
+        await using (var registry = Registry(root))
+        {
+            var log = await OpenAsync(registry, Source, token);
+            await SeedAsync(log, Source, token);
+            _ = await Assert.That(await TryAppendAsync(registry, new RangeMutationCodec(Cluster, Parent, 1), mutation, token)).IsTrue();
+            _ = await log.AdvanceCommitAsync(2, token);
+            _ = await log.AdvanceAppliedAsync(2, token);
+            var request = new FollowerLogAppendRequest("b", 2, 2, 2, 2, new[] { entry });
+            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+            _ = await log.AdvanceCommitAsync(3, token);
+            _ = await log.AdvanceAppliedAsync(3, token);
+        }
+
+        await using var reopened = Registry(root);
+        var durable = await OpenAsync(reopened, Source, token);
+        var current = await MutationParticipant(harness).RestoreAsync(durable, 3, token);
+        var image = RangeGroupImage.Unpack(current!.Image.Pack());
+        _ = await Assert.That(image.Applied).IsEqualTo(item.Position);
+        _ = await Assert.That(image.Receipts.Length).IsEqualTo(0);
+        _ = await Assert.That(image.Floors[0].Issued).IsEqualTo(OperationFloors.Issued(receipt.OperationId));
+        _ = await Assert.That(RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash("gone"), receipt.OperationId)).IsFalse();
+    }
+
+    /// <summary>AR17. A canonical multi-key anchor retains its exact result until collection, even across a clock rollback.</summary>
+    [Test]
+    public async Task CollectedMultiKeyRetryDoesNotCrossMergedFloor()
+    {
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+        var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha", "omega"], range: true);
+        var encoded = ReplicaAtomicRemove.EncodeKeys(keys);
+        var mutation = Removal(2);
+        var fingerprint = ReplicaOperationFingerprints.RemoveMany(mutation.OperationId, "cache", keys, encoded);
+        var atomic = mutation with
+        {
+            OperationFingerprint = fingerprint,
+            KeyPayload = "alpha"u8.ToArray(),
+            MutationKind = ReplicaAtomicRemove.Kind,
+            MutationPayload = encoded,
+            OutcomePayload = ReplicaAtomicRemove.EncodeRemoved(2),
+            RangeFramed = true,
+        };
+        var receipt = ReplicaOutcomeRecovery.OutcomeOf(in atomic, true);
+        var later = receipt with
+        {
+            OperationId = Guid.CreateVersion7(now.AddMilliseconds(1)).ToString("N"),
+            LogIndex = 3,
+            ResolvedUtc = now.AddSeconds(1).UtcDateTime,
+        };
+        var a = RangePartitioner.Hash(keys[0]);
+        var b = RangePartitioner.Hash(keys[1]);
+        var boundary = Math.Max(a, b);
+        var image = Image(Source) with
+        {
+            Applied = new(3, 2),
+            Receipts = [receipt, later],
+            Floors = [new(0, boundary, 4), new(boundary, Parent.End, 7)],
+        };
+        var replay = image.Restore();
+        var retry = Retry(keys[0], receipt.OperationId, fingerprint);
+        _ = await Assert.That(retry.LookupRange(image, now.AddDays(1), out var prior)).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(prior.OutcomePayload.Span.SequenceEqual(atomic.OutcomePayload.Span)).IsTrue();
+        _ = await Assert.That(Retry(keys[0], receipt.OperationId, [3]).LookupRange(image, now, out _)).IsEqualTo(GroupIdempotencyLookup.Mismatch);
+        var item = new RangeRetryRecord(Cluster, Source.GroupId, 1, new(4, 2), now.UtcTicks);
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, now.UtcTicks - 1)).IsFalse();
+
+        var clock = new WallSteppedClock(now.AddHours(1));
+        var table = new GroupIdempotencyState(10, TimeSpan.FromDays(1), clock);
+        table.MarkOutcomesRebuilt();
+        table.RecordCommittedOutcome(in receipt);
+        table.RecordCommittedOutcome(in later);
+        _ = await Assert.That(table.ExportResolved(out _).Count).IsEqualTo(2);
+        var next = RangeGroupImage.Unpack(RangeRetryCollection.Apply(image, replay, item, table).Pack());
+        clock.StepWallClock(TimeSpan.FromHours(-1));
+        _ = await Assert.That(table.ExportResolved(out _).Count).IsEqualTo(1);
+        _ = await Assert.That(next.Receipts.Length).IsEqualTo(1);
+        _ = await Assert.That(next.Receipts[0].OperationId).IsEqualTo(later.OperationId);
+        _ = await Assert.That(retry.LookupRange(next, clock.GetUtcNow(), out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
+        var unrelated = Retry(keys[1], Guid.CreateVersion7(now).ToString("N"), fingerprint);
+        _ = await Assert.That(unrelated.LookupRange(next, clock.GetUtcNow(), out _)).IsEqualTo(GroupIdempotencyLookup.Miss);
+        _ = await Assert.That(next.Floors[a < b ? 0 : 1].Issued).IsEqualTo(now.ToUnixTimeMilliseconds());
+        _ = await Assert.That(next.Floors[a < b ? 1 : 0]).IsEqualTo(image.Floors[a < b ? 1 : 0]);
+        _ = await Assert.That(image.Floors[0].Issued).IsEqualTo(4L);
+        _ = await Assert.That(image.Floors[1].Issued).IsEqualTo(7L);
+
+        static ReplicaCommitRequestBase Retry(string key, string operation, byte[] digest) =>
+            new ReplicaStateCommitRequest<byte[]>(("cache", operation, key), digest, static value => value,
+                static (_, _, _, _) => throw new InvalidOperationException("Replaying a retry must not prepare a mutation."));
+    }
+
+    /// <summary>AR17. Retiring a receipt prunes only its own outcome, even when recovery has already rebuilt a later suffix.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RetirementOnlyForgetsMatchingOutcome(bool later)
+    {
+        var mutation = Removal(2);
+        var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
+        var freeze = Freeze with { Position = new(3, 2), Freeze = new(3, 2) };
+        var retire = freeze with
+        {
+            Step = RangeTransferStep.Retire, Position = new(4, 2), Seal = new(3, 2), Decision = new(8, 3), Publication = new(9, 3),
+        };
+        var image = Image(Source) with
+        {
+            Applied = retire.Position,
+            Receipts = [receipt],
+            History = [freeze.Encode(), retire.Encode()],
+        };
+        var replay = (image with { Owned = [] }).Restore();
+        var clock = new WallSteppedClock(new DateTimeOffset(receipt.CreatedUtc).AddHours(1));
+        var table = new GroupIdempotencyState(10, TimeSpan.FromDays(1), clock);
+        table.MarkOutcomesRebuilt();
+        var restored = later ? receipt with { LogIndex = 5, Term = 3 } : receipt;
+        table.RecordCommittedOutcome(in restored);
+        _ = await Assert.That(table.ExportResolved(out _).Count).IsEqualTo(1);
+        var next = RangePayloadEffects.Retire(image, retire, replay, table);
+        _ = await Assert.That(next.Receipts.Length).IsEqualTo(0);
+        _ = await Assert.That(table.ExportResolved(out _, 4).Count).IsEqualTo(0);
+        _ = await Assert.That(table.ExportResolved(out _).Count).IsEqualTo(later ? 1 : 0);
+    }
+
+    /// <summary>AR17. A surviving imported result retains its source position and activation after reindexing.</summary>
+    [Test]
+    public async Task CollectionPreservesLaterImportedReceipt()
+    {
+        var seal = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Seal, new(90, 8), 0,
+            ReplicaTargetStageDigest.Empty, Seal: new(2, 2));
+        var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(80, 4) };
+        var publish = activation with { Position = new(4, 2), Step = RangeTransferStep.Publish, Publication = new(81, 4) };
+        var mutation = Removal(2);
+        var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true) with { LogIndex = 87, Term = 8 };
+        var later = receipt with
+        {
+            OperationId = Guid.CreateVersion7(new DateTimeOffset(receipt.CreatedUtc).AddSeconds(1)).ToString("N"),
+            LogIndex = 88,
+            ResolvedUtc = receipt.CreatedUtc.AddSeconds(1),
+        };
+        var image = Image(Target) with
+        {
+            Applied = publish.Position,
+            History = [seal.Encode(), activation.Encode(), publish.Encode()],
+            Owned = [Parent with { Id = Guid.NewGuid(), Owner = Target.GroupId, Epoch = Parent.Epoch + 1 }],
+            Floors = [new(0, Parent.End, -1)],
+            Receipts = [receipt, later],
+            Imports =
+            [
+                new(0, Identity.Attempt, Source.GroupId, activation.Position),
+                new(1, Identity.Attempt, Source.GroupId, activation.Position),
+            ],
+        };
+        var item = new RangeRetryRecord(Cluster, Target.GroupId, 1, new(5, 2), receipt.ResolvedUtc!.Value.Ticks);
+        var next = RangeGroupImage.Unpack(RangeRetryCollection.Apply(image, image.Restore(), item, null).Pack());
+        _ = await Assert.That(next.Imports.Length).IsEqualTo(1);
+        _ = await Assert.That(next.Imports[0]).IsEqualTo(image.Imports[1] with { Receipt = 0 });
+        _ = await Assert.That(next.Receipts.Length).IsEqualTo(1);
+        _ = await Assert.That(next.Receipts[0].LogIndex).IsEqualTo(88UL);
+        _ = await Assert.That(next.Receipts[0].OperationId).IsEqualTo(later.OperationId);
+    }
+
+    /// <summary>AR17. A frozen prefix and a retired partial batch both retain the shared collision bucket.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RetryCollectionCannotChangePartialTransfer(bool retired)
+    {
+        var mutation = Removal(2);
+        var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
+        var freeze = Freeze with
+        {
+            Position = new(3, 2), Freeze = new(3, 2),
+            Identity = Identity with { Through = HandoffBoundary.FromKey("before", "gone"u8) },
+        };
+        var retire = freeze with
+        {
+            Step = RangeTransferStep.Retire, Position = new(4, 2), Seal = new(3, 2), Decision = new(8, 3), Publication = new(9, 3),
+        };
+        var image = Image(Source) with
+        {
+            Applied = retired ? retire.Position : freeze.Position,
+            Receipts = [receipt],
+            History = retired ? [freeze.Encode(), retire.Encode()] : [freeze.Encode()],
+        };
+        var replay = image.Restore();
+        var item = new RangeRetryRecord(Cluster, Source.GroupId, 1, new(image.Applied.Index + 1, 2), receipt.ResolvedUtc!.Value.Ticks);
+        _ = await Assert.That(replay.Pins(image.Applied.Index)).IsEqualTo(!retired);
+        _ = await Assert.That(RangeRetryCollection.HasEligible(image, replay, item.CutoffUtcTicks)).IsFalse();
+        _ = await Assert.That(() => RangeRetryCollection.Apply(image, replay, item, null)).Throws<InvalidDataException>();
+    }
+}

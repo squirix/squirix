@@ -18,13 +18,24 @@ internal sealed record RangePlacementBudgetHost(
     string NodeId, Guid Incarnation, string Host, string Domain, bool Eligible, int ReplicaLimit, int LeaderLimit,
     RangePlacementResources Capacity, RangePlacementResources Reserved, RangePlacementResources PerReplica, ulong EnrolledAt = 0)
 {
-    internal bool Fits(int count, int retained = 0) =>
+    internal bool Fits(int count, int retained = 0, int copies = 0, bool admission = false) =>
         count <= ReplicaLimit &&
-        ((Int128)Reserved.Memory + (((Int128)count + retained) * PerReplica.Memory)) * 5 < (Int128)Capacity.Memory * 4 &&
-        ((Int128)Reserved.Disk + (((Int128)count + retained) * PerReplica.Disk)) * 5 < (Int128)Capacity.Disk * 4 &&
-        (Int128)Reserved.Cpu + ((Int128)count * PerReplica.Cpu) <= Capacity.Cpu &&
-        (Int128)Reserved.Network + ((Int128)count * PerReplica.Network) <= Capacity.Network &&
-        (Int128)Reserved.Flush + ((Int128)count * PerReplica.Flush) <= Capacity.Flush;
+        FitsBytes(Capacity.Memory, Reserved.Memory, PerReplica.Memory, (Int128)count + retained + copies, admission) &&
+        FitsBytes(Capacity.Disk, Reserved.Disk, PerReplica.Disk, (Int128)count + retained + copies, admission) &&
+        FitsRate(Capacity.Cpu, Reserved.Cpu, PerReplica.Cpu, count, copies) &&
+        FitsRate(Capacity.Network, Reserved.Network, PerReplica.Network, count, copies) &&
+        FitsRate(Capacity.Flush, Reserved.Flush, PerReplica.Flush, count, copies);
+
+    // At most one outbound snapshot (compaction or repair) and one inbound rebuild may coexist.
+    // Their peak must fit even when two replica envelopes exceed the usual 20% reserve.
+    private static bool FitsBytes(long capacity, long reserved, long unit, Int128 copies, bool admission)
+    {
+        var used = reserved + (copies * unit);
+        return used * 5 < (Int128)capacity * 4 && (!admission || used + ((Int128)2 * unit) <= capacity);
+    }
+
+    private static bool FitsRate(long capacity, long reserved, long unit, int replicas, int copies) =>
+        reserved + (((Int128)replicas + copies) * unit) <= capacity && (Int128)copies * unit * 10 <= capacity;
 }
 
 /// <summary>Admission projection only. Never used to veto elections or recovery of an existing assignment.</summary>
@@ -120,7 +131,49 @@ internal sealed record RangePlacementBudget(
         return Project(state, null, learner);
     }
 
-    private bool Project(CatalogCheckpoint state, CatalogGroupPlan? candidate, CatalogLearnerPlan? learner)
+    internal bool AllowsTransfer(CatalogCheckpoint state, Guid source, Guid target) =>
+        AllowsTransfers(state, [(source, target)]);
+
+    // The coordinator also receives a spool. Include every possible leader for a retry after election.
+    internal long TransferBytes(CatalogCheckpoint state, Guid source, Guid target)
+    {
+        if (state.Groups?.FindPlacement(source) is not { } from ||
+            state.Groups.FindPlacement(target) is not { } to || state.Membership == null)
+            return 0;
+
+        long limit = long.MaxValue;
+        foreach (var voter in from.EffectiveVoters)
+            Include(voter);
+        foreach (var voter in to.EffectiveVoters)
+            Include(voter);
+        foreach (var node in state.Membership.Admissions)
+        {
+            if (state.MetadataVoting?.CanVote(node.Node.NodeId) ?? node.OperationId == Guid.Empty)
+                Include(node.Node.NodeId);
+        }
+
+        return limit;
+
+        void Include(string voter)
+        {
+            foreach (var host in Hosts)
+            {
+                if (host.NodeId != voter || state.Membership.FindNode(voter)?.Incarnation != host.Incarnation)
+                    continue;
+
+                limit = Math.Min(limit, host.PerReplica.Disk);
+                return;
+            }
+
+            limit = 0;
+        }
+    }
+
+    internal bool AllowsTransfers(CatalogCheckpoint state, ReadOnlySpan<(Guid Source, Guid Target)> pending) =>
+        !pending.IsEmpty && FitsExisting(state) && Project(state, null, null, pending);
+
+    private bool Project(CatalogCheckpoint state, CatalogGroupPlan? candidate, CatalogLearnerPlan? learner,
+        ReadOnlySpan<(Guid Source, Guid Target)> pendingCopies = default)
     {
         try
         {
@@ -139,6 +192,8 @@ internal sealed record RangePlacementBudget(
         var proposed = candidate?.OperationId ?? learner?.OperationId;
         var replicas = new Dictionary<string, int>(StringComparer.Ordinal);
         var retained = new Dictionary<string, int>(StringComparer.Ordinal);
+        var copies = new Dictionary<string, int>(StringComparer.Ordinal);
+        bool admission = candidate != null || learner != null || !pendingCopies.IsEmpty;
         var leaders = new Dictionary<string, int>(StringComparer.Ordinal);
         if (state.Groups is { } directory)
         {
@@ -197,6 +252,27 @@ internal sealed record RangePlacementBudget(
             }
         }
 
+        // Never block recovery of an existing decision. For new work reserve the source export and
+        // target staging separately, even on a shared voter, until the catalog records cleanup.
+        if (admission)
+        {
+            if (state.Ranges is { } ranges)
+            {
+                foreach (var item in ranges.Metadata.Decisions)
+                {
+                    if (item.Released == 0 && item.Change.IsTransfer &&
+                        (!Copy(item.Change.Parents[0].Owner) || !Copy(item.Change.Successors[0].Owner) || !Spool()))
+                        return false;
+                }
+            }
+
+            foreach (var (source, target) in pendingCopies)
+            {
+                if (source == target || !Copy(source) || !Copy(target) || !Spool())
+                    return false;
+            }
+        }
+
         if (candidate == null)
             return true;
 
@@ -207,6 +283,39 @@ internal sealed record RangePlacementBudget(
         }
 
         return HasSpread(candidate.Voters);
+
+        bool Spool()
+        {
+            if (state.Membership == null)
+                return false;
+            foreach (var node in state.Membership.Admissions)
+            {
+                string voter = node.Node.NodeId;
+                if (!(state.MetadataVoting?.CanVote(voter) ?? node.OperationId == Guid.Empty))
+                    continue;
+                if (!Retain(voter) || !hosts[voter].Fits(replicas.GetValueOrDefault(voter), retained[voter],
+                    copies.GetValueOrDefault(voter), admission: true))
+                    return false;
+            }
+
+            return true;
+        }
+
+        bool Copy(Guid group)
+        {
+            if (state.Groups?.FindPlacement(group) is not { Proof: not null } placement ||
+                RangeGroupLifecycle.IsRetired(state, group))
+                return false;
+
+            foreach (var voter in placement.EffectiveVoters)
+            {
+                copies[voter] = copies.GetValueOrDefault(voter) + 1;
+                if (!hosts[voter].Fits(replicas[voter], retained.GetValueOrDefault(voter), copies[voter], admission: true))
+                    return false;
+            }
+
+            return true;
+        }
 
         bool ReserveLeadership(string node)
         {
@@ -220,7 +329,7 @@ internal sealed record RangePlacementBudget(
                 return false;
 
             retained[node] = retained.GetValueOrDefault(node) + 1;
-            return host.Fits(replicas.GetValueOrDefault(node), retained[node]);
+            return host.Fits(replicas.GetValueOrDefault(node), retained[node], admission: admission);
         }
 
         bool Charge(string node, bool preferred)
@@ -230,7 +339,8 @@ internal sealed record RangePlacementBudget(
                 return false;
 
             replicas[node] = replicas.GetValueOrDefault(node) + 1;
-            return host.Fits(replicas[node], retained.GetValueOrDefault(node)) && (!preferred || ReserveLeadership(node));
+            return host.Fits(replicas[node], retained.GetValueOrDefault(node), copies.GetValueOrDefault(node), admission) &&
+                (!preferred || ReserveLeadership(node));
         }
 
         bool HasSpread(ImmutableArray<string> voters)

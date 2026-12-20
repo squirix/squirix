@@ -355,6 +355,8 @@ internal sealed class ReplicaGroupApplier
 
             if (RangeCluster is { } cluster)
             {
+                if (RangeRetryRecord.HasMarker(canonicalPayload.Span))
+                    outcomes ??= groupLog?.Idempotency;
                 await ApplyRangeAsync(cluster, logIndex, term, canonicalPayload, outcomes, cancellationToken).ConfigureAwait(false);
                 _advanced.Notify(logIndex);
                 return;
@@ -490,6 +492,15 @@ internal sealed class ReplicaGroupApplier
             if (RangeParticipant is not RangeParticipant participant || _pendingRangeBase == null)
                 throw new InvalidDataException("A range mutation needs a recovered participant.");
             next = await participant.ApplyMutationAsync(new FollowerLogEntry(index, term, payload), _local, outcomes, token).ConfigureAwait(false);
+        }
+        else if (RangeRetryRecord.HasMarker(payload.Span))
+        {
+            var item = RangeRetryRecord.Decode(payload.Span);
+            if (item.Cluster != cluster || item.Group != ReplicaGroup ||
+                _pendingRangeBase == null || _pendingRangeBase.Image.Applied.Index != AppliedIndex ||
+                RangeParticipant is not RangeParticipant participant)
+                throw new InvalidDataException("Receipt collection was committed outside its owning prefix.");
+            next = participant.ApplyRetryCollection(item, position, outcomes);
         }
         else if (RangeGeometryRecord.HasMarker(payload.Span))
         {

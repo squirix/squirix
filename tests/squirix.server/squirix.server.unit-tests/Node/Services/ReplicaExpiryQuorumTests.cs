@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -144,6 +145,41 @@ public sealed class ReplicaExpiryQuorumTests : ServerUnitTestBase
         _ = await Assert.That(await pending).IsEqualTo(9UL);
         guard.RequireAgreement(Deadline, Deadline.AddSeconds(-1));
         await RefusedAsync(guard, Deadline);
+    }
+
+    /// <summary>After a move only the original CAS token applies, and the new term must independently confirm expiration.</summary>
+    /// <param name="replicas">Size of the new owner's voting group.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    public async Task MovedDeadlineRequiresFreshMajorityAfterElection(int replicas)
+    {
+        var source = new ReplicaEntryOrigin(Guid.NewGuid(), 7);
+        var target = new ReplicaEntryOrigin(Guid.NewGuid(), 11);
+        var original = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(42), 3, Deadline).WithReplicaOrigin(in source);
+        var moved = original.MoveToReplica(in target);
+        var before = Deadline.AddSeconds(-1);
+        var expected = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(43)) { ExpectedVersion = new ReplicaEntryVersion(source) };
+        var wrong = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(44)) { ExpectedVersion = new ReplicaEntryVersion(target) };
+        var valid = ReplicaMutationDecisions.DecideReplaceEntry(moved, expected, before);
+        _ = await Assert.That(valid.Entry).IsNotNull();
+        _ = await Assert.That(valid.ExpiresUtcTicks).IsEqualTo(Deadline.Ticks);
+        _ = await Assert.That(ReplicaMutationDecisions.DecideReplaceEntry(moved, wrong, before).Entry).IsNull();
+
+        var timer = new FakeTimeProvider();
+        var guard = new ReplicaExpiryQuorum(Term + 1, ReplicaVotingConfiguration.Stable(replicas), 0, timer, Lifetime);
+        for (var voter = 1; voter < replicas; voter++)
+            guard.Observe(voter, Sample(timer, Deadline));
+        await RefusedAsync(guard, Deadline);
+        for (var voter = 1; voter <= replicas / 2; voter++)
+        {
+            await RefusedAsync(guard, Deadline);
+            guard.Observe(voter, Sample(timer, Deadline) with { CurrentTerm = Term + 1 });
+        }
+
+        guard.RequireAgreement(moved.ExpiresUtc, Deadline);
+        _ = await Assert.That(ReplicaMutationDecisions.DecideExpire(moved, Deadline)?.ExpiresUtcTicks).IsEqualTo(Deadline.Ticks);
+        _ = await Assert.That(ReplicaMutationDecisions.DecideReplaceEntry(moved, expected, Deadline).Entry).IsNull();
     }
 
     private static FollowerLogAppendResult Sample(FakeTimeProvider timer, DateTime observed) =>

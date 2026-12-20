@@ -16,6 +16,8 @@ internal sealed record RangeGroupImage(
     Guid Cluster, Guid Group, ulong Configuration, HandoffLogPosition Applied,
     RangeRoute[] Owned, RangeRejectionFloor[] Floors, GroupIdempotencyRecord[] Receipts, ReadOnlyMemory<byte>[] History)
 {
+    internal RangeQuotaShare? Quota { get; init; }
+
     internal RangeGrantState[] Grants { get; init; } = [];
 
     internal RangeReceiptImport[] Imports { get; init; } = [];
@@ -58,7 +60,15 @@ internal sealed record RangeGroupImage(
             WritePosition(ref writer, import.Activation);
         }
 
+        writer.Boolean(Quota.HasValue);
+        if (Quota is { } quota)
+        {
+            writer.Unsigned((ulong)quota.Limit);
+            writer.Unsigned((ulong)quota.Initial);
+        }
+
         writer.Bytes(RangeGrantCheckpoint.Pack(Group, Applied, Grants));
+        RangeChargedKeys.Write(ref writer, Grants);
         writer.ItemCount(History.Length);
         foreach (var frame in History)
         {
@@ -83,6 +93,7 @@ internal sealed record RangeGroupImage(
 
     internal RangeTransferReplay Restore()
     {
+        Quota?.Validate(Grants);
         var replay = new RangeTransferReplay(Cluster, Group, Configuration);
         var ids = new HashSet<Guid>();
         UInt128 last = 0;
@@ -99,6 +110,7 @@ internal sealed record RangeGroupImage(
         }
 
         var activations = new Dictionary<Guid, RangeTransferRecord>();
+        var evidence = new Dictionary<ulong, RangeTransferRecord>();
         var pending = new HashSet<Guid>(SummarizedAttempts);
         if (pending.Count != SummarizedAttempts.Length)
             throw new InvalidDataException("Duplicate range snapshot chunk summary.");
@@ -115,6 +127,8 @@ internal sealed record RangeGroupImage(
             if (record.Position != Applied && !Applied.Follows(record.Position))
                 throw new InvalidDataException("Transfer history exceeds the applied prefix.");
 
+            if (Quota is { Limit: > 0 } && !evidence.TryAdd(record.Position.Index, record))
+                throw new InvalidDataException("Duplicate handoff position in quota history.");
             replay.AppendSnapshot(record, pending.Remove(record.Identity.Attempt));
             if (record.Step == RangeTransferStep.Activate)
                 activations.Add(record.Identity.Attempt, record);
@@ -138,6 +152,12 @@ internal sealed record RangeGroupImage(
                         throw new InvalidDataException("A published prefix cannot grant the target its whole parent.");
                 }
             }
+        }
+
+        if (Quota is { Limit: > 0 })
+        {
+            foreach (var grant in Grants)
+                RangeOccupiedMove.VerifyHistory(grant, replay, evidence);
         }
 
         var imported = new HashSet<int>();
@@ -213,7 +233,11 @@ internal sealed record RangeGroupImage(
         for (int i = 0; i < count; i++)
             imports[i] = new RangeReceiptImport(checked((int)reader.Unsigned()), ReadGuid(ref reader), ReadGuid(ref reader), ReadPosition(ref reader));
 
+        RangeQuotaShare? quota = reader.Boolean()
+            ? new RangeQuotaShare(int.CreateChecked(reader.Unsigned()), int.CreateChecked(reader.Unsigned()))
+            : null;
         var grants = RangeGrantCheckpoint.Unpack(group, applied, reader.Bytes(out _).Span);
+        RangeChargedKeys.Read(ref reader, grants);
         count = reader.ItemCount();
         if (count > reader.Remaining)
             throw new InvalidDataException("Truncated range history.");
@@ -240,7 +264,7 @@ internal sealed record RangeGroupImage(
 
         var result = new RangeGroupImage(cluster, group, generation, applied, routes, floors, receipts, history)
         {
-            Grants = grants, Imports = imports, SummarizedAttempts = summaries,
+            Quota = quota, Grants = grants, Imports = imports, SummarizedAttempts = summaries,
         };
         _ = result.Restore();
         return result;

@@ -12,6 +12,19 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Checks host admission with creating, draining and learner replicas charged at peak overlap.</summary>
 public sealed class RangePlacementBudgetTests
 {
+    /// <summary>AR34: peak use includes a compaction snapshot and an independent incoming repair.</summary>
+    [Test]
+    public async Task ReservesPeakCompactionAndRepairBeforeGrowth()
+    {
+        var (state, budget, _) = Create();
+        var host = budget.Hosts[0] with { PerReplica = new(15, 15, 1, 1, 1), Reserved = new(41, 0, 0, 0, 0) };
+        var constrained = Replace(budget, 0, host);
+        _ = await Assert.That(constrained.FitsExisting(state)).IsTrue();
+        _ = await Assert.That(constrained.Allows(state, Plan())).IsFalse();
+        _ = await Assert.That(Replace(budget, 0, host with { Reserved = new(0, 41, 0, 0, 0) }).Allows(state, Plan())).IsFalse();
+        _ = await Assert.That(Replace(budget, 0, host with { Reserved = new(40, 40, 0, 0, 0) }).Allows(state, Plan())).IsTrue();
+    }
+
     /// <summary>A pending creation already consumes capacity and planned leadership on its hosts.</summary>
     [Test]
     public async Task ReservesBeforeReadiness()

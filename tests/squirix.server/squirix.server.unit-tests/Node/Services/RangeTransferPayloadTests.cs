@@ -91,6 +91,14 @@ public sealed class RangeTransferPayloadTests
         _ = await Assert.That(await payload.PrepareAsync(interval, new(6, 2), token)).IsNotNull();
         using var stream = new MemoryStream();
         var length = await payload.ExportAsync(freeze, () => pin, stream, token);
+        using var tooSmall = new MemoryStream();
+        _ = await Assert.That(async () =>
+        {
+            _ = await payload.ExportAsync(freeze, () => pin, tooSmall, token, maximumBytes: length - 1);
+        }).Throws<RangeExportLimitException>();
+        _ = await Assert.That(tooSmall.Length).IsLessThan(length);
+        using var exact = new MemoryStream();
+        _ = await Assert.That(await payload.ExportAsync(freeze, () => pin, exact, token, maximumBytes: length)).IsEqualTo(length);
         stream.Position = 0;
         var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
         var activate = new RangeTransferRecord(interval, new(3, 2), RangeTransferStep.Activate, position, manifest.Count,

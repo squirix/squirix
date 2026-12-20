@@ -213,6 +213,9 @@ internal sealed partial class NodeCache<T>
 
     internal SlotKey? SelectCapacityVictim(SlotKey key) => HasCapacity ? PolicyGroup(key.Namespace).SelectCapacityVictim(key) : null;
 
+    internal (bool Exists, SlotKey? Victim)? InspectGrant(SlotKey key, string group) =>
+        HasCapacity ? PolicyGroup(key.Namespace).InspectGrant(key, group) : null;
+
     internal SlotKey? SelectPressureVictim(string group)
     {
         if (!_eviction.EvictOnMemoryPressure)

@@ -38,8 +38,10 @@ internal sealed partial class CatalogHandoffPeerClient
                 if (leader.Frame.Record == null || !freeze.Encode().AsSpan().SequenceEqual(leader.Frame.Record.Encode()))
                     throw ServerOpContract.SlotTransferInProgress();
 
+                var state = catalog.Current ?? throw ServerOpContract.SlotTransferInProgress();
+                var limit = state.Ranges?.Metadata.Budget?.TransferBytes(state, freeze.Group, freeze.Identity.Target) ?? 0;
                 return await ReceiveExportAsync(freeze, leader.Frame.Term,
-                    (request, ct) => ContactRangeAsync(leader.Node, request, ct), token).ConfigureAwait(false);
+                    (request, ct) => ContactRangeAsync(leader.Node, request, ct), token, limit).ConfigureAwait(false);
             })
         {
             GeometryAsync = (proof, token) => AdvanceGeometryAsync(catalog, proof, token),
@@ -69,7 +71,7 @@ internal sealed partial class CatalogHandoffPeerClient
     }
 
     internal static async Task<Stream> ReceiveExportAsync(RangeTransferRecord freeze, ulong term,
-        Func<RangePeerFrame, CancellationToken, Task<RangePeerFrame?>> send, CancellationToken token)
+        Func<RangePeerFrame, CancellationToken, Task<RangePeerFrame?>> send, CancellationToken token, long maximumBytes = long.MaxValue)
     {
         var session = Guid.NewGuid();
         var output = RangeParticipantStage.CreateSpill();
@@ -92,6 +94,8 @@ internal sealed partial class CatalogHandoffPeerClient
                     reply.Bytes.Length != Math.Min(HandoffFields.ImageChunkBytes, reply.Length - output.Position))
                     throw ServerOpContract.SlotTransferInProgress();
 
+                if (reply.Action == RangePeerAction.ExportTooLarge || reply.Length > maximumBytes)
+                    throw new RangeExportLimitException();
                 length = reply.Length;
                 await output.WriteAsync(reply.Bytes, token).ConfigureAwait(false);
                 if (output.Position == length)
@@ -110,7 +114,10 @@ internal sealed partial class CatalogHandoffPeerClient
 
     private static bool Matches(RangePeerFrame request, RangePeerFrame reply) =>
         reply.Term != 0 && (request.Term == 0 || reply.Term == request.Term) && reply.Group == request.Group &&
-        reply.Identity == request.Identity && reply.Action == request.Action && reply.Part == request.Part && reply.Session == request.Session &&
+        reply.Identity == request.Identity && (reply.Action == request.Action ||
+            (request.Action == RangePeerAction.Export && reply.Action == RangePeerAction.ExportTooLarge &&
+                request.Part == 0 && reply.Bytes.IsEmpty && reply.Length == 0 && !reply.Precopy)) &&
+        reply.Part == request.Part && reply.Session == request.Session &&
         (reply.Record == null || (reply.Record.Identity == request.Identity && reply.Record.Group == request.Group &&
             reply.Record.Position.Term <= reply.Term && (request.Action != RangePeerAction.Append || reply.Record.Position.Term == reply.Term)));
 

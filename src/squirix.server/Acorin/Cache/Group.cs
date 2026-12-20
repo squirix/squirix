@@ -282,6 +282,12 @@ internal sealed partial class Group<T>
             return _eviction.SelectCapacityVictimLocked(key);
     }
 
+    internal (bool Exists, SlotKey? Victim)? InspectGrant(SlotKey key, string group)
+    {
+        lock (_lock)
+            return _eviction.InspectGrantLocked(key, group);
+    }
+
     internal (SlotKey Key, long Stamp)? SelectPressureVictim(string group)
     {
         lock (_lock)

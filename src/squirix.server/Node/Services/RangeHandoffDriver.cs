@@ -52,12 +52,13 @@ internal sealed class RangeHandoffDriver
     }
 
     internal static async Task<Stream> ExportLocalAsync(RangeTransferPayload payload, RangeTransferRecord freeze,
-        Func<RangeBatchPin?> current, Func<Stream> createPrivateSpool, CancellationToken token, RangePrecopy? copy = null)
+        Func<RangeBatchPin?> current, Func<Stream> createPrivateSpool, CancellationToken token,
+        RangePrecopy? copy = null, long maximumBytes = long.MaxValue)
     {
         var stream = createPrivateSpool();
         try
         {
-            long length = await payload.ExportAsync(freeze, current, stream, token, copy).ConfigureAwait(false);
+            long length = await payload.ExportAsync(freeze, current, stream, token, copy, maximumBytes).ConfigureAwait(false);
             if (!stream.CanRead || stream.Length != length)
                 throw new InvalidDataException("A range export requires a complete readable spool.");
 
@@ -95,7 +96,14 @@ internal sealed class RangeHandoffDriver
             var step = RangeHandoffProgress.Next(catalog, id, source, target, null);
             if (step == Step.Copy)
             {
-                export = await CopyAsync(source!, target, true, lease.ReadAhead, token).ConfigureAwait(false);
+                try
+                {
+                    export = await CopyAsync(source!, target, true, lease.ReadAhead, token).ConfigureAwait(false);
+                }
+                catch (RangeExportLimitException) when (decision.Decision == 0)
+                {
+                    return await AbortExportAsync(catalog, decision, id, token).ConfigureAwait(false);
+                }
                 var seal = new RangeTransferRecord(id, default, RangeTransferStep.Seal, source!.Position, export.Count, export.Digest);
                 await AppendAsync(seal, token).ConfigureAwait(false);
                 return true;
@@ -106,7 +114,14 @@ internal sealed class RangeHandoffDriver
                 target is { Step: RangeTransferStep.Seal } && source.Identity == id && target.Identity == id &&
                 source.Position == source.Freeze && target.Freeze == source.Position)
             {
-                export = await CopyAsync(source, null, false, 1, token).ConfigureAwait(false);
+                try
+                {
+                    export = await CopyAsync(source, null, false, 1, token).ConfigureAwait(false);
+                }
+                catch (RangeExportLimitException)
+                {
+                    return await AbortExportAsync(catalog, decision, id, token).ConfigureAwait(false);
+                }
                 step = RangeHandoffProgress.Next(catalog, id, source, target, export);
             }
 
@@ -157,6 +172,14 @@ internal sealed class RangeHandoffDriver
             0, 0, CatalogOperation.Range, null, null, null, Range: command), token).ConfigureAwait(false);
         return RangeHandoffProof.Find(updated, id with { Through = page.Through }) is { Released: 0 } reservation &&
             reservation.Change.SameAs(change);
+    }
+
+    private async Task<bool> AbortExportAsync(CatalogCheckpoint catalog, RangeDecision decision, RangeTransferIdentity id, CancellationToken token)
+    {
+        var abort = new RangeCatalogCommand(RangeCatalogAction.Abort, catalog.Revision, decision.Change);
+        var updated = await _peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId,
+            0, 0, CatalogOperation.Range, null, null, null, Range: abort), token).ConfigureAwait(false);
+        return RangeHandoffProof.Find(updated, id) is { Aborted: true } actual && actual.Reservation == decision.Reservation;
     }
 
     private static bool ValidReply(RangeTransferRecord? record, Guid group, RangeTransferIdentity id)

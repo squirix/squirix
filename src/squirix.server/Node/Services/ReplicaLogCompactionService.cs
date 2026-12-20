@@ -140,6 +140,10 @@ internal sealed class ReplicaLogCompactionService : NodeWorkerBase
         try
         {
             await committer.FlushAppliedAsync(_durability, stoppingToken).ConfigureAwait(false);
+            var participant = committer.Applier.RangeParticipant as RangeParticipant;
+            using var snapshot = participant?.Work.Snapshot.TryEnter();
+            if (participant != null && snapshot == null)
+                return;
             Report(committer.GroupId, await committer.CompactOwnedLogAsync(_policy, _durability, stoppingToken).ConfigureAwait(false));
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException && !stoppingToken.IsCancellationRequested)
@@ -177,6 +181,10 @@ internal sealed class ReplicaLogCompactionService : NodeWorkerBase
         try
         {
             await applier.FlushAsync(log, _durability, stoppingToken).ConfigureAwait(false);
+            var participant = applier.RangeParticipant as RangeParticipant;
+            using var snapshot = participant?.Work.Snapshot.TryEnter();
+            if (participant != null && snapshot == null)
+                return;
             Report(groupId, await ReplicaLogCompactionStep.RunFollowerAsync(log, _policy, stoppingToken).ConfigureAwait(false));
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException && !stoppingToken.IsCancellationRequested)

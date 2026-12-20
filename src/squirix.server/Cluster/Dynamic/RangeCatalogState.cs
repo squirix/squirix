@@ -41,6 +41,9 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
 
     internal void ValidateSuccessor(RangeCatalogState next, Guid cluster, ulong previous)
     {
+        if (Metadata.NamespaceQuota != next.Metadata.NamespaceQuota)
+            throw new InvalidDataException("A catalog successor cannot reassign bootstrap capacity.");
+
         if ((Metadata.Budget == null) != (next.Metadata.Budget == null) ||
             Metadata.Budget != null && !next.Metadata.Budget!.Extends(Metadata.Budget, previous))
             throw new InvalidDataException("The cluster placement budget changed without authorization.");

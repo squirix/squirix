@@ -66,6 +66,9 @@ internal sealed class RangeServingPrefix
             stamp.Configuration != configuration || hint.Term != term))
             return false;
 
+        if (_image.Quota != null)
+            return Owns(cache, key, physical, direct);
+
         foreach (var grant in _image.Grants)
         {
             if (grant.Cache == cache)

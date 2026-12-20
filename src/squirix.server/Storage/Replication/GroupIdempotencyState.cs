@@ -446,6 +446,23 @@ internal sealed class GroupIdempotencyState
         }
     }
 
+    // Recovery may already have rebuilt a later suffix. Never remove its result or an unresolved pin.
+    internal void ForgetCollected(in GroupIdempotencyRecord collected)
+    {
+        lock (_sync)
+        {
+            var key = GroupOperationKey.Of(in collected);
+            if (!_records.TryGetValue(key, out var stored))
+                return;
+            var record = stored.Record;
+            if (record.IsResolved && record.Kind == collected.Kind && record.LogIndex == collected.LogIndex &&
+                record.Term == collected.Term && record.RoutingKey.Span.SequenceEqual(collected.RoutingKey.Span) &&
+                record.OperationFingerprint.Span.SequenceEqual(collected.OperationFingerprint.Span) &&
+                record.OutcomePayload.Span.SequenceEqual(collected.OutcomePayload.Span))
+                _ = _records.TryDrop(key, out _);
+        }
+    }
+
     /// <summary>Records the resolved outcome of a committed log entry a group applier applied.</summary>
     /// <param name="record">The resolved record built from the applied entry; its resolution time is the leader time of the decision.</param>
     /// <exception cref="ArgumentException">The record is not resolved.</exception>

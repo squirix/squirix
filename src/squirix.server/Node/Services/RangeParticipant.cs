@@ -22,7 +22,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
     private readonly RangeTransferPayload _payload;
     private readonly Func<RangeTransferRecord, CancellationToken, Task> _persistSource;
     private IFollowerLog? _log;
-    private RangePrecopy? _speculative;
+    private Prepared? _speculative;
     private RangeServingPrefix? _current;
     private bool _applying;
 
@@ -38,12 +38,20 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
     internal bool IsRetired => _catalog() is { } state && RangeGroupLifecycle.IsRetired(state, _group);
 
+    internal RangeHostWork Work { get; init; } = new();
+
     public bool Authorizes(RangeTransferRecord record)
     {
         var catalog = _catalog();
         if (record.Group != _group || record.Identity.Cluster != _cluster || catalog == null || RangeGroupLifecycle.IsRetired(catalog, _group) ||
             RangeHandoffProof.Find(catalog, record.Identity) is not { } item || !RangeHandoffProof.Matches(item, record, true))
             return false;
+
+        if (record.Step == RangeTransferStep.Chunk && catalog?.Ranges?.Metadata.Budget is { } budget)
+        {
+            long end = ((long)record.Sequence * HandoffFields.ImageChunkBytes) + record.Chunk.Length;
+            return record.Sequence >= 0 && end <= budget.TransferBytes(catalog, record.Identity.Parent.Owner, record.Identity.Target);
+        }
 
         if (record.Step != RangeTransferStep.Freeze)
             return true;
@@ -62,9 +70,26 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             prefix.Image.Group != id.Parent.Owner || !prefix.Image.Owned.AsSpan().Contains(id.Parent))
             return;
 
-        var copy = await _payload.PrepareAsync(id, prefix.Image.Applied, token).ConfigureAwait(false);
-        if (copy != null && SameControl(prefix))
-            Volatile.Write(ref _speculative, copy);
+        var reservation = Work.Precopy.TryEnter();
+        if (reservation == null)
+            return;
+
+        try
+        {
+            var copy = await _payload.PrepareAsync(id, prefix.Image.Applied, token).ConfigureAwait(false);
+            if (copy == null || !SameControl(prefix))
+                return;
+
+            var prepared = new Prepared(copy, reservation);
+            Interlocked.Exchange(ref _speculative, prepared)?.Lease.Dispose();
+            reservation = null;
+            if (!SameControl(prefix) && ReferenceEquals(Interlocked.CompareExchange(ref _speculative, null, prepared), prepared))
+                prepared.Lease.Dispose();
+        }
+        finally
+        {
+            reservation?.Dispose();
+        }
     }
 
     private bool SameControl(RangeServingPrefix prefix) =>
@@ -75,7 +100,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
     {
         Volatile.Write(ref _applying, true);
         Volatile.Write(ref _current, null);
-        Volatile.Write(ref _speculative, null);
+        Interlocked.Exchange(ref _speculative, null)?.Lease.Dispose();
     }
 
     internal async Task<Stream> ExportAsync(RangeTransferRecord freeze, CancellationToken token)
@@ -93,11 +118,15 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
         try
         {
+            using var export = Work.Export.TryEnter() ?? throw ServerOpContract.SlotTransferInProgress();
             var candidate = Interlocked.Exchange(ref _speculative, null);
+            using var reservation = candidate?.Lease;
             var copy = candidate == null ? null :
-                await candidate.VerifyAsync(log, freeze, prefix.Image.Applied.Index, token).ConfigureAwait(false);
+                await candidate.Copy.VerifyAsync(log, freeze, prefix.Image.Applied.Index, token).ConfigureAwait(false);
+            var state = _catalog();
+            var limit = state?.Ranges?.Metadata.Budget?.TransferBytes(state, freeze.Group, freeze.Identity.Target) ?? long.MaxValue;
             return await RangeHandoffDriver.ExportLocalAsync(
-                _payload, freeze, Current, RangeParticipantStage.CreateSpill, token, copy).ConfigureAwait(false);
+                _payload, freeze, Current, RangeParticipantStage.CreateSpill, token, copy, limit).ConfigureAwait(false);
         }
         catch (InvalidDataException) when (Current() == null)
         {
@@ -115,7 +144,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             return null;
 
         var image = RangeGroupImage.ReadBaseline(snapshot.RangeImage);
-        if (image.Group != _group || image.Cluster != _cluster || image.Configuration != voting.Index ||
+        if (image.Quota != QuotaFor(_catalog(), _group) || image.Group != _group || image.Cluster != _cluster || image.Configuration != voting.Index ||
             image.Applied != new HandoffLogPosition(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
             return null;
 
@@ -156,7 +185,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         var baseline = await log.ReadRangeImageAsync(token).ConfigureAwait(false);
         if (baseline != null)
         {
-            if (baseline.Cluster != _cluster || baseline.Group != _group || baseline.Applied.Index > appliedIndex)
+            if (baseline.Quota != QuotaFor(_catalog(), _group) || baseline.Cluster != _cluster || baseline.Group != _group || baseline.Applied.Index > appliedIndex)
                 throw new InvalidDataException("The captured participant exceeds the durable cache boundary.");
             _current = new RangeServingPrefix(baseline);
             foreach (var frame in baseline.History)
@@ -181,6 +210,10 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             if (RangeMutationCodec.HasMarker(entry.PayloadSpan))
             {
                 _ = await ApplyMutationAsync(entry, null, null, token).ConfigureAwait(false);
+            }
+            else if (RangeRetryRecord.HasMarker(entry.PayloadSpan))
+            {
+                _ = ApplyRetryCollection(RangeRetryRecord.Decode(entry.PayloadSpan), position, log.Idempotency, recovering: true);
             }
             else if (RangeGeometryRecord.HasMarker(entry.PayloadSpan))
             {
@@ -240,6 +273,15 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         return next;
     }
 
+    internal CacheKey? SelectVictim(CacheKey key, Func<CacheKey, string, (bool Exists, CacheKey? Victim)>? inspect)
+    {
+        var prefix = Volatile.Read(ref _current);
+        if (prefix == null || Volatile.Read(ref _applying))
+            throw ServerOpContract.SlotTransferInProgress();
+
+        return RangeCharges.Select(prefix.Image, key, inspect);
+    }
+
     internal byte[] PrepareMutation(ReplicaLogRecord record)
     {
         var prefix = Volatile.Read(ref _current);
@@ -261,6 +303,9 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             authority != RangeMutationAuthority.Resolve(prefix, _catalog(), record))
             throw new InvalidDataException("A committed mutation lacks the exact applied range authority.");
 
+        var effect = ReplicaCacheApplier.Resolve(in record, out var value, out var encodedLength);
+        image = RangeCharges.Apply(image, in record, effect);
+
         var receipt = ReplicaOutcomeRecovery.OutcomeOf(in record, true);
         // System expiration has a reserved operation scope, not a routable client identity.
         if (receipt.Kind == GroupRecordKind.UserMutation)
@@ -280,7 +325,6 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         var replay = prefix.ForkReplay();
         replay.CompletePrefix(position);
         var next = prefix.AfterMutation(image with { Applied = position }, replay);
-        var effect = ReplicaCacheApplier.Resolve(in record, out var value, out var encodedLength);
         if (cache != null)
         {
             if (value != null)
@@ -337,8 +381,11 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         if (record.Step == RangeTransferStep.Freeze && !image.Owned.AsSpan().Contains(record.Identity.Parent))
             throw new InvalidDataException("Source does not hold the frozen generation.");
 
+        if (record.Step is RangeTransferStep.Freeze or RangeTransferStep.ReleaseFence or RangeTransferStep.Retire)
+            image = RangeOccupiedCharges.Source(image, record);
+
         if (record.Step is RangeTransferStep.ReleaseFence or RangeTransferStep.Retire)
-            Volatile.Write(ref _speculative, null);
+            Interlocked.Exchange(ref _speculative, null)?.Lease.Dispose();
 
         if (record.Step != RangeTransferStep.Chunk)
             image = image with { History = [.. image.History, frame] };
@@ -359,7 +406,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         }
         else if (record.Step == RangeTransferStep.Retire)
         {
-            image = RangePayloadEffects.Retire(image, record, replay);
+            image = RangePayloadEffects.Retire(image, record, replay, _log?.Idempotency);
             if (record.Identity.Through == null)
                 image = Remove(image, record.Identity.Parent);
             if (!restoring)
@@ -391,10 +438,23 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             ? proof : throw new InvalidDataException("Range record contradicts its committed decision.");
     }
 
-    private static RangeGroupImage WithInitial(RangeGroupImage image, CatalogCheckpoint? catalog) =>
-        image.Owned.Length == 0 && image.History.Length == 0 && catalog is { Ranges.Revision: > 0 }
+    internal static RangeQuotaShare? QuotaFor(CatalogCheckpoint? catalog, Guid group) =>
+        catalog?.Ranges?.Metadata.NamespaceQuota is { } policy
+            ? new RangeQuotaShare(policy.Limit, policy.Initial(catalog.ClusterId, group))
+            : null;
+
+    private static RangeGroupImage WithInitial(RangeGroupImage image, CatalogCheckpoint? catalog)
+    {
+        if (image.Quota == null && QuotaFor(catalog, image.Group) is { } quota)
+        {
+            quota.Validate(image.Grants);
+            image = image with { Quota = quota };
+        }
+
+        return image.Owned.Length == 0 && image.History.Length == 0 && catalog is { Ranges.Revision: > 0 }
             ? Initial(image, catalog)
             : image;
+    }
 
     private static RangeGroupImage Initial(RangeGroupImage image, CatalogCheckpoint catalog)
     {
@@ -454,4 +514,6 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             throw new InvalidDataException("Cannot retire a different range generation.");
         return image with { Owned = [.. owned] };
     }
+
+    private sealed record Prepared(RangePrecopy Copy, IDisposable Lease);
 }

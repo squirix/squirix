@@ -135,6 +135,11 @@ internal sealed class ReplicaStateTransfers
             return false;
         }
 
+        var participant = committer.Applier.RangeParticipant as RangeParticipant;
+        using var export = participant?.Work.Snapshot.TryEnter();
+        if (participant != null && export == null)
+            return false;
+
         var ceiling = unseeded ? await CheckCeilingAsync(committer, target, cancellationToken).ConfigureAwait(false) : ReplicaTransferOutcome.Transferred;
         await using var frozen = new ReplicaGroupEntries.Frozen(_entries);
         var (captured, snapshot) = ceiling == ReplicaTransferOutcome.Transferred
@@ -212,6 +217,11 @@ internal sealed class ReplicaStateTransfers
         CancellationToken token)
     {
         if (TermCeiling == null)
+            return false;
+
+        var participant = committer.Applier.RangeParticipant as RangeParticipant;
+        using var export = participant?.Work.Snapshot.TryEnter();
+        if (participant != null && export == null)
             return false;
 
         var header = source.Header;
