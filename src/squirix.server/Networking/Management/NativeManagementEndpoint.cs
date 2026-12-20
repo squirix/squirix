@@ -43,16 +43,20 @@ internal sealed class NativeManagementEndpoint
 
     private readonly IServerLogger<NativeManagementEndpoint> _logger;
     private readonly IServiceProvider _services;
+    private readonly MonitoringApiKey? _monitoringKey;
 
-    internal NativeManagementEndpoint(IServiceProvider services, Func<string, CancellationToken, ValueTask<bool>> authenticateBearer, IServerLogger<NativeManagementEndpoint> logger)
+    internal NativeManagementEndpoint(IServiceProvider services, Func<string, CancellationToken, ValueTask<bool>> authenticateBearer, IServerLogger<NativeManagementEndpoint> logger, MonitoringApiKey? monitoringKey = null)
     {
         _services = services;
+        _monitoringKey = monitoringKey;
         _logger = logger;
         _authenticateBearer = authenticateBearer;
     }
 
-    internal ValueTask<bool> CanAccessDetailsAsync(IPAddress? remote, string? bearer, CancellationToken cancellationToken)
+    internal ValueTask<bool> CanAccessDetailsAsync(IPAddress? remote, string? bearer, CancellationToken cancellationToken, string? apiKey = null)
     {
+        if (_monitoringKey != null && apiKey != null && _monitoringKey.Matches(apiKey))
+            return ValueTask.FromResult(true);
         if (remote?.IsIPv4MappedToIPv6 == true)
             remote = remote.MapToIPv4();
         var loopback = remote != null && IPAddress.IsLoopback(remote);
@@ -125,7 +129,7 @@ internal sealed class NativeManagementEndpoint
 
         var head = string.Equals(start[0], "HEAD", StringComparison.Ordinal);
         var supportedMethod = head || string.Equals(start[0], "GET", StringComparison.Ordinal);
-        if (!TryReadHeaders(lines, string.Equals(start[2], "HTTP/1.1", StringComparison.Ordinal), supportedMethod, out var bearer))
+        if (!TryReadHeaders(lines, string.Equals(start[2], "HTTP/1.1", StringComparison.Ordinal), supportedMethod, out var bearer, out var apiKey))
             return (null, badRequest);
 
         if (!supportedMethod)
@@ -133,7 +137,7 @@ internal sealed class NativeManagementEndpoint
 
         var query = start[1].IndexOf('?', StringComparison.Ordinal);
         var path = query < 0 ? start[1] : start[1][..query];
-        return (new Request(path, bearer, head), null);
+        return (new Request(path, bearer, apiKey, head), null);
     }
 
     private static async Task<(Request? Request, Response? Error)> ReadRequestAsync(Stream stream, CancellationToken cancellationToken)
@@ -166,9 +170,10 @@ internal sealed class NativeManagementEndpoint
         }
     }
 
-    private static bool TryReadHeaders(string[] lines, bool requireHost, bool rejectBody, out string? bearer)
+    private static bool TryReadHeaders(string[] lines, bool requireHost, bool rejectBody, out string? bearer, out string? apiKey)
     {
         bearer = null;
+        apiKey = null;
         var authorizationSeen = false;
         var hostSeen = false;
         for (var i = 1; i < lines.Length; i++)
@@ -191,6 +196,8 @@ internal sealed class NativeManagementEndpoint
 
             if (value.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
                 bearer = value["Bearer ".Length..].Trim().ToString();
+            else if (value.StartsWith("ApiKey ", StringComparison.OrdinalIgnoreCase))
+                apiKey = value["ApiKey ".Length..].ToString();
         }
 
         return hostSeen || !requireHost;
@@ -252,7 +259,7 @@ internal sealed class NativeManagementEndpoint
 
         if (string.Equals(probe, "/health/ready/details", StringComparison.Ordinal))
         {
-            if (!await CanAccessDetailsAsync(remote, request.Bearer, cancellationToken).ConfigureAwait(false))
+            if (!await CanAccessDetailsAsync(remote, request.Bearer, cancellationToken, request.ApiKey).ConfigureAwait(false))
                 return Response.Empty("401 Unauthorized");
 
             var provider = _services.Require<IHealthReadyDetailsProvider>();
@@ -267,7 +274,7 @@ internal sealed class NativeManagementEndpoint
         if (metrics.Enabled && MatchesMetricsPath(metrics.Path, request.Path) &&
             _services.Find<PrometheusMetricsScraper>() is { } scraper)
         {
-            response = await CanAccessDetailsAsync(remote, request.Bearer, cancellationToken).ConfigureAwait(false)
+            response = await CanAccessDetailsAsync(remote, request.Bearer, cancellationToken, request.ApiKey).ConfigureAwait(false)
                 ? new Response(OkStatus, "text/plain; version=0.0.4", Encoding.UTF8.GetBytes(scraper.Scrape()), false)
                 : Response.Empty("401 Unauthorized");
         }
@@ -275,7 +282,7 @@ internal sealed class NativeManagementEndpoint
         return response;
     }
 
-    private readonly record struct Request(string Path, string? Bearer, bool Head);
+    private readonly record struct Request(string Path, string? Bearer, string? ApiKey, bool Head);
 
     private readonly record struct Response(string Status, string? ContentType, ReadOnlyMemory<byte> Body, bool NoCache)
     {

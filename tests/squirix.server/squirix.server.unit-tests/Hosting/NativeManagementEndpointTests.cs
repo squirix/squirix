@@ -102,6 +102,8 @@ public sealed class NativeManagementEndpointTests
     [Test]
     [Arguments("X-Forwarded-For: 127.0.0.1\r\n", "401 Unauthorized")]
     [Arguments("Authorization: Bearer token\r\nAuthorization: Bearer other\r\n", "400 Bad Request")]
+    [Arguments("Authorization: ApiKey a\r\nAuthorization: Bearer b\r\n", "400 Bad Request")]
+    [Arguments("Authorization: ApiKey a,b\r\n", "401 Unauthorized")]
     [Arguments("Transfer-Encoding: chunked\r\n", "400 Bad Request")]
     public async Task RejectsInvalidProtectedRequests(string headers, string status)
     {
@@ -143,6 +145,68 @@ public sealed class NativeManagementEndpointTests
 
         var response = await ExchangeAsync(services, $"GET /health {headers}\r\n\r\n", IPAddress.Loopback, 1);
         _ = await Assert.That(response.StartsWith($"HTTP/1.1 {status}\r\n", StringComparison.Ordinal)).IsTrue();
+    }
+
+    /// <summary>The diagnostics key stays separate from bearer validation and loopback access.</summary>
+    [Test]
+    public async Task MonitoringKeyPreservesExistingAccess()
+    {
+        var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            var credential = new string('a', 64);
+            await File.WriteAllTextAsync(path, credential + "\r\n", CancellationToken.None);
+            var key = MonitoringApiKey.Load(path);
+            await using var services = new TestServiceCollection().BuildServiceProvider();
+            var endpoint = new NativeManagementEndpoint(services, static (token, _) => ValueTask.FromResult(string.Equals(token, "valid-jwt", StringComparison.Ordinal)), NullLogger<NativeManagementEndpoint>.Instance, key);
+            var remote = IPAddress.Parse("203.0.113.10");
+            _ = await Assert.That(await endpoint.CanAccessDetailsAsync(remote, null, CancellationToken.None, credential)).IsTrue();
+            _ = await Assert.That(await endpoint.CanAccessDetailsAsync(remote, null, CancellationToken.None, new string('b', 64))).IsFalse();
+            _ = await Assert.That(await endpoint.CanAccessDetailsAsync(remote, credential, CancellationToken.None)).IsFalse();
+            _ = await Assert.That(await endpoint.CanAccessDetailsAsync(remote, "valid-jwt", CancellationToken.None)).IsTrue();
+            _ = await Assert.That(await endpoint.CanAccessDetailsAsync(IPAddress.IPv6Loopback, null, CancellationToken.None)).IsTrue();
+            await File.WriteAllTextAsync(path, new string('b', 64), CancellationToken.None);
+            var rotated = MonitoringApiKey.Load(path)!;
+            _ = await Assert.That(rotated.Matches(credential)).IsFalse();
+            _ = await Assert.That(key!.Matches(credential)).IsTrue();
+            _ = await Assert.That(rotated.Matches(new string('b', 64))).IsTrue();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Configured malformed files fail without including secret material in diagnostics.</summary>
+    /// <param name="contents">Malformed credential contents.</param>
+    [Test]
+    [Arguments("")]
+    [Arguments("secret-do-not-log")]
+    [Arguments("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ")]
+    [Arguments("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\n")]
+    [Arguments("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg")]
+    public async Task MonitoringKeyRejectsMalformedFiles(string contents)
+    {
+        var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            await File.WriteAllTextAsync(path, contents, CancellationToken.None);
+            var rejected = false;
+            try
+            {
+                _ = MonitoringApiKey.Load(path);
+            }
+            catch (InvalidOperationException exception)
+            {
+                rejected = exception.InnerException == null && !exception.Message.Contains(path, StringComparison.Ordinal);
+            }
+
+            _ = await Assert.That(rejected).IsTrue();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static async Task<string> ExchangeAsync(IServiceProvider services, string request, IPAddress address, int fragmentSize = int.MaxValue)

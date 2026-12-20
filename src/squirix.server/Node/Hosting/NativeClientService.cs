@@ -64,6 +64,7 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var monitoringKey = MonitoringApiKey.Load(Environment.GetEnvironmentVariable("SQUIRIX_MONITORING_API_KEY_FILE"));
         var publicTls = string.Equals(_topology.Uri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal);
         var configuredManagement = _managementUri ?? ReadManagementUri();
         SslServerAuthenticationOptions? tls = null;
@@ -77,9 +78,11 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var material = _services.Require<MtlsCertificate>();
         var peerPort = material.Enabled ? _services.Require<MtlsOptions>().InternalListenPort : 0;
         var (managementUri, managementAddresses) = await ResolveManagementBindingAsync(configuredManagement, _certificate, peerPort, cancellationToken).ConfigureAwait(false);
+        if (monitoringKey != null && !string.Equals(managementUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
+            throw new InvalidOperationException("Monitoring API key authentication requires an HTTPS management listener.");
         var logger = _services.Require<IServerLoggerFactory>().CreateLogger<NativeClientService>();
         _ = _services.Find<PrometheusMetricsScraper>();
-        var management = new NativeManagementEndpoint(_services, AuthenticateManagementAsync, new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)));
+        var management = new NativeManagementEndpoint(_services, AuthenticateManagementAsync, new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)), monitoringKey);
         var listeners = new List<(Socket Socket, TcpListenerHost Listener)>();
         var sessions = new List<Task>();
 

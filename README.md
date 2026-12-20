@@ -107,6 +107,25 @@ Entries are stored in memory. Optional persistence uses local logs and snapshots
 Replicated deployments require persistence and internode mTLS; writes reach a durable quorum before they are applied to memory.
 With quorum reads enabled, the leader confirms its read index with a majority before reading local memory.
 
+## Read-only monitoring credentials
+
+The dedicated HTTPS management listener accepts `Authorization: ApiKey <credential>`
+for `/health/ready/details` and enabled Prometheus metrics only. Generate 32 cryptographically
+random bytes and encode them as 64 hexadecimal characters. Store the credential in a
+restricted file and set `SQUIRIX_MONITORING_API_KEY_FILE` to that file's path. An optional
+terminal LF or CRLF is accepted; other whitespace and malformed files fail startup.
+Configured missing or unreadable files also fail startup. A configured key requires HTTPS.
+
+Mount the file as a read-only secret. Never put the credential in URLs, client tokens,
+command-line arguments or logs. Validate the server TLS certificate when monitoring remotely.
+Replace the file and restart the server and monitoring consumers to rotate the key.
+The key is loaded once per startup; existing processes retain the previous key.
+
+JWT authentication continues to use `Authorization: Bearer <JWT>`. The monitoring key
+does not authorize cache operations. Loopback diagnostics access, public readiness probes,
+and disabled metrics retain their existing behavior. Leaving the variable unset preserves
+the existing configuration without an API key.
+
 ## Microsoft distributed caching
 
 The caching adapter provides `IDistributedCache` and integrates with Microsoft HybridCache as its secondary cache.
