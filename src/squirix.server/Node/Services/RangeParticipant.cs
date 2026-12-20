@@ -14,7 +14,7 @@ using Squirix.Transport.Wire;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>One data group's applied participant state. Writers hold the group driver lease.</summary>
-internal sealed class RangeParticipant : IRangeParticipant
+internal sealed partial class RangeParticipant : IRangeParticipant
 {
     private readonly Guid _cluster;
     private readonly Guid _group;
@@ -314,8 +314,6 @@ internal sealed class RangeParticipant : IRangeParticipant
                 await _persistSource(record, token).ConfigureAwait(false);
             await using var stream = await RangeParticipantStage.OpenAsync(_log!, record, token).ConfigureAwait(false);
             var manifest = new RangeTransferManifest(record.Identity, record.Freeze, stream.Length, record.Sequence, record.Digest);
-            if (stream.Length == 0)
-                throw new InvalidDataException("An empty transfer needs an explicit absence proof.");
             var result = await RangeTransferPayload.ReadMetadataAsync(manifest, record, stream, token).ConfigureAwait(false);
             image = RangePayloadEffects.Import(image, record, result, replay);
             if (!restoring)

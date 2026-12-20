@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Immutable;
+using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Services;
 using Squirix.Testing;
@@ -83,6 +85,49 @@ public sealed class RangeBatchSchedulerTests
             _ = await Assert.That(next.Work).IsEqualTo(pending[i % 2]);
             scheduler.Observe(false, HandoffPressure.Quorum);
         }
+    }
+
+    /// <summary>A replacement worker plans only the immediate successor of a released, nonterminal batch.</summary>
+    [Test]
+    public async Task RebuildNextBatchFromDurableCursor(CancellationToken token)
+    {
+        var state = Catalog();
+        var first = Candidate(state, 4, 0);
+        var cursor = HandoffBoundary.FromKey("cache", "first"u8);
+        var peers = new RangeHandoffDriver.Peers(
+            (_, _, _) => throw new InvalidOperationException(),
+            (_, _, _) => throw new InvalidOperationException(),
+            (command, _) => Task.FromResult(Apply(command.Range!)),
+            (_, _) => throw new InvalidOperationException())
+        {
+            PlanAsync = (id, _, _, _) => Task.FromResult(id.After == null
+                ? new RangeBatchFrontier(cursor, 1, 200, true)
+                : new RangeBatchFrontier(null, 0, 0, false)),
+        };
+
+        _ = await Assert.That(await Driver().AdvanceAsync(state, [first], token)).IsTrue();
+        var change = state.Ranges!.Metadata.Decisions[0].Change;
+        _ = await Assert.That(change.Through).IsEqualTo(cursor);
+        _ = Apply(new(RangeCatalogAction.Commit, state.Revision, change, new(3, 2), new(5, 2), new string('a', 64)));
+        var decision = state.Revision;
+        _ = Apply(new(RangeCatalogAction.Publish, state.Revision, change, Decision: decision, Applied: new(6, 2)));
+        _ = await Assert.That(RangeHandoffWorker.Pending(state)[0].Phase).IsEqualTo(Phase.Decided);
+        _ = Apply(new(RangeCatalogAction.Release, state.Revision, change, Decision: decision, Cleanup: new(4, 2)));
+        var work = RangeHandoffWorker.Pending(state);
+        _ = await Assert.That(work.Count).IsEqualTo(1);
+        _ = await Assert.That(work[0].Phase).IsEqualTo(Phase.Continuation);
+        _ = await Assert.That(work[0].Identity.After).IsEqualTo(cursor);
+        _ = await Assert.That(await Driver().AdvanceAsync(state, work, token)).IsTrue();
+        _ = await Assert.That(await Driver().AdvanceAsync(state, work, token)).IsFalse();
+        var final = state.Ranges!.Metadata.Decisions[1].Change;
+        _ = await Assert.That(final.After).IsEqualTo(cursor);
+        _ = await Assert.That(final.Through).IsNull();
+        _ = await Assert.That(final.Plan).IsEqualTo(change.Plan);
+        _ = await Assert.That(final.Attempt).IsNotEqualTo(change.Attempt);
+
+        RangeHandoffDriver Driver() => new(new RangeBatchScheduler(TimeProvider.System), "a", peers);
+        CatalogCheckpoint Apply(RangeCatalogCommand command) =>
+            state = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
     }
 
     private static Lease Take(RangeBatchScheduler scheduler, CatalogCheckpoint state, params Work[] candidates) =>

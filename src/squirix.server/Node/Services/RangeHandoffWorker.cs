@@ -40,6 +40,33 @@ internal sealed class RangeHandoffWorker
             work.Add(new(id, phase));
         }
 
+        // Only a published, released prefix authorizes planning its immediate successor.
+        // Recreate attempts on demand. A lost CAS is reconciled from the committed catalog.
+        if (catalog.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false })
+        {
+            var latest = new Dictionary<Guid, RangeDecision>();
+            foreach (var item in catalog.Ranges.Metadata.Decisions)
+            {
+                if (item.Published == 0 || !item.Change.IsTransfer)
+                    continue;
+                var parent = item.Change.Parents[0].Id;
+                if (!latest.TryGetValue(parent, out var previous) || previous.Published < item.Published)
+                    latest[parent] = item;
+            }
+
+            foreach (var item in latest.Values)
+            {
+                if (item.Released == 0 || item.Change.Through == null)
+                    continue;
+                var id = RangeHandoffProof.Identity(catalog.ClusterId, item.Change) with
+                {
+                    Attempt = Guid.NewGuid(), After = item.Change.Through, Through = null,
+                };
+                if (RangeParticipant.CanPlan(catalog, id))
+                    work.Add(new(id, RangeBatchScheduler.Phase.Continuation));
+            }
+        }
+
         return work;
     }
 

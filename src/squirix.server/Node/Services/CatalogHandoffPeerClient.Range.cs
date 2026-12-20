@@ -40,7 +40,31 @@ internal sealed partial class CatalogHandoffPeerClient
 
                 return await ReceiveExportAsync(freeze, leader.Frame.Term,
                     (request, ct) => ContactRangeAsync(leader.Node, request, ct), token).ConfigureAwait(false);
-            });
+            })
+        {
+            PlanAsync = async (id, maximumKeys, byteBudget, token) =>
+            {
+                var request = new RangePeerFrame
+                {
+                    Action = RangePeerAction.Plan, Group = id.Parent.Owner, Identity = id, MaximumKeys = maximumKeys, ByteBudget = byteBudget,
+                };
+                var leader = await DiscoverAsync(catalog, request.Group, id, token, request).ConfigureAwait(false);
+                return Planned(request, leader.Frame);
+            },
+        };
+
+    internal static RangeBatchFrontier Planned(RangePeerFrame request, RangePeerFrame reply)
+    {
+        if (request.Action != RangePeerAction.Plan || !request.IsRequest() || !Matches(request, reply) ||
+            reply.Record != null || !reply.Bytes.IsEmpty || reply.Precopy || reply.MaximumKeys != request.MaximumKeys ||
+            reply.ByteBudget != request.ByteBudget || reply.PlannedKeys < 0 || reply.PlannedKeys > request.MaximumKeys ||
+            reply.Length < 0 || (reply.Length == 0) != (reply.PlannedKeys == 0) ||
+            (reply.PlannedKeys > 1 && reply.Length > request.ByteBudget) || (reply.Through != null && reply.PlannedKeys == 0) ||
+            !(request.Identity with { Through = reply.Through }).IsValid())
+            throw ServerOpContract.SlotTransferInProgress();
+
+        return new RangeBatchFrontier(reply.Through, reply.PlannedKeys, reply.Length, reply.Through != null);
+    }
 
     internal static async Task<Stream> ReceiveExportAsync(RangeTransferRecord freeze, ulong term,
         Func<RangePeerFrame, CancellationToken, Task<RangePeerFrame?>> send, CancellationToken token)
@@ -89,14 +113,15 @@ internal sealed partial class CatalogHandoffPeerClient
             reply.Record.Position.Term <= reply.Term && (request.Action != RangePeerAction.Append || reply.Record.Position.Term == reply.Term)));
 
     private async Task<(string Node, RangePeerFrame Frame)> DiscoverAsync(CatalogHostState catalog, Guid group,
-        RangeTransferIdentity identity, CancellationToken token)
+        RangeTransferIdentity identity, CancellationToken token, RangePeerFrame? plan = null)
     {
         var state = catalog.Current;
-        if (RangeHandoffProof.Find(state, identity) is not { Released: 0 } ||
+        if ((plan == null ? RangeHandoffProof.Find(state, identity) is not { Released: 0 } :
+                !plan.IsRequest() || !RangeParticipant.CanPlan(state, identity)) ||
             state?.Groups?.FindPlacement(group) is not { } placement)
             throw ServerOpContract.SlotTransferInProgress();
 
-        var request = new RangePeerFrame { Action = RangePeerAction.Read, Group = group, Identity = identity };
+        var request = plan ?? new RangePeerFrame { Action = RangePeerAction.Read, Group = group, Identity = identity };
         string? contacted = null;
         if (_leaders.TryGetLeader(placement.StorageId, out var hint) && placement.EffectiveVoters.AsSpan().Contains(hint.NodeId))
         {

@@ -63,6 +63,9 @@ internal interface IReplicaStateSink
     /// <returns>False unless the sink supports range-aware installation.</returns>
     bool ValidatesRange(in GroupSnapshot snapshot) => false;
 
+    /// <summary>Drain colocated source effects before replacing target state.</summary>
+    ValueTask<bool> PrepareRangeAsync(string groupId, CancellationToken token) => ValueTask.FromResult(false);
+
     /// <summary>Checks the incoming metadata snapshot without changing the live catalog.</summary>
     /// <param name="snapshot">The complete incoming Raft snapshot.</param>
     /// <returns>Whether the image describes this cluster at the exact snapshot boundary.</returns>

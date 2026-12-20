@@ -113,13 +113,25 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
     public void ResetAppliedTo(string groupId, ulong index) => _appliers.For(groupId).ResetTo(index);
 
     /// <inheritdoc />
+    public ValueTask<bool> PrepareRangeAsync(string groupId, CancellationToken token) =>
+        _work[groupId].Install?.PrepareAsync(_appliers.PersistRangeSourceAsync, token) ?? ValueTask.FromResult(false);
+
+    /// <inheritdoc />
     public bool ValidatesRange(in GroupSnapshot snapshot)
     {
-        if (!_work.TryGetValue(snapshot.GroupId, out var work) ||
-            _appliers.For(snapshot.GroupId).RangeParticipant is not RangeParticipant participant ||
+        if (!_work.TryGetValue(snapshot.GroupId, out var work))
+            return false;
+
+        // The ticket owns one immutable image. Snapshot equality includes the same memory slice,
+        // applied position and voting configuration. Never exchange images during a partial wipe.
+        if (work.Install is { } cached)
+            return work.Baseline == snapshot && cached.IsCurrent();
+
+        if (_appliers.For(snapshot.GroupId).RangeParticipant is not RangeParticipant participant ||
             participant.ValidateInstall(in snapshot) is not { } install)
             return false;
 
+        work.Baseline = snapshot;
         work.Install = install;
         return true;
     }
@@ -307,6 +319,8 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
 
         internal RangeInstall? Install { get; set; }
 
+        internal GroupSnapshot Baseline { get; set; }
+
         /// <summary>Gets or sets the walk over the keys of the group; <see langword="null" /> before the first wipe step and after the last.</summary>
         /// <remarks>The walk holds no unmanaged resources and owns no pooled buffers.</remarks>
         internal IAsyncEnumerator<CacheKey>? Cursor { get; set; }
@@ -317,6 +331,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
         /// <summary>Forgets the walk, the pending key and the checksum.</summary>
         internal void Reset()
         {
+            Baseline = default;
             Install = null;
             Cursor = null;
             PendingKey = null;

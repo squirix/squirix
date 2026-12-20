@@ -21,7 +21,7 @@ internal sealed record RangeTransferPayloadResult(
     GroupIdempotencyRecord[] Receipts, RangeRejectionFloor[] Floors, RangeGrantState[] SourceGrants);
 
 /// <summary>Materializes one isolated participant image while the caller owns the apply lease and the interval is fenced.</summary>
-internal sealed class RangeTransferPayload
+internal sealed partial class RangeTransferPayload
 {
     private readonly NodeCache<SlotValue>.InventoryTraversal _inventory;
     private readonly ICacheRawReader<StoredValue> _raw;
@@ -72,6 +72,14 @@ internal sealed class RangeTransferPayload
         var pin = current();
         if (pin == null || !pin.Covers(freeze, allowFloors: true) || !destination.CanSeek || destination.Length != 0 || destination.Position != 0)
             throw new InvalidDataException("A fresh range export requires a pinned source prefix.");
+
+        // A zero-chunk seal is meaningful only for this exact applied freeze and an unadvanced retry floor.
+        if (await RangeBatchFrontier.CanSealEmptyAsync(_inventory, freeze, current, token).ConfigureAwait(false))
+        {
+            if (!ReferenceEquals(pin, current()))
+                throw new InvalidDataException("A fresh absence proof requires the same frozen generation.");
+            return 0;
+        }
 
         var interval = freeze.Identity;
         var bounds = new RangeBatchFrontier.Bounds(interval);
@@ -134,6 +142,18 @@ internal sealed class RangeTransferPayload
             throw new InvalidDataException("The activation does not identify this pinned stream.");
 
         var interval = activation.Identity;
+        if (manifest.Length == 0)
+        {
+            // The coordinator independently re-exports the source before committing the exact zero-chunk seal.
+            if (activation.Sequence != 0 || activation.Digest != ReplicaTargetStageDigest.Empty)
+                throw new InvalidDataException("Invalid range absence proof.");
+
+            var empty = new RangeTransferPayloadResult([], [new(interval.Start, interval.End, -1)], []);
+            var fence = new RangeTransferRecord(interval, activation.Freeze, RangeTransferStep.Freeze,
+                activation.Freeze, 0, ReplicaTargetStageDigest.Empty);
+            return (empty, fence);
+        }
+
         var bounds = new RangeBatchFrontier.Bounds(interval);
         var frozen = RangeTransferRecord.Decode(await ReadFrameAsync(verified, token).ConfigureAwait(false));
         if (frozen.Step != RangeTransferStep.Freeze || frozen.Identity != interval || frozen.Position != activation.Freeze ||

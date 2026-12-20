@@ -523,6 +523,9 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             if (snapshot.CatalogImage.IsEmpty && snapshot.RangeImage.IsEmpty && !_sink.ValidatesData(in snapshot))
                 return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term);
 
+            if (!snapshot.RangeImage.IsEmpty && !await _sink.PrepareRangeAsync(ticket.Header.GroupId, cancellationToken).ConfigureAwait(false))
+                return Fail(group.Slot, ticket, RefusalCodes.NotReady, term);
+
             var baseline = ticket.Baseline;
             var refusal = await group.Log.BeginStateInstallAsync(ticket.Leader, baseline.Index, baseline.Fingerprint, baseline.Generation, ticket.Snapshot, cancellationToken).ConfigureAwait(false);
             if (refusal != null)
@@ -531,9 +534,17 @@ internal sealed class ReplicaTransferReceiver : IDisposable
             ticket.InstallBegun = true;
         }
 
-        var step = ticket.Snapshot.CatalogImage.IsEmpty
-            ? await _sink.WipeStepAsync(ticket.Header.GroupId, _options.WipeStepKeys, cancellationToken).ConfigureAwait(false)
-            : ReplicaWipeStep.Done;
+        ReplicaWipeStep step;
+        try
+        {
+            step = ticket.Snapshot.CatalogImage.IsEmpty
+                ? await _sink.WipeStepAsync(ticket.Header.GroupId, _options.WipeStepKeys, cancellationToken).ConfigureAwait(false)
+                : ReplicaWipeStep.Done;
+        }
+        catch (InvalidDataException ex) when (!snapshot.RangeImage.IsEmpty)
+        {
+            return Fail(group.Slot, ticket, RefusalCodes.TransferStale, term, ex.Message, "Wipe");
+        }
         if (step == ReplicaWipeStep.JournalBusy)
             return _sink.IsSnapshotFailed ? Fail(group.Slot, ticket, RefusalCodes.JournalFull, term) : Refuse(ticket.Header.GroupId, term, RefusalCodes.JournalBusy);
 

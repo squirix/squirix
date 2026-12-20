@@ -228,6 +228,50 @@ public sealed partial class RangeParticipantTests
         });
     }
 
+    /// <summary>An exact empty freeze transfers no chunks but still requires a durable seal and publication.</summary>
+    [Test]
+    public async Task EmptyIntervalRequiresPublishedSeal(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-empty");
+        using var data = new TempDirectory("range-empty-cache");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var harness = new FusedWriteHarness(data, journal);
+        var cache = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(cache.Inventory, harness.Physical.RawReader, harness.Cache);
+        var image = Image(Source) with { Applied = Cut, History = [Freeze.Encode()], Floors = [new(0, Parent.End, -1)] };
+        var status = new FollowerLogStatus(Source.StorageId, default, 1, 2, "b", 2, 2, 2, 2,
+            FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
+        };
+        var pin = new RangeBatchPin(image, status, Cut, true, false);
+        using var export = new MemoryStream();
+        _ = await Assert.That(await payload.ExportAsync(Freeze, () => pin, export, token)).IsEqualTo(0L);
+        var manifest = await RangeTransferChunks.SendAsync(Freeze, export, export.Length,
+            static (_, _, _, _) => throw new InvalidOperationException("Unexpected payload chunk."), token);
+        var seal = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Seal, Cut,
+            manifest.Count, manifest.Digest, Seal: new(2, 2));
+        var activate = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(8, 3) };
+        var publish = activate with { Position = new(4, 2), Step = RangeTransferStep.Publish, Publication = new(10, 3) };
+        var decision = new RangeDecision(Change, 6, Cut, seal.Position, seal.Digest, 8, DecisionTerm: 3);
+        await using var registry = Registry(root);
+        var log = await OpenAsync(registry, Target, token);
+        await SeedAsync(log, Target, token);
+        var target = new RangeParticipant(Cluster, Target.GroupId, () => Catalog(decision), payload, (_, _) => Task.CompletedTask);
+        _ = await target.RestoreAsync(log, 1, token);
+        foreach (var record in new[] { seal, activate, publish })
+        {
+            if (record == publish)
+                decision = decision with { Published = 10, PublicationTerm = 3, Applied = activate.Position };
+            await AppendAsync(log, record, token);
+            var view = await target.ApplyAsync(record, token);
+            _ = await Assert.That(view.Covers(Cluster, record.Position.Index, 1, 2, "cache", "empty")).IsEqualTo(record == publish);
+            _ = await log.AdvanceAppliedAsync(record.Position.Index, token);
+        }
+
+        _ = await Assert.That(RangeGroupImage.Unpack(target.Capture(4).Span).Floors[0].Issued).IsEqualTo(-1L);
+    }
+
     private static CatalogCheckpoint Catalog(RangeDecision decision) => new(Cluster, 10, null, null)
     {
         Ranges = new RangeCatalogState(5, [decision.Published == 0 ? Parent : Child],

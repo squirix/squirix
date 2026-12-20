@@ -30,7 +30,10 @@ internal sealed class RangeHandoffDriver
         Func<Guid, RangeTransferIdentity, CancellationToken, Task<RangeTransferRecord?>> ReadAsync,
         Func<RangeTransferRecord, bool, CancellationToken, Task<RangeTransferRecord>> AppendAsync,
         Func<CatalogLogCommand, CancellationToken, Task<CatalogCheckpoint>> DecideAsync,
-        Func<RangeTransferRecord, CancellationToken, Task<Stream>> ExportAsync);
+        Func<RangeTransferRecord, CancellationToken, Task<Stream>> ExportAsync)
+    {
+        internal Func<RangeTransferIdentity, int, int, CancellationToken, Task<RangeBatchFrontier>>? PlanAsync { get; init; }
+    }
 
     internal static Peers Local(ReplicaGroupCommitters committers, Func<RangeTransferRecord, CancellationToken, Task<Stream>> export)
     {
@@ -72,6 +75,9 @@ internal sealed class RangeHandoffDriver
 
         using (lease)
         {
+            if (lease.Work.Phase is RangeBatchScheduler.Phase.Fresh or RangeBatchScheduler.Phase.Continuation)
+                return await ReserveAsync(catalog, lease, token).ConfigureAwait(false);
+
             var id = lease.Work.Identity;
             if (RangeHandoffProof.Find(catalog, id) is not { Released: 0 } decision)
                 return false;
@@ -121,6 +127,32 @@ internal sealed class RangeHandoffDriver
             await AppendAsync(RangeHandoffProgress.ParticipantStep(catalog, id, source, target), token, step == Step.Freeze && lease.AllowPrecopy).ConfigureAwait(false);
             return true;
         }
+    }
+
+    private async Task<bool> ReserveAsync(CatalogCheckpoint catalog, RangeBatchScheduler.Lease lease, CancellationToken token)
+    {
+        var id = lease.Work.Identity;
+        if (_peers.PlanAsync == null || !RangeParticipant.CanPlan(catalog, id))
+            return false;
+
+        var page = await _peers.PlanAsync(id, lease.KeyBudget, lease.ByteBudget, token).ConfigureAwait(false);
+        if (page.More != (page.Through != null) || page.Count < 0 || page.Count > lease.KeyBudget ||
+            (page.More && page.Count == 0) || page.Bytes < 0 || (page.Count > 1 && page.Bytes > lease.ByteBudget))
+            return false;
+
+        var next = id.Parent with { Id = Guid.NewGuid(), Owner = id.Target, Epoch = checked(id.Parent.Epoch + 1) };
+        var change = new RangeChange(id.Plan, id.Attempt, id.SourceConfiguration, id.TargetConfiguration, [id.Parent], [next])
+        {
+            After = id.After, Through = page.Through,
+        };
+        if (!RangeBatchLedger.ValidBounds(change))
+            return false;
+
+        var command = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, change);
+        var updated = await _peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId,
+            0, 0, CatalogOperation.Range, null, null, null, Range: command), token).ConfigureAwait(false);
+        return RangeHandoffProof.Find(updated, id with { Through = page.Through }) is { Released: 0 } reservation &&
+            reservation.Change.SameAs(change);
     }
 
     private static bool ValidReply(RangeTransferRecord? record, Guid group, RangeTransferIdentity id)

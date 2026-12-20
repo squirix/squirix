@@ -23,9 +23,35 @@ internal sealed partial class CatalogHandoffParticipant
             throw new ServerCallException(FrameStatus.PermissionDenied, "Range handoff requires a current metadata voter.");
 
         if (_catalog.Manifest.Version != GenesisManifest.RangeVersion || !request.IsRequest() ||
-            RangeHandoffProof.Find(_catalog.Current, request.Identity) is not { Released: 0 } reservation ||
             _committers.FindAuthorized(request.Group.ToString("N")) is not { } leader ||
             leader.RunningPipeline is not { } pipeline || (request.Term != 0 && request.Term != pipeline.Term))
+            return null;
+
+        if (request.Action == RangePeerAction.Plan)
+        {
+            if (leader.Applier.RangeParticipant is not RangeParticipant planner || !CanPlan() ||
+                await RangeHandoffDriver.ReadLocalAsync(leader, request.Group, request.Identity, token).ConfigureAwait(false) != null ||
+                !CanPlan())
+                return null;
+
+            var frontier = await planner.PlanBatchAsync(request.Identity, request.MaximumKeys, request.ByteBudget, token).ConfigureAwait(false);
+            if (!CanPlan() || await RangeHandoffDriver.ReadLocalAsync(leader, request.Group, request.Identity, token).ConfigureAwait(false) != null ||
+                !CanPlan())
+                return null;
+
+            return new RangePeerFrame
+            {
+                Action = RangePeerAction.Plan, Group = request.Group, Identity = request.Identity, Term = pipeline.Term,
+                MaximumKeys = request.MaximumKeys, ByteBudget = request.ByteBudget,
+                PlannedKeys = frontier.Count, Length = frontier.Bytes, Through = frontier.Through,
+            };
+
+            bool CanPlan() => ReferenceEquals(pipeline, leader.RunningPipeline) &&
+                leader.Election?.ReadRoute() is { HasAuthority: true } view && view.Term == pipeline.Term &&
+                _catalog.IsMetadataVoter(peer) && RangeParticipant.CanPlan(_catalog.Current, request.Identity);
+        }
+
+        if (RangeHandoffProof.Find(_catalog.Current, request.Identity) is not { Released: 0 } reservation)
             return null;
 
         var record = await RangeHandoffDriver.ReadLocalAsync(leader, request.Group, request.Identity, token).ConfigureAwait(false);

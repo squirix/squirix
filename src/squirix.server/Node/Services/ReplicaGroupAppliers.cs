@@ -113,7 +113,7 @@ internal sealed class ReplicaGroupAppliers
     internal void AttachCatalog(CatalogReplicaState catalog) =>
         _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;
 
-    private async Task PersistRangeSourceAsync(Storage.Replication.RangeTransferRecord activation, CancellationToken token)
+    internal async Task PersistRangeSourceAsync(Storage.Replication.RangeTransferRecord activation, CancellationToken token)
     {
         var source = activation.Identity.Parent.Owner.ToString("N");
         if (!_registry.TryGetLog(source, out _))

@@ -82,7 +82,7 @@ internal readonly record struct RangeBatchFrontier(HandoffBoundary? Through, int
     {
         token.ThrowIfCancellationRequested();
         var pin = current();
-        if (pin == null || !pin.Covers(freeze))
+        if (pin == null || !pin.Covers(freeze) || !RangeRejectionFloor.Covers(pin.Image.Floors, freeze.Identity.Start, freeze.Identity.End))
             return false;
 
         var interval = freeze.Identity;
