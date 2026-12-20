@@ -11,6 +11,59 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Reassembles one isolated target stage from the retained committed prefix. The caller owns the spill stream.</summary>
 internal static class RangeParticipantStage
 {
+    // The target may have changed leaders after any chunk. Use the existing first-chunk pin and
+    // stop at the retry frame, without copying the data stream or scanning the earlier group WAL.
+    internal static async Task<bool> VerifyReceiptsAsync(RangeTransferReplay replay, RangeTransferRecord seal,
+        Func<ulong, CancellationToken, Task<FollowerLogEntriesRead>> read, CancellationToken token)
+    {
+        var attempt = seal.Identity.Attempt;
+        if (seal.Step != RangeTransferStep.Seal || !replay.TryGetReceiptPin(attempt, out var first, out var reserved) ||
+            replay.Latest(attempt) is not { Step: RangeTransferStep.Chunk } latest || latest.Identity != seal.Identity ||
+            latest.Freeze != seal.Freeze || latest.Sequence != seal.Sequence || latest.Digest != seal.Digest)
+            return false;
+
+        int sequence = 0;
+        int copied = 0;
+        byte[]? frame = null;
+        for (ulong index = first; index <= latest.Position.Index; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var prefix = await read(index, token).ConfigureAwait(false);
+            if (!prefix.Retained || prefix.CommitIndex < latest.Position.Index || prefix.Entries.Count != 1 ||
+                prefix.Entries[0].LogIndex != index)
+                return false;
+            var entry = prefix.Entries[0];
+            if (!ReplicaEntryPolicy.IsRangeTransfer(entry.PayloadSpan))
+                continue;
+            var chunk = RangeTransferRecord.Decode(entry.PayloadSpan);
+            if (chunk.Identity.Attempt != attempt)
+                continue;
+            if (chunk.Step != RangeTransferStep.Chunk || chunk.Sequence != sequence || chunk.Identity != seal.Identity ||
+                chunk.Freeze != seal.Freeze || chunk.Position != new HandoffLogPosition(index, entry.Term))
+                return false;
+
+            int offset = 0;
+            if (frame == null)
+            {
+                if (index != first || !RangeRetryCheckpoint.TryMeasureImport(chunk.Chunk.Span, out var budget, out offset, out int size) ||
+                    budget != reserved || size > ReplicaTransferOptions.MessageBudgetBytes)
+                    return false;
+                frame = GC.AllocateUninitializedArray<byte>(size);
+            }
+
+            int count = Math.Min(frame.Length - copied, chunk.Chunk.Length - offset);
+            chunk.Chunk.Span.Slice(offset, count).CopyTo(frame.AsSpan(copied));
+            copied += count;
+            if (copied == frame.Length)
+                return RangeRetryCheckpoint.TryUnpack(frame, out _, out var receipts) && RangeReceiptBudget.Of(receipts) == reserved;
+            if (chunk.Chunk.Length != HandoffFields.ImageChunkBytes)
+                return false;
+            sequence++;
+        }
+
+        return false;
+    }
+
     internal static async Task<Stream> OpenAsync(IFollowerLog log, RangeTransferRecord activation, CancellationToken token)
     {
         if (!Guid.TryParseExact(log.GroupId, "N", out var group) || group != activation.Identity.Target)

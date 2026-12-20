@@ -443,6 +443,17 @@ internal static class ReplicaGroupCommitterCommits
             if (stamped is { Step: RangeTransferStep.Chunk, Sequence: 0 } && !prefix.TryReserve(stamped.Chunk.Span, out _))
                 throw new RangeExportLimitException();
 
+            if (stamped is { Step: RangeTransferStep.Seal, Sequence: > 0 })
+            {
+                if (!committer.Registry.TryGetLog(committer.GroupId, out var log) ||
+                    !await RangeParticipantStage.VerifyReceiptsAsync(prefix.ForkReplay(), stamped,
+                        (index, ct) => log.ReadEntriesAsync(index, 1, ct, HandoffFields.ImageChunkBytes + 32768), token).ConfigureAwait(false) ||
+                    !ReferenceEquals(prefix, committer.Applier.RangePrefix) ||
+                    committer.Election.ReadRoute() is not { HasAuthority: true } view || view.Term != stamp.Term ||
+                    !participant.Authorizes(stamped))
+                    throw ServerOpContract.SlotTransferInProgress();
+            }
+
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, factory.Rebuild(entry)).ConfigureAwait(false);
             if (committer.Applier.RangePrefix is not { } applied || !applied.Matches(cluster, command.Group, configuration, stamp) ||
                 applied.ForkReplay().Latest(command.Identity.Attempt) != pending.Latest(command.Identity.Attempt))

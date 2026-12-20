@@ -1,8 +1,13 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -88,6 +93,115 @@ public sealed class RangeRetryCheckpointTests
         _ = await Assert.That(RangeRetryCheckpoint.TryUnpack([.. bytes, 1], out _, out _)).IsFalse();
         bytes[0]++;
         _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes, out _, out _)).IsFalse();
+    }
+
+    /// <summary>A floor table larger than a transport chunk leaves a complete reservation in the first chunk.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReservesAcrossFourteenThousandIntervals(bool withReceipt)
+    {
+        var floors = ManyFloors();
+        GroupIdempotencyRecord[] receipts = withReceipt ? [Receipt()] : [];
+        var bytes = RangeRetryCheckpoint.Pack(floors, receipts);
+        _ = await Assert.That(bytes[0]).IsEqualTo((byte)2);
+        _ = await Assert.That(bytes.Length).IsGreaterThan(HandoffFields.ImageChunkBytes);
+        var first = new byte[HandoffFields.ImageChunkBytes];
+        BinaryPrimitives.WriteInt32LittleEndian(first, 1);
+        BinaryPrimitives.WriteInt32LittleEndian(first.AsSpan(5), bytes.Length);
+        bytes.AsSpan(0, first.Length - 9).CopyTo(first.AsSpan(9));
+        _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(first, out var reservation)).IsTrue();
+        _ = await Assert.That(reservation).IsEqualTo(RangeReceiptBudget.Of(receipts));
+        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes, out var restored, out var saved)).IsTrue();
+        _ = await Assert.That(restored.AsSpan().SequenceEqual(floors)).IsTrue();
+        _ = await Assert.That(saved.Length).IsEqualTo(receipts.Length);
+    }
+
+    /// <summary>Both body sizes and record counts must agree with the decoded data, even when total length is unchanged.</summary>
+    [Test]
+    public async Task HeaderMustDescribeExactSections()
+    {
+        var original = RangeRetryCheckpoint.Pack([new(0, 1, 10), new(1, End, 20)], [Receipt()]);
+        foreach (int field in new[] { 1, 5, 9, 13 })
+        {
+            foreach (int delta in new[] { -1, 1 })
+            {
+                var bytes = (byte[])original.Clone();
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(field), BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(field)) + delta);
+                _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(bytes, out var floors, out var records)).IsFalse();
+                _ = await Assert.That(floors.Length + records.Length).IsEqualTo(0);
+            }
+        }
+
+        original[5]++;
+        original[13]--;
+        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(original, out _, out _)).IsFalse();
+    }
+
+    /// <summary>The new leader verifies the actual receipts before seal and never reads the value-only suffix.</summary>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ValidatePinnedReceiptPrefixAfterElection(bool understate, CancellationToken token)
+    {
+        var id = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            new RangeRoute(Guid.NewGuid(), 0, End, Guid.NewGuid(), 1), 0, End, Guid.NewGuid(), 1, 1, null, null);
+        var cut = new HandoffLogPosition(8, 3);
+        var freeze = new RangeTransferRecord(id, cut, RangeTransferStep.Freeze, cut, 0, ReplicaTargetStageDigest.Empty);
+        var fence = freeze.Encode();
+        var metadata = RangeRetryCheckpoint.Pack(ManyFloors(), [Receipt(), Receipt() with { OperationId = "00000000000b70008000000000000000" }]);
+        if (understate)
+            BinaryPrimitives.WriteInt32LittleEndian(metadata.AsSpan(9), 1);
+
+        var bytes = new byte[(2 * HandoffFields.ImageChunkBytes) + 1];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, fence.Length);
+        fence.CopyTo(bytes, 4);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(4 + fence.Length), metadata.Length);
+        metadata.CopyTo(bytes, 8 + fence.Length);
+        var replay = new RangeTransferReplay(id.Cluster, id.Target, 1);
+        var entries = new Dictionary<ulong, FollowerLogEntry>();
+        var digest = ReplicaTargetStageDigest.Empty;
+        for (int i = 0; i < 3; i++)
+        {
+            int offset = i * HandoffFields.ImageChunkBytes;
+            var chunk = bytes.AsMemory(offset, Math.Min(bytes.Length - offset, HandoffFields.ImageChunkBytes));
+            var stamp = new HandoffLogPosition(i == 0 ? 41UL : (ulong)(42 + i), i == 0 ? 2UL : 3UL);
+            var record = new RangeTransferRecord(id, stamp, RangeTransferStep.Chunk, cut, i, ReplicaTargetStageDigest.Hash(chunk.Span), chunk);
+            var entry = new FollowerLogEntry(stamp.Index, stamp.Term, record.Encode());
+            entries.Add(stamp.Index, entry);
+            replay.Append(entry.PayloadSpan, stamp);
+            if (i == 0)
+            {
+                _ = await Assert.That(RangeRetryCheckpoint.TryMeasureImport(chunk.Span, out var budget)).IsTrue();
+                replay.ReserveReceipts(id.Attempt, budget);
+                replay = replay.Fork();
+                entries.Add(42, new FollowerLogEntry(42, 3, new byte[] { 0 }));
+                replay.CompletePrefix(new(42, 3));
+            }
+
+            digest = ReplicaTargetStageDigest.Extend(digest, record.Digest);
+        }
+
+        var seal = new RangeTransferRecord(id, new(45, 3), RangeTransferStep.Seal, cut, 3, digest, Seal: new(45, 3));
+        var reads = 0;
+        _ = await Assert.That(await RangeParticipantStage.VerifyReceiptsAsync(replay, seal, ReadAsync, token)).IsEqualTo(!understate);
+        _ = await Assert.That(reads).IsEqualTo(3);
+
+        Task<FollowerLogEntriesRead> ReadAsync(ulong index, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (index != (ulong)(41 + reads++) || index > 43)
+                throw new InvalidOperationException("The seal must read only the retry prefix.");
+            return Task.FromResult(new FollowerLogEntriesRead(true, index - 1, index == 43 ? 3UL : 2UL, 44, 44, [entries[index]]));
+        }
+    }
+
+    private static RangeRejectionFloor[] ManyFloors()
+    {
+        var floors = new RangeRejectionFloor[14_000];
+        for (int i = 0; i < floors.Length; i++)
+            floors[i] = new RangeRejectionFloor((ulong)i, i == floors.Length - 1 ? End : (ulong)(i + 1), i);
+        return floors;
     }
 
     private static GroupIdempotencyRecord Receipt() =>

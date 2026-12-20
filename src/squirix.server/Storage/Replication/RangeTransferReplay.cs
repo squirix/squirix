@@ -45,6 +45,12 @@ internal sealed partial class RangeTransferReplay
     internal void ReserveReceipts(Guid attempt, RangeReceiptBudget reservation) =>
         (_incoming ??= []).Add(attempt, reservation);
 
+    internal bool TryGetReceiptPin(Guid attempt, out ulong first, out RangeReceiptBudget reservation)
+    {
+        reservation = default;
+        return _pins.TryGetValue(attempt, out first) && _incoming != null && _incoming.TryGetValue(attempt, out reservation);
+    }
+
     internal HandoffLogPosition Last { get; private set; }
 
     internal bool Matches(RangeGroupImage image) =>
