@@ -78,11 +78,10 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
         var material = _services.Require<MtlsCertificate>();
         var peerPort = material.Enabled ? _services.Require<MtlsOptions>().InternalListenPort : 0;
         var (managementUri, managementAddresses) = await ResolveManagementBindingAsync(configuredManagement, _certificate, peerPort, cancellationToken).ConfigureAwait(false);
-        if (monitoringKey != null && !string.Equals(managementUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
-            throw new InvalidOperationException("Monitoring API key authentication requires an HTTPS management listener.");
+        var pairing = LoadPairing(managementUri, monitoringKey);
         var logger = _services.Require<IServerLoggerFactory>().CreateLogger<NativeClientService>();
         _ = _services.Find<PrometheusMetricsScraper>();
-        var management = new NativeManagementEndpoint(_services, AuthenticateManagementAsync, new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)), monitoringKey);
+        var management = new NativeManagementEndpoint(_services, AuthenticateManagementAsync, new CategoryLogger<NativeManagementEndpoint>(_services.Require<IServerLoggerFactory>().CreateLogger(NativeManagementEndpoint.LogCategory)), monitoringKey, pairing);
         var listeners = new List<(Socket Socket, TcpListenerHost Listener)>();
         var sessions = new List<Task>();
 
@@ -161,6 +160,16 @@ internal sealed class NativeClientService : INodeService, IAsyncDisposable
             port = primary.Port <= 65532 ? primary.Port + 3 : primary.Port - 3;
         var host = certificateMatchesLocalhost ? Localhost : IPAddress.Loopback.ToString();
         return new UriBuilder(string.Equals(primary.Scheme, "tcp", StringComparison.Ordinal) ? Uri.UriSchemeHttp : Uri.UriSchemeHttps, host, port).Uri;
+    }
+
+    private static PairingStore? InvalidPairingListener() => throw new InvalidOperationException("Monitoring credentials require an HTTPS management listener.");
+
+    private static PairingStore? LoadPairing(Uri managementUri, MonitoringApiKey? monitoringKey)
+    {
+        var pairing = PairingStore.FromEnvironment();
+        return (monitoringKey != null || pairing != null) && !string.Equals(managementUri.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
+            ? InvalidPairingListener()
+            : pairing;
     }
 
     private static void LogManagementCertificateMismatch(IServerLogger logger, Uri managementUri)

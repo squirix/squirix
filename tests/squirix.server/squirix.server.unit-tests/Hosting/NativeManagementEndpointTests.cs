@@ -209,9 +209,54 @@ public sealed class NativeManagementEndpointTests
         }
     }
 
-    private static async Task<string> ExchangeAsync(IServiceProvider services, string request, IPAddress address, int fragmentSize = int.MaxValue)
+    /// <summary>Malformed framing cannot consume the ticket; successful exchange returns one plaintext credential.</summary>
+    [Test]
+    public async Task PairingRejectsFramingAndReplays()
     {
-        var endpoint = new NativeManagementEndpoint(services, static (_, _) => ValueTask.FromResult(false), NullLogger<NativeManagementEndpoint>.Instance);
+        if (OperatingSystem.IsWindows())
+            return;
+        var path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+        _ = Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var store = new PairingStore(path, "https://localhost:7443", TimeProvider.System);
+            var ticket = store.Issue().Split('=')[1];
+            await using var services = new TestServiceCollection().BuildServiceProvider();
+            var prefix = $"POST /monitoring/pair HTTP/1.1\r\nHost: localhost\r\nAuthorization: Pair {ticket}\r\n";
+            string[] invalidFraming =
+            [
+                "Content-Length: 0\r\nContent-Length: 0\r\n\r\n",
+                "Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n",
+                "Content-Length: 1\r\n\r\nX",
+                "Content-Length: 0\r\n\r\nX",
+                $"Content-Length: 0\r\nAuthorization: Pair {ticket}\r\n\r\n",
+                "\r\n",
+            ];
+            foreach (var framing in invalidFraming)
+            {
+                var malformed = await ExchangeAsync(services, prefix + framing, IPAddress.Loopback, pairing: store);
+                _ = await Assert.That(malformed.StartsWith("HTTP/1.1 400", StringComparison.Ordinal)).IsTrue();
+                _ = await Assert.That(store.List().Length).IsEqualTo(0);
+            }
+
+            var response = await ExchangeAsync(services, prefix + "Content-Length: 0\r\n\r\n", IPAddress.Loopback, pairing: store);
+            _ = await Assert.That(response.StartsWith("HTTP/1.1 200", StringComparison.Ordinal)).IsTrue();
+            _ = await Assert.That(response).Contains("Cache-Control: no-store", StringComparison.Ordinal);
+            var key = response.Split("\r\n\r\n")[1];
+            _ = await Assert.That(PairingStore.IsSecret(key)).IsTrue();
+            _ = await Assert.That(store.Authenticate(key)).IsTrue();
+            var replay = await ExchangeAsync(services, prefix + "Content-Length: 0\r\n\r\n", IPAddress.Loopback, pairing: store);
+            _ = await Assert.That(replay.StartsWith("HTTP/1.1 401", StringComparison.Ordinal)).IsTrue();
+        }
+        finally
+        {
+            Directory.Delete(path, true);
+        }
+    }
+
+    private static async Task<string> ExchangeAsync(IServiceProvider services, string request, IPAddress address, int fragmentSize = int.MaxValue, PairingStore? pairing = null)
+    {
+        var endpoint = new NativeManagementEndpoint(services, static (_, _) => ValueTask.FromResult(false), NullLogger<NativeManagementEndpoint>.Instance, pairing: pairing);
         var bytes = Encoding.ASCII.GetBytes(request);
         var stream = new FragmentedStream(fragmentSize);
         await using var lifetime = stream.ConfigureAwait(false);

@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Networking.Management;
 
 namespace Squirix.Server.Host;
 
@@ -28,13 +29,15 @@ internal static class Program
             "  --journal-group-commit-max-wait-ms MS   Journal batching wait in whole milliseconds (0..100; 0 adds no delay).\n";
 
         private const string HelpText = "Squirix.Server.Host\n\n" + "Commands:\n" + "  run [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
-                                        "  init [--settings PATH]\n" + "  validate-config --settings PATH [--strict]\n" +
+                                        "  pair | pair list | pair revoke <id>\n" + "  init [--settings PATH]\n" + "  validate-config --settings PATH [--strict]\n" +
                                         "  doctor [--strict] [--tls] [--persist] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" + "  version\n" + "  help\n\nRuntime options for run and doctor:\n" + RuntimeOptionsHelp;
 
         internal static async Task<int> RunAsync(string[] args)
         {
             try
             {
+                if (args.Length > 0 && string.Equals(args[0], "pair", StringComparison.Ordinal))
+                    return Pair(args);
                 var command = SquirixServerCommand.Parse(args);
                 return command.Name switch
                 {
@@ -52,6 +55,32 @@ internal static class Program
                 await WriteConsoleLineAsync(Console.Error, $"[Squirix.Server] Error: {ex.Message}").ConfigureAwait(false);
                 return 1;
             }
+        }
+
+        private static PairingStore PairingDisabled() => throw new InvalidOperationException("Pairing is disabled.");
+
+        private static int Pair(string[] args)
+        {
+            var store = PairingStore.FromEnvironment() ?? PairingDisabled();
+            if (args.Length == 1)
+            {
+                Console.Out.WriteLine(store.Issue());
+            }
+            else if (args is [_, "list"])
+            {
+                foreach (var id in store.List())
+                    Console.Out.WriteLine(id);
+            }
+            else if (args is [_, "revoke", var id])
+            {
+                return store.Revoke(id) ? 0 : 1;
+            }
+            else
+            {
+                throw new InvalidOperationException("Usage: pair | pair list | pair revoke <id>");
+            }
+
+            return 0;
         }
 
         private static async Task<int> DoctorAsync(SquirixServerCommand command)
