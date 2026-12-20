@@ -11,6 +11,7 @@ using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
+using Squirix.Server.Node.Hosting;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
@@ -235,7 +236,7 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
             voters[i] = new CatalogNodeIdentity(id, Guid.NewGuid(), new Uri($"https://{id}:5001"), nodes[i].Uri, new Uri($"rediss://{id}:7001"));
         }
 
-        var manifest = new GenesisManifest(GenesisManifest.CurrentVersion, Guid.NewGuid(), [.. voters]);
+        var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters]);
         await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), cancellationToken);
         var (identity, mtlsOptions, certificate) = await ClusterIdentity.ResolveForNodeAsync(
             null,
@@ -278,6 +279,10 @@ public sealed class ReplicaConfigurationStartupTests : NodeIntegrationTestBase
 
         await using var app = services.BuildNode();
         _ = await Assert.That(app.Services.GetRequiredService<IReplicaGroupLocator>()).IsTypeOf<CatalogReplicaLocator>();
+        var configured = app.Services.GetRequiredService<CatalogHostState>().Manifest;
+        _ = await Assert.That(configured.Version).IsEqualTo(GenesisManifest.RangeVersion);
+        _ = await Assert.That(configured.ClusterId).IsEqualTo(manifest.ClusterId);
+        _ = await Assert.That(RangeGroupAdmission.Initial(configured).Length).IsEqualTo(nodes.Length);
         return (app.Services.GetRequiredService<TopologyOptions>(), hostedServices);
     }
 }

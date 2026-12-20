@@ -3,6 +3,9 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Replication;
 using Squirix.Server.TestKit.IO;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -41,6 +44,48 @@ public sealed class ComposeConfigurationTests
         await AssertSettingsAsync(Path.Join(root, "docker", "node-a", "appsettings.json"), "A", cancellationToken);
         await AssertSettingsAsync(Path.Join(root, "docker", "node-b", "appsettings.json"), "B", cancellationToken);
         await AssertSettingsAsync(Path.Join(root, "docker", "node-c", "appsettings.json"), "C", cancellationToken);
+    }
+
+    /// <summary>The mounted manifest admits the three demo groups. Expansion uses only the join path.</summary>
+    /// <param name="cancellationToken">The test cancellation token.</param>
+    [Test]
+    public async Task RangeManifestMatchesBootstrapAndExpansion(CancellationToken cancellationToken)
+    {
+        var docker = Path.Join(RepositoryRootFinder.Find(), "docker");
+        var manifest = await CatalogGenesisStore.ReadExplicitManifestAsync(Path.Join(docker, "dynamic-genesis.json"), cancellationToken);
+        _ = await Assert.That(manifest.Version).IsEqualTo(GenesisManifest.RangeVersion);
+        _ = await Assert.That(manifest.DataReplicaCount).IsEqualTo(3);
+        _ = await Assert.That(manifest.PlacementBudget!.Hosts.Length).IsEqualTo(3);
+        var plans = RangeGroupAdmission.Initial(manifest);
+        _ = await Assert.That(plans.Length).IsEqualTo(3);
+        foreach (var voter in manifest.Voters)
+        {
+            var path = Path.Join(docker, "node-" + voter.NodeId.ToLowerInvariant(), "appsettings.json");
+            var node = await Configurator.LoadAsync(path, cancellationToken);
+            _ = await Assert.That(Guid.Parse(node.ClusterId)).IsEqualTo(manifest.ClusterId);
+            _ = await Assert.That(node.NodeId).IsEqualTo(voter.NodeId);
+            _ = await Assert.That(node.Uri).IsEqualTo(voter.NativeAddress);
+            _ = await Assert.That(node.Join).IsNull();
+            using var volume = new TempDirectory("compose-bootstrap");
+            var store = new CatalogGenesisStore(volume);
+            var initial = await store.AuthorizeAsync(node.NodeId, manifest, cancellationToken);
+            var recovered = await store.AuthorizeAsync(node.NodeId, null, cancellationToken);
+            _ = await Assert.That(recovered.Digest).IsEqualTo(initial.Digest);
+            _ = await Assert.That(recovered.LocalIncarnation).IsEqualTo(voter.Incarnation);
+            _ = await Assert.That(recovered.Manifest.PlacementBudget!.SameAs(manifest.PlacementBudget)).IsTrue();
+        }
+
+        var expansion = await Configurator.LoadAsync(Path.Join(docker, "node-d", "dynamic-appsettings.json"), cancellationToken);
+        _ = await Assert.That(Guid.Parse(expansion.ClusterId)).IsEqualTo(manifest.ClusterId);
+        _ = await Assert.That(expansion.NodeId).IsEqualTo("D");
+        _ = await Assert.That(expansion.GenesisManifestPath).IsNull();
+        _ = await Assert.That(manifest.IsVoter(expansion.NodeId)).IsFalse();
+        CatalogHosting.RequireRangeJoinPolicy(Configurator.ToClusterConfig(expansion));
+        var join = expansion.Join!;
+        _ = await Assert.That(join.NativeAddress).IsEqualTo(expansion.Uri);
+        _ = await Assert.That(join.Seeds.Count).IsEqualTo(2);
+        foreach (var seed in join.Seeds)
+            _ = await Assert.That(seed.Uri).IsEqualTo(manifest.RequireMember(seed.NodeId).PeerAddress);
     }
 
     private static async Task<string> AssertComposeFileAsync(
@@ -92,6 +137,7 @@ public sealed class ComposeConfigurationTests
         }
 
         _ = await Assert.That(count).IsEqualTo(3);
+        _ = await Assert.That(Version.Parse(VersionAt(compose, starts[0], lengths[0])) >= new Version(0, 3, 0)).IsTrue();
         for (var i = 1; i < count; i++)
             _ = await Assert.That(string.Equals(VersionAt(compose, starts[i], lengths[i]), VersionAt(compose, starts[0], lengths[0]), StringComparison.Ordinal)).IsTrue().Because("All three nodes must build the same image version.");
     }

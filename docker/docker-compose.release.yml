@@ -1,4 +1,5 @@
 # Release-image compose for LOCAL verification of packed squirix-server tool images.
+# Pack version 0.3.0 locally. The manifest uses simulated failure domains and local budgets for observation only.
 # Secrets are NOT baked in — set them explicitly (copy .env.example to .env for local dev only).
 # Do not deploy unchanged to production. See https://github.com/squirix/squirix/blob/4d354f443730b35ef081735a79163cd95b010d89/docs/containerization.md#security.
 
@@ -8,7 +9,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.release
       args:
-        SQUIRIX_VERSION: 0.2.0
+        SQUIRIX_VERSION: 0.3.0
         LOCAL_PACKAGES: "true"
         NODE_LETTER: A
     container_name: squirix-node-a-release
@@ -38,7 +39,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.release
       args:
-        SQUIRIX_VERSION: 0.2.0
+        SQUIRIX_VERSION: 0.3.0
         LOCAL_PACKAGES: "true"
         NODE_LETTER: B
     container_name: squirix-node-b-release
@@ -68,7 +69,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.release
       args:
-        SQUIRIX_VERSION: 0.2.0
+        SQUIRIX_VERSION: 0.3.0
         LOCAL_PACKAGES: "true"
         NODE_LETTER: C
     container_name: squirix-node-c-release
