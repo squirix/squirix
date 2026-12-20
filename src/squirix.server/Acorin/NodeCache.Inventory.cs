@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin.Cache;
+using Squirix.Server.Acorin.Index;
 using Squirix.Server.Acorin.Primitives;
 
 namespace Squirix.Server.Acorin;
@@ -34,6 +35,42 @@ internal sealed partial class NodeCache<T>
             foreach (var group in _groups)
                 await foreach (var key in group.EnumerateKeysAsync(slot, includeExpired, cancellationToken).ConfigureAwait(false))
                     yield return key;
+        }
+
+        // A cursor is a traversal aid only. An authoritative empty proof also needs the
+        // replica apply fence: a concurrent insertion can fall behind an advanced cursor.
+        internal async IAsyncEnumerable<SlotKey> EnumerateRangeKeysAsync(
+            ulong start,
+            UInt128 end,
+            bool includeExpired,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            if (end <= start || end > ((UInt128)1 << 64))
+                throw new ArgumentOutOfRangeException(nameof(end));
+
+            var queue = new PriorityQueue<RangePage, SlotKey>(_groups.Length, Comparer<SlotKey>.Create(RangeKeyInventory.Compare));
+            foreach (var group in _groups)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var page = new RangePage(group);
+                if (page.Advance(start, end))
+                    queue.Enqueue(page, page.Current);
+            }
+
+            int visited = 0;
+            while (queue.TryDequeue(out var page, out var key))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (page.Group.IsIndexedKey(key, includeExpired))
+                    yield return key;
+
+                cancellationToken.ThrowIfCancellationRequested();
+                if (page.Advance(start, end))
+                    queue.Enqueue(page, page.Current);
+
+                if (++visited % ScanPageSize == 0)
+                    await Task.Yield();
+            }
         }
 
         internal async IAsyncEnumerable<string> EnumerateScanKeysAsync(string cacheName, string afterKey, [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -74,6 +111,38 @@ internal sealed partial class NodeCache<T>
 
             // A key resides in a single Acorin group. Group order is unrelated to ordinal key order.
             next.Sort(static (left, right) => string.CompareOrdinal(left.Key, right.Key));
+        }
+
+        private sealed class RangePage
+        {
+            private readonly SlotKey[] _keys = new SlotKey[ScanPageSize];
+            private int _index = -1;
+            private int _count;
+
+            internal RangePage(Group<T> group)
+            {
+                Group = group;
+            }
+
+            internal Group<T> Group { get; }
+
+            internal SlotKey Current => _keys[_index];
+
+            internal bool Advance(ulong start, UInt128 end)
+            {
+                if (_index + 1 < _count)
+                {
+                    _index++;
+                    return true;
+                }
+
+                if (_count is > 0 and < ScanPageSize)
+                    return false;
+
+                _count = Group.CopyRangeKeys(start, end, _index < 0 ? null : Current, _keys);
+                _index = 0;
+                return _count > 0;
+            }
         }
 
         private readonly record struct ScanCandidate(string Key, Group<T> Group);

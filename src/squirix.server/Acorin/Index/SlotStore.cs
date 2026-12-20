@@ -69,8 +69,9 @@ internal sealed class SlotStore<T>
     /// <param name="prepared">The encoded key and hash for this operation.</param>
     internal CacheSlot<T> AddLocked(SlotKey key, int hash, in CacheEntryRead<T> entry, EvictionNode<T>? policy, long? bytes, bool recovering = false, scoped in PreparedAcorinKey prepared = default)
     {
+        var position = Inventory == null ? default : RangeKeyInventory.Position.For(key);
         if (Keyed != null)
-            return AddKeyed(key, hash, in entry, policy, bytes, recovering, in prepared);
+            return AddKeyed(key, hash, in entry, policy, bytes, recovering, in prepared, position);
 
         if (_previous == null && _table.NeedsRebuild(Count))
         {
@@ -84,7 +85,7 @@ internal sealed class SlotStore<T>
         var node = _slots.Add(key, hash, in entry, policy, bytes, out var slot);
         if (head == 0)
             _table.Used++;
-        Inventory?.Add(key);
+        Inventory?.Add(position);
         Volatile.Write(ref head, slot);
         Count++;
         return node;
@@ -283,7 +284,7 @@ internal sealed class SlotStore<T>
         _slots.Release(page, offset, node.Slot);
     }
 
-    private CacheSlot<T> AddKeyed(SlotKey key, int hash, in CacheEntryRead<T> entry, EvictionNode<T>? policy, long? bytes, bool recovering, scoped in PreparedAcorinKey prepared)
+    private CacheSlot<T> AddKeyed(SlotKey key, int hash, in CacheEntryRead<T> entry, EvictionNode<T>? policy, long? bytes, bool recovering, scoped in PreparedAcorinKey prepared, RangeKeyInventory.Position position)
     {
         var metadata = entry with { Value = default };
         var node = _slots.Add(key, hash, in metadata, policy, bytes, out _);
@@ -292,7 +293,7 @@ internal sealed class SlotStore<T>
             var value = Keyed!.PrepareValue(in node, key, entry.Value, recovering, out var retiredRevision, in prepared);
             node.WriteValue(key, value);
             Keyed.CompleteWrite(in node, key, value, retiredRevision);
-            Inventory?.Add(key);
+            Inventory?.Add(position);
             Count++;
             return node;
         }
@@ -393,23 +394,30 @@ internal sealed class SlotStore<T>
         return stable ? CacheReadOutcome.Absent : CacheReadOutcome.Unsure;
     }
 
-    /// <summary>Tracks resident keys by Redis slot and ordinal scan position under the group lock.</summary>
+    /// <summary>Tracks resident and backed keys by range, preview slot and scan position under the group lock.</summary>
     internal sealed class KeyInventory
     {
         private readonly SlotIndex _slots = new();
         private readonly ScanKeyInventory _scanKeys = new();
+        private readonly RangeKeyInventory _ranges = new();
 
-        internal void Add(SlotKey key)
+        internal void Add(RangeKeyInventory.Position position)
         {
+            var key = position.Key;
+            _ranges.Add(position);
             _slots.Add(PreviewSlotHash.GetSlot(key.Key), key);
             _scanKeys.Add(key);
         }
 
         internal void Remove(SlotKey key)
         {
+            _ranges.Remove(key);
             _slots.Remove(PreviewSlotHash.GetSlot(key.Key), key);
             _scanKeys.Remove(key);
         }
+
+        internal int CopyRangeKeys(ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page) =>
+            _ranges.CopyRangeKeys(start, end, after, page);
 
         internal SlotKey[] CopySlotKeys(int slot) =>
             _slots.TryGetKeys(slot, out var keys) ? [.. keys] : [];

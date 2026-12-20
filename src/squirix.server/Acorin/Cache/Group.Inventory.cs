@@ -40,6 +40,16 @@ internal sealed partial class Group<T>
         }
     }
 
+    internal int CopyRangeKeys(ulong start, UInt128 end, SlotKey? after, Span<SlotKey> page)
+    {
+        lock (_lock)
+        {
+            var inventory = _store.Inventory ??
+                            Guard.Throw<SlotStore<T>.KeyInventory>(new InvalidOperationException("Range traversal requires a complete catalog key index."));
+            return inventory.CopyRangeKeys(start, end, after, page);
+        }
+    }
+
     internal int CopyScanKeysAfter(string cacheName, string afterKey, Span<string> page)
     {
         lock (_lock)

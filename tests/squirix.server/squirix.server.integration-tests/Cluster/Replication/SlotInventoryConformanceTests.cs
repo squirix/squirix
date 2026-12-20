@@ -89,6 +89,99 @@ public sealed class SlotInventoryConformanceTests
         await VerifyImageAsync(restarted, model, "restored image and committed suffix", token);
     }
 
+    /// <summary>Checks range order against fixed XXH3 vectors and physical enumeration through replay.</summary>
+    /// <param name="backed">Whether to use Acorin payload storage.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RangeInventoryMatchesAppliedRecords(bool backed, CancellationToken token)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        using var payloads = backed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
+        var node = new NodeCache<SlotValue>(clock, null, (payloads, true), expiry: DeadlineAuthority.CommittedRecords);
+        ICacheOwner<StoredValue> cache = new AcorinCacheAdapter<StoredValue>(node, clock, payloads);
+        var applied = new RequestCacheAdapter<StoredValue>(cache);
+        var deadline = clock.GetUtcNow().AddSeconds(2).UtcDateTime.Ticks;
+        var first = new SlotInventoryTraceEntry(0, "alpha", "abc", 10, 1, deadline);
+        var sibling = first with { Namespace = "beta", Value = 20, Deadline = 0 };
+        var tagged = sibling with { Key = "{a}", Value = 30 };
+        var literal = sibling with { Key = "a", Value = 40 };
+        await ApplyWriteAsync(applied, literal, 1, token);
+        await ApplyWriteAsync(applied, sibling, 2, token);
+        await ApplyWriteAsync(applied, tagged, 3, token);
+        await ApplyWriteAsync(applied, first, 4, token);
+        await VerifyRangesAsync(node.Inventory, cache, [first, sibling, tagged, literal], token);
+        tagged = tagged with { Value = 31, Version = 2 };
+        await ApplyWriteAsync(applied, tagged, 5, token);
+        SlotInventoryTraceEntry[] checkpoint = [first, sibling, tagged, literal];
+        await VerifyRangesAsync(node.Inventory, cache, checkpoint, token);
+        var image = new List<SlotInventoryTraceEntry>();
+        await foreach (var (key, entry) in cache.EnumerateLiveAsync(token))
+            image.Add(new SlotInventoryTraceEntry(0, key.Namespace, key.Key, entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0));
+
+        clock.Advance(TimeSpan.FromSeconds(3));
+        await VerifyRangesAsync(node.Inventory, cache, checkpoint, token);
+        await ApplyDeleteAsync(applied, sibling, 6, token);
+        await VerifyRangesAsync(node.Inventory, cache, [first, tagged, literal], token);
+        await ApplyDeleteAsync(applied, first, 7, token);
+        await VerifyRangesAsync(node.Inventory, cache, [tagged, literal], token);
+
+        using var restoredPayloads = backed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
+        var restored = new NodeCache<SlotValue>(clock, null, (restoredPayloads, true), expiry: DeadlineAuthority.CommittedRecords);
+        ICacheOwner<StoredValue> restarted = new AcorinCacheAdapter<StoredValue>(restored, clock, restoredPayloads);
+        foreach (var row in image)
+            await RestoreAsync(restarted, row, token);
+
+        await VerifyRangesAsync(restored.Inventory, restarted, checkpoint, token);
+        var replay = new RequestCacheAdapter<StoredValue>(restarted);
+        await ApplyDeleteAsync(replay, sibling, 6, token);
+        await ApplyDeleteAsync(replay, first, 7, token);
+        await VerifyRangesAsync(restored.Inventory, restarted, [tagged, literal], token);
+    }
+
+    private static async Task VerifyRangesAsync(
+        NodeCache<SlotValue>.InventoryTraversal inventory, ICacheOwner<StoredValue> cache, SlotInventoryTraceEntry[] expected, CancellationToken token)
+    {
+        var physical = new HashSet<CacheKey>();
+        await foreach (var key in cache.EnumerateLiveKeysAsync(token, includeExpired: true))
+            _ = await Assert.That(physical.Add(key)).IsTrue();
+
+        // Independent System.IO.Hashing vectors. Do not derive expected order or cuts from the server partitioner.
+        const ulong Abc = 0x78AF5F94892F3950UL;
+        const ulong Tagged = 0xA40F7D1E8B07CD66UL;
+        const ulong Literal = 0xE6C632B61E964E1FUL;
+        UInt128 end = (UInt128)1 << 64;
+        ulong[] cuts = [0, Abc, Abc + 1, Tagged, Literal];
+        var observed = new List<SlotKey>();
+        for (int i = 0; i < cuts.Length; i++)
+        {
+            UInt128 upper = i + 1 == cuts.Length ? end : cuts[i + 1];
+            await foreach (var key in inventory.EnumerateRangeKeysAsync(cuts[i], upper, true, token))
+            {
+                ulong hash = key.Key switch { "abc" => Abc, "{a}" => Tagged, "a" => Literal, _ => throw new InvalidOperationException() };
+                _ = await Assert.That(hash >= cuts[i] && hash < upper).IsTrue();
+                observed.Add(key);
+            }
+        }
+
+        _ = await Assert.That(observed.Count).IsEqualTo(expected.Length);
+        int index = 0;
+        await foreach (var key in inventory.EnumerateRangeKeysAsync(0, end, true, token))
+        {
+            var row = expected[index];
+            _ = await Assert.That(key).IsEqualTo(observed[index++]);
+            _ = await Assert.That(key).IsEqualTo(new SlotKey(row.Namespace, row.Key));
+            var lookup = new CacheKey(key.Namespace, key.Key);
+            _ = await Assert.That(physical.Remove(lookup)).IsTrue();
+            var entry = cache.RawReader.GetEntryRaw(lookup, token) ?? throw new InvalidOperationException("Indexed key has no physical entry.");
+            _ = await Assert.That((entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0)).IsEqualTo((row.Value, row.Version, row.Deadline));
+        }
+
+        _ = await Assert.That(index).IsEqualTo(expected.Length);
+        _ = await Assert.That(physical).IsEmpty();
+    }
+
     /// <summary>Outcomes remain enumerable by slot and durable boundary after snapshot replacement.</summary>
     [Test]
     public async Task SlotTraceKeepsReceiptsForAbsentKeys()
