@@ -138,7 +138,7 @@ internal sealed record RangeTransferRecord(
             if (reader.Remaining != 0 || !record.Valid())
                 throw new InvalidDataException("Invalid range journal contents.");
 
-            return record;
+            return record.Chunk.IsEmpty ? record with { Chunk = default } : record;
         }
         catch (Exception error) when (error is ArgumentException or FormatException or OverflowException)
         {
@@ -148,7 +148,9 @@ internal sealed record RangeTransferRecord(
 
     private bool Valid()
     {
-        if (!Identity.IsValid() || !Position.IsValid() || !Freeze.IsValid() || Sequence < 0 ||
+        bool cancelledBeforeFreeze = Freeze == default && Step is RangeTransferStep.Abort or RangeTransferStep.ReleaseFence &&
+            Sequence == 0 && Digest == ReplicaTargetStageDigest.Empty && Seal == null;
+        if (!Identity.IsValid() || !Position.IsValid() || (!Freeze.IsValid() && !cancelledBeforeFreeze) || Sequence < 0 ||
             Digest.Length != 64 || !HandoffBoundary.IsHex(Digest) || Chunk.Length > ImageChunkBytes ||
             (Step == RangeTransferStep.Chunk) == Chunk.IsEmpty || Seal is { } s && !s.IsValid() ||
             Decision is { } d && !d.IsValid() || Publication is { } p && (Decision == null || !p.Follows(Decision.Value)))

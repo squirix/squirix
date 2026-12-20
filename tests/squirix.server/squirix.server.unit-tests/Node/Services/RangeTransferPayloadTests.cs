@@ -1,0 +1,92 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Core;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+/// <summary>Range payloads carry absolute expiry, CAS identity, deletion outcomes and exact source retirement bounds.</summary>
+public sealed class RangeTransferPayloadTests
+{
+    /// <summary>A late source cleanup cannot remove the target copy or a newer return to the source.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task ColocatedTransferKeepsConditionalState(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-payload");
+        await using var journal = await StallableJournal.CreateAsync(root, false, token);
+        var harness = new FusedWriteHarness(root, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, harness.Cache);
+        var source = Guid.NewGuid();
+        var target = Guid.NewGuid();
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
+        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, target, 1, 1, null, null);
+        var position = new HandoffLogPosition(7, 2);
+        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var receipt = new GroupIdempotencyRecord("cache", "00000000000a70008000000000000000", "identity"u8.ToArray(),
+            "gone"u8.ToArray(), GroupRecordKind.Expiration, DateTime.UnixEpoch, DateTime.UnixEpoch, 4, 1) { RoutingKey = "gone"u8.ToArray() };
+        var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [receipt], [freeze.Encode()])
+        {
+            Grants = [new("cache", 1, 10, 5, 5, 1, [])],
+        };
+        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7,
+            FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
+        };
+        var pin = new RangeBatchPin(image, status, position, true, false);
+        var key = new CacheKey("cache", "kept");
+        var gone = new CacheKey("cache", "gone");
+        var deadline = harness.Clock.GetUtcNow().UtcDateTime.AddHours(1);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline);
+        var original = new ReplicaEntryOrigin(source, 5);
+        await PutAsync(key, original);
+        using var stream = new MemoryStream();
+        var length = await payload.ExportAsync(freeze, () => pin, stream, token);
+        stream.Position = 0;
+        var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
+        var activate = new RangeTransferRecord(interval, new(3, 2), RangeTransferStep.Activate, position, manifest.Count,
+            manifest.Digest, Seal: new(2, 2), Decision: new(16, 3));
+        await PutAsync(gone, new ReplicaEntryOrigin(target, 1));
+        _ = await Assert.That(async () =>
+        {
+            _ = await payload.ActivateAsync(manifest, activate, stream, static _ => false, token);
+        }).Throws<InvalidDataException>();
+        var result = await payload.ActivateAsync(manifest, activate, stream, current => current == activate, token);
+        _ = await Assert.That(result.Receipts[0].Kind).IsEqualTo(GroupRecordKind.Expiration);
+        _ = await Assert.That(result.Floors[0].Issued).IsEqualTo(4L);
+        _ = await Assert.That(result.SourceGrants[0].Charged).IsEqualTo(1);
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(gone, token)).IsNull();
+        var retire = activate with { Position = new(8, 2), Step = RangeTransferStep.Retire, Publication = new(17, 3) };
+        await payload.RetireAsync(retire, current => current == retire, token);
+        var restored = harness.Physical.RawReader.GetEntryRaw(key, token)!;
+        _ = await Assert.That(restored.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(target, 3));
+        _ = await Assert.That(restored.CurrentVersion).IsEqualTo(original);
+        _ = await Assert.That(restored.Version).IsEqualTo(11L);
+        _ = await Assert.That(restored.ExpiresUtc).IsEqualTo(deadline);
+        var newer = new ReplicaEntryOrigin(source, 10);
+        await PutAsync(key, newer);
+        await payload.RetireAsync(retire, current => current == retire, token);
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.ReplicaOrigin).IsEqualTo(newer);
+
+        async Task PutAsync(CacheKey item, ReplicaEntryOrigin origin)
+        {
+            inventory.Set(new SlotKey(item.Namespace, item.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
+            await harness.Cache.SetEntryAsync(NewOperationId(), item, entry.WithReplicaOrigin(origin), null, (true, null), token);
+        }
+    }
+}

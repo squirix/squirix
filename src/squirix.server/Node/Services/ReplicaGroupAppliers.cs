@@ -38,6 +38,7 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="metrics">Replication metrics counting the inconsistent records.</param>
     /// <param name="owners">Validates ownership of evicted keys on every apply.</param>
     /// <param name="snapshot">The local cache key walk used to clear absent target values.</param>
+    /// <param name="participant">Creates the owner of the range state for each data group.</param>
     internal ReplicaGroupAppliers(
         ReplicaGroupRegistry registry,
         IRequestCache<StoredValue> local,
@@ -45,7 +46,8 @@ internal sealed class ReplicaGroupAppliers
         IServerLogger<ReplicaGroupAppliers> log,
         ReplicationMetrics metrics,
         INodeLocator? owners = null,
-        ICacheSnapshotReader<StoredValue>? snapshot = null)
+        ICacheSnapshotReader<StoredValue>? snapshot = null,
+        Func<Guid, IRangeParticipant>? participant = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(local);
@@ -53,16 +55,20 @@ internal sealed class ReplicaGroupAppliers
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(metrics);
         _registry = registry;
+        var cluster = registry.EntryPolicy.RangeCluster;
+        var preview = registry.EntryPolicy.IsDynamic && !cluster.HasValue;
         _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics)
         {
             Owners = owners,
-            SourceAuthority = registry.EntryPolicy.IsDynamic && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
+            RangeCluster = groupId == CatalogLogCommand.GroupId ? null : cluster,
+            RangeParticipant = cluster.HasValue && Guid.TryParseExact(groupId, "N", out var data) ? participant?.Invoke(data) : null,
+            SourceAuthority = preview && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
                 ? new ReplicaSourceAuthority(owners as ISlotEpochAuthority, groupId)
                 : null,
-            TargetActivation = registry.EntryPolicy.IsDynamic && snapshot != null && owners is ISlotEpochAuthority epochs
+            TargetActivation = preview && snapshot != null && owners is ISlotEpochAuthority epochs
                 ? new ReplicaTargetActivation(local, snapshot, LocalApplied, epochs) { PersistSource = PersistSourceAsync }
                 : null,
-            SourceRetirement = registry.EntryPolicy.IsDynamic && snapshot != null && local is IReplicaCacheMutations<StoredValue> replica
+            SourceRetirement = preview && snapshot != null && local is IReplicaCacheMutations<StoredValue> replica
                 ? new ReplicaSourceRetirement(replica, snapshot)
                 : null,
             ReplicaGroup = registry.EntryPolicy.IsDynamic && Guid.TryParseExact(groupId, "N", out var group) ? group : Guid.Empty,

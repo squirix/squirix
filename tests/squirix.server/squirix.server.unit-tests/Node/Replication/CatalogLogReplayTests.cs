@@ -381,13 +381,13 @@ public sealed class CatalogLogReplayTests
         };
         var enroll = new RangeCatalogCommand(RangeCatalogAction.EnrollHost, 14, Host: host);
         var stale = enroll with { Host = host with { Incarnation = Id(4) } };
-        _ = await Assert.That(RangeDecisionLedger.Apply(grown, stale, 15) == grown).IsTrue();
+        _ = await Assert.That(RangeDecisionLedger.Apply(grown, stale, 15, 1) == grown).IsTrue();
         await AppendAsync(log, command with { Index = 15, Operation = CatalogOperation.Range, Range = enroll }, 14, token);
         _ = await log.AdvanceCommitAsync(15, token);
         var eligible = await store.ReplayCommittedAsync(log, genesis, token);
         var reopened = await new CatalogCheckpointStore(directory, rangeFormat: true).ReplayCommittedAsync(log, genesis, token);
         _ = await Assert.That(reopened!.Ranges!.Metadata.Budget!.AllowsLearner(reopened, learner)).IsTrue();
-        _ = await Assert.That(RangeDecisionLedger.Apply(eligible!, enroll with { ExpectedRevision = 15 }, 16) == eligible).IsTrue();
+        _ = await Assert.That(RangeDecisionLedger.Apply(eligible!, enroll with { ExpectedRevision = 15 }, 16, 1) == eligible).IsTrue();
         _ = await Assert.That(() => eligible!.ValidateSuccessor(grown with { Revision = 16 })).Throws<InvalidDataException>();
         var changed = manifest.PlacementBudget! with { GroupLimit = 200 };
         var foreign = genesis with { Manifest = manifest with { PlacementBudget = changed } };

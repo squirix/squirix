@@ -1,0 +1,106 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Persistence.Replication;
+
+/// <summary>Checks bounded participant replay and speculative image reuse.</summary>
+public sealed class RangeTransferChunksTests
+{
+    private static readonly RangeTransferIdentity Identity = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+        new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1),
+        0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1, 1, null, null);
+    private static readonly HandoffLogPosition Position = new(80, 5);
+    private static readonly RangeTransferRecord Fence = new(Identity, Position, RangeTransferStep.Freeze, Position, 0, ReplicaTargetStageDigest.Empty);
+
+    /// <summary>Chunk boundaries stay bounded even for an item that spans several frames.</summary>
+    /// <param name="length">Length of the pinned image.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(0)]
+    [Arguments((2 * HandoffFields.ImageChunkBytes) + 1)]
+    public async Task RequiresExactPinnedGeneration(int length, CancellationToken token)
+    {
+        var bytes = new byte[length];
+        if (length > 0)
+            bytes[^1] = 0xff;
+        using var source = new MemoryStream(bytes, writable: false);
+        using var stage = new MemoryStream();
+        var receiver = new RangeTransferChunks(Fence, stage);
+        var manifest = await RangeTransferChunks.SendAsync(Fence, source, length, AppendAsync, token);
+        _ = await Assert.That(manifest.Count).IsEqualTo(length == 0 ? 0 : 3);
+        var seal = Seal(manifest);
+        await receiver.VerifyAsync(manifest, seal, seal.Position, token);
+        _ = await Assert.That(stage.ToArray().AsSpan().SequenceEqual(bytes)).IsTrue();
+        var foreign = manifest with { Identity = Identity with { Attempt = Guid.NewGuid() } };
+        _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, foreign, stage, token)).IsFalse();
+        _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest with { Freeze = new(80, 6) }, stage, token)).IsFalse();
+        _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, stage, token)).IsTrue();
+        stage.WriteByte(42);
+        _ = await Assert.That(await RangeTransferChunks.CanReuseAsync(manifest, manifest, stage, token)).IsFalse();
+
+        async ValueTask AppendAsync(int sequence, ReadOnlyMemory<byte> chunk, string digest, CancellationToken cancellation)
+        {
+            _ = await Assert.That(chunk.Length <= HandoffFields.ImageChunkBytes).IsTrue();
+            var position = new HandoffLogPosition((ulong)sequence + 1, 2);
+            var record = new RangeTransferRecord(Identity, position, RangeTransferStep.Chunk, Position, sequence, digest, chunk);
+            await receiver.AppendAsync(record, position, cancellation);
+        }
+    }
+
+    /// <summary>A valid prefix cannot be sealed as a complete export even if the target supplies a matching prefix hash.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RejectsTruncatedAndDamagedStages(CancellationToken token)
+    {
+        using var source = new MemoryStream([1, 2, 3]);
+        var manifest = await RangeTransferChunks.SendAsync(Fence, source, 3, static (_, _, _, _) => ValueTask.CompletedTask, token);
+        using var stage = new MemoryStream();
+        var receiver = new RangeTransferChunks(Fence, stage);
+        var empty = Seal(manifest with { Count = 0, Digest = ReplicaTargetStageDigest.Empty });
+        _ = await Assert.That(async () => await receiver.VerifyAsync(manifest, empty, empty.Position, token)).Throws<InvalidDataException>();
+
+        receiver = new RangeTransferChunks(Fence, stage);
+        var chunk = new RangeTransferRecord(Identity, new(1, 2), RangeTransferStep.Chunk, Position, 0,
+            ReplicaTargetStageDigest.Hash(source.ToArray()), source.ToArray());
+        await receiver.AppendAsync(chunk, chunk.Position, token);
+        stage.Position = 1;
+        stage.WriteByte(0xff);
+        var seal = Seal(manifest);
+        _ = await Assert.That(async () => await receiver.VerifyAsync(manifest, seal, seal.Position, token)).Throws<InvalidDataException>();
+        using var shortStream = new MemoryStream([1]);
+        _ = await Assert.That(async () =>
+        {
+            _ = await RangeTransferChunks.SendAsync(Fence, shortStream, 2, static (_, _, _, _) => ValueTask.CompletedTask, token);
+        }).Throws<EndOfStreamException>();
+    }
+
+    /// <summary>The gated WAL read must include the same anchor and exact committed source fence.</summary>
+    [Test]
+    public async Task RejectsMissingOrReplacedSuffix()
+    {
+        var anchor = new HandoffLogPosition(79, 4);
+        var entry = new FollowerLogEntry(80, 5, Fence.Encode());
+        var prefix = new FollowerLogEntriesRead(true, 79, 4, 80, 80, [entry]);
+        _ = await Assert.That(RangeTransferChunks.ValidateSuffix(prefix, anchor, Fence)).IsNotNull();
+        _ = await Assert.That(RangeTransferChunks.ValidateSuffix(prefix with { PrevLogTerm = 3 }, anchor, Fence)).IsNull();
+        _ = await Assert.That(RangeTransferChunks.ValidateSuffix(prefix with { CommitIndex = 79 }, anchor, Fence)).IsNull();
+        _ = await Assert.That(RangeTransferChunks.ValidateSuffix(prefix with { Entries = [] }, anchor, Fence)).IsNull();
+        _ = await Assert.That(RangeTransferChunks.ValidateSuffix(prefix with { Retained = false }, anchor, Fence)).IsNull();
+        var replaced = Fence with { Identity = Identity with { Attempt = Guid.NewGuid() } };
+        _ = await Assert.That(RangeTransferChunks.ValidateSuffix(prefix, anchor, replaced)).IsNull();
+    }
+
+    private static RangeTransferRecord Seal(RangeTransferManifest manifest)
+    {
+        var seal = new HandoffLogPosition((ulong)manifest.Count + 1, 2);
+        return new RangeTransferRecord(Identity, seal, RangeTransferStep.Seal, Position, manifest.Count, manifest.Digest, Seal: seal);
+    }
+}

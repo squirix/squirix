@@ -83,7 +83,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     /// </summary>
     private int _readiness = FollowerLogReadinessValue.Unknown;
 
-    internal FollowerLog(string persistenceRoot, string groupId, GroupComposition composition, IServerLogger<FollowerLog> log, FollowerLogOptions options)
+    internal FollowerLog(string persistenceRoot, string groupId, GroupComposition composition, IServerLogger<FollowerLog> log, FollowerLogOptions options, Guid? rangeCluster = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
         ArgumentNullException.ThrowIfNull(composition);
@@ -94,8 +94,11 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         _log = log;
         GroupId = groupId;
         var paths = FollowerLogPaths.Create(persistenceRoot, groupId);
-        var snapshot = new GroupSnapshotStore(persistenceRoot, groupId, options.MaxSnapshotBytes, _faults);
-        _journal = new FollowerLogJournal(paths, snapshot, new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log), options.LocalNodeId);
+        var snapshot = new GroupSnapshotStore(persistenceRoot, groupId, options.MaxSnapshotBytes, _faults, rangeCluster);
+        _journal = new FollowerLogJournal(paths, snapshot, new GroupMetadataStore(paths.MetadataPath, paths.MetadataTempPath, groupId, _faults, log), options.LocalNodeId)
+        {
+            RangeCluster = rangeCluster,
+        };
         _mirror = new FollowerLogMirror(_journal, log, groupId, options.ShutdownBudget, options.ShutdownTimeProvider);
         _idempotency = new GroupIdempotencyState(
             options.IdempotencyCapacity,
@@ -469,6 +472,33 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
     }
 
     /// <inheritdoc />
+    void IFollowerLog.BindRangeCapture(Guid cluster, Func<ulong, ReadOnlyMemory<byte>> capture)
+    {
+        if (_journal.RangeCluster != cluster)
+            throw new InvalidDataException("A range snapshot provider belongs to another cluster.");
+
+        Volatile.Write(ref _journal.RangeCapture, capture);
+    }
+
+    async ValueTask<RangeGroupImage?> IFollowerLog.ReadRangeImageAsync(CancellationToken token)
+    {
+        using var guard = await _gate.LockAsync(token).ConfigureAwait(false);
+        if (!IsOpen || !_journal.RangeCluster.HasValue)
+            throw new InvalidOperationException("Range recovery requires an open range WAL.");
+
+        var baseline = _journal.SnapshotBaseline;
+        if (baseline.LastIncludedIndex == 0)
+            return null;
+
+        var image = RangeGroupImage.Unpack(baseline.RangeImage.Span);
+        if (image.Cluster != _journal.RangeCluster || image.Group.ToString("N") != GroupId ||
+            image.Configuration != baseline.VotingConfiguration?.Index ||
+            image.Applied != new HandoffLogPosition(baseline.LastIncludedIndex, baseline.LastIncludedTerm))
+            throw new InvalidDataException("The range image differs from the recovered WAL boundary.");
+
+        return image;
+    }
+
     async ValueTask<ImmutableArray<ReplicaSourceHandoffSlot>> IFollowerLog.ReadSourceFencesAsync(ulong index, CancellationToken cancellationToken)
     {
         using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);

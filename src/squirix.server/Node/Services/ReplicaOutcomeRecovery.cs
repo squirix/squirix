@@ -148,6 +148,14 @@ internal static class ReplicaOutcomeRecovery
             if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
                 return ValidateVotingRecord(logIndex, term, payload.Span);
 
+            if (ReplicaEntryPolicy.IsRangeTransfer(payload.Span))
+            {
+                var record = RangeTransferRecord.Decode(payload.Span);
+                return record.Position.Index == logIndex && record.Position.Term == term
+                    ? true
+                    : throw new InvalidDataException("A committed range transfer has a different log position.");
+            }
+
             if (ReplicaSourceHandoffCodec.HasMarker(payload.Span))
             {
                 return ReplicaSourceHandoffCodec.TryDecode(payload.Span, logIndex, term, out _)

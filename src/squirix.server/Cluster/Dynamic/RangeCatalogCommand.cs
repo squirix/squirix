@@ -26,8 +26,13 @@ internal sealed record RangeChange(
 {
     internal bool IsTransfer => Parents.Length == 1 && Successors.Length == 1;
 
+    public HandoffBoundary? After { get; init; }
+
+    public HandoffBoundary? Through { get; init; }
+
     internal bool SameAs(RangeChange other) =>
-        Plan == other.Plan && Attempt == other.Attempt && SourceConfiguration == other.SourceConfiguration &&
+        Plan == other.Plan && Attempt == other.Attempt && After == other.After && Through == other.Through &&
+        SourceConfiguration == other.SourceConfiguration &&
         TargetConfiguration == other.TargetConfiguration && Parents.AsSpan().SequenceEqual(other.Parents.AsSpan()) &&
         Successors.AsSpan().SequenceEqual(other.Successors.AsSpan());
 }
@@ -35,7 +40,8 @@ internal sealed record RangeChange(
 internal sealed record RangeDecision(
     RangeChange Change, ulong Reservation, HandoffLogPosition? Barrier = null, HandoffLogPosition? Ready = null,
     string? Digest = null, ulong Decision = 0, bool Aborted = false, HandoffLogPosition? Applied = null,
-    ulong Published = 0, HandoffLogPosition? Cleanup = null, ulong Released = 0);
+    ulong Published = 0, HandoffLogPosition? Cleanup = null, ulong Released = 0,
+    ulong DecisionTerm = 0, ulong PublicationTerm = 0);
 
 internal sealed record RangeCatalogCommand(
     RangeCatalogAction Action, ulong ExpectedRevision, RangeChange? Change = null,

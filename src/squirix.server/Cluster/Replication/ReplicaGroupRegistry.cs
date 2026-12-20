@@ -343,7 +343,8 @@ internal sealed class ReplicaGroupRegistry : IAsyncDisposable
         try
         {
             var composition = plan == null && !learner ? _composition : GroupComposition.Create(groupId);
-            log = new FollowerLog(_root, groupId, composition, _loggerFactory.CreateLogger<FollowerLog>(), _options);
+            log = new FollowerLog(_root, groupId, composition, _loggerFactory.CreateLogger<FollowerLog>(), _options,
+                plan == null ? null : EntryPolicy.RangeCluster);
             await log.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             // Refused before the committer applies anything from the log.

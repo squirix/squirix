@@ -37,6 +37,10 @@ internal interface IFollowerLog : IAsyncDisposable
     /// </returns>
     FollowerLogReadiness Readiness { get; }
 
+    ValueTask<RangeGroupImage?> ReadRangeImageAsync(CancellationToken token) => ValueTask.FromResult<RangeGroupImage?>(null);
+
+    void BindRangeCapture(Guid cluster, Func<ulong, ReadOnlyMemory<byte>> capture) => throw new NotSupportedException();
+
     /// <summary>Reads the source handoff interval fences through one retained committed index.</summary>
     /// <param name="index">The exact log boundary the reader already observed.</param>
     /// <param name="cancellationToken">The caller's cancellation token.</param>

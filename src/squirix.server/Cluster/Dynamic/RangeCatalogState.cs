@@ -76,10 +76,6 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
         }
 
         RangeCatalogBalances.ValidateSuccessor(Metadata.Capacity, next.Metadata.Capacity, previous);
-        var starts = new Dictionary<Guid, ulong>();
-        foreach (var route in Routes)
-            starts.Add(route.Id, route.Start);
-
         foreach (var overlay in Metadata.Overlays)
         {
             if (!retired.Contains(overlay.Parent))
@@ -90,17 +86,22 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
                 continue;
             }
 
-            // Until there is durable evidence of an intervening transfer, all descendants
-            // intersecting the activated prefix must still name its target.
-            var start = starts[overlay.Parent];
-            var last = RangePartitioner.Hash(overlay.Key);
-            foreach (var route in next.Routes)
+            // ValidatePublications replays subsequent moves from the closing successor.
+            bool closed = false;
+            foreach (var item in next.Metadata.Decisions)
             {
-                if (route.Start > last)
+                var change = item.Change;
+                if (change.IsTransfer && change.Parents[0].Id == overlay.Parent && change.Plan == overlay.Plan &&
+                    change.Successors[0].Owner == overlay.Target && change.Through == null && change.After != null &&
+                    item.Published > previous)
+                {
+                    closed = true;
                     break;
-                if (route.End > start && route.Owner != overlay.Target)
-                    throw new InvalidDataException("A retired range lost its activated prefix.");
+                }
             }
+
+            if (!closed)
+                throw new InvalidDataException("A retired range lost its activated prefix.");
         }
     }
 

@@ -29,8 +29,15 @@ internal static class FollowerLogSnapshotRecovery
             if (snapshot == null)
                 return 0UL;
 
-            if (!snapshot.Value.RangeImage.IsEmpty)
-                throw new InvalidDataException("Range recovery requires the range-aware apply path.");
+            var value = snapshot.Value;
+            if (value.RangeImage.IsEmpty == journal.RangeCluster.HasValue)
+                throw new InvalidDataException("The replica checkpoint belongs to a different storage format.");
+
+            var range = value.RangeImage.IsEmpty ? null : RangeGroupImage.Unpack(value.RangeImage.Span);
+            if (range != null && (range.Cluster != journal.RangeCluster || range.Group.ToString("N") != owner.GroupId ||
+                range.Configuration != value.VotingConfiguration?.Index || range.Applied.Index != value.LastIncludedIndex ||
+                range.Applied.Term != value.LastIncludedTerm))
+                throw new InvalidDataException("The replica checkpoint cannot authorize this range boundary.");
 
             if (!string.Equals(snapshot.Value.GroupId, owner.GroupId, StringComparison.Ordinal))
             {
@@ -69,8 +76,9 @@ internal static class FollowerLogSnapshotRecovery
             // or fails, the instance is left without partially restored idempotency/baseline, so a retry of OpenAsync on
             // the same instance cannot operate on inconsistent state. See F37.
             await ReconcileSnapshotMetadataAsync(journal, owner, snapshot.Value, cancellationToken).ConfigureAwait(false);
-            owner.Idempotency.RestoreFromSnapshot(snapshot.Value.CommittedOutcomes, snapshot.Value.CapturedUtc, []);
-            owner.Idempotency.Floors.Merge(snapshot.Value.OperationFloorImage.Span);
+            owner.Idempotency.RestoreFromSnapshot(range?.Receipts ?? value.CommittedOutcomes, value.CapturedUtc, []);
+            if (range == null)
+                owner.Idempotency.Floors.Merge(value.OperationFloorImage.Span);
 
             owner.RestoreBaseline(SnapshotBaseline.From(snapshot.Value));
             journal.SnapshotWalPosition = snapshot.Value.WalPosition;

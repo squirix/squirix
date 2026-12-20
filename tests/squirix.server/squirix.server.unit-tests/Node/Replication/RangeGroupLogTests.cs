@@ -9,6 +9,7 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -87,6 +88,40 @@ public sealed class RangeGroupLogTests
         _ = await Assert.That(reopened.TryGetLog(plan.StorageId, out _)).IsFalse();
     }
 
+    /// <summary>A range WAL retains its committed history until the complete participant image is available.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task CompactionRequiresExactParticipantPrefix(CancellationToken token)
+    {
+        using var root = new TempDirectory("range-wal");
+        var cluster = Guid.NewGuid();
+        var plan = Plan(0);
+        var end = RangeBoundaryCodec.EndOfSpace;
+        var route = new RangeRoute(Guid.NewGuid(), 0, end, plan.GroupId, 1);
+        var image = new RangeGroupImage(cluster, plan.GroupId, 1, new(1, 1), [route], [new(0, 7, 42), new(7, end, 99)], [], []);
+        await using (var registry = Registry(root, cluster))
+        {
+            await registry.OpenAsync(token, omitMetadata: true);
+            var log = await AttachAsync(registry, plan, token);
+            _ = await log.AdvanceCommitAsync(1, token);
+            _ = await log.AdvanceAppliedAsync(1, token);
+            _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
+            log.BindRangeCapture(cluster, static _ => default);
+            _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
+            log.BindRangeCapture(cluster, _ => (image with { Applied = new(1, 2) }).Pack());
+            _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.NotReady);
+            _ = await Assert.That(await log.ReadRangeImageAsync(token)).IsNull();
+            log.BindRangeCapture(cluster, _ => image.Pack());
+            _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+        }
+
+        await using var reopened = Registry(root, cluster);
+        await reopened.OpenAsync(token, omitMetadata: true);
+        var restored = await (await AttachAsync(reopened, plan, token)).ReadRangeImageAsync(token);
+        _ = await Assert.That(restored!.Floors.AsSpan().SequenceEqual(image.Floors)).IsTrue();
+        _ = await Assert.That(restored.Owned.AsSpan().SequenceEqual(image.Owned)).IsTrue();
+    }
+
     private static async Task<IFollowerLog> AttachAsync(ReplicaGroupRegistry registry, CatalogGroupPlan plan, CancellationToken token)
     {
         await registry.AddCatalogGroupAsync(new CatalogGroupPlacement(plan, 2, null, 0), token);
@@ -96,10 +131,11 @@ public sealed class RangeGroupLogTests
     private static CatalogGroupPlan Plan(int i) => new(new Guid(11 + i, 0, 0, new byte[8]), new Guid(21 + i, 0, 0, new byte[8]),
         "b", ["a", "b", "c"]);
 
-    private static ReplicaGroupRegistry Registry(string root) =>
+    private static ReplicaGroupRegistry Registry(string root, Guid? cluster = null) =>
         new(root, [CatalogLogCommand.GroupId], 3, ReadOnlyMemory<byte>.Of(9), 1, NullLoggerFactory.Instance,
             new FollowerLogOptions { LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
         {
+            EntryPolicy = cluster.HasValue ? new ReplicaEntryPolicy(cluster.Value, true, 3) : default,
             ExplicitMetadataGenesis = true,
             ElectionClock = TimeProvider.System,
             QuorumReads = true,

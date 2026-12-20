@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Threading;
@@ -60,13 +61,58 @@ internal static class FollowerLogSnapshot
 
         var afterSnapshot = index == owner.LastLogIndex ? owner.LogLength : journal.EntryOffsets[index + 1UL].Offset;
         var removedBytes = start - GroupLogSlots.HeaderSize;
-        var snapshot = BuildSnapshot(journal, owner, index) with
+        var image = journal.RangeCluster is { } cluster
+            ? CaptureRange(journal, owner, index, cluster)
+            : BuildSnapshot(journal, owner, index);
+        if (image == null)
+            return (GroupCompactionOutcome.NotReady, null);
+
+        var snapshot = image.Value with
         {
             WalPosition = (journal.LogGeneration, afterSnapshot, removedBytes > 0 ? afterSnapshot - removedBytes : 0L,
                 index > previous ? journal.EntryOffsets[index].Offset - removedBytes : 0L, 0UL),
         };
 
         return (GroupCompactionOutcome.Compacted, new GroupSnapshotCompaction(snapshot, previous, start, owner.Meta.CurrentTerm));
+    }
+
+    private static GroupSnapshot? CaptureRange(FollowerLogJournal journal, IFollowerLogContext owner, ulong index, Guid cluster)
+    {
+        var capture = Volatile.Read(ref journal.RangeCapture);
+        if (capture == null || journal.Voting.At(index) is not { } voting)
+            return null;
+
+        var bytes = capture(index);
+        if (bytes.IsEmpty)
+            return null;
+
+        var stable = bytes.ToArray();
+        var image = RangeGroupImage.Unpack(stable);
+        var term = journal.EntryOffsets.TryGetValue(index, out var location) ? location.Term : journal.SnapshotBaseline.LastIncludedTerm;
+        if (image.Cluster != cluster || image.Group.ToString("N") != owner.GroupId || image.Applied.Index != index ||
+            image.Applied.Term != term || image.Configuration != voting.Index)
+            return null;
+
+        var receipts = new Dictionary<(string Scope, string Id), GroupIdempotencyRecord>();
+        foreach (var receipt in image.Receipts)
+            receipts.Add((receipt.OperationScope, receipt.OperationId), receipt);
+
+        var outcomes = owner.Idempotency.ExportResolved(out var captured, index);
+        foreach (var outcome in outcomes)
+        {
+            if (!receipts.TryGetValue((outcome.OperationScope, outcome.OperationId), out var retained) ||
+                retained.LogIndex != outcome.LogIndex || retained.Term != outcome.Term || retained.Kind != outcome.Kind ||
+                !retained.OperationFingerprint.Span.SequenceEqual(outcome.OperationFingerprint.Span) ||
+                !retained.OutcomePayload.Span.SequenceEqual(outcome.OutcomePayload.Span) ||
+                !retained.RoutingKey.Span.SequenceEqual(outcome.RoutingKey.Span))
+                return null;
+        }
+
+        return new GroupSnapshot(owner.GroupId, owner.Meta.TopologyFingerprint, owner.Meta.ConfigurationGeneration, term, index, index, [], captured)
+        {
+            VotingConfiguration = voting,
+            RangeImage = stable,
+        };
     }
 
     /// <summary>Publishes a prepared generation and preserves the current tail, including frames appended during preparation.</summary>
@@ -334,8 +380,10 @@ internal static class FollowerLogSnapshot
         // so outcomes recorded while the snapshot was published cannot fail the log here.
         try
         {
-            owner.Idempotency.RestoreFromSnapshot(snapshot.CommittedOutcomes, snapshot.CapturedUtc, snapshot.LastIncludedIndex, owner.LastLogIndex);
-            owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
+            var range = snapshot.RangeImage.IsEmpty ? null : RangeGroupImage.Unpack(snapshot.RangeImage.Span);
+            owner.Idempotency.RestoreFromSnapshot(range?.Receipts ?? snapshot.CommittedOutcomes, snapshot.CapturedUtc, snapshot.LastIncludedIndex, owner.LastLogIndex);
+            if (range == null)
+                owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
         }
         catch
         {

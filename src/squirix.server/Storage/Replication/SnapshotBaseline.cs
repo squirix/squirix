@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Immutable;
 using System.IO;
 using Squirix.Server.Attributes;
@@ -11,6 +12,8 @@ namespace Squirix.Server.Storage.Replication;
 [Immutable]
 internal sealed record SnapshotBaseline(ulong LastIncludedIndex, ulong LastIncludedTerm, ReplicaVotingRecord? VotingConfiguration = null)
 {
+    internal ReadOnlyMemory<byte> RangeImage { get; init; }
+
     internal ImmutableArray<ReplicaSourceHandoffSlot> SourceFences { get; init; } = [];
 
     internal ImmutableSortedDictionary<int, ReplicaTargetStageState> TerminalTargetStages { get; init; } = ImmutableSortedDictionary<int, ReplicaTargetStageState>.Empty;
@@ -27,6 +30,7 @@ internal sealed record SnapshotBaseline(ulong LastIncludedIndex, ulong LastInclu
             ? throw new InvalidDataException("Group snapshot carries invalid handoff state.")
             : new SnapshotBaseline(snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, snapshot.VotingConfiguration)
             {
+                RangeImage = snapshot.RangeImage,
                 SourceFences = fences,
                 TerminalTargetStages = stages,
             };

@@ -99,6 +99,14 @@ internal sealed record RangeGroupImage(
         {
             if (record.Step == RangeTransferStep.Freeze && !Owned.AsSpan().Contains(record.Identity.Parent))
                 throw new InvalidDataException("A live source fence requires its exact owned parent.");
+            if (record.Step == RangeTransferStep.Publish && record.Identity.Through != null && !replay.IsClosed(record.Identity))
+            {
+                foreach (var route in Owned)
+                {
+                    if (route.Start < record.Identity.End && route.End > record.Identity.Start)
+                        throw new InvalidDataException("A published prefix cannot grant the target its whole parent.");
+                }
+            }
         }
 
         var imported = new HashSet<int>();

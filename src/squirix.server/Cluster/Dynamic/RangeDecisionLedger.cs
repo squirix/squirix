@@ -15,6 +15,12 @@ internal static class RangeDecisionLedger
         if (state.Ranges == null)
             return false;
 
+        foreach (var overlay in state.Ranges.Metadata.Overlays)
+        {
+            if (overlay.Source == group || overlay.Target == group)
+                return true;
+        }
+
         foreach (var record in state.Ranges.Metadata.Decisions)
         {
             if (record.Released == 0 && (record.Change.Parents[0].Owner == group || record.Change.Successors[0].Owner == group))
@@ -24,9 +30,9 @@ internal static class RangeDecisionLedger
         return false;
     }
 
-    internal static CatalogCheckpoint Apply(CatalogCheckpoint state, RangeCatalogCommand command, ulong index)
+    internal static CatalogCheckpoint Apply(CatalogCheckpoint state, RangeCatalogCommand command, ulong index, ulong term)
     {
-        if (state.Ranges is not { } ranges || !command.HasShape())
+        if (term == 0 || state.Ranges is not { } ranges || !command.HasShape())
             throw new InvalidDataException("Invalid range catalog command.");
 
         if (state.Revision != command.ExpectedRevision || index <= state.Revision)
@@ -61,7 +67,7 @@ internal static class RangeDecisionLedger
             case RangeCatalogAction.Retire:
                 return RangeGroupLifecycle.Retire(state, command.Retirement!.Value, index);
             default:
-                return Transition(state, ranges, command, index);
+                return Transition(state, ranges, command, index, term);
         }
 
         var next = state with { Revision = index, Ranges = ranges with { Metadata = metadata } };
@@ -89,7 +95,8 @@ internal static class RangeDecisionLedger
                 !ValidOrder(record, checkpoint.Revision) || !BindProofs(checkpoint, record, proofs))
                 throw new InvalidDataException("Inconsistent range decision history.");
 
-            if (record.Published != 0)
+            bool replaced = record.Published != 0 && change.Through == null;
+            if (replaced)
             {
                 if (record.Published > ranges.Revision)
                     throw new InvalidDataException("Published transition exceeds range revision.");
@@ -104,9 +111,9 @@ internal static class RangeDecisionLedger
             {
                 if (!reservations.Add(successor.Id))
                     throw new InvalidDataException("A range identity was reserved twice.");
-                if (record.Published != 0 && !ranges.Metadata.Retired.Contains(successor.Id) && Find(ranges, successor.Id) != successor)
+                if (replaced && !ranges.Metadata.Retired.Contains(successor.Id) && Find(ranges, successor.Id) != successor)
                     throw new InvalidDataException("Published successor is neither current nor retired.");
-                if (record.Published == 0 && (ranges.Metadata.Retired.Contains(successor.Id) || Find(ranges, successor.Id) != null))
+                if (!replaced && (ranges.Metadata.Retired.Contains(successor.Id) || Find(ranges, successor.Id) != null))
                     throw new InvalidDataException("A pending or aborted successor acquired authority.");
             }
 
@@ -116,13 +123,15 @@ internal static class RangeDecisionLedger
             if (!Ready(checkpoint, change))
                 throw new InvalidDataException("Pending change lost its configuration.");
 
-            var held = record.Published == 0 ? change.Parents : change.Successors;
+            var held = replaced ? change.Successors : change.Parents;
             foreach (var route in held)
             {
                 if (!active.Add(route.Id) || Find(ranges, route.Id) != route)
                     throw new InvalidDataException("Lost or conflicting catalog claim.");
             }
         }
+
+        RangeBatchLedger.Validate(ranges);
     }
 
     internal static void ValidateSuccessor(RangeCatalogState previous, RangeCatalogState next, ulong before, Guid cluster)
@@ -145,9 +154,9 @@ internal static class RangeDecisionLedger
 
             var prior = old[i];
             if (!prior.Change.SameAs(item.Change) || prior.Reservation != item.Reservation ||
-                (prior.Decision != 0 ? prior.Decision != item.Decision || prior.Aborted != item.Aborted || prior.Barrier != item.Barrier ||
+                (prior.Decision != 0 ? prior.Decision != item.Decision || prior.DecisionTerm != item.DecisionTerm || prior.Aborted != item.Aborted || prior.Barrier != item.Barrier ||
                     prior.Ready != item.Ready || prior.Digest != item.Digest : item.Decision != 0 && item.Decision <= before) ||
-                (prior.Published != 0 ? prior.Published != item.Published || prior.Applied != item.Applied : item.Published != 0 && item.Published <= before) ||
+                (prior.Published != 0 ? prior.Published != item.Published || prior.PublicationTerm != item.PublicationTerm || prior.Applied != item.Applied : item.Published != 0 && item.Published <= before) ||
                 (prior.Released != 0 ? prior.Released != item.Released || prior.Cleanup != item.Cleanup : item.Released != 0 && item.Released <= before))
                 throw new InvalidDataException("Catalog transition rewrote committed evidence.");
         }
@@ -165,7 +174,7 @@ internal static class RangeDecisionLedger
         var publications = new SortedDictionary<ulong, RangeChange>();
         foreach (var record in next.Metadata.Decisions)
         {
-            if (record.Published > before && !publications.TryAdd(record.Published, record.Change))
+            if (record.Change.Through == null && record.Published > before && !publications.TryAdd(record.Published, record.Change))
                 throw new InvalidDataException("Conflicting decisions at one catalog position.");
         }
 
@@ -187,7 +196,7 @@ internal static class RangeDecisionLedger
         }
     }
 
-    private static CatalogCheckpoint Transition(CatalogCheckpoint state, RangeCatalogState ranges, RangeCatalogCommand command, ulong index)
+    private static CatalogCheckpoint Transition(CatalogCheckpoint state, RangeCatalogState ranges, RangeCatalogCommand command, ulong index, ulong term)
     {
         var change = command.Change!;
         if (!ValidShape(change) || !Ready(state, change))
@@ -228,11 +237,8 @@ internal static class RangeDecisionLedger
         {
             if (found >= 0 || !TryReplace(state, change, index, out _))
                 return state;
-            foreach (var overlay in metadata.Overlays)
-            {
-                if (Contains(change.Parents, overlay.Parent))
-                    return state;
-            }
+            if (!RangeBatchLedger.CanContinue(metadata, change))
+                return state;
 
             records = records.Add(new RangeDecision(change, index));
         }
@@ -246,15 +252,25 @@ internal static class RangeDecisionLedger
             switch (command.Action)
             {
                 case RangeCatalogAction.Abort when old.Decision == 0:
-                    updated = old with { Decision = index, Aborted = true };
+                    updated = old with { Decision = index, DecisionTerm = term, Aborted = true };
                     break;
                 case RangeCatalogAction.Commit when old.Decision == 0:
-                    updated = old with { Decision = index, Barrier = command.Barrier, Ready = command.Ready, Digest = command.Digest };
+                    if (!RangeBatchLedger.FollowsReleased(metadata, change, command.Barrier, command.Ready))
+                        return state;
+                    updated = old with { Decision = index, DecisionTerm = term, Barrier = command.Barrier, Ready = command.Ready, Digest = command.Digest };
                     break;
                 case RangeCatalogAction.Publish when !old.Aborted && old.Decision == command.Decision && old.Published == 0:
+                    updated = old with { Published = index, PublicationTerm = term, Applied = command.Applied };
+                    if (change.Through != null)
+                    {
+                        metadata = metadata with { Overlays = metadata.Overlays.Add(RangeBatchLedger.Overlay(updated)) };
+                        break;
+                    }
+
                     if (!TryReplace(state, change, index, out var routes))
                         return state;
-                    updated = old with { Published = index, Applied = command.Applied };
+                    if (change.After != null)
+                        metadata = metadata with { Overlays = metadata.Overlays.RemoveAll(item => item.Parent == change.Parents[0].Id) };
                     foreach (var parent in change.Parents)
                         metadata = metadata with { Retired = metadata.Retired.Add(parent.Id) };
                     ranges = ranges with { Revision = index, Routes = routes };
@@ -313,7 +329,8 @@ internal static class RangeDecisionLedger
         if (item.Decision == 0)
             return item == new RangeDecision(item.Change, item.Reservation);
 
-        if (item.Decision <= item.Reservation || item.Decision > revision ||
+        if (item.DecisionTerm == 0 || (item.Published == 0 ? item.PublicationTerm != 0 : item.PublicationTerm < item.DecisionTerm) ||
+            item.Decision <= item.Reservation || item.Decision > revision ||
             (item.Released == 0 ? item.Cleanup != null : item.Released > revision || item.Released <= item.Decision ||
                 item.Cleanup == null || !item.Cleanup.Value.IsValid()))
             return false;
@@ -335,7 +352,7 @@ internal static class RangeDecisionLedger
     private static bool ValidShape(RangeChange change) =>
         change.Plan != Guid.Empty && change.Attempt != Guid.Empty && !change.Parents.IsDefaultOrEmpty &&
         !change.Successors.IsDefaultOrEmpty && change.Parents.Length + change.Successors.Length <= 3 &&
-        change.SourceConfiguration != 0 && change.TargetConfiguration != 0;
+        change.SourceConfiguration != 0 && change.TargetConfiguration != 0 && RangeBatchLedger.ValidBounds(change);
 
     private static bool Ready(CatalogCheckpoint state, RangeChange change)
     {

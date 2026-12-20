@@ -48,6 +48,10 @@ internal sealed class FollowerLogJournal : IDisposable
 
     internal IFollowerLogSnapshotStore Snapshot { get; }
 
+    internal Guid? RangeCluster { get; init; }
+
+    internal Func<ulong, ReadOnlyMemory<byte>>? RangeCapture;
+
     /// <summary>Gets the generation of the active group log file; 0 before a log exists.</summary>
     internal ulong LogGeneration { get; private set; }
 

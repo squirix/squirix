@@ -72,6 +72,16 @@ public sealed class RangeTransferReplayTests
                 History = [First.Encode(), Second.Encode(), seal.Encode(), activation.Encode(), publish.Encode()],
             };
             var terminal = RangeGroupImage.Unpack(complete.Pack()).Restore();
+            var serving = complete with
+            {
+                Grants = [new("cache", 1, 10, 10, 10, 1, []), new("other", 1, 10, 10, 10, 0, [])],
+                Floors = [new(0, Parent.End, -1)],
+            };
+            var target = RangeServingPrefix.Recover(Cluster, Target.ToString("N"), 1, publish.Position, serving.Pack());
+            _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "cache", "abc")).IsTrue();
+            _ = await Assert.That(target.Covers(Cluster, 9, 1, 3, "other", "abc")).IsFalse();
+            var broad = serving with { Owned = [Parent with { Owner = Target }] };
+            _ = await Assert.That(() => broad.Pack()).Throws<InvalidDataException>();
             _ = await Assert.That(() => (complete with { Imports = [] }).Pack()).Throws<InvalidDataException>();
             _ = await Assert.That(() => (complete with { Imports = [new(0, Intent.Attempt, Target, activation.Position)] }).Pack()).Throws<InvalidDataException>();
             IFollowerLogSnapshotStore compact = reopened;

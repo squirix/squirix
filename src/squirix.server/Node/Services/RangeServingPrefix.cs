@@ -29,6 +29,11 @@ internal sealed class RangeServingPrefix
         return new RangeServingPrefix(image);
     }
 
+    internal bool Matches(Guid cluster, Guid group, ulong configuration, HandoffLogPosition applied) =>
+        _image.Cluster == cluster && _image.Group == group && _image.Configuration == configuration && _image.Applied == applied;
+
+    internal RangeTransferReplay ForkReplay() => _replay.Fork();
+
     internal bool Covers(Guid cluster, ulong applied, ulong configuration, ulong term, string cache, string key)
     {
         if (cluster != _image.Cluster || applied != _image.Applied.Index || _image.Applied.Term != term ||
@@ -47,6 +52,15 @@ internal sealed class RangeServingPrefix
     private bool Owns(string cache, string key)
     {
         var hash = RangePartitioner.Hash(key);
+        foreach (var record in _replay.Participants)
+        {
+            var transfer = record.Identity;
+            if (record.Step == RangeTransferStep.Publish && transfer.Through != null &&
+                hash >= transfer.Start && hash < transfer.End && !_replay.IsClosed(transfer) &&
+                Inside(transfer, hash, cache, key))
+                return true;
+        }
+
         foreach (var route in _image.Owned)
         {
             if (hash < route.Start || hash >= route.End)

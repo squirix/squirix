@@ -39,6 +39,28 @@ internal sealed class RangeTransferReplay
         return false;
     }
 
+    internal bool IsClosed(RangeTransferIdentity transfer)
+    {
+        foreach (var item in _latest.Values)
+        {
+            if (item.Step == RangeTransferStep.Publish && item.Identity.Parent == transfer.Parent &&
+                item.Identity.Plan == transfer.Plan && item.Identity.Through == null)
+                return true;
+        }
+
+        return false;
+    }
+
+    internal RangeTransferReplay Fork()
+    {
+        var copy = new RangeTransferReplay(_cluster, _group, _configuration) { Last = Last };
+        foreach (var item in _latest)
+            copy._latest.Add(item.Key, item.Value);
+        foreach (var pin in _pins)
+            copy._pins.Add(pin.Key, pin.Value);
+        return copy;
+    }
+
     internal RangeTransferRecord? Latest(Guid attempt) => _latest.GetValueOrDefault(attempt);
 
     internal void CompletePrefix(HandoffLogPosition applied)
@@ -82,6 +104,7 @@ internal sealed class RangeTransferReplay
             RangeTransferStep.Publish => previous?.Step == RangeTransferStep.Activate && matches &&
                 previous.Seal == record.Seal && previous.Decision == record.Decision,
             RangeTransferStep.Abort => (staging || previous?.Step == RangeTransferStep.Seal) && matches && record.Seal == previous?.Seal,
+            RangeTransferStep.ReleaseFence when record.Freeze == default => previous == null && matches,
             RangeTransferStep.ReleaseFence or RangeTransferStep.Retire => previous?.Step == RangeTransferStep.Freeze && matches,
             _ => false,
         };

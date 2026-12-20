@@ -50,6 +50,9 @@ internal static class FollowerLogStateInstall
 
     internal static GroupSnapshotCapture Capture(FollowerLogJournal journal, IFollowerLogContext owner, bool open)
     {
+        if (journal.RangeCluster.HasValue)
+            return GroupSnapshotCapture.Refused(GroupSnapshotCaptureOutcome.NotReady);
+
         var index = owner.Meta.LastAppliedIndex;
         var outcome = (open, owner.Meta.MemberState == GroupMemberState.Complete, index == 0UL) switch
         {
@@ -157,7 +160,7 @@ internal static class FollowerLogStateInstall
 
     private static string? RefuseSnapshot(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot)
     {
-        if (!snapshot.RangeImage.IsEmpty)
+        if (journal.RangeCluster.HasValue || !snapshot.RangeImage.IsEmpty)
             return FollowerLogRefusal.NotReady;
 
         var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
@@ -172,6 +175,9 @@ internal static class FollowerLogStateInstall
 
     private static string? RefuseCompletion(FollowerLogJournal journal, IFollowerLogContext owner, in GroupSnapshot snapshot, in StateInstallLeader leader)
     {
+        if (journal.RangeCluster.HasValue || !snapshot.RangeImage.IsEmpty)
+            return FollowerLogRefusal.NotReady;
+
         var topologyMismatch = FollowerLogSnapshot.SnapshotTopologyMismatch(owner, in snapshot);
         var state = owner.Meta.MemberState;
         return true switch

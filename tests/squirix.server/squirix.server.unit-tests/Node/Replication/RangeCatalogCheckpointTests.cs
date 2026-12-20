@@ -69,6 +69,7 @@ public sealed class RangeCatalogCheckpointTests
         var state = checkpoint.Ranges!;
         var metadata = state.Metadata;
         var overlay = metadata.Overlays[0];
+        RejectState(checkpoint, metadata with { Decisions = [] });
         RejectState(checkpoint, metadata with { Retired = [overlay.Parent] });
         RejectState(checkpoint, metadata with { Overlays = [overlay, overlay with { Attempt = Id(99), Target = Source }] });
         RejectState(checkpoint, metadata with { Capacity = [metadata.Capacity[0] with { Limit = 2 }] });
@@ -90,16 +91,26 @@ public sealed class RangeCatalogCheckpointTests
             Routes = [replacement, state.Routes[1]],
             Metadata = state.Metadata with { Retired = [Id(9), Id(4)], Overlays = [] },
         };
-        RejectSuccessor(checkpoint, retired);
+        RejectUnprovenRetirement(retired);
         var published = retired with { Routes = [replacement with { Owner = Target }, state.Routes[1]] };
-        RejectSuccessor(checkpoint, published);
-        var change = new RangeChange(Id(10), Id(81), 1, 1, [state.Routes[0]], [published.Routes[0]]);
+        RejectUnprovenRetirement(published);
+        var change = new RangeChange(Id(10), Id(81), 1, 1, [state.Routes[0]], [published.Routes[0]])
+        {
+            After = state.Metadata.Decisions[0].Change.Through,
+        };
         var proof = new RangeDecision(change, 14, new(7, 2), new(8, 2), new string('b', 64), 15,
-            Applied: new(9, 2), Published: 16);
-        var proven = published with { Revision = 16, Metadata = published.Metadata with { Decisions = [proof] } };
+            Applied: new(9, 2), Published: 16, DecisionTerm: 2, PublicationTerm: 2);
+        var proven = published with { Revision = 16, Metadata = published.Metadata with { Decisions = state.Metadata.Decisions.Add(proof) } };
         var after = checkpoint with { Revision = 16, Ranges = proven };
         after.Validate();
         checkpoint.ValidateSuccessor(after);
+
+        void RejectUnprovenRetirement(RangeCatalogState candidate)
+        {
+            var invalid = checkpoint with { Revision = 14, Ranges = candidate };
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static next => next.Validate());
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((checkpoint, invalid), static pair => pair.checkpoint.ValidateSuccessor(pair.invalid));
+        }
     }
 
     /// <summary>Conserved totals alone cannot authorize reservation loss or misdirect a terminal credit.</summary>
@@ -146,12 +157,21 @@ public sealed class RangeCatalogCheckpointTests
         var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(6), 2), Placement(Target, Id(7), 4)], membership, 13);
         const ulong Mid = 1UL << 63;
+        var parent = new RangeRoute(Id(4), 0, Mid, Source, 1);
+        var change = new RangeChange(Id(10), Id(11), 1, 1, [parent], [parent with { Id = Id(75), Owner = Target, Epoch = 2 }])
+        {
+            Through = Squirix.Server.Runtime.Contracts.HandoffBoundary.FromKey("default", "abc"u8),
+        };
         var metadata = new RangeCatalogMetadata(
             new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1),
             [Id(9)],
             [new RangeCatalogOverlay(Id(4), 1, Source, Target, Id(10), Id(11), 1, 1, 10, 4, 5, 6, new string('a', 64), "default", "abc")],
             [new RangeCatalogCapacity("default", 3, [new RangeCatalogGrant(Source, 1, 1), new RangeCatalogGrant(Target, 0, 0)],
-                [new RangeCatalogReservation(Id(12), Source, Target, 4, 1)], [])]);
+                [new RangeCatalogReservation(Id(12), Source, Target, 4, 1)], [])])
+        {
+            Decisions = [new RangeDecision(change, 9, new(4, 2), new(5, 2), new string('a', 64), 10,
+                Applied: new(6, 2), Published: 11, Cleanup: new(6, 2), Released: 12, DecisionTerm: 2, PublicationTerm: 2)],
+        };
         return new CatalogCheckpoint(Cluster, 13, null, membership)
         {
             Groups = groups,

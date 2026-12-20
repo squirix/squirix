@@ -45,6 +45,7 @@ internal sealed class ReplicaGroupApplier
     private readonly AppliedIndexSignal _advanced = new();
     private long _reseeds;
     private RangeServingPrefix? _rangePrefix;
+    private RangeServingPrefix? _pendingRangeBase;
 
     /// <summary>The message of the inconsistent record last reported; it names the log index and the reason.</summary>
     private string? _lastReported;
@@ -77,6 +78,10 @@ internal sealed class ReplicaGroupApplier
     internal ulong AppliedIndex => _advanced.Index;
 
     internal RangeServingPrefix? RangePrefix => Volatile.Read(ref _rangePrefix);
+
+    internal Guid? RangeCluster { get; init; }
+
+    internal IRangeParticipant? RangeParticipant { get; init; }
 
     // Called under the apply driver lease after restoring the cache and policy at the same position.
     internal void RecoverRangePrefix(Guid cluster, ulong configuration, HandoffLogPosition applied, ReadOnlySpan<byte> image)
@@ -133,12 +138,13 @@ internal sealed class ReplicaGroupApplier
     /// <param name="canonicalPayload">The canonical record bytes of the entry.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="groupLog">The local WAL retaining the staged image for a dynamic target.</param>
+    /// <param name="term">The enclosing Raft entry term required for range records.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The entry is not the one after the applied index.</exception>
     /// <exception cref="InvalidDataException">The payload does not decode or the record is inconsistent.</exception>
     /// <remarks>The order and consistency checks run before anything is applied, so an entry out of order or inconsistent never reaches memory.</remarks>
-    internal ValueTask ApplyAsync(ulong logIndex, ReadOnlyMemory<byte> canonicalPayload, CancellationToken cancellationToken, IFollowerLog? groupLog = null) =>
-        ApplyCoreAsync(logIndex, canonicalPayload, null, groupLog, false, cancellationToken);
+    internal ValueTask ApplyAsync(ulong logIndex, ReadOnlyMemory<byte> canonicalPayload, CancellationToken cancellationToken, IFollowerLog? groupLog = null, ulong term = 0) =>
+        ApplyCoreAsync(logIndex, term, canonicalPayload, null, groupLog, false, cancellationToken);
 
     /// <summary>Rebuilds the uncommitted leader tail, logging and counting an inconsistent record before it refuses the tail.</summary>
     /// <param name="tail">The leader tail read from the owned log.</param>
@@ -185,6 +191,18 @@ internal sealed class ReplicaGroupApplier
     internal async Task CatchUpAsync(IFollowerLog log, ulong durableAppliedIndex, ulong commitIndex, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(log);
+        if (RangeCluster.HasValue && (!_seeded || durableAppliedIndex > AppliedIndex))
+        {
+            Volatile.Write(ref _rangePrefix, null);
+            _pendingRangeBase = null;
+            if (RangeParticipant != null)
+            {
+                log.BindRangeCapture(RangeCluster.Value, RangeParticipant.Capture);
+                var prefix = await RangeParticipant.RestoreAsync(log, durableAppliedIndex, cancellationToken).ConfigureAwait(false);
+                Volatile.Write(ref _rangePrefix, prefix);
+            }
+        }
+
         if (!_seeded)
         {
             if (SourceAuthority is { } source)
@@ -242,9 +260,10 @@ internal sealed class ReplicaGroupApplier
     internal void ResetTo(ulong index)
     {
         Volatile.Write(ref _rangePrefix, null);
+        _pendingRangeBase = null;
         _advanced.Notify(index);
         _recoveryRetirements = [];
-        _seeded = SourceAuthority == null;
+        _seeded = SourceAuthority == null && !RangeCluster.HasValue;
         _ = Interlocked.Increment(ref _reseeds);
     }
 
@@ -296,6 +315,7 @@ internal sealed class ReplicaGroupApplier
 
     /// <summary>Applies the next committed entry to memory, records its outcome when asked to, and advances the applied index to it.</summary>
     /// <param name="logIndex">The log index of the entry.</param>
+    /// <param name="term">The enclosing Raft entry term required for range records.</param>
     /// <param name="canonicalPayload">The canonical record bytes of the entry.</param>
     /// <param name="outcomes">The group idempotency state the outcome of the entry is recorded in, or <see langword="null" /> to record none.</param>
     /// <param name="groupLog">The local WAL retaining the staged image for a dynamic target.</param>
@@ -310,7 +330,7 @@ internal sealed class ReplicaGroupApplier
     /// that the outcomes of the group log are rebuilt, which never reverts, so recording the outcome cannot fail after the effect ran.
     /// </remarks>
     private async ValueTask ApplyCoreAsync(
-        ulong logIndex, ReadOnlyMemory<byte> canonicalPayload, GroupIdempotencyState? outcomes, IFollowerLog? groupLog, bool recovering, CancellationToken cancellationToken)
+        ulong logIndex, ulong term, ReadOnlyMemory<byte> canonicalPayload, GroupIdempotencyState? outcomes, IFollowerLog? groupLog, bool recovering, CancellationToken cancellationToken)
     {
         var next = AppliedIndex + 1;
         if (logIndex != next)
@@ -326,6 +346,13 @@ internal sealed class ReplicaGroupApplier
             if (Catalog is { } catalog)
             {
                 await catalog.ApplyAsync(logIndex, canonicalPayload, cancellationToken).ConfigureAwait(false);
+                _advanced.Notify(logIndex);
+                return;
+            }
+
+            if (RangeCluster is { } cluster)
+            {
+                await ApplyRangeAsync(cluster, logIndex, term, canonicalPayload, cancellationToken).ConfigureAwait(false);
                 _advanced.Notify(logIndex);
                 return;
             }
@@ -449,6 +476,46 @@ internal sealed class ReplicaGroupApplier
             : ThrowHelper.Throw<bool>(new ReplicaUnseededException("Replica replay is waiting for the retirement fence of a key owned by another group."));
     }
 
+    private async ValueTask ApplyRangeAsync(Guid cluster, ulong index, ulong term, ReadOnlyMemory<byte> payload, CancellationToken token)
+    {
+        var position = new HandoffLogPosition(index, term);
+        _pendingRangeBase ??= RangePrefix;
+        Volatile.Write(ref _rangePrefix, null);
+        RangeServingPrefix? next = null;
+        if (ReplicaEntryPolicy.IsRangeTransfer(payload.Span))
+        {
+            var record = RangeTransferRecord.Decode(payload.Span);
+            var configuration = record.Group == record.Identity.Target ? record.Identity.TargetConfiguration : record.Identity.SourceConfiguration;
+            if (record.Position != position || record.Identity.Cluster != cluster || record.Group != ReplicaGroup ||
+                _pendingRangeBase == null || RangeParticipant == null)
+                throw new InvalidDataException("A committed range transfer lacks a matching participant and recovered boundary.");
+
+            var replay = _pendingRangeBase.ForkReplay();
+            if (replay.Last.Index != AppliedIndex || !_pendingRangeBase.Matches(cluster, ReplicaGroup, configuration, replay.Last))
+                throw new InvalidDataException("A committed transfer does not follow the applied configuration.");
+
+            replay.Append(payload.Span, position);
+            next = await RangeParticipant.ApplyAsync(record, token).ConfigureAwait(false);
+            if (next == null || !next.Matches(cluster, ReplicaGroup, configuration, position) ||
+                next.ForkReplay().Latest(record.Identity.Attempt) != replay.Latest(record.Identity.Attempt))
+                throw new InvalidDataException("The applied range prefix does not include the committed transition.");
+        }
+        else
+        {
+            ReplicaVotingRecord? voting = null;
+            var entry = new FollowerLogEntry(index, term, payload);
+            if (!ReplicaEntryPolicy.IsLeaderNoop(in entry) &&
+                (!ReplicaVotingRecordCodec.TryDecode(payload.Span, out voting) || voting.Index != index || voting.Term != term))
+                throw new InvalidDataException("Unsupported or mismatched range data record.");
+
+            if (RangeParticipant != null)
+                next = await RangeParticipant.AdvanceAsync(position, voting, token).ConfigureAwait(false);
+        }
+
+        _pendingRangeBase = null;
+        Volatile.Write(ref _rangePrefix, next);
+    }
+
     private async ValueTask<bool> TryApplyControlAsync(ulong index, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
     {
         if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
@@ -512,7 +579,7 @@ internal sealed class ReplicaGroupApplier
                 if (entry.LogIndex > commitIndex)
                     break;
 
-                await ApplyCoreAsync(entry.LogIndex, entry.Payload, outcomes, log, true, CancellationToken.None).ConfigureAwait(false);
+                await ApplyCoreAsync(entry.LogIndex, entry.Term, entry.Payload, outcomes, log, true, CancellationToken.None).ConfigureAwait(false);
             }
         }
     }

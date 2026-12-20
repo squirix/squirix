@@ -96,9 +96,43 @@ public sealed class RangeDecisionLedgerTests
         new(RangeCatalogAction.Commit, revision, change, new HandoffLogPosition(100, 4),
             change.IsTransfer ? new HandoffLogPosition(80, 5) : null, new string('a', 64));
 
+    /// <summary>A prefix moves only once and keeps both voter sets pinned through final cleanup.</summary>
+    [Test]
+    public async Task PrefixSurvivesEveryCatalogRestart()
+    {
+        var cursor = HandoffBoundary.FromKey("cache", "abc"u8);
+        var first = Transfer with { Through = cursor };
+        var held = Apply(Create(), new(RangeCatalogAction.Reserve, 13, first));
+        var committed = Apply(held, Commit(14, first));
+        var active = Apply(committed, new(RangeCatalogAction.Publish, 15, first, Decision: 15, Applied: new(82, 5)));
+        _ = await Assert.That(active.Ranges!.Routes[0]).IsEqualTo(Parent);
+        _ = await Assert.That(active.Ranges.Metadata.Overlays[0].Key).IsEqualTo("abc");
+        var next = Transfer with { Attempt = Id(80), After = cursor, Successors = [Transfer.Successors[0] with { Id = Id(81) }] };
+        Reject(active, new(RangeCatalogAction.Reserve, 16, next));
+        var released = Apply(active, new(RangeCatalogAction.Release, 16, first, Decision: 15, Cleanup: new(102, 4)));
+        _ = await Assert.That(RangeDecisionLedger.Uses(released, Source)).IsTrue();
+        Reject(released, new(RangeCatalogAction.Reserve, 17, Split));
+        Reject(released, new(RangeCatalogAction.Reserve, 17, next with { After = null }));
+        Reject(released, new(RangeCatalogAction.Reserve, 17, next with { Through = cursor }));
+        var final = Apply(released, new(RangeCatalogAction.Reserve, 17, next));
+        Reject(final, Commit(18, next) with { Barrier = new(101, 4), Ready = new(83, 6) });
+        Reject(final, Commit(18, next) with { Barrier = new(103, 5), Ready = new(81, 5) });
+        var decided = Apply(final, Commit(18, next) with { Barrier = new(103, 5), Ready = new(83, 6) });
+        var published = Apply(decided, new(RangeCatalogAction.Publish, 19, next, Decision: 19, Applied: new(84, 6)));
+        _ = await Assert.That(published.Ranges!.Metadata.Overlays.IsEmpty).IsTrue();
+        _ = await Assert.That(published.Ranges.Routes[0]).IsEqualTo(next.Successors[0]);
+        var done = Apply(published, new(RangeCatalogAction.Release, 20, next, Decision: 19, Cleanup: new(104, 5)));
+        _ = await Assert.That(RangeDecisionLedger.Uses(done, Target)).IsFalse();
+        var back = new RangeChange(Id(84), Id(85), 1, 1, next.Successors, [Parent with { Id = Id(86), Epoch = 3 }]);
+        var returning = Apply(done, new(RangeCatalogAction.Reserve, 21, back));
+        var confirmed = Apply(returning, Commit(22, back) with { Barrier = new(85, 6), Ready = new(105, 5) });
+        var returned = Apply(confirmed, new(RangeCatalogAction.Publish, 23, back, Decision: 23, Applied: new(106, 5)));
+        active.ValidateSuccessor(returned);
+    }
+
     private static CatalogCheckpoint Apply(CatalogCheckpoint before, RangeCatalogCommand command)
     {
-        var next = RangeDecisionLedger.Apply(before, command, before.Revision + 1);
+        var next = RangeDecisionLedger.Apply(before, command, before.Revision + 1, 3);
         if (next.Revision != before.Revision + 1)
             throw new InvalidDataException($"Catalog did not advance on {command.Action} at {before.Revision}.");
 
@@ -110,7 +144,7 @@ public sealed class RangeDecisionLedgerTests
     private static void Reject(CatalogCheckpoint state, RangeCatalogCommand command)
     {
         var bytes = CatalogCheckpointStore.Pack(state);
-        var next = RangeDecisionLedger.Apply(state, command, state.Revision + 1);
+        var next = RangeDecisionLedger.Apply(state, command, state.Revision + 1, 3);
         if (!bytes.AsSpan().SequenceEqual(CatalogCheckpointStore.Pack(next)))
             throw new InvalidDataException($"Rejected {command.Action} changed the durable catalog at {state.Revision}.");
     }
