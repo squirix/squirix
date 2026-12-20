@@ -24,6 +24,8 @@ internal sealed class CacheRequestContext : ICacheRequestContext
 
     public bool Forwarded { get; internal set; }
 
+    public bool IsResp { get; internal init; }
+
     public string? RequiredLocalGroup { get; internal set; }
     public ClusterDirectHint? ClusterDirectHint => DirectCall?.Hint;
 

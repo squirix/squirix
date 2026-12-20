@@ -81,17 +81,23 @@ internal sealed partial class CacheCommands
         string connectionId,
         AuthenticatedConnection? identity,
         bool asking,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? credential = null,
+        RespForwardFrame? forwarded = null,
+        ServerDeadlineBudget? remaining = null)
     {
         if (_validator != null && identity == null)
             return Response.NoAuth;
 
+        var budget = remaining ?? new ServerDeadlineBudget(_clock, RpcAttemptTimeout.OperationDeadline, _clock.GetTimestamp());
         var scope = _validator?.CreateRequestScope();
         try
         {
             var call = new CacheRequestContext
             {
                 ConnectionId = connectionId,
+                Forwarded = forwarded != null,
+                IsResp = true,
                 Path = CacheOperationPaths.Get(operation),
                 RequestAborted = cancellationToken,
                 RequestServices = scope?.ServiceProvider,
@@ -100,6 +106,16 @@ internal sealed partial class CacheCommands
             cancellationToken.ThrowIfCancellationRequested();
             if (status != FrameStatus.Ok)
                 return FromStatus(request, status, null, false, "authorize");
+
+            if (_authority is IRespRangeAuthority { UsesRanges: true } ranges)
+            {
+                if (asking)
+                    return Response.Unknown;
+                return await ExecuteRangeAsync(ranges, operation, request, call, credential, forwarded, budget).ConfigureAwait(false);
+            }
+
+            if (forwarded != null)
+                return RetrySlot;
 
             if (asking)
                 _routes?.RespAskingRequests?.Add(1);
@@ -215,12 +231,12 @@ internal sealed partial class CacheCommands
     {
         if (_authority != null)
         {
-            _ = Isolated.Run((_logger, request, status, path, reason), static item =>
+            _ = Isolated.Run((_logger, request, status, path, reason, ranges: _authority is IRespRangeAuthority { UsesRanges: true }), static item =>
             {
                 if (!item._logger.IsEnabled(ServerLogLevel.Warning))
                     return;
 
-                var slot = item.request.Count > 1 ? RedisHashSlot.GetSlot(item.request[1].Span) : -1;
+                var slot = !item.ranges && item.request.Count > 1 ? RedisHashSlot.GetSlot(item.request[1].Span) : -1;
                 Events.OperationUnavailable.Write(item._logger, ServerLogLevel.Warning, null, (Identify(item.request), slot, item.path, item.status, item.reason));
             });
         }
@@ -259,6 +275,8 @@ internal sealed partial class CacheCommands
         var fullEntry = new CacheRequestContext
         {
             ConnectionId = call.ConnectionId,
+            Forwarded = call.Forwarded,
+            IsResp = true,
             Path = CacheOperationPaths.Get(BinaryOperation.SetEntry),
             RequestAborted = call.RequestAborted,
             RequestServices = call.RequestServices,
@@ -266,21 +284,21 @@ internal sealed partial class CacheCommands
         return await _validator.AuthorizeAsync(identity!, fullEntry, call.RequestAborted).ConfigureAwait(false);
     }
 
-    private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call, bool asking)
+    private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call, bool asking, string? operationId = null)
     {
         if (operation == BinaryOperation.AtomicRemove)
             return await RemoveAtomicAsync(request, call, asking).ConfigureAwait(false);
 
         if (!HasValidArity(operation, request))
             return Response.Arity;
-        if (operation == BinaryOperation.GetValue && _dispatch.HasSoleOwner)
+        if (operation == BinaryOperation.GetValue && call.DirectCall == null && _dispatch.HasSoleOwner)
             return await ReadUtf8Async(request, call).ConfigureAwait(false);
 
         var key = ReadKey(request[1].Span);
         if (key == null)
             return InvalidKey;
 
-        if (_authority != null)
+        if (call.DirectCall == null && _authority != null)
         {
             var route = await _authority.ResolveAsync(CacheName, key, asking, call.RequestAborted).ConfigureAwait(false);
             if (route.Kind != RespSlotRouteKind.Local)
@@ -289,12 +307,12 @@ internal sealed partial class CacheCommands
             call.RequiredLocalGroup = route.LocalGroup;
         }
 
-        var deadline = new ServerDeadlineBudget(TimeProvider.System, RpcAttemptTimeout.OperationDeadline, TimeProvider.System.GetTimestamp());
-        var context = new CacheRequestDispatcher.Request(call, deadline, Task.CompletedTask, ReportUnknownMutationOutcome: true);
+        var deadline = call.Deadline ?? new ServerDeadlineBudget(_clock, RpcAttemptTimeout.OperationDeadline, _clock.GetTimestamp());
+        var context = new CacheRequestDispatcher.Request(call, deadline, Task.CompletedTask, Forwarded: call.Forwarded, ReportUnknownMutationOutcome: true);
         if (operation is BinaryOperation.SetEntry or BinaryOperation.TryAddEntry or BinaryOperation.Update)
-            return await WriteAsync(request, key, context).ConfigureAwait(false);
+            return await WriteAsync(request, key, context, operationId).ConfigureAwait(false);
         if (IsExpirationChange(request))
-            return await ChangeExpirationAsync(request, key, context).ConfigureAwait(false);
+            return await ChangeExpirationAsync(request, key, context, operationId).ConfigureAwait(false);
 
         var result = operation switch
         {
@@ -308,10 +326,10 @@ internal sealed partial class CacheCommands
                 new GetExpirationAsyncRequest { CacheName = CacheName, Key = key },
                 static (ops, input, token, context) => ops.Reads.GetExpirationAsync(input, token, context.Deadline, context),
                 context).ConfigureAwait(false),
-            BinaryOperation.Remove => await RemoveAsync(key, in context).ConfigureAwait(false),
+            BinaryOperation.Remove => await RemoveAsync(key, in context, operationId).ConfigureAwait(false),
             BinaryOperation.RemoveExpiration => await _dispatch.DispatchAsync(
                 CacheOperationNames.RemoveExpiration,
-                new RemoveExpirationAsyncRequest { CacheName = CacheName, Key = key, OperationId = NewOperationId() },
+                new RemoveExpirationAsyncRequest { CacheName = CacheName, Key = key, OperationId = operationId ?? NewOperationId() },
                 static (ops, input, token, context) => ops.Mutations.RemoveExpirationAsync(input, token, context.Deadline, context),
                 context).ConfigureAwait(false),
             _ => new BinaryResponse(FrameStatus.Unimplemented),
@@ -333,7 +351,7 @@ internal sealed partial class CacheCommands
         return FromBinaryResult(request, result);
     }
 
-    private async ValueTask<Response> ChangeExpirationAsync(RequestReader request, string key, CacheRequestDispatcher.Request context)
+    private async ValueTask<Response> ChangeExpirationAsync(RequestReader request, string key, CacheRequestDispatcher.Request context, string? operationId)
     {
         if (!ExpirationArguments.TryReadDuration(request[2].Span, request.IsCommand(0, "EXPIRE"u8), _clock.GetUtcNow().UtcDateTime, out var duration))
             return ExpirationArguments.Invalid;
@@ -341,20 +359,20 @@ internal sealed partial class CacheCommands
         var result = duration > TimeSpan.Zero
             ? await _dispatch.DispatchAsync(
                 CacheOperationNames.Touch,
-                new TouchAsyncRequest { CacheName = CacheName, Key = key, OperationId = NewOperationId(), Expiration = duration },
+                new TouchAsyncRequest { CacheName = CacheName, Key = key, OperationId = operationId ?? NewOperationId(), Expiration = duration },
                 static (ops, input, token, context) => ops.Mutations.TouchAsync(input, token, context.Deadline, context),
                 context).ConfigureAwait(false)
-            : await RemoveAsync(key, in context).ConfigureAwait(false);
+            : await RemoveAsync(key, in context, operationId).ConfigureAwait(false);
         return FromBinaryResult(request, result);
     }
 
-    private ValueTask<BinaryResponse> RemoveAsync(string key, in CacheRequestDispatcher.Request context) => _dispatch.DispatchAsync(
+    private ValueTask<BinaryResponse> RemoveAsync(string key, in CacheRequestDispatcher.Request context, string? operationId) => _dispatch.DispatchAsync(
         CacheOperationNames.Remove,
-        new RemoveAsyncRequest { CacheName = CacheName, Key = key, OperationId = NewOperationId() },
+        new RemoveAsyncRequest { CacheName = CacheName, Key = key, OperationId = operationId ?? NewOperationId() },
         static (ops, input, token, context) => ops.Mutations.RemoveAsync(input, token, context.Deadline, context),
         context);
 
-    private async ValueTask<Response> WriteAsync(RequestReader request, string key, CacheRequestDispatcher.Request context)
+    private async ValueTask<Response> WriteAsync(RequestReader request, string key, CacheRequestDispatcher.Request context, string? operationId)
     {
         var error = WriteArguments.Parse(request, _clock.GetUtcNow().UtcDateTime, out var args);
         if (error is { } failure)
@@ -365,7 +383,7 @@ internal sealed partial class CacheCommands
             Value = CacheValue.FromOwnedBinary(request[args.ValueIndex].ToArray()),
             Expiration = args.Expiration,
         };
-        var operationId = NewOperationId();
+        operationId ??= NewOperationId();
         var result = args.Condition switch
         {
             WriteCondition.Absent => await _dispatch.DispatchAsync(

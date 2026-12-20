@@ -1,10 +1,14 @@
 using System;
+using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
+using Squirix.Server.Networking;
+using Squirix.Server.Networking.Resp;
 using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
@@ -26,6 +30,15 @@ internal static class FrameworkServiceRegistration
             sp.Find<IClusterTopologyDiscovery>(),
             sp.Find<IClusterKeyScan>(),
             sp.Find<IAtomicSlotRemove>()));
+
+        _ = services.Own(static sp => new CacheCommands(
+            sp.Require<CacheRequestDispatcher>(),
+            sp.Find<NativeConnectionAuthenticationValidator>(),
+            sp.Require<TimeProvider>(),
+            sp.Require<FeatureState>().NetworkReplicationEnabled,
+            sp.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory),
+            sp.Find<IRespSlotAuthority>(),
+            sp.Find<OwnerRouteMetrics>()));
 
         _ = services.Own(static sp => new ReadinessMonitor(
             sp.All<ReadinessCheck>(),

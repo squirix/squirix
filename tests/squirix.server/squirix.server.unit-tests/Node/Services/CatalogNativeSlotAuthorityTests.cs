@@ -235,6 +235,79 @@ public sealed class CatalogNativeSlotAuthorityTests
             view with { Ranges = view.Ranges! with { Metadata = current } }, "default", keys, "omega", hint);
     }
 
+    [Test]
+    public async Task RespAndNativeFollowTheSamePublishedTupleAndTerm(CancellationToken token)
+    {
+        const string sibling = "b{moving}";
+        var parent = new RangeRoute(Id(81), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
+        var overlay = new RangeCatalogOverlay(parent.Id, parent.Epoch, Source.GroupId, Target.GroupId, Id(82), Id(83),
+            1, 1, 8, 3, 4, 5, new string('a', 64), "resp", Key);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
+        var state = CreateView() with { Slots = null, Transfers = [], Ranges = new RangeCatalogState(7, [parent], metadata) };
+        var leaders = new FakeLeaderTable("n1", default) { Served = false };
+        ulong term = 6;
+        bool switchOwner = false;
+        ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespSlotAuthority.ResolveRangeAsync(
+            keys, () => state, leaders, (placement, _) =>
+            {
+                if (switchOwner)
+                    state = state with { Revision = state.Revision + 1, Ranges = new RangeCatalogState(8, [parent], metadata with { Overlays = [overlay] }) };
+                return Task.FromResult<LeaderRoute?>(new LeaderRoute(placement.Plan == Target ? "n4" : "n1", term));
+            }, token);
+
+        var initial = (await Resolve(Key))!.Value;
+        var other = (await Resolve(sibling))!.Value;
+        _ = await Assert.That(initial.Hint.Range!.Hash).IsNotEqualTo(other.Hint.Range!.Hash);
+        _ = await Assert.That(initial.Hint.Range.Hash).IsEqualTo(RangePartitioner.Hash(Key));
+        _ = await Assert.That((await Resolve(Key, sibling))!.Value.Hint).IsEqualTo(initial.Hint);
+        _ = await Assert.That(NativeRangeAuthority.Matches(state, "resp", Key, initial.Hint)).IsTrue();
+
+        switchOwner = true;
+        _ = await Assert.That(await Resolve(Key)).IsNull();
+        switchOwner = false;
+        term++;
+        var moved = (await Resolve(Key))!.Value;
+        _ = await Assert.That(moved.Destination).IsEqualTo("n4");
+        _ = await Assert.That(moved.Hint.Term).IsEqualTo(term);
+        _ = await Assert.That(moved.Hint.GroupId).IsEqualTo(CatalogOwnerLocator.ResolveOwner(state, "resp", Key));
+        _ = await Assert.That(NativeRangeAuthority.Matches(state, "resp", Key, moved.Hint)).IsTrue();
+        _ = await Assert.That(NativeRangeAuthority.Matches(state, "z", Key, moved.Hint)).IsFalse();
+        _ = await Assert.That(NativeRangeAuthority.Matches(state, "resp", Key, initial.Hint)).IsFalse();
+        _ = await Assert.That(await Resolve(Key, sibling)).IsNull();
+    }
+
+    [Test]
+    public async Task RespUsesEligibleLeaderAndRefusesCrossRangeDeleteBeforeDiscovery(CancellationToken token)
+    {
+        var cut = Math.Max(RangePartitioner.Hash(Key), RangePartitioner.Hash("b{moving}"));
+        var left = new RangeRoute(Id(91), 0, cut, Source.GroupId, 6);
+        var right = new RangeRoute(Id(92), cut, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 6);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
+        var state = CreateView() with { Slots = null, Transfers = [], Ranges = new RangeCatalogState(8, [left, right], metadata) };
+        var leaders = new FakeLeaderTable("n1", new LeaderRoute("n2", 7));
+        int probes = 0;
+        ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespSlotAuthority.ResolveRangeAsync(
+            keys, () => state, leaders, (_, _) =>
+            {
+                probes++;
+                return Task.FromResult<LeaderRoute?>(new LeaderRoute("n3", 8));
+            }, token);
+
+        var remote = (await Resolve(Key))!.Value;
+        _ = await Assert.That(remote.Destination).IsEqualTo("n2");
+        _ = await Assert.That(remote.Hint.Term).IsEqualTo(7UL);
+        var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(
+            Resolve(Key, "b{moving}").AsTask(), TimeSpan.FromSeconds(2), TimeProvider.System, token);
+        _ = await Assert.That(error.Error.Detail).IsEqualTo(AtomicSlotContract.CrossSlotDetail);
+        _ = await Assert.That(probes).IsEqualTo(0);
+
+        leaders.Refute(Source.StorageId, new LeaderRoute("n2", 7));
+        var refreshed = (await Resolve(Key))!.Value;
+        _ = await Assert.That(probes).IsEqualTo(1);
+        _ = await Assert.That(refreshed.Destination).IsEqualTo("n3");
+        _ = await Assert.That(refreshed.Hint.Term).IsEqualTo(8UL);
+    }
+
     private static CatalogCheckpoint CreateView()
     {
         var members = new CatalogMembership(Id(20), 2, [Member("n1", 1), Member("n2", 2), Member("n3", 3), Member("n4", 4)]);

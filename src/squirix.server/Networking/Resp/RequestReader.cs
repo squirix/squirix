@@ -5,14 +5,15 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
+using Squirix.Server.Runtime.Contracts;
 
 namespace Squirix.Server.Networking.Resp;
 
 internal sealed class RequestReader : IDisposable
 {
     internal const int MaxBulkBytes = EntryLimits.MaxRespBulkBytes;
-    internal const int MaxFrameBytes = MaxBulkBytes + (16 * 1024);
-    internal const int MaxArguments = 8;
+    internal const int MaxFrameBytes = RespForwardFrame.MaxFrameBytes;
+    internal const int MaxArguments = RespForwardFrame.MaxArguments;
 
     private const byte Cr = 13;
     private const byte Lf = 10;

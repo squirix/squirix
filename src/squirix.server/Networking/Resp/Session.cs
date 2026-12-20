@@ -32,6 +32,7 @@ internal sealed partial class Session
     private readonly Metadata _metadata;
     private RequestReader? _request;
     private AuthenticatedConnection? _identity;
+    private string? _credential;
     private ITimer? _expiry;
     private CancellationTokenSource? _stopReading;
     private int _closeRequested;
@@ -197,7 +198,8 @@ internal sealed partial class Session
 
         try
         {
-            var identity = await _validator.ValidateAsync(Encoding.ASCII.GetString(token.Span), null, RequestClose, cancellationToken).ConfigureAwait(false);
+            var credential = Encoding.ASCII.GetString(token.Span);
+            var identity = await _validator.ValidateAsync(credential, null, RequestClose, cancellationToken).ConfigureAwait(false);
             if (identity == null)
                 return Response.WrongPass;
             if (_expiry != null)
@@ -214,6 +216,7 @@ internal sealed partial class Session
 
             cancellationToken.ThrowIfCancellationRequested();
             _identity = identity;
+            _credential = credential;
             _expiry = _validator.CreateExpiryTimer(identity);
             return null;
         }
@@ -227,7 +230,7 @@ internal sealed partial class Session
     {
         var asking = _metadata.TakeAsking();
         if (operation != BinaryOperation.Unspecified)
-            return await _cache.ExecuteAsync(operation, Request, _connectionId, _identity, asking, cancellationToken).ConfigureAwait(false);
+            return await _cache.ExecuteAsync(operation, Request, _connectionId, _identity, asking, cancellationToken, _credential).ConfigureAwait(false);
         if (Request.IsCommand(0, "AUTH"u8))
             return await ExecuteAuthAsync(cancellationToken).ConfigureAwait(false);
         if (Request.IsCommand(0, "HELLO"u8))

@@ -1,0 +1,274 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Adapters.Authentication;
+using Squirix.Server.Adapters.Requests;
+using Squirix.Server.Composition;
+using Squirix.Server.Networking.Resp;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Hosting;
+using Squirix.Server.TestKit.Logging;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Hosting;
+
+/// <summary>Exercises the RESP ingress pipeline up to the encoded peer boundary without starting a listener.</summary>
+public sealed class RespRangeIngressTests
+{
+    private const string Key = "one{shared}界";
+    private const string Other = "two{shared}界";
+    private const string Destination = "owner";
+    private const string Value = "a\0b\r\n";
+    private const string Retry = "-TRYAGAIN Slot transfer or election in progress\r\n";
+    private const string Unknown = "-ERR commit outcome unknown\r\n";
+
+    /// <summary>Every supported data form has one authenticated hop and preserves its argument bytes and response position.</summary>
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task ForwardsEachDataCommandOnce(int protocol, CancellationToken token)
+    {
+        var credentials = TestJwtHelper.CreateRandomCredentials();
+        var password = TestJwtHelper.CreateBearerToken(credentials);
+        await using var host = await CreateHostAsync(credentials, token);
+        var authority = new Peer();
+        var probes = new (string[] Arguments, string Reply, bool Write)[]
+        {
+            (["GET", Key], "$5\r\n" + Value + "\r\n", false),
+            (["sEt", Other, Value, "PX", "17"], "+OK\r\n", true),
+            (["SET", Key, Value, "nX", "EX", "8"], "+OK\r\n", true),
+            (["SET", Key, Value, "PX", "7", "xx"], "+OK\r\n", true),
+            (["SETNX", Key, Value], ":1\r\n", true),
+            (["SETEX", Key, "4", Value], "+OK\r\n", true),
+            (["PSETEX", Key, "5", Value], "+OK\r\n", true),
+            (["DEL", Key], ":0\r\n", true),
+            (["UNLINK", Other], ":1\r\n", true),
+            (["DEL", Other, Key, Other], ":2\r\n", true),
+            (["EXISTS", Key], ":1\r\n", false),
+            (["TTL", Key], ":-1\r\n", false),
+            (["PTTL", Key], ":-2\r\n", false),
+            (["EXPIRE", Key, "4"], ":1\r\n", true),
+            (["PEXPIRE", Key, "7"], ":0\r\n", true),
+            (["EXPIRE", Key, "0"], ":0\r\n", true),
+            (["PEXPIRE", Key, "-1"], ":1\r\n", true),
+            (["PERSIST", Key], ":1\r\n", true),
+        };
+
+        var commands = new StringBuilder(RespTestHost.Command("GET", Key));
+        _ = commands.Append(RespTestHost.Command("AUTH", "default", password));
+        _ = commands.Append(RespTestHost.Command("HELLO", protocol.ToString(CultureInfo.InvariantCulture)));
+        _ = commands.Append(RespTestHost.Command("ASKING"));
+        var replies = new StringBuilder("-NOAUTH Authentication required.\r\n+OK\r\n");
+        _ = replies.Append(protocol == 3 ? "%6\r\n" : "*12\r\n");
+        _ = replies.Append("$6\r\nserver\r\n$7\r\nsquirix\r\n$7\r\nversion\r\n");
+        _ = replies.Append(CultureInfo.InvariantCulture, $"${BuildMetadata.InformationalVersion.Length}\r\n{BuildMetadata.InformationalVersion}\r\n");
+        _ = replies.Append(CultureInfo.InvariantCulture, $"$5\r\nproto\r\n:{protocol}\r\n$2\r\nid\r\n:1\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$7\r\nmodules\r\n*0\r\n");
+        _ = replies.Append("-ERR Redis Cluster discovery is unavailable for range routing\r\n");
+        foreach (var probe in probes)
+        {
+            _ = commands.Append(RespTestHost.Command(probe.Arguments));
+            authority.Replies.Enqueue(probe.Reply);
+            _ = replies.Append(probe.Reply);
+        }
+
+        _ = commands.Append(RespTestHost.Command("PING"));
+        _ = replies.Append("+PONG\r\n");
+        var before = DateTime.UtcNow.Ticks;
+        var result = await RunAsync(host, authority, commands.ToString(), token, authenticated: true);
+        _ = await Assert.That(result).IsEqualTo(replies.ToString());
+        _ = await Assert.That(authority.Keys.Count).IsEqualTo(probes.Length);
+        _ = await Assert.That(authority.Frames.Count).IsEqualTo(probes.Length);
+
+        var identities = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < probes.Length; i++)
+        {
+            var probe = probes[i];
+            var frame = authority.Frames[i];
+            _ = await Assert.That(frame.Command.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(RespTestHost.Command(probe.Arguments)))).IsTrue();
+            _ = await Assert.That(frame.ConnectionId).IsEqualTo("resp:1");
+            _ = await Assert.That(frame.Credential == password).IsTrue();
+            _ = await Assert.That(frame.DeadlineUtcTicks > before).IsTrue();
+            _ = await Assert.That(frame.Hint).IsEqualTo(Peer.Hint(probe.Arguments[1]));
+            if (probe.Write)
+                _ = await Assert.That(WireReader.IsCompactId(frame.OperationId) && identities.Add(frame.OperationId)).IsTrue();
+
+            string[] keys = probe.Arguments[0] == "DEL" ? probe.Arguments[1..] : [probe.Arguments[1]];
+            _ = await Assert.That(authority.Keys[i].AsSpan().SequenceEqual(keys)).IsTrue();
+        }
+
+        _ = await Assert.That(authority.Frames[0].Hint.Range!.Hash).IsNotEqualTo(authority.Frames[1].Hint.Range!.Hash);
+    }
+
+    /// <summary>The whole atomic set fits exactly once at the limit. An oversized frame cannot become another command.</summary>
+    [Test]
+    public async Task AtomicLimitIsEnforcedBeforeRouting(CancellationToken token)
+    {
+        await using var host = await CreateHostAsync(null, token);
+        var authority = new Peer();
+        authority.Replies.Enqueue(":32\r\n");
+        var arguments = new string[34];
+        arguments[0] = "DEL";
+        for (var i = 1; i < arguments.Length; i++)
+            arguments[i] = i.ToString(CultureInfo.InvariantCulture);
+
+        var commands = RespTestHost.Command(arguments[..33]) + RespTestHost.Command(arguments) + RespTestHost.Command("PING");
+        var result = await RunAsync(host, authority, commands, token);
+        _ = await Assert.That(result).IsEqualTo(":32\r\n-ERR invalid RESP request framing\r\n");
+        _ = await Assert.That(authority.Keys.Count).IsEqualTo(1);
+        _ = await Assert.That(authority.Keys[0].AsSpan().SequenceEqual(arguments.AsSpan(1, 32))).IsTrue();
+        _ = await Assert.That(authority.Frames.Count).IsEqualTo(1);
+        _ = await Assert.That(WireReader.IsCompactId(authority.Frames[0].OperationId)).IsTrue();
+    }
+
+    /// <summary>A stale map is a refusal. A lost write reply is ambiguous and must not trigger another send.</summary>
+    [Test]
+    public async Task LostMutationReplyDoesNotReplayOrPoisonPipeline(CancellationToken token)
+    {
+        await using var host = await CreateHostAsync(null, token);
+        var authority = new Peer { RejectNextRoute = true, LoseNextReply = true };
+        authority.Replies.Enqueue("$2\r\nok\r\n");
+        var commands = RespTestHost.Command("SET", Other, Value) + RespTestHost.Command("SET", Key, Value) +
+            RespTestHost.Command("GET", Other) + RespTestHost.Command("PING");
+        var result = await RunAsync(host, authority, commands, token);
+        _ = await Assert.That(result).IsEqualTo(Retry + Unknown + "$2\r\nok\r\n+PONG\r\n");
+        _ = await Assert.That(authority.Keys.Count).IsEqualTo(3);
+        _ = await Assert.That(authority.Frames.Count).IsEqualTo(2);
+        _ = await Assert.That(authority.Frames[0].Hint).IsEqualTo(Peer.Hint(Key));
+        _ = await Assert.That(WireReader.IsCompactId(authority.Frames[0].OperationId)).IsTrue();
+        _ = await Assert.That(authority.Frames[1].Hint).IsEqualTo(Peer.Hint(Other));
+    }
+
+    /// <summary>Connection cancellation while resolving the authority stops before a peer sees a mutation.</summary>
+    [Test]
+    public async Task CancellationBeforeAdmissionPreventsForwarding(CancellationToken token)
+    {
+        await using var host = await CreateHostAsync(null, token);
+        using var abort = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var authority = new Peer { CancelAtResolution = abort };
+        var canceled = false;
+        try
+        {
+            _ = await RunAsync(host, authority, RespTestHost.Command("DEL", Key, Other), abort.Token);
+        }
+        catch (OperationCanceledException) when (abort.IsCancellationRequested)
+        {
+            canceled = true;
+        }
+
+        token.ThrowIfCancellationRequested();
+        _ = await Assert.That(canceled).IsTrue();
+        _ = await Assert.That(authority.Keys.Count).IsEqualTo(1);
+        _ = await Assert.That(authority.Frames.Count).IsEqualTo(0);
+    }
+
+    private static async Task<ServerApplication> CreateHostAsync(TestJwtCredentials? credentials, CancellationToken token)
+    {
+        var services = TestNodeBuilder.CreateServices(false);
+        _ = await services.ConfigureNodeAsync(
+            static options => options.Uri = new Uri("https://localhost:55801"),
+            loadDiscoveredSettings: false,
+            configureComposition: args => args.SecurityOptions = new SecurityOptions
+            {
+                JwtSigningKey = credentials?.Base64SigningKey,
+                JwtIssuer = credentials?.Issuer,
+                JwtAudience = credentials?.Audience,
+            },
+            cancellationToken: token);
+        return services.BuildNode();
+    }
+
+    private static async Task<string> RunAsync(ServerApplication host, Peer authority, string commands, CancellationToken token, bool authenticated = false)
+    {
+        var services = host.Services;
+        var validator = authenticated ? services.Require<NativeConnectionAuthenticationValidator>() : null;
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, true, NullLogger.Instance, authority);
+        var session = new Session(validator, cache, 1, TimeProvider.System, authority, "ingress");
+        await using var stream = new ReplyStream(Encoding.UTF8.GetBytes(commands));
+        await session.RunAsync(stream, token, token);
+        return stream.Text;
+    }
+
+    private sealed class ReplyStream : MemoryStream
+    {
+        private readonly ArrayBufferWriter<byte> _output = new();
+
+        internal ReplyStream(byte[] requests)
+            : base(requests, false)
+        {
+        }
+
+        internal string Text => Encoding.UTF8.GetString(_output.WrittenSpan);
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _output.Write(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class Peer : IRespSlotAuthority, IRespRangeAuthority, IClusterTopologyDiscovery
+    {
+        public bool UsesRanges => true;
+        public bool UsesRangeMap => true;
+        internal List<string[]> Keys { get; } = [];
+        internal List<RespForwardFrame> Frames { get; } = [];
+        internal Queue<string> Replies { get; } = [];
+        internal bool RejectNextRoute { get; set; }
+        internal bool LoseNextReply { get; set; }
+        internal CancellationTokenSource? CancelAtResolution { get; init; }
+
+        public Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("RESP must not fetch a Redis topology.");
+
+        public ValueTask<RespSlotRoute> ResolveAsync(string cache, string key, bool asking, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Range commands must not consult slot routing.");
+
+        public ValueTask<RespRangeRoute?> ResolveRangeAsync(string[] keys, CancellationToken token)
+        {
+            Keys.Add(keys);
+            CancelAtResolution?.Cancel();
+            if (RejectNextRoute)
+            {
+                RejectNextRoute = false;
+                return ValueTask.FromResult<RespRangeRoute?>(null);
+            }
+
+            return ValueTask.FromResult<RespRangeRoute?>(new RespRangeRoute(Destination, Hint(keys[0])));
+        }
+
+        public Task<RespForwardReply> ForwardAsync(string nodeId, RespForwardFrame frame, CancellationToken token)
+        {
+            if (nodeId != Destination)
+                throw new InvalidOperationException("Unexpected RESP forwarding destination.");
+
+            Frames.Add(RespForwardFrame.Parser.ParseFrom(frame.ToByteArray()));
+            if (LoseNextReply)
+            {
+                LoseNextReply = false;
+                throw new IOException("Reply lost after submission.");
+            }
+
+            var reply = new RespForwardReply { Payload = Encoding.UTF8.GetBytes(Replies.Dequeue()) };
+            return Task.FromResult(RespForwardReply.Parser.ParseFrom(reply.ToByteArray()));
+        }
+
+        internal static ClusterDirectHint Hint(string key) => new("00000000000000000000000000000003", 3, 5)
+        {
+            Range = new NativeRangeStamp(
+                Guid.Parse("00000000000000000000000000000001"), Guid.Parse("00000000000000000000000000000002"), 2, Guid.Empty,
+                RangePartitioner.HashUtf8(Encoding.UTF8.GetBytes(key))),
+        };
+    }
+}

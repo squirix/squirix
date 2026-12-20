@@ -83,4 +83,7 @@ internal enum PeerOperation : byte
 
     /// <summary>Requests a fresh zero-reference barrier from the leader of a draining group.</summary>
     RangeRetirement = 26,
+
+    /// <summary>Delegates one already authenticated RESP data command to its range leader.</summary>
+    RespForward = 27,
 }

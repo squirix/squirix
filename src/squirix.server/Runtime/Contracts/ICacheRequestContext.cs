@@ -8,6 +8,8 @@ internal interface ICacheRequestContext : IRoutedKeyContext
 {
     bool Forwarded { get; }
 
+    bool IsResp => false;
+
     string? RequiredLocalGroup => null;
 
     ClusterDirectHint? ClusterDirectHint => null;

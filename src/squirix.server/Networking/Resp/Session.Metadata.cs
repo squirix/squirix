@@ -20,6 +20,10 @@ internal sealed partial class Session
         private static readonly byte[] ClusterInfo = [.. "# Cluster\r\ncluster_enabled:0\r\n"u8];
         private static readonly byte[] AllInfo = [.. ServerInfo, .. "\r\n"u8, .. ReplicationInfo, .. "\r\n"u8, .. ClusterInfo];
 
+        // A range ingress is a single RESP endpoint, with no Redis Cluster map or global primary role.
+        private static readonly byte[] RangeReplicationInfo = [.. "# Replication\r\n"u8];
+        private static readonly byte[] AllRangeInfo = [.. ServerInfo, .. "\r\n"u8, .. RangeReplicationInfo, .. "\r\n"u8, .. ClusterInfo];
+
         private static readonly byte[] ClusterServer = [.. "# Server\r\nredis_mode:cluster\r\n"u8];
         private static readonly byte[] ClusterEnabled = [.. "# Cluster\r\ncluster_enabled:1\r\n"u8];
         private static readonly byte[] AllClusterInfo = [.. ClusterServer, .. "\r\n"u8, .. ReplicationInfo, .. "\r\n"u8, .. ClusterEnabled];
@@ -59,9 +63,9 @@ internal sealed partial class Session
 
         internal Response Info(RequestReader request) => request.Count switch
         {
-            1 => Response.Bulk(SupportsSlots ? AllClusterInfo : AllInfo),
+            1 => Response.Bulk(_topology is { UsesRangeMap: true } ? AllRangeInfo : SupportsSlots ? AllClusterInfo : AllInfo),
             2 when request.IsCommand(1, "server"u8) => Response.Bulk(SupportsSlots ? ClusterServer : ServerInfo),
-            2 when request.IsCommand(1, "replication"u8) => Response.Bulk(ReplicationInfo),
+            2 when request.IsCommand(1, "replication"u8) => Response.Bulk(_topology is { UsesRangeMap: true } ? RangeReplicationInfo : ReplicationInfo),
             2 when request.IsCommand(1, "cluster"u8) => Response.Bulk(SupportsSlots ? ClusterEnabled : ClusterInfo),
             2 => Response.Bulk(ReadOnlyMemory<byte>.Empty),
             _ => Response.Arity,
@@ -131,12 +135,14 @@ internal sealed partial class Session
 
         internal Response Hello(bool resp3)
         {
-            var header = resp3 ? "%7\r\n" : "*14\r\n";
+            var range = _topology is { UsesRangeMap: true };
+            var header = resp3 ? (range ? "%6\r\n" : "%7\r\n") : (range ? "*12\r\n" : "*14\r\n");
             var version = resp3 ? 3 : 2;
-            var mode = IsDynamic ? "cluster" : "standalone";
+            var mode = SupportsSlots ? "cluster" : "standalone";
+            var role = range ? string.Empty : "$4\r\nrole\r\n$6\r\nmaster\r\n";
             var metadata = string.Create(
                 CultureInfo.InvariantCulture,
-                $"{header}$6\r\nserver\r\n$7\r\nsquirix\r\n$7\r\nversion\r\n${ServerVersion.Length}\r\n{ServerVersion}\r\n$5\r\nproto\r\n:{version}\r\n$2\r\nid\r\n:{_id}\r\n$4\r\nmode\r\n${mode.Length}\r\n{mode}\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n");
+                $"{header}$6\r\nserver\r\n$7\r\nsquirix\r\n$7\r\nversion\r\n${ServerVersion.Length}\r\n{ServerVersion}\r\n$5\r\nproto\r\n:{version}\r\n$2\r\nid\r\n:{_id}\r\n$4\r\nmode\r\n${mode.Length}\r\n{mode}\r\n{role}$7\r\nmodules\r\n*0\r\n");
             return Response.Encoded(Encoding.ASCII.GetBytes(metadata));
         }
 

@@ -10,6 +10,7 @@ using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Logging;
+using Squirix.Server.Networking.Resp;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
@@ -181,7 +182,19 @@ internal static class CatalogHosting
             return new CatalogNativeSlotAuthority(() => catalog.Current, sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>().ObserveLeaderAsync);
         });
         _ = services.Own<IRespSlotAuthority>(static sp => new CatalogRespSlotAuthority(
-            sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>()));
+            sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>(),
+            sp.Require<IServerClientPool>(), sp.Require<TimeProvider>()));
+        _ = services.Own<RespPeerDispatch>(static sp =>
+        {
+            var catalog = sp.Require<CatalogHostState>();
+            var commands = sp.Require<CacheCommands>();
+            var clock = sp.Require<TimeProvider>();
+            return (peer, frame, token) =>
+            {
+                RespPeerTransport.RequireAdmission(catalog.Current, catalog.LocalNodeId, peer, frame);
+                return RespPeerTransport.ReceiveAsync(frame, clock, commands.ExecuteForwardedAsync, token);
+            };
+        });
         _ = services.Own<IAtomicSlotRemove>(static sp => new AtomicSlotRemove(
             sp.Require<ReplicaGroupCommitters>(), sp.Require<INodeLocator>(), sp.Require<IClusterDirectAuthority>(),
             sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster.HasValue));

@@ -142,7 +142,8 @@ internal sealed class OwnerRouter
             if (ClusterDirectAuthority == null)
                 throw new ServerCallException(FrameStatus.Unimplemented, "Direct cluster routing is disabled.");
 
-            Routes?.DirectRequests?.Add(1);
+            if (request?.IsResp != true)
+                Routes?.DirectRequests?.Add(1);
             return DirectRoute.ExecuteAsync(
                 this,
                 ClusterDirectAuthority.EnsureLocalAsync(canonicalName, key, groupId, hint, cancellationToken),

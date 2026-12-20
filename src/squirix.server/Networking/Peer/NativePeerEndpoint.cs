@@ -18,6 +18,7 @@ using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Observability;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Threading;
 using Squirix.Transport.Wire;
 
@@ -238,12 +239,17 @@ internal sealed class NativePeerEndpoint
 
             if (!_verifier.TryVerify(certificate, out var peer))
                 return;
-            consumed.SetResult(true);
-            var reply = await ExecuteAsync(frame, meta, body.AsMemory(0, frame.Body), certificate, peer, deadlineBudget, deadline.Token).ConfigureAwait(false);
+            // RESP delegation watches for disconnects until admission completes. Give it exclusive read access.
+            if (frame.Operation != PeerOperation.RespForward)
+                consumed.SetResult(true);
+            var reply = await ExecuteAsync(stream, frame, meta, body.AsMemory(0, frame.Body), (certificate, peer), deadlineBudget, deadline.Token).ConfigureAwait(false);
+            if (reply == null)
+                return;
+            _ = consumed.TrySetResult(true);
             await writer.WaitAsync(abort).ConfigureAwait(false);
             try
             {
-                await WriteAsync(stream, reply, TimeProvider.System, abort, frame.Id).ConfigureAwait(false);
+                await WriteAsync(stream, reply.Value, TimeProvider.System, abort, frame.Id).ConfigureAwait(false);
             }
             catch
             {
@@ -262,13 +268,13 @@ internal sealed class NativePeerEndpoint
         }
     }
 
-    private async Task<BinaryResponse> ExecuteAsync(
-        PeerFrames.Request frame, byte[] meta, ReadOnlyMemory<byte> body, X509Certificate2 certificate, string peer, ServerDeadlineBudget? deadlineBudget, CancellationToken token)
+    private async Task<BinaryResponse?> ExecuteAsync(
+        SslStream stream, PeerFrames.Request frame, byte[] meta, ReadOnlyMemory<byte> body, (X509Certificate2 Certificate, string Peer) identity, ServerDeadlineBudget? deadlineBudget, CancellationToken token)
     {
         try
         {
             token.ThrowIfCancellationRequested();
-            return await DispatchAsync(frame, meta, body, certificate, peer, deadlineBudget, token).ConfigureAwait(false);
+            return await DispatchAsync(stream, frame, meta, body, identity.Certificate, identity.Peer, deadlineBudget, token).ConfigureAwait(false);
         }
         catch (ServerCallException error)
         {
@@ -288,7 +294,7 @@ internal sealed class NativePeerEndpoint
         }
     }
 
-    private async Task<BinaryResponse> DispatchAsync(PeerFrames.Request frame, byte[] meta, ReadOnlyMemory<byte> body, X509Certificate2 certificate, string peer, ServerDeadlineBudget? deadlineBudget, CancellationToken cancellationToken)
+    private async Task<BinaryResponse?> DispatchAsync(SslStream stream, PeerFrames.Request frame, byte[] meta, ReadOnlyMemory<byte> body, X509Certificate2 certificate, string peer, ServerDeadlineBudget? deadlineBudget, CancellationToken cancellationToken)
     {
         if (frame.Operation == PeerOperation.Ping)
             return new BinaryResponse(body.IsEmpty ? FrameStatus.Ok : FrameStatus.InvalidArgument);
@@ -311,6 +317,18 @@ internal sealed class NativePeerEndpoint
 
         if (!_replication)
             return new BinaryResponse(FrameStatus.Unimplemented);
+        if (frame.Operation == PeerOperation.RespForward)
+        {
+            if (_services.Find<RespPeerDispatch>() is not { } dispatch)
+                return new BinaryResponse(FrameStatus.Unimplemented);
+            if (deadlineBudget == null)
+                return new BinaryResponse(FrameStatus.InvalidArgument);
+
+            var input = RespForwardFrame.Parser.ParseFrom(body.Span);
+            var output = await RespPeerRequest.ExecuteAsync(stream, peer, input, dispatch, cancellationToken).ConfigureAwait(false);
+            return output == null ? null : new BinaryResponse(FrameStatus.Ok, output);
+        }
+
         if (frame.Operation == PeerOperation.RangeRetirement)
         {
             if (_services.Find<IHandoffPeerHandler>() is not IRangeRetirementHandler handler)

@@ -11,19 +11,46 @@ using Squirix.Transport.Wire;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Applies the same committed cursor used by native key routing and sends Redis clients to the serving leader.</summary>
-internal sealed class CatalogRespSlotAuthority : IRespSlotAuthority
+internal sealed partial class CatalogRespSlotAuthority : IRespSlotAuthority
 {
     private readonly CatalogHostState _catalog;
     private readonly IGroupLeaderTable _leaders;
     private readonly CatalogLearnerProofObserver _observer;
     private readonly OwnerRouteMetrics _metrics;
+    private readonly IServerClientPool _peers;
+    private readonly TimeProvider _clock;
 
-    internal CatalogRespSlotAuthority(CatalogHostState catalog, IGroupLeaderTable leaders, CatalogLearnerProofObserver observer, OwnerRouteMetrics metrics)
+    internal CatalogRespSlotAuthority(CatalogHostState catalog, IGroupLeaderTable leaders, CatalogLearnerProofObserver observer,
+        OwnerRouteMetrics metrics, IServerClientPool peers, TimeProvider clock)
     {
         _catalog = catalog;
         _leaders = leaders;
         _observer = observer;
         _metrics = metrics;
+        _peers = peers;
+        _clock = clock;
+    }
+
+    public async Task<RespForwardReply> ForwardAsync(string nodeId, RespForwardFrame frame, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        RespPeerTransport.RequireAdmission(_catalog.Current, _catalog.LocalNodeId, nodeId, frame);
+        _metrics.OwnerForwards?.Add(1);
+        var route = new LeaderRoute(nodeId, frame.Hint.Term);
+        var retain = false;
+        try
+        {
+            var reply = await RespPeerTransport.SendAsync(_peers, _clock, nodeId, frame, token).ConfigureAwait(false);
+            retain = !reply.Payload.AsSpan().StartsWith("-TRYAGAIN "u8) &&
+                !reply.Payload.AsSpan().StartsWith("-ERR cache operation unavailable"u8);
+            return reply;
+        }
+        finally
+        {
+            // Refutation affects subsequent calls only. Never resend this command.
+            if (!retain && !token.IsCancellationRequested)
+                _leaders.Refute(frame.Hint.GroupId, route);
+        }
     }
 
     public ValueTask<RespSlotRoute> ResolveAsync(string cache, string key, bool asking, CancellationToken cancellationToken)
