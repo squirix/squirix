@@ -77,7 +77,7 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
             await SequenceAssert.EqualMemoryAsync(run[prefix + i].CanonicalPayload, suffix[i].Payload);
 
         await ElectAndReadAsync(reopened, recovered, cache, clock, token);
-        _ = await Assert.That(StoredValueProbe.Text((await cache.GetEntryAsync(Cache, "a", token))?.Value)).IsEqualTo("first");
+        _ = await Assert.That(StoredValueProbe.Text((await cache.GetEntryAsync(new CacheKey(Cache, "a"), token))?.Value)).IsEqualTo("first");
         await SequenceAssert.EqualAsync(["a", "b"], cache.Applied.ToArray(), StringComparer.Ordinal);
         foreach (var item in run)
         {
@@ -106,8 +106,8 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
             leader.CommitSetAsync(NewOperationId(), Cache, "b", Entry("last"), token), TimeSpan.FromSeconds(3), TimeProvider.System, token);
         _ = await Assert.That(leader.ApplyProgress()).IsEqualTo(new ReplicaApplyProgress(2, 3));
         _ = await Assert.That(registry.TryGetLog(Group, out var log)).IsTrue();
-        _ = await Assert.That(StoredValueProbe.Text((await cache.GetEntryAsync(Cache, "b", token))?.Value)).IsEqualTo("last");
-        var pending = reads.GetEntryAsync(Cache, "b", null, token).AsTask();
+        _ = await Assert.That(StoredValueProbe.Text((await cache.GetEntryAsync(new CacheKey(Cache, "b"), token))?.Value)).IsEqualTo("last");
+        var pending = reads.GetEntryAsync(new CacheKey(Cache, "b"), token).AsTask();
         _ = await Assert.That((await log!.AdvanceAppliedAsync(leader.Applier.AppliedIndex, token)).Success).IsTrue();
         var snapshot = await log.CaptureSnapshotAsync(token);
         _ = await Assert.That(snapshot.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
@@ -120,7 +120,7 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadIndexUnappliedDetail));
         cache.OnApplied = null;
         _ = await leader.TryApplyPendingAsync();
-        var result = await reads.GetEntryAsync(Cache, "b", null, token);
+        var result = await reads.GetEntryAsync(new CacheKey(Cache, "b"), token);
         _ = await Assert.That(StoredValueProbe.Text(result?.Value)).IsEqualTo("last");
         _ = await Assert.That(leader.ApplyProgress()).IsEqualTo(new ReplicaApplyProgress(3, 3));
     }
@@ -159,7 +159,7 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
         _ = await driver.StepAsync(token);
         clock.Advance(state.Options.ElectionTimeout);
         _ = await Assert.That((await driver.StepAsync(token)).Event).IsEqualTo(ElectionEvent.PreVoteLost);
-        var early = reads.GetEntryAsync(Cache, "b", null, token);
+        var early = reads.GetEntryAsync(new CacheKey(Cache, "b"), token);
         var refused = await NodeAsyncAssert.ThrowsAsync<ServerCallException, NodeCacheEntry<StoredValue>?>(early, TimeSpan.FromSeconds(2), TimeProvider.System, token);
         _ = await Assert.That((refused.StatusCode, refused.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.NoLeaderAuthorityDetail));
 
@@ -168,7 +168,7 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
         var elected = await driver.StepAsync(token);
         _ = await Assert.That((elected.Event, state.Term)).IsEqualTo((ElectionEvent.Authorized, 2UL));
         _ = await Assert.That(successor.AppliedIndex >= 3).IsTrue();
-        var served = await reads.GetEntryAsync(Cache, "b", null, token);
+        var served = await reads.GetEntryAsync(new CacheKey(Cache, "b"), token);
         _ = await Assert.That(StoredValueProbe.Text(served?.Value)).IsEqualTo("last");
     }
 
@@ -189,7 +189,7 @@ public sealed class ReplicaAppliedPrefixTests : ServerUnitTestBase
         var decisions = new StubCache();
         var factory = new ReplicaMutationFactory(decisions, Group, 1, TimeProvider.System, NullLogger.Instance);
         var first = factory.PrepareSet(NewOperationId(), Cache, "a", Entry("first"), 1);
-        await decisions.SetEntryAsync(first.OperationId, Cache, "a", Entry("first"), token);
+        await decisions.SetEntryAsync(first.OperationId, new CacheKey(Cache, "a"), Entry("first"), token);
         var refused = await factory.PrepareTryAddAsync(NewOperationId(), Cache, "a", Entry("wrong"), 2, token);
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(refused.OutcomePayload)).IsFalse();
         return [first, refused, factory.PrepareSet(NewOperationId(), Cache, "b", Entry("last"), 3)];

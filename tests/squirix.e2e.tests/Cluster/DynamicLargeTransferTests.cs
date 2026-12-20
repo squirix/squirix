@@ -191,7 +191,7 @@ public sealed class DynamicLargeTransferTests
         }
     }
 
-    private static async Task SaveAsync(
+    private static Task SaveAsync(
         string directory,
         (string Source, string Target, ulong Epoch, TimeSpan Duration) move,
         (Uri Victim, ulong Term, Uri Replacement, ulong ReplacementTerm, TimeSpan Recovery) fault,
@@ -213,6 +213,6 @@ public sealed class DynamicLargeTransferTests
             ["replacementTerm"] = fault.ReplacementTerm,
             ["firstSuccessfulReadSeconds"] = fault.Recovery.TotalSeconds,
         };
-        await File.WriteAllTextAsync(Path.Join(results, "rf3-large-transfer.json"), summary.ToJsonString(), token);
+        return File.WriteAllTextAsync(Path.Join(results, "rf3-large-transfer.json"), summary.ToJsonString(), token);
     }
 }

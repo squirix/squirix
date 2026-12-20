@@ -27,22 +27,26 @@ public sealed class EvictionTests : ServerUnitTestBase
     [Arguments(false)]
     public async Task ActivationMovesCapacityBeforePublication(bool collocated, CancellationToken token)
     {
-        var source = new ReplicaEntryOrigin(Guid.NewGuid(), 1);
-        var target = new ReplicaEntryOrigin(Guid.NewGuid(), 2);
-        var moved = CacheKey.Default("moved");
-        var sourceKey = CacheKey.Default("source");
-        var targetKey = CacheKey.Default("target");
+        var source = new EntryOrigin(Guid.NewGuid(), 1);
+        var target = new EntryOrigin(Guid.NewGuid(), 2);
+        var moved = SlotKey.Default("moved");
+        var sourceKey = SlotKey.Default("source");
+        var targetKey = SlotKey.Default("target");
         var cache = new NodeCache<int>(
             TimeProvider.System,
             null,
-            new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Fifo },
-            CacheExpiryAuthority.CommittedRecords,
-            key => (key == targetKey ? target : source).Group.ToString("N"));
-        var entry = new NodeCacheEntry<int>(42) { ReplicaOrigin = source };
+            new AdmissionBounds { Capacity = 1, Policy = ReplacementPolicy.Fifo },
+            DeadlineAuthority.CommittedRecords,
+            (_, key) => (string.Equals(key, targetKey.Key, StringComparison.Ordinal) ? target : source).Group.ToString("N"));
+        var entry = new SlotEntry<int>(42) { ReplicaOrigin = source };
         if (collocated)
             cache.Set(moved, entry, token);
 
-        var activated = entry.MoveToReplica(in target);
+        var activated = new SlotEntry<int>(entry.Value, entry.Version, entry.ExpiresUtc, entry.Expiration, entry.Tags)
+        {
+            ReplicaOrigin = target,
+            InheritedVersion = new EntryInheritedVersion(source),
+        };
         cache.Set(moved, activated, token);
         cache.Set(moved, activated, token);
         _ = await Assert.That(cache.SelectCapacityVictim(sourceKey)).IsNull();
@@ -58,20 +62,20 @@ public sealed class EvictionTests : ServerUnitTestBase
     public async Task RetiredKeyRemovalKeepsTargetCapacity(CancellationToken token)
     {
         var movedOwner = "source";
-        var moved = CacheKey.Default("moved");
-        var target = CacheKey.Default("existing");
-        var newcomer = CacheKey.Default("newcomer");
+        var moved = SlotKey.Default("moved");
+        var target = SlotKey.Default("existing");
+        var newcomer = SlotKey.Default("newcomer");
         var cache = new NodeCache<int>(
             TimeProvider.System,
             null,
-            new EvictionOptions { Capacity = 1, Policy = EvictionPolicyType.Fifo },
-            groupForKey: key => key == moved ? movedOwner : "target");
-        cache.Set(moved, new NodeCacheEntry<int> { Value = 1 }, token);
-        cache.Set(target, new NodeCacheEntry<int> { Value = 2 }, token);
+            new AdmissionBounds { Capacity = 1, Policy = ReplacementPolicy.Fifo },
+            groupForKey: (_, key) => string.Equals(key, moved.Key, StringComparison.Ordinal) ? movedOwner : "target");
+        cache.Set(moved, new SlotEntry<int> { Value = 1 }, token);
+        cache.Set(target, new SlotEntry<int> { Value = 2 }, token);
 
         movedOwner = "target";
         _ = await Assert.That(cache.Remove(moved, token)).IsTrue();
-        cache.Set(newcomer, new NodeCacheEntry<int> { Value = 3 }, token);
+        cache.Set(newcomer, new SlotEntry<int> { Value = 3 }, token);
 
         _ = await Assert.That(cache.GetValue(target, token).Found).IsFalse();
         _ = await Assert.That(cache.GetValue(newcomer, token).Value).IsEqualTo(3);

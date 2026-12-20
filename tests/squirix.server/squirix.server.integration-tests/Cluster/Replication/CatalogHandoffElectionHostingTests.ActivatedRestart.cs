@@ -8,7 +8,6 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -220,12 +219,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
             foreach (var (app, _) in hosts)
             {
                 var node = app.Services.Require<CatalogHostState>().LocalNodeId;
-                var entry = DescribePhysicalValue(app.Services.Require<ILocalCacheRawReader<StoredValue>>(), token);
+                var entry = DescribePhysicalValue(app.Services.Require<ICacheRawReader<StoredValue>>(), token);
                 await TraceRecoveryAsync($"{phase} node={node} entry={entry}", token);
             }
         }
 
-        private static string DescribePhysicalValue(ILocalCacheRawReader<StoredValue> cache, CancellationToken token) =>
+        private static string DescribePhysicalValue(ICacheRawReader<StoredValue> cache, CancellationToken token) =>
             cache.GetEntryRaw(new CacheKey("default", Key), token)?.ReplicaOrigin is { } origin
                 ? $"{origin.Group:N}/{origin.Index}"
                 : "missing";
@@ -234,7 +233,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             Console.Out.WriteLineAsync($"HandoffRestartProbe {message}".AsMemory(), token);
 
         private sealed record HandoffRecoveryProbe(
-            IHandoffPeerHandler Inner, ILocalCacheRawReader<StoredValue> Cache, string Node, int Slot) : IHandoffPeerHandler
+            IHandoffPeerHandler Inner, ICacheRawReader<StoredValue> Cache, string Node, int Slot) : IHandoffPeerHandler
         {
             public async Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken)
             {
@@ -263,7 +262,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 {
                     ImplementationFactory = provider => factory(provider) is IHandoffPeerHandler inner
                         ? new HandoffRecoveryProbe(
-                            inner, provider.Require<ILocalCacheRawReader<StoredValue>>(), provider.Require<CatalogHostState>().LocalNodeId, slot)
+                            inner, provider.Require<ICacheRawReader<StoredValue>>(), provider.Require<CatalogHostState>().LocalNodeId, slot)
                         : throw new InvalidOperationException("Missing handoff participant."),
                 };
             }

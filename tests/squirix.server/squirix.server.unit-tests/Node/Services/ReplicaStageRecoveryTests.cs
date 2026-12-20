@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -53,7 +52,7 @@ public sealed class ReplicaStageRecoveryTests
             RoutingKey = Encoding.UTF8.GetBytes(Hot),
         };
         var prior = new ReplicaEntryOrigin(Target, 1);
-        await harness.Cache.SetEntryAsync(NewOperationId(), "cache", Hot, Entry("prior").WithReplicaOrigin(in prior), null, (true, null), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", Hot), Entry("prior").WithReplicaOrigin(in prior), null, (true, null), token);
         var activation = await InterruptAsync(directory, harness, interval, receipt, stop, token);
         await FinishAsync(directory, harness, activation, receipt, token);
         await ReplayCompactedAsync(directory, harness, activation, receipt, token);
@@ -105,10 +104,10 @@ public sealed class ReplicaStageRecoveryTests
     private static async Task DelayedCleanupAsync(FusedWriteHarness harness, HandoffInterval prior, CancellationToken token)
     {
         var origin = new ReplicaEntryOrigin(Target, 40);
-        await harness.Cache.SetEntryAsync(NewOperationId(), "cache", Hot, Entry("newest").WithReplicaOrigin(in origin), null, (true, null), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", Hot), Entry("newest").WithReplicaOrigin(in origin), null, (true, null), token);
         var stale = new ReplicaEntryOrigin(Target, 1);
         const string obsolete = "d{recovered}";
-        await harness.Cache.SetEntryAsync(NewOperationId(), "cache", obsolete, Entry("obsolete").WithReplicaOrigin(in stale), null, (true, null), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", obsolete), Entry("obsolete").WithReplicaOrigin(in stale), null, (true, null), token);
         var retirement = new ReplicaSourceHandoffRecord(1, ReplicaTargetStageTests.Cluster, new(2, 1), ReplicaSourceHandoffAction.Retire, prior, 6, new(1, 1), new(8, 3), new(9, 3));
         var cleanup = new ReplicaSourceRetirement(harness.Cache, harness.Physical);
         await cleanup.ReclaimAsync(retirement, token);
@@ -193,7 +192,7 @@ public sealed class ReplicaStageRecoveryTests
         await using var log = Open(directory, TimeProvider.System);
         await log.OpenAsync(token);
         var origin = new ReplicaEntryOrigin(Target, 40);
-        await harness.Cache.SetEntryAsync(NewOperationId(), "cache", Hot, Entry("newest").WithReplicaOrigin(in origin), null, (true, null), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", Hot), Entry("newest").WithReplicaOrigin(in origin), null, (true, null), token);
         await AppendAsync(log, activation with { Position = new(4, 3) }, token);
         _ = await Assert.That((await log.AdvanceCommitAsync(4, token)).Success).IsTrue();
         var applier = RecoveryApplier(harness, activation.Intent, 3);
@@ -235,7 +234,7 @@ public sealed class ReplicaStageRecoveryTests
         _ = await Assert.That(actual.RoutingKey.Span.SequenceEqual(expected.RoutingKey.Span)).IsTrue();
     }
 
-    private static async Task ExpectValueAsync(NodeCache<StoredValue> cache, string key, string expected, CancellationToken token)
+    private static async Task ExpectValueAsync(ICacheOwner<StoredValue> cache, string key, string expected, CancellationToken token)
     {
         var current = cache.GetEntry(new CacheKey("cache", key), token);
         _ = await Assert.That(current).IsNotNull();

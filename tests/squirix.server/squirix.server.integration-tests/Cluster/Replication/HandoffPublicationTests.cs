@@ -1,9 +1,11 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -133,10 +135,10 @@ public sealed class HandoffPublicationTests
         return new FollowerLogEntry(index, 1, ReplicaLogCodec.Encode(in record));
     }
 
-    private static (ReplicaGroupApplier Apply, NodeCache<StoredValue> Cache) CreateState(FollowerLog log)
+    private static (ReplicaGroupApplier Apply, ICacheOwner<StoredValue> Cache) CreateState(FollowerLog log)
     {
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, (null, true), expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(cache, cache);
+        var cache = new AcorinCacheAdapter<StoredValue>(new NodeCache<SlotValue>(TimeProvider.System, null, (null, true), expiry: DeadlineAuthority.CommittedRecords), TimeProvider.System);
+        var local = new RequestCacheAdapter<StoredValue>(cache);
         log.Idempotency.MarkOutcomesRebuilt();
         var applier = new ReplicaGroupApplier(local, NullLogger.Instance, log.GroupId, "replacement")
         {
@@ -147,7 +149,7 @@ public sealed class HandoffPublicationTests
         return (applier, cache);
     }
 
-    private static async Task VerifyWritesAsync(FollowerLog log, NodeCache<StoredValue> cache, string early, CancellationToken token)
+    private static async Task VerifyWritesAsync(FollowerLog log, ICacheOwner<StoredValue> cache, string early, CancellationToken token)
     {
         foreach (var (id, key, expected, index) in new[] { ("6", early, 21L, 6UL), ("7", Neighbor, 31L, 7UL) })
         {

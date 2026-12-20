@@ -39,7 +39,7 @@ public sealed class ReplicaReadLookupTests : ServerUnitTestBase
         var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, "n2", "n1") { SourceAuthority = source };
         await using var committers = Lead(registry, new ScriptedGateway(), cache, applier);
         _ = await AuthorizeAsync(registry, committers, token);
-        await cache.SetEntryAsync(NewOperationId(), CacheName, "b", Entry("before"), token);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), Entry("before"), token);
         var reads = new ReplicatedCache(cache, committers, true);
         var held = await reads.FenceReadAsync(CacheName, "b", token);
         if (demote)
@@ -54,7 +54,7 @@ public sealed class ReplicaReadLookupTests : ServerUnitTestBase
             _ = await Assert.That(source.Blocks(CacheName, "b")).IsTrue();
             source.Apply(freeze with { Position = new(5, 2), Action = ReplicaSourceHandoffAction.Abort, DecisionIndex = 4 });
             _ = await Assert.That(source.Blocks(CacheName, "b")).IsFalse();
-            var fresh = await reads.GetEntryAsync(CacheName, "b", null, token);
+            var fresh = await reads.GetEntryAsync(new CacheKey(CacheName, "b"), token);
             _ = await Assert.That(StoredValueProbe.Text(fresh?.Value)).IsEqualTo("before");
         }
 

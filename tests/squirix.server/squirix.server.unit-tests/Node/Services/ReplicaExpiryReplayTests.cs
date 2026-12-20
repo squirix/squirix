@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -40,7 +42,7 @@ public sealed class ReplicaExpiryReplayTests : ServerUnitTestBase
         await leader.Committer.CommitSetAsync(NewOperationId(), CacheName, Key, entry, token);
         var anchor = (await StatusAsync(registry, token)).CommitIndex;
         var snapshot = new List<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)>();
-        var capture = new LocalCacheSnapshotCapture(leader.Physical, CacheExpiryAuthority.CommittedRecords);
+        var capture = new CacheSnapshotCapture(leader.Physical, CacheExpiryAuthority.CommittedRecords);
         await capture.CaptureEntriesAsync(snapshot, reference.GetUtcNow().UtcDateTime, token);
         var (key, original) = await Assert.That(snapshot).HasSingleItem();
         reference.Advance(Ttl - TimeSpan.FromSeconds(1));
@@ -53,10 +55,10 @@ public sealed class ReplicaExpiryReplayTests : ServerUnitTestBase
 
         _ = await Assert.That(registry.TryGetLog("n1", out var log)).IsTrue();
         var replicaClock = new FakeTimeProvider(reference.GetUtcNow().AddSeconds(offset));
-        var physical = new NodeCache<StoredValue>(replicaClock, null, expiry: CacheExpiryAuthority.CommittedRecords);
+        ICacheOwner<StoredValue> physical = new AcorinCacheAdapter<StoredValue>(new NodeCache<SlotValue>(replicaClock, null, expiry: DeadlineAuthority.CommittedRecords), replicaClock);
         await physical.InsertRecoveryAsync(key, original, token);
         _ = await Assert.That(physical.GetValue(key, token).Found).IsTrue();
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         var replay = new ReplicaGroupApplier(local, NullLogger.Instance, "n1", "n2");
         await replay.CatchUpAsync(log!, anchor, tombstone, token);
         _ = await Assert.That(physical.GetValue(key, token).Found).IsFalse();

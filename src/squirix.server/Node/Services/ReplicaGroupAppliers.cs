@@ -8,7 +8,6 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Replication;
@@ -46,7 +45,7 @@ internal sealed class ReplicaGroupAppliers
         IServerLogger<ReplicaGroupAppliers> log,
         ReplicationMetrics metrics,
         INodeLocator? owners = null,
-        ILocalCacheSnapshotReader<StoredValue>? snapshot = null)
+        ICacheSnapshotReader<StoredValue>? snapshot = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(local);

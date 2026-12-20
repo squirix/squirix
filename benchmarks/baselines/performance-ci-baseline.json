@@ -201,9 +201,7 @@
         "*SnapshotLoadBenchmarks.LoadSmall100KAsync",
         "*SnapshotLoadBenchmarks.LoadJson100KAsync",
         "*JournalRecoveryScanBenchmarks.DetermineNextSequence",
-        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 16)",
-        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 128)",
-        "*KeyValidationBenchmarks.ValidateKey(KeyLength: 1024)",
+        "*KeyValidationBenchmarks.ValidateKey*",
         "*KeyValidationBenchmarks.ForCacheRepeatedName(KeyLength: 16)"
       ],
       "cases": [
@@ -249,6 +247,10 @@
           "name": "JournalRecoveryScanBenchmarks.DetermineNextSequence",
           "checkTime": true,
           "warnOnTime": true
+        },
+        {
+          "name": "KeyValidationBenchmarks.ValidateKey(KeyLength=14)",
+          "checkTime": true
         },
         {
           "name": "KeyValidationBenchmarks.ValidateKey(KeyLength=16)",

@@ -111,7 +111,7 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
         _ => throw new ArgumentOutOfRangeException(nameof(denial), denial, "Unsupported failover denial."),
     };
 
-    private async Task RunStaticGroupsAsync(CancellationTokenSource stopping)
+    private Task RunStaticGroupsAsync(CancellationTokenSource stopping)
     {
         var groupIds = _registry.GroupIds;
         var loops = new List<Task>(groupIds.Count);
@@ -123,7 +123,7 @@ internal sealed class ReplicaElectionService : NodeWorkerBase
                 ReplicaElectionLog.ReplicaElectionNoLog(_log, groupIds[i]);
         }
 
-        await ReplicaGroupLoops.AwaitAllAsync(loops, stopping).ConfigureAwait(false);
+        return ReplicaGroupLoops.AwaitAllAsync(loops, stopping);
     }
 
     private Task StartDynamicElectionAsync(string groupId, CancellationToken token)

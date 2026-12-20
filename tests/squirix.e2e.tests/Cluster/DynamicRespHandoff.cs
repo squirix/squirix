@@ -510,12 +510,12 @@ internal static class DynamicRespHandoff
     private static ServerProcess ThrowUnknownLeader() =>
         throw new InvalidOperationException("The moved slot leader was not provisioned.");
 
-    private static async Task SaveAsync(string directory, int replicas, JsonObject evidence, CancellationToken token)
+    private static Task SaveAsync(string directory, int replicas, JsonObject evidence, CancellationToken token)
     {
         var results = Environment.GetEnvironmentVariable("SQUIRIX_DYNAMIC_TEST_RESULTS") ?? directory;
         _ = Directory.CreateDirectory(results);
         var path = Path.Join(results, replicas.ToString(CultureInfo.InvariantCulture) + "-replicas-resp-handoff.json");
-        await File.WriteAllTextAsync(path, evidence.ToJsonString(), token);
+        return File.WriteAllTextAsync(path, evidence.ToJsonString(), token);
     }
 
     private static class RouteConvergence

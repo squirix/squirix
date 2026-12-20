@@ -5,14 +5,18 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ProtocolModel;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Disk;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
-using Squirix.Server.LocalCache.Acorin;
+using Squirix.Server.Logging;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit.Logging;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -42,9 +46,9 @@ public sealed class SlotInventoryConformanceTests
     public async Task ServerInventoryTraceMatchesModel(bool indexed, bool keyed, CancellationToken token)
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        using var payloads = keyed ? PayloadStore.Create() : null;
-        var cache = NewCache(clock, indexed, payloads);
-        var applied = new ClientCache<StoredValue>(cache, cache);
+        using var payloads = keyed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
+        ICacheOwner<StoredValue> cache = NewCache(clock, indexed, payloads);
+        var applied = new RequestCacheAdapter<StoredValue>(cache);
         var model = new SlotInventoryTrace();
         var deadline = clock.GetUtcNow().AddSeconds(2).UtcDateTime.Ticks;
         var a = new SlotInventoryTraceEntry(MovedSlot, "alpha", FirstKey, 10, 1, deadline);
@@ -74,12 +78,12 @@ public sealed class SlotInventoryConformanceTests
         model.Remove(a.Slot, a.Namespace, a.Key);
         await VerifyImageAsync(cache, model, "remove and committed expiry", token);
 
-        using var restartedPayloads = keyed ? PayloadStore.Create() : null;
-        var restarted = NewCache(clock, indexed, restartedPayloads);
+        using var restartedPayloads = keyed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
+        ICacheOwner<StoredValue> restarted = NewCache(clock, indexed, restartedPayloads);
         foreach (var row in checkpoint)
             await RestoreAsync(restarted, row, token);
 
-        var replay = new ClientCache<StoredValue>(restarted, restarted);
+        var replay = new RequestCacheAdapter<StoredValue>(restarted);
         await ApplyDeleteAsync(replay, b, 6, token);
         await ApplyDeleteAsync(replay, a, 7, token);
         await VerifyImageAsync(restarted, model, "restored image and committed suffix", token);
@@ -109,17 +113,17 @@ public sealed class SlotInventoryConformanceTests
         _ = await Assert.That(state.ExportResolved(out _, 6, OtherSlot)[0].OperationId).IsEqualTo("outside");
     }
 
-    private static NodeCache<StoredValue> NewCache(TimeProvider clock, bool indexed, PayloadStore? payloads) =>
-        new(clock, null, (payloads, indexed), expiry: CacheExpiryAuthority.CommittedRecords);
+    private static AcorinCacheAdapter<StoredValue> NewCache(TimeProvider clock, bool indexed, PayloadStore? payloads) =>
+        new(new NodeCache<SlotValue>(clock, null, (payloads, indexed), expiry: DeadlineAuthority.CommittedRecords), clock, payloads);
 
     private static async Task VerifyImageAsync(
-        NodeCache<StoredValue> cache, SlotInventoryTrace model, string checkpoint, CancellationToken token)
+        ICacheOwner<StoredValue> cache, SlotInventoryTrace model, string checkpoint, CancellationToken token)
     {
         var actual = await CaptureAsync(cache, token);
         _ = await Assert.That(model.Accepts(MovedSlot, actual)).IsTrue().Because(checkpoint);
     }
 
-    private static async Task<SlotInventoryTraceEntry[]> CaptureAsync(NodeCache<StoredValue> cache, CancellationToken token)
+    private static async Task<SlotInventoryTraceEntry[]> CaptureAsync(ICacheOwner<StoredValue> cache, CancellationToken token)
     {
         var rows = new List<SlotInventoryTraceEntry>();
         await foreach (var image in ReplicaSourceImageCopy.EnumerateImageEntriesAsync(cache, Interval, token))
@@ -150,7 +154,7 @@ public sealed class SlotInventoryConformanceTests
     }
 
     private static async Task ApplyAndVerifyAsync(
-        (NodeCache<StoredValue> Physical, ClientCache<StoredValue> Client, SlotInventoryTrace Model) context,
+        (ICacheOwner<StoredValue> Physical, IRequestCache<StoredValue> Client, SlotInventoryTrace Model) context,
         SlotInventoryTraceEntry row,
         ulong index,
         string checkpoint,
@@ -161,7 +165,7 @@ public sealed class SlotInventoryConformanceTests
         await VerifyImageAsync(context.Physical, context.Model, checkpoint, token);
     }
 
-    private static Task ApplyWriteAsync(ClientCache<StoredValue> cache, SlotInventoryTraceEntry row, ulong index, CancellationToken token)
+    private static Task ApplyWriteAsync(IRequestCache<StoredValue> cache, SlotInventoryTraceEntry row, ulong index, CancellationToken token)
     {
         var entry = MakeEntry(row);
         var request = Record(row, index, ReplicaMutationKinds.Set) with
@@ -172,7 +176,7 @@ public sealed class SlotInventoryConformanceTests
         return ReplicaCacheApplier.ApplyAsync(cache, in request, token);
     }
 
-    private static Task ApplyDeleteAsync(ClientCache<StoredValue> cache, SlotInventoryTraceEntry row, ulong index, CancellationToken token)
+    private static Task ApplyDeleteAsync(IRequestCache<StoredValue> cache, SlotInventoryTraceEntry row, ulong index, CancellationToken token)
     {
         var request = Record(row, index, row.Deadline != 0 ? ReplicaMutationKinds.Expire : ReplicaMutationKinds.Remove);
         return ReplicaCacheApplier.ApplyAsync(cache, in request, token);
@@ -194,7 +198,7 @@ public sealed class SlotInventoryConformanceTests
         0,
         0);
 
-    private static ValueTask RestoreAsync(NodeCache<StoredValue> cache, SlotInventoryTraceEntry row, CancellationToken token) =>
+    private static ValueTask RestoreAsync(ICacheOwner<StoredValue> cache, SlotInventoryTraceEntry row, CancellationToken token) =>
         cache.InsertRecoveryAsync(new CacheKey(row.Namespace, row.Key), MakeEntry(row), token);
 
     private static NodeCacheEntry<StoredValue> MakeEntry(SlotInventoryTraceEntry row) =>

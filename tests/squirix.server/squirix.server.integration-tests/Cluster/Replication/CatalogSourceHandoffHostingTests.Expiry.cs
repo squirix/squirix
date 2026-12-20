@@ -7,6 +7,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -187,7 +188,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
             var request = new FollowerLogAppendRequest("leader", entries[^1].Term, 0, 0, 0, entries);
             _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
             _ = await Assert.That((await log.AdvanceCommitAsync(committed, token)).Success).IsTrue();
-            var local = node.Services.Require<OwnerLocalCache>().Value;
+            var local = node.Services.Require<OwnerCache>().Value;
             var replay = new ReplicaGroupApplier(local, NullLogger.Instance, source.GroupId, node.Services.Require<CatalogHostState>().LocalNodeId)
             {
                 ReplicaGroup = source.Applier.ReplicaGroup,
@@ -195,17 +196,17 @@ public sealed partial class CatalogSourceHandoffHostingTests
                 SourceAuthority = new ReplicaSourceAuthority(),
                 SourceRetirement = source.Applier.SourceRetirement,
             };
-            var before = await local.GetEntryAsync(Cache, HandoffExpiry.Key, token);
+            var before = await local.GetEntryAsync(new CacheKey(Cache, HandoffExpiry.Key), token);
             _ = await Assert.That(before?.ReplicaOrigin.Group == destination).IsTrue();
             _ = await Assert.That(StoredValueProbe.Text(before?.Value)).IsEqualTo(Fresh);
             var partial = replay.CatchUpAsync(log, index - 1, index, token);
             _ = await NodeAsyncAssert.ThrowsAsync<ReplicaUnseededException>(partial, TimeSpan.FromSeconds(10), TimeProvider.System, token);
             _ = await Assert.That(replay.AppliedIndex).IsEqualTo(index - 1);
-            _ = await Assert.That((await local.GetEntryAsync(Cache, HandoffExpiry.Key, token))?.Version).IsEqualTo(before!.Version);
+            _ = await Assert.That((await local.GetEntryAsync(new CacheKey(Cache, HandoffExpiry.Key), token))?.Version).IsEqualTo(ThrowHelper.Required(before, "Missing entry.").Version);
             await replay.CatchUpAsync(log, index - 1, committed, token);
             _ = await Assert.That(replay.AppliedIndex).IsEqualTo(committed);
-            var after = await local.GetEntryAsync(Cache, HandoffExpiry.Key, token);
-            _ = await Assert.That(after?.Version).IsEqualTo(before.Version);
+            var after = await local.GetEntryAsync(new CacheKey(Cache, HandoffExpiry.Key), token);
+            _ = await Assert.That(after?.Version).IsEqualTo(ThrowHelper.Required(before, "Missing entry.").Version);
             _ = await Assert.That(StoredValueProbe.Text(after?.Value)).IsEqualTo(Fresh);
         }
     }

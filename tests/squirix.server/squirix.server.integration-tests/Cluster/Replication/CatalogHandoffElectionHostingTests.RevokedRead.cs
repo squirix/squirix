@@ -95,7 +95,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             private static async Task<Pending> ConfirmAsync(Authority source, Keys key, ulong epoch, CancellationToken token)
             {
                 var services = source.App.Services;
-                var cache = new ReplicatedCache(services.Require<OwnerLocalCache>().Value, services.Require<ReplicaGroupCommitters>(), true);
+                var cache = new ReplicatedCache(services.Require<OwnerCache>().Value, services.Require<ReplicaGroupCommitters>(), true);
 
                 // Stop at the production boundary between quorum confirmation and the first access to storage.
                 var hitCall = key.History!.Begin(source, epoch, "Native", "GET", key.Native);

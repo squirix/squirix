@@ -8,6 +8,7 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -160,10 +161,10 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
     private static async Task<(ReplicaRpcHeader Header, ulong Index, ulong Term)> CaptureAsync(ServerApplication third, string group, string key, CancellationToken token)
     {
         var node = third.Services.Require<CatalogHostState>().LocalNodeId;
-        var local = third.Services.Require<OwnerLocalCache>().Value;
+        var local = third.Services.Require<OwnerCache>().Value;
         await (local, key).WaitUntilValueAsync(
             static async (state, stopping) => string.Equals(
-                StoredValueProbe.Text((await state.local.GetEntryAsync("default", state.key, stopping))?.Value), "catalog-ready", StringComparison.Ordinal),
+                StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.key), stopping))?.Value), "catalog-ready", StringComparison.Ordinal),
             TimeSpan.FromSeconds(10),
             token);
         _ = await Assert.That(third.Services.Require<ReplicaGroupRegistry>().TryGetLog(group, out var log)).IsTrue();

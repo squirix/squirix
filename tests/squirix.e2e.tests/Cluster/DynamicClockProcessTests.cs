@@ -153,7 +153,7 @@ public sealed class DynamicClockProcessTests
         return new Recovery(observed, recoveredDeadline, after.Entry.Value!, removed, deleted, recreated.Entry.Value!, verified);
     }
 
-    private static async Task SaveAsync(
+    private static Task SaveAsync(
         string directory,
         (string[] Voters, string Group, ulong Epoch) placement,
         ((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Replacement) fault,
@@ -198,7 +198,7 @@ public sealed class DynamicClockProcessTests
             ["recreatedUnskewedUtc"] = observations.Recovered.Verified,
         };
         var name = string.Create(CultureInfo.InvariantCulture, $"rf{placement.Voters.Length}-clock-expiry.json");
-        await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
+        return File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
     }
 
     private sealed record Refusal(DateTime At, string Status, string Detail);

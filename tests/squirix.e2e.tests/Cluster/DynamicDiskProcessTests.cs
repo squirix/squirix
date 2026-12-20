@@ -88,7 +88,7 @@ public sealed class DynamicDiskProcessTests
         return size;
     }
 
-    private static async Task SaveAsync(
+    private static Task SaveAsync(
         string directory,
         (int Width, string Group, ulong Epoch) placement,
         ((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Replacement) fault,
@@ -109,6 +109,6 @@ public sealed class DynamicDiskProcessTests
             ["replacementTerm"] = fault.Replacement.Term,
         };
         var name = string.Create(CultureInfo.InvariantCulture, $"rf{placement.Width}-active-disk-loss.json");
-        await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
+        return File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
     }
 }

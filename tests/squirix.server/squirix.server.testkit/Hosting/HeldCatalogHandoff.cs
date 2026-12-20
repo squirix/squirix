@@ -320,7 +320,7 @@ internal sealed class HeldCatalogHandoff
         if (source.Applier.SourceAuthority?.Read(_slot.Slot)?.Frozen is not { } freeze)
             throw new InvalidOperationException("The committed freeze did not reach the elected source.");
 
-        var entry = await host.Services.Require<OwnerLocalCache>().Value.GetEntryAsync(cache, key, token) ??
+        var entry = await host.Services.Require<OwnerCache>().Value.GetEntryAsync(new CacheKey(cache, key), token) ??
             ThrowHelper.Throw<NodeCacheEntry<StoredValue>>(new InvalidOperationException("The frozen source does not contain the acknowledged value."));
         var image = new ReplicaHandoffImageItem(new ReplicaStateEntry(cache, Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0));
         var chunk = new ReplicaTargetStageRecord(1, _catalog.Current!.ClusterId, default, ReplicaTargetStageAction.Chunk, freeze.Intent, freeze.Position, Payload: ReplicaHandoffImageCodec.Encode(in image));

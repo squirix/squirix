@@ -543,13 +543,10 @@ internal static class ReplicaGroupCommitterCommits
         return await log.ReadTargetStageAsync(slot, status.CommitIndex, token).ConfigureAwait(false);
     }
 
-    private static async Task FlushActivationAsync(ReplicaGroupCommitter owner, IFollowerLog log, ulong index, CancellationToken token)
-    {
-        if (owner.Applier.AppliedIndex < index || owner.HandoffDurability is not { } durability)
-            throw new InvalidOperationException("The target has not durably applied the activation.");
-
-        await owner.Applier.FlushAsync(log, durability, token).ConfigureAwait(false);
-    }
+    private static Task FlushActivationAsync(ReplicaGroupCommitter owner, IFollowerLog log, ulong index, CancellationToken token) =>
+        owner.Applier.AppliedIndex >= index && owner.HandoffDurability is { } durability
+            ? owner.Applier.FlushAsync(log, durability, token)
+            : throw new InvalidOperationException("The target has not durably applied the activation.");
 
     private static ReplicaTargetStageState? AlreadyActivated(ReplicaTargetStageState? state, ReplicaTargetStageRecord command) =>
         state is { IsTerminal: true, IsAborted: false } && state.Intent == command.Intent && state.ActivationDecisionIndex == command.ActivationDecisionIndex

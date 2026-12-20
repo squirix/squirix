@@ -2,13 +2,14 @@ using System;
 using System.Globalization;
 using System.Threading;
 using BenchmarkDotNet.Attributes;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Core;
 using Squirix.Server.Utils;
 
 namespace Squirix.Server.Benchmarks;
 
 /// <summary>
-/// Cost of one local expiry sweep pass under <see cref="CacheExpiryAuthority.LocalClock" />: the work follows the due entries, not the
+/// Cost of one local expiry sweep pass under <see cref="DeadlineAuthority.LocalClock" />: the work follows the due entries, not the
 /// stored ones, so the cost stays flat in <see cref="Stored" /> when nothing is due.
 /// </summary>
 [MemoryDiagnoser]

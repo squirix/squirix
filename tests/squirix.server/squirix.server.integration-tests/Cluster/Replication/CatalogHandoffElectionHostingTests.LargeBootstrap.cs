@@ -7,6 +7,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
@@ -140,8 +141,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             using var channel = CreateBinaryChannel(transfer.Target.Address);
             _ = await Assert.That((await new CacheWireClient(channel).RemoveAsync(request, cancellationToken: token)).Removed).IsTrue();
             await VerifyValueAsync(transfer.Target.Address, request.Key, "recreated", token);
-            var local = learner.Services.Require<OwnerLocalCache>().Value;
-            _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync(request.CacheName, request.Key, token))?.Value)).IsEqualTo("recreated");
+            var local = learner.Services.Require<OwnerCache>().Value;
+            _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync(new CacheKey(request.CacheName, request.Key), token))?.Value)).IsEqualTo("recreated");
             await moved.Image.VerifyAsync(learner, moved.Group, token);
         }
 

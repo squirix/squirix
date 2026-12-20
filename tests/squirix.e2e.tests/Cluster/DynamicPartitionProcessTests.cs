@@ -223,7 +223,7 @@ public sealed class DynamicPartitionProcessTests
         _ = await Assert.That(routing).IsTrue().Because(reason ?? "The isolated RESP node closed the connection.");
     }
 
-    private static async Task SaveAsync(
+    private static Task SaveAsync(
         string directory,
         (int Width, string Group, ulong Epoch) placement,
         ((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Successor, (Uri Endpoint, ulong Term) Recovered) fault,
@@ -258,7 +258,7 @@ public sealed class DynamicPartitionProcessTests
         }
 
         var name = string.Create(CultureInfo.InvariantCulture, $"rf{placement.Width}-admitted-peer-partition.json");
-        await File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
+        return File.WriteAllTextAsync(Path.Join(results, name), summary.ToJsonString(), token);
     }
 
     private sealed record Rotation((Uri Endpoint, ulong Term) Victim, (Uri Endpoint, ulong Term) Replacement);

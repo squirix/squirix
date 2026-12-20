@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
@@ -18,14 +17,14 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Applies an exact committed target image while the interval is still fenced from clients.</summary>
 internal sealed class ReplicaTargetActivation
 {
-    private readonly ILogicalNamespacedCache<StoredValue> _local;
-    private readonly ILocalCacheSnapshotReader<StoredValue> _snapshot;
+    private readonly IRequestCache<StoredValue> _local;
+    private readonly ICacheSnapshotReader<StoredValue> _snapshot;
     private readonly Func<string, ulong?> _sourceApplied;
     private readonly ISlotEpochAuthority _epochs;
 
     internal ReplicaTargetActivation(
-        ILogicalNamespacedCache<StoredValue> local,
-        ILocalCacheSnapshotReader<StoredValue> snapshot,
+        IRequestCache<StoredValue> local,
+        ICacheSnapshotReader<StoredValue> snapshot,
         Func<string, ulong?> sourceApplied,
         ISlotEpochAuthority epochs)
     {
@@ -128,7 +127,7 @@ internal sealed class ReplicaTargetActivation
         if (!JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(entry.Payload.Span, entry.ExpiresUtcTicks, out var restored, out _) || restored == null)
             throw new InvalidDataException("A staged handoff entry is not a readable cache value.");
 
-        await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, entry.CacheName, key, restored.MoveToReplica(in origin), null, token).ConfigureAwait(false);
+        await ReplicaCacheApplier.SetReplicaEntryAsync(_local, string.Empty, new CacheKey(entry.CacheName, key), restored.MoveToReplica(in origin), null, token).ConfigureAwait(false);
     }
 
     private async Task RemoveAbsentAsync(
@@ -146,7 +145,7 @@ internal sealed class ReplicaTargetActivation
             if (HandoffInterval.Contains(command.Intent, key.Namespace, bytes) &&
                 !ReplicaSourceRetirement.RetiredDuringRecovery(retirements, command.Position.Index, key.Namespace, bytes) &&
                 CanApply(command, key.Namespace, key.Key))
-                _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, string.Empty, key.Namespace, key.Key, token).ConfigureAwait(false);
+                _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, string.Empty, key, token).ConfigureAwait(false);
         }
     }
 }

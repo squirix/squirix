@@ -6,7 +6,6 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Core;
 using Squirix.Server.Errors;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
@@ -19,16 +18,16 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
 {
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
-    private readonly ILocalCacheOwner<StoredValue> _reader;
+    private readonly ICacheOwner<StoredValue> _reader;
     private readonly INodeLocator _owners;
     private readonly ReplicatedCache _cache;
 
     internal CatalogKeyScan(
         CatalogHostState catalog,
         ReplicaGroupCommitters committers,
-        ILocalCacheOwner<StoredValue> reader,
+        ICacheOwner<StoredValue> reader,
         INodeLocator owners,
-        ILogicalNamespacedCache<StoredValue> local)
+        IRequestCache<StoredValue> local)
     {
         _catalog = catalog;
         _committers = committers;
@@ -92,21 +91,21 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
     {
         var limit = int.CreateChecked(request.Limit);
         var page = new ClusterScanResponse { Revision = request.Revision, AfterKey = request.AfterKey };
-        await foreach (var key in _reader.Inventory.EnumerateScanKeysAsync(cacheName, request.AfterKey, token).ConfigureAwait(false))
+        await foreach (var rawKey in _reader.Inventory.EnumerateScanKeysAsync(cacheName, request.AfterKey, token).ConfigureAwait(false))
         {
-            if (!string.Equals(_owners.GetOwner(cacheName, key.Key), request.GroupId, StringComparison.Ordinal))
+            if (!string.Equals(_owners.GetOwner(cacheName, rawKey), request.GroupId, StringComparison.Ordinal))
                 continue;
 
-            leader.Applier.SourceAuthority?.RequireServing(cacheName, key.Key);
+            leader.Applier.SourceAuthority?.RequireServing(cacheName, rawKey);
             if (page.Keys.Count == limit)
             {
                 page.More = true;
                 break;
             }
 
-            page.AfterKey = key.Key;
-            if (await _cache.GetEntryAsync(cacheName, key.Key, null, token).ConfigureAwait(false) != null)
-                page.Keys.Add(key.Key);
+            page.AfterKey = rawKey;
+            if (await _cache.GetEntryAsync(new CacheKey(cacheName, rawKey), token).ConfigureAwait(false) != null)
+                page.Keys.Add(rawKey);
         }
 
         return page;

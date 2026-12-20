@@ -4,9 +4,10 @@ using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin.Layout;
 using Squirix.Server.Attributes;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Storage.Codecs;
 using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
@@ -72,9 +73,9 @@ public sealed class CacheEntryCodecTests : ServerUnitTestBase
         var moved = original.MoveToReplica(in second).MoveToReplica(in third);
         var read = new CacheEntryRead<string>(moved.Value, moved.Version, moved.ExpiresUtc, moved.Tags)
         {
-            ReplicaOrigin = moved.ReplicaOrigin,
-            InheritedVersion = moved.InheritedVersion,
-        }.ToEntry();
+            ReplicaOrigin = AcorinConversions.ToEntryOrigin(moved.ReplicaOrigin),
+            InheritedVersion = AcorinConversions.ToEntryInherited(moved.InheritedVersion),
+        }.ToCoreEntry();
         var encoded = new byte[CacheEntryCodec.ComputeEncodedLength(read)];
         CacheEntryCodec.Write(read, encoded);
         _ = await Assert.That(CacheEntryCodec.TryRead<string>(encoded, out var restored, out var consumed)).IsTrue();

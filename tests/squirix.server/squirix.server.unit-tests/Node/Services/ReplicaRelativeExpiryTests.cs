@@ -35,7 +35,7 @@ public sealed class ReplicaRelativeExpiryTests : ServerUnitTestBase
     {
         var cache = new StubCache();
         var factory = Create(cache, skew, true, NullLogger.Instance);
-        await cache.SetEntryAsync("seed", "cache", "existing", Entry("old"), token);
+        await cache.SetEntryAsync("seed", new CacheKey("cache", "existing"), Entry("old"), token);
         var set = factory.PrepareSet("set", "cache", "a", Expiring(), 1);
         var add = await factory.PrepareTryAddAsync("add", "cache", "b", Expiring(), 2, token);
         var touch = await factory.PrepareTouchAsync("touch", "cache", "existing", Lifetime, 3, token);

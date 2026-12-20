@@ -6,9 +6,11 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -76,13 +78,13 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
         _ = await Assert.That(registry.TryGetLog(group, out var log)).IsTrue();
         await VerifyOutcomeAsync(log!.Idempotency);
         long bytesRestored = 0;
-        var cache = blank.Services.Require<OwnerLocalCache>().Value;
+        var cache = blank.Services.Require<OwnerCache>().Value;
         for (var index = 0; index < Markers.Length; index++)
         {
             var key = Key(Tag, index);
-            var entry = await cache.GetEntryAsync(Cache, key, token);
+            var entry = await cache.GetEntryAsync(new CacheKey(Cache, key), token);
             _ = await Assert.That(entry?.ExpiresUtc).IsEqualTo(Expiry).Because(key);
-            var bytes = entry!.Value.Bytes;
+            var bytes = ThrowHelper.Required(entry, "Missing restored entry.").Value.Bytes;
             bytesRestored += bytes.Length;
             _ = await Assert.That(bytes.Length).IsEqualTo(Payload).Because(key);
             _ = await Assert.That(bytes.AsSpan().IndexOfAnyExcept(byte.CreateChecked(Markers[index]))).IsEqualTo(-1).Because(key);

@@ -141,10 +141,10 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
             var final = (await log!.GetStatusAsync(cancellationToken)).VotingConfiguration!;
             _ = await Assert.That((promotion!.ConfigurationIndex, promotion.ConfigurationTerm)).IsEqualTo((final.Index, final.Term));
             var key = KeyInRange(in range, "suffix");
-            var local = resumed.Services.Require<OwnerLocalCache>().Value;
+            var local = resumed.Services.Require<OwnerCache>().Value;
             await (local, key).WaitUntilValueAsync(
                 static async (state, token) =>
-                    string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync("default", state.key, token))?.Value), "catalog-ready", StringComparison.Ordinal),
+                    string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.key), token))?.Value), "catalog-ready", StringComparison.Ordinal),
                 cancellationToken);
             if (image != null)
                 await image.VerifyAsync(resumed, groupId, cancellationToken);
@@ -310,8 +310,8 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         var learner = installed!;
         var status = await learner.GetStatusAsync(token);
         var nodeId = hosts.Candidate.Services.Require<TopologyOptions>().NodeId;
-        var local = hosts.Candidate.Services.Require<OwnerLocalCache>().Value;
-        _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync("default", data.SnapshotKey, token))?.Value)).IsEqualTo("catalog-ready");
+        var local = hosts.Candidate.Services.Require<OwnerCache>().Value;
+        _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync(new CacheKey("default", data.SnapshotKey), token))?.Value)).IsEqualTo("catalog-ready");
         if (data.Large != null)
             await data.Large.VerifyAsync(hosts.Candidate, id, learner, token);
 
@@ -320,7 +320,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         await (learner, status.CommitIndex, local, suffixKey).WaitUntilValueAsync(
             static async (state, cancellationToken) =>
                 (await state.learner.GetStatusAsync(cancellationToken)).CommitIndex > state.CommitIndex &&
-                string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync("default", state.suffixKey, cancellationToken))?.Value), "catalog-ready", StringComparison.Ordinal),
+                string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.suffixKey), cancellationToken))?.Value), "catalog-ready", StringComparison.Ordinal),
             token);
 
         await VerifyCatchUpBarrierAsync(hosts, data.Range.GroupId, learner, token);

@@ -233,7 +233,7 @@ internal sealed class ReplicaStateTransfers
             CeilingChecked = true,
             Replies = reply => committer.Election?.ObserveHigherTerm(reply.Term),
         };
-        var result = await stream.RunAsync(snapshot, _entries, token).ConfigureAwait(false);
+        var result = await stream.RunAsync(in snapshot, _entries, token).ConfigureAwait(false);
         UpdateCooldown(committer.GroupId, learner, in result, clock);
         _metrics?.ReportTransfer(committer.Probe.SelfId, committer.GroupId, ReplicaTransferOutcomeNames.Of(result.Outcome), result.Reason);
         return result.Outcome == ReplicaTransferOutcome.Transferred;

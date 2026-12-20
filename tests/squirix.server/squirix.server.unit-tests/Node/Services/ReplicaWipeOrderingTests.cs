@@ -141,7 +141,7 @@ public sealed class ReplicaWipeOrderingTests : ServerUnitTestBase
         {
             if (pendingWipe)
             {
-                await storage.Cache.SetEntryAsync(NewOperationId(), "cache", key, Entry("obsolete"), null, (true, null), token);
+                await storage.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", key), Entry("obsolete"), null, (true, null), token);
                 _ = await Assert.That(await old.WipeStepAsync(source, 10, token)).IsEqualTo(ReplicaWipeStep.JournalBusy);
                 busy = false;
                 await RetryPendingWipeAsync((old, source), (current, target), owners, (storage, key), token);
@@ -206,18 +206,19 @@ public sealed class ReplicaWipeOrderingTests : ServerUnitTestBase
         return image;
     }
 
-    private static ILogicalNamespacedCache<StoredValue> PauseReplicaApply(
+    private static IRequestCache<StoredValue> PauseReplicaApply(
         FusedWriteHarness storage,
         (string Namespace, string Key) key,
         (TaskCompletionSource Entered, TaskCompletionSource Release) gate)
     {
-        var paused = ILogicalNamespacedCache<StoredValue>.Mock(MockBehavior.Strict);
-        _ = paused.SetEntryAsync(Arg.Any<string>(), key.Namespace, key.Key, Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>())
-            .ReturnsAsync(async (operationId, cacheName, actualKey, entry, length, stopping) =>
+        var paused = IRequestCache<StoredValue>.Mock(MockBehavior.Strict);
+        _ = paused.SetEntryAsync(Arg.Any<string>(), new CacheKey(key.Namespace, key.Key), Arg.Any<NodeCacheEntry<StoredValue>>(), Arg.Any<int?>(), Arg.Any<CancellationToken>(), Arg.Any<ICacheRequestContext?>())
+            .ReturnsAsync(async (operationId, actualKey, entry, length, stopping, request) =>
             {
+                _ = await Assert.That(request).IsNull();
                 _ = gate.Entered.TrySetResult();
                 await gate.Release.Task.WaitAsync(stopping);
-                await storage.Cache.SetEntryAsync(operationId, cacheName, actualKey, entry, length, (true, null), stopping);
+                await storage.Cache.SetEntryAsync(operationId, actualKey, entry, length, (true, null), stopping);
             });
         return paused.Object;
     }

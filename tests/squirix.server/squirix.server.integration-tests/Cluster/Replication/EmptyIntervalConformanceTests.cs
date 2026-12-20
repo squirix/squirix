@@ -3,10 +3,12 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.ProtocolModel;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -78,7 +80,7 @@ public sealed class EmptyIntervalConformanceTests
     {
         using var directory = new TempDirectory("empty-interval-source");
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var cache = NewCache(clock);
+        ICacheOwner<StoredValue> cache = NewCache(clock);
         await using var log = Open(directory, Source, clock);
         await log.OpenSeededAsync(token);
         await InsertAsync(cache, Neighbor, null, token);
@@ -99,7 +101,7 @@ public sealed class EmptyIntervalConformanceTests
     public async Task PlannerAppliesKeyAndByteLimits(CancellationToken token)
     {
         using var directory = new TempDirectory("handoff-planning-budget");
-        var cache = NewCache(TimeProvider.System);
+        ICacheOwner<StoredValue> cache = NewCache(TimeProvider.System);
         await using var log = Open(directory, Source, TimeProvider.System);
         await log.OpenSeededAsync(token);
         var value = new NodeCacheEntry<StoredValue>(StoredValue.FromBinary(new byte[160 * 1024]), 1);
@@ -157,7 +159,7 @@ public sealed class EmptyIntervalConformanceTests
     }
 
     private static async Task PrepareSourceEvidenceAsync(
-        SourceEvidence evidence, NodeCache<StoredValue> cache, FollowerLog log, DateTime now, CancellationToken token)
+        SourceEvidence evidence, ICacheOwner<StoredValue> cache, FollowerLog log, DateTime now, CancellationToken token)
     {
         if (evidence == SourceEvidence.NotRebuilt)
             return;
@@ -224,11 +226,11 @@ public sealed class EmptyIntervalConformanceTests
 
     private static async Task AssertEmptyImageApplicationAsync(FollowerLog log, ReplicaTargetStageRecord activate, CancellationToken token)
     {
-        var cache = NewCache(TimeProvider.System);
+        ICacheOwner<StoredValue> cache = NewCache(TimeProvider.System);
         await InsertAsync(cache, Selected, null, token);
         await InsertAsync(cache, Neighbor, null, token);
         var catalog = new ActivationAuthority();
-        var activation = new ReplicaTargetActivation(new ClientCache<StoredValue>(cache, cache), cache, static _ => null, catalog);
+        var activation = new ReplicaTargetActivation(new RequestCacheAdapter<StoredValue>(cache), cache, static _ => null, catalog);
 
         _ = await NodeAsyncAssert.ThrowsAsync<ReplicaUnseededException>(
             activation.ApplyAsync(log, activate, [], token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
@@ -270,10 +272,10 @@ public sealed class EmptyIntervalConformanceTests
         return new FollowerLog(directory, name, GroupComposition.Create(name), NullLogger<FollowerLog>.Instance, clock);
     }
 
-    private static NodeCache<StoredValue> NewCache(TimeProvider clock) =>
-        new(clock, null, (null, true), expiry: CacheExpiryAuthority.CommittedRecords);
+    private static AcorinCacheAdapter<StoredValue> NewCache(TimeProvider clock) =>
+        new(new NodeCache<SlotValue>(clock, null, (null, true), expiry: DeadlineAuthority.CommittedRecords), clock);
 
-    private static ValueTask InsertAsync(NodeCache<StoredValue> cache, string key, DateTime? expires, CancellationToken token) =>
+    private static ValueTask InsertAsync(ICacheOwner<StoredValue> cache, string key, DateTime? expires, CancellationToken token) =>
         cache.InsertRecoveryAsync(new CacheKey(Cache, key), new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(42), 1, expires), token);
 
     private sealed class ActivationAuthority : ISlotEpochAuthority

@@ -13,6 +13,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.Errors;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
@@ -541,10 +542,10 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
         {
             var clock = ThrowHelper.Required(hosts.Leader.Services.Require<TimeProvider>() as AdjustableClock, "Expected an adjustable clock.");
             var peer = ThrowHelper.Required(hosts.Peer.Services.Require<TimeProvider>() as AdjustableClock, "Expected an adjustable clock.");
-            var local = hosts.Leader.Services.Require<OwnerLocalCache>().Value;
-            var stored = await local.GetEntryAsync(Cache, Key, token);
+            var local = hosts.Leader.Services.Require<OwnerCache>().Value;
+            var stored = await local.GetEntryAsync(new CacheKey(Cache, Key), token);
             _ = await Assert.That(stored?.ExpiresUtc).IsEqualTo(expiry);
-            var tombstone = ReplicaExpirationOperationId.Create(source.GroupId, Cache, Key, stored!.Version, expiry);
+            var tombstone = ReplicaExpirationOperationId.Create(source.GroupId, Cache, Key, ThrowHelper.Required(stored, "Missing stored entry.").Version, expiry);
             _ = await Assert.That(source.Registry.TryGetLog(source.GroupId, out var log)).IsTrue();
             var prior = (await log!.GetStatusAsync(token)).CommitIndex;
 
@@ -553,7 +554,7 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             {
                 await VerifyUncertainAsync(client, source, token);
                 _ = await Assert.That((await log.GetStatusAsync(token)).CommitIndex).IsEqualTo(prior);
-                _ = await Assert.That((await local.GetEntryAsync(Cache, Key, token))?.Version).IsEqualTo(stored.Version);
+                _ = await Assert.That((await local.GetEntryAsync(new CacheKey(Cache, Key), token))?.Version).IsEqualTo(ThrowHelper.Required(stored, "Missing stored entry.").Version);
                 peer.SetOffset(TimeSpan.FromMinutes(6));
                 await source.ConfirmReadAsync(token);
                 await VerifyMissingAsync(client, token);
@@ -720,8 +721,8 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
         {
             foreach (var host in new[] { hosts.First, hosts.Second })
             {
-                var local = host.Services.Require<OwnerLocalCache>().Value;
-                var entry = await local.GetEntryAsync("default", "0{handoff}", token);
+                var local = host.Services.Require<OwnerCache>().Value;
+                var entry = await local.GetEntryAsync(new CacheKey("default", "0{handoff}"), token);
                 _ = await Assert.That(entry?.ReplicaOrigin.Group == owner).IsTrue();
                 _ = await Assert.That(StoredValueProbe.Text(entry?.Value)).IsEqualTo("catalog-ready");
             }
@@ -1074,9 +1075,9 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             var response = await new CacheWireClient(channel).GetEntryAsync(request, cancellationToken: token);
             _ = await Assert.That((response.Found, response.Entry?.Value?.StringValue)).IsEqualTo((true, "isolated-value"));
             _ = await Assert.That(response.Remaining > TimeSpan.Zero).IsTrue();
-            var stored = await node.Host.Services.Require<OwnerLocalCache>().Value.GetEntryAsync(IsolatedCache, Key, token);
+            var stored = await node.Host.Services.Require<OwnerCache>().Value.GetEntryAsync(new CacheKey(IsolatedCache, Key), token);
             _ = await Assert.That(stored?.ExpiresUtc).IsNotNull();
-            return stored!.ExpiresUtc.GetValueOrDefault();
+            return ThrowHelper.Required(stored, "Missing stored entry.").ExpiresUtc.GetValueOrDefault();
         }
 
         private static ClusterDirectHint DirectHint(ServerApplication host, ReplicaGroupCommitter owner, ulong epoch)

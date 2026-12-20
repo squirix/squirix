@@ -1,9 +1,11 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
@@ -71,11 +73,11 @@ public sealed class ReplicaExpiryElectionTests : ServerUnitTestBase
             _ = await Assert.That(recovered?.ExpiresUtc).IsEqualTo(deadline.UtcDateTime);
     }
 
-    private static (ReplicaGroupCommitter Leader, NodeCache<StoredValue> Physical) Create(
+    private static (ReplicaGroupCommitter Leader, ICacheOwner<StoredValue> Physical) Create(
         ReplicaGroupRegistry registry, string node, FakeTimeProvider clock)
     {
-        var physical = new NodeCache<StoredValue>(clock, null, expiry: CacheExpiryAuthority.CommittedRecords);
-        var local = new ClientCache<StoredValue>(physical, physical);
+        var physical = new AcorinCacheAdapter<StoredValue>(new NodeCache<SlotValue>(clock, null, expiry: DeadlineAuthority.CommittedRecords), clock);
+        var local = new RequestCacheAdapter<StoredValue>(physical);
         var leader = new ReplicaGroupCommitter(
             registry,
             OwnerRouters.Locator("n1", "n2", "n3"),

@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -16,6 +15,7 @@ using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -201,16 +201,16 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         await log.OpenSeededAsync(token);
         var scope = new HandoffInterval(RedisHashSlot.GetSlot(moved), source, Guid.NewGuid(), 1, 3, 4, null, HandoffBoundary.FromKey("cache", "m{replay}"u8));
         var cache = new StubCache();
-        await cache.SetEntryAsync(NewOperationId(), "cache", moved, Entry("latest-on-target"), token);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", moved), Entry("latest-on-target"), token);
         var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, group, "n1") { SourceAuthority = new ReplicaSourceAuthority() };
         if (seededEmpty)
             await applier.CatchUpAsync(log, 0, 0, token);
 
         var through = await AppendRetiredPrefixAsync(log, scope, (moved, stays), laterFreeze, token);
         await applier.CatchUpAsync(log, 0, through, token);
-        var imported = await cache.GetEntryAsync("cache", moved, token);
-        var retained = await cache.GetEntryAsync("cache", stays, token);
-        _ = await Assert.That((Encoding.UTF8.GetString(imported!.Value.Memory.Span), Encoding.UTF8.GetString(retained!.Value.Memory.Span)))
+        var imported = await cache.GetEntryAsync(new CacheKey("cache", moved), token);
+        var retained = await cache.GetEntryAsync(new CacheKey("cache", stays), token);
+        _ = await Assert.That((Encoding.UTF8.GetString(ThrowHelper.Required(imported, "Missing imported entry.").Value.Memory.Span), Encoding.UTF8.GetString(ThrowHelper.Required(retained, "Missing retained entry.").Value.Memory.Span)))
             .IsEqualTo(("latest-on-target", "unmoved-source"));
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(through);
     }
@@ -243,7 +243,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         (string Key, ReplicaEntryOrigin Origin)[] retained = [(target, new ReplicaEntryOrigin(interval.Target, 1)), (returned, new ReplicaEntryOrigin(source, 7)), (unknown, default), (stays, old)];
         await SeedAsync(reclaimed, old);
         var deadline = harness.Clock.GetUtcNow().AddSeconds(1).UtcDateTime;
-        await harness.Cache.SetEntryAsync(NewOperationId(), ns, expired, new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("expired"), ExpiresUtc = deadline, Version = 1, ReplicaOrigin = old }, null, (true, null), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey(ns, expired), new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText("expired"), ExpiresUtc = deadline, Version = 1, ReplicaOrigin = old }, null, (true, null), token);
         harness.Clock.Advance(TimeSpan.FromSeconds(2));
         foreach (var entry in retained)
             await SeedAsync(entry.Key, entry.Origin);
@@ -262,7 +262,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
 
         ValueTask SeedAsync(string key, ReplicaEntryOrigin origin)
         {
-            return harness.Cache.SetEntryAsync(NewOperationId(), ns, key, Entry("identical-value").WithReplicaOrigin(in origin), null, (true, null), token);
+            return harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey(ns, key), Entry("identical-value").WithReplicaOrigin(in origin), null, (true, null), token);
         }
     }
 
@@ -287,7 +287,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         _ = owner.GetOwner(ns, replaced).Returns(target);
         _ = owner.GetOwner(ns, deleted).Returns(target);
         var fresh = new ReplicaEntryOrigin(scope.Target, 9);
-        await harness.Cache.SetEntryAsync(NewOperationId(), ns, replaced, Entry("fresh-target").WithReplicaOrigin(in fresh), null, (true, null), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey(ns, replaced), Entry("fresh-target").WithReplicaOrigin(in fresh), null, (true, null), token);
         var applier = new ReplicaGroupApplier(harness.Cache, NullLogger.Instance, group, "n1")
         {
             Owners = owner.Object,
@@ -319,7 +319,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         await journal.ShutdownAsync();
         await AssertTargetAsync(await harness.RecoverAsync(token));
 
-        async Task AssertTargetAsync(NodeCache<StoredValue> memory)
+        async Task AssertTargetAsync(ICacheOwner<StoredValue> memory)
         {
             var current = memory.GetEntry(new CacheKey(ns, replaced), token);
             var absent = memory.GetEntry(new CacheKey(ns, deleted), token);
@@ -348,8 +348,8 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         await using var journal = await StallableJournal.CreateAsync(dir, false, token);
         var storage = new FusedWriteHarness(dir, journal);
         var prior = storage.Cache;
-        await prior.SetEntryAsync(NewOperationId(), ns, moved, Entry("past-source"), null, (true, null), token);
-        await prior.SetEntryAsync(NewOperationId(), ns, retained, Entry("retained-source"), null, (true, null), token);
+        await prior.SetEntryAsync(NewOperationId(), new CacheKey(ns, moved), Entry("past-source"), null, (true, null), token);
+        await prior.SetEntryAsync(NewOperationId(), new CacheKey(ns, retained), Entry("retained-source"), null, (true, null), token);
         var mutation = await PrepareAtomicReplayAsync(prior, (source, cluster), (ns, moved, retained), token);
         _ = await Assert.That((mutation.LogIndex, ReplicaAtomicRemove.DecodeRemoved(mutation.OutcomePayload), Encoding.UTF8.GetString(mutation.RoutingKey.Span)))
             .IsEqualTo((1UL, 2, moved));
@@ -365,7 +365,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
         var current = INodeLocator.Mock(MockBehavior.Strict);
         _ = current.GetOwner(ns, moved).Returns(target.ToString("N"));
         _ = current.GetOwner(ns, retained).Returns(source);
-        await prior.SetEntryAsync(NewOperationId(), ns, moved, Entry("latest-target"), null, (true, null), token);
+        await prior.SetEntryAsync(NewOperationId(), new CacheKey(ns, moved), Entry("latest-target"), null, (true, null), token);
         var applier = new ReplicaGroupApplier(prior, NullLogger.Instance, source, "n1")
         {
             Owners = current.Object,
@@ -381,7 +381,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     private static async Task<PreparedReplicaMutation> PrepareAtomicReplayAsync(
-        ILogicalNamespacedCache<StoredValue> prior,
+        IRequestCache<StoredValue> prior,
         (string Source, Guid Cluster) group,
         (string Cache, string Moved, string Retained) keys,
         CancellationToken token)
@@ -404,7 +404,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     private static async Task AssertAtomicReplayValuesAsync(
-        NodeCache<StoredValue> memory, (CacheKey Moved, CacheKey Retained) probes, CancellationToken token)
+        ICacheOwner<StoredValue> memory, (CacheKey Moved, CacheKey Retained) probes, CancellationToken token)
     {
         var remaining = memory.GetEntry(probes.Moved, token);
         _ = await Assert.That(Encoding.UTF8.GetString(remaining!.Value.Memory.Span)).IsEqualTo("latest-target");
@@ -412,7 +412,7 @@ public sealed class ReplicaGroupApplierTests : ServerUnitTestBase
     }
 
     private static async Task AssertRetiredAsync(
-        NodeCache<StoredValue> physical, string reclaimed, (string Key, ReplicaEntryOrigin Origin)[] retained, CancellationToken token)
+        ICacheOwner<StoredValue> physical, string reclaimed, (string Key, ReplicaEntryOrigin Origin)[] retained, CancellationToken token)
     {
         const string ns = "cache";
         _ = await Assert.That(physical.GetEntry(new CacheKey(ns, reclaimed), token)).IsNull();

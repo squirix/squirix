@@ -5,7 +5,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
@@ -16,9 +15,9 @@ namespace Squirix.Server.Node.Services;
 internal sealed class ReplicaSourceRetirement
 {
     private readonly IReplicaCacheMutations<StoredValue> _local;
-    private readonly ILocalCacheSnapshotReader<StoredValue> _entries;
+    private readonly ICacheSnapshotReader<StoredValue> _entries;
 
-    internal ReplicaSourceRetirement(IReplicaCacheMutations<StoredValue> local, ILocalCacheSnapshotReader<StoredValue> entries)
+    internal ReplicaSourceRetirement(IReplicaCacheMutations<StoredValue> local, ICacheSnapshotReader<StoredValue> entries)
     {
         _local = local;
         _entries = entries;
@@ -48,7 +47,7 @@ internal sealed class ReplicaSourceRetirement
         await foreach (var key in HandoffSlotKeys.EnumerateAsync(_entries, interval.Slot, cancellationToken).ConfigureAwait(false))
         {
             if (HandoffInterval.Contains(interval, key.Namespace, Encoding.UTF8.GetBytes(key.Key)))
-                _ = await _local.RemoveAsync(string.Empty, key.Namespace, key.Key, true, cancellationToken, null, through).ConfigureAwait(false);
+                _ = await _local.RemoveAsync(string.Empty, key, true, cancellationToken, null, through).ConfigureAwait(false);
         }
     }
 
@@ -73,7 +72,7 @@ internal sealed class ReplicaSourceRetirement
                 (fence.RetiredAll || fence.RetiredUpper!.IsAfter(HandoffBoundary.FromKey(key.Namespace, Encoding.UTF8.GetBytes(key.Key)))))
             {
                 var through = new ReplicaEntryOrigin(source, fence.LastPosition.Index);
-                _ = await _local.RemoveAsync(string.Empty, key.Namespace, key.Key, true, cancellationToken, null, through).ConfigureAwait(false);
+                _ = await _local.RemoveAsync(string.Empty, key, true, cancellationToken, null, through).ConfigureAwait(false);
             }
         }
     }

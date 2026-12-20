@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
+using Squirix.Server.Core;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -45,8 +46,8 @@ public sealed class ReplicaBatchFenceTests : ServerUnitTestBase
         var applier = new ReplicaGroupApplier(cache, NullLogger.Instance, "n2", "n1") { SourceAuthority = source };
         await using var committers = Lead(registry, new ScriptedGateway(), cache, applier);
         var leader = await AuthorizeAsync(registry, committers, token);
-        await cache.SetEntryAsync(NewOperationId(), CacheName, Frozen, Entry("moving"), token);
-        await cache.SetEntryAsync(NewOperationId(), CacheName, Stationary, Entry("before"), token);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, Frozen), Entry("moving"), token);
+        await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, Stationary), Entry("before"), token);
         var index = await LastLogIndexAsync(registry, token);
         Task atomic;
         Task moving;
@@ -72,8 +73,8 @@ public sealed class ReplicaBatchFenceTests : ServerUnitTestBase
             await stable.WaitAsync(HangGuard, TimeProvider.System, token);
 
         _ = await Assert.That(await LastLogIndexAsync(registry, token)).IsEqualTo(demote ? index : index + 1);
-        var left = await cache.GetEntryAsync(CacheName, Frozen, token);
-        var right = await cache.GetEntryAsync(CacheName, Stationary, token);
+        var left = await cache.GetEntryAsync(new CacheKey(CacheName, Frozen), token);
+        var right = await cache.GetEntryAsync(new CacheKey(CacheName, Stationary), token);
         _ = await Assert.That(StoredValueProbe.Text(left?.Value)).IsEqualTo("moving");
         _ = await Assert.That(StoredValueProbe.Text(right?.Value)).IsEqualTo(demote ? "before" : "after");
     }
@@ -94,15 +95,15 @@ public sealed class ReplicaBatchFenceTests : ServerUnitTestBase
         await using var committers = Lead(registry, new ScriptedGateway(), cache, applier);
         var leader = await AuthorizeAsync(registry, committers, token);
         if (present)
-            await cache.SetEntryAsync(NewOperationId(), CacheName, "b", Entry("stale"), token);
+            await cache.SetEntryAsync(NewOperationId(), new CacheKey(CacheName, "b"), Entry("stale"), token);
 
         var index = await LastLogIndexAsync(registry, token);
         source.Restore([new ReplicaSourceHandoffSlot(RedisHashSlot.GetSlot("b"), 1, 8, new(2, 1), RetiredAll: true)]);
         var reads = new ReplicatedCache(cache, committers, true);
-        await RefusedAsync(reads.GetEntryAsync(CacheName, "b", null, token).AsTask(), token);
+        await RefusedAsync(reads.GetEntryAsync(new CacheKey(CacheName, "b"), token).AsTask(), token);
         await RefusedAsync(leader.CommitSetAsync(NewOperationId(), CacheName, "b", Entry("invalid"), token), token);
         _ = await Assert.That(await LastLogIndexAsync(registry, token)).IsEqualTo(index);
-        var local = await cache.GetEntryAsync(CacheName, "b", token);
+        var local = await cache.GetEntryAsync(new CacheKey(CacheName, "b"), token);
         _ = await Assert.That(StoredValueProbe.Text(local?.Value)).IsEqualTo(present ? "stale" : null);
     }
 

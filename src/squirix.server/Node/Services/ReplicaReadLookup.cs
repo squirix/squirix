@@ -15,7 +15,7 @@ namespace Squirix.Server.Node.Services;
 [Immutable]
 internal readonly struct ReplicaReadLookup
 {
-    private readonly ILogicalNamespacedCache<StoredValue> _inner;
+    private readonly IRequestCache<StoredValue> _inner;
     private readonly string _cacheName;
     private readonly string _key;
     private readonly ReplicaGroupCommitter? _leader;
@@ -23,7 +23,7 @@ internal readonly struct ReplicaReadLookup
     private readonly ReplicaSourceHandoffSlot? _generation;
     private readonly int _slot;
 
-    internal ReplicaReadLookup(ILogicalNamespacedCache<StoredValue> inner, string cacheName, string key, ReplicaGroupCommitter? leader)
+    internal ReplicaReadLookup(IRequestCache<StoredValue> inner, string cacheName, string key, ReplicaGroupCommitter? leader)
     {
         _inner = inner;
         _cacheName = cacheName;
@@ -38,10 +38,10 @@ internal readonly struct ReplicaReadLookup
     }
 
     internal ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CancellationToken token) =>
-        _leader == null ? _inner.GetEntryAsync(_cacheName, _key, token) : GetEntryFencedAsync(token);
+        _leader == null ? _inner.GetEntryAsync(new CacheKey(_cacheName, _key), token) : GetEntryFencedAsync(token);
 
     internal ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineAsync(CancellationToken token) =>
-        _leader == null ? _inner.GetValueWithDeadlineAsync(_cacheName, _key, token) : GetValueWithDeadlineFencedAsync(token);
+        _leader == null ? _inner.GetValueWithDeadlineAsync(new CacheKey(_cacheName, _key), token) : GetValueWithDeadlineFencedAsync(token);
 
     internal bool IsExpired(DateTime? deadline, TimeProvider clock)
     {
@@ -57,7 +57,7 @@ internal readonly struct ReplicaReadLookup
     private async ValueTask<NodeCacheEntry<StoredValue>?> GetEntryFencedAsync(CancellationToken token)
     {
         RequireCurrent();
-        var entry = await _inner.GetEntryAsync(_cacheName, _key, token).ConfigureAwait(false);
+        var entry = await _inner.GetEntryAsync(new CacheKey(_cacheName, _key), token).ConfigureAwait(false);
         RequireCurrent();
         return entry;
     }
@@ -66,7 +66,7 @@ internal readonly struct ReplicaReadLookup
     private async ValueTask<NodeCacheValueRead<StoredValue>> GetValueWithDeadlineFencedAsync(CancellationToken token)
     {
         RequireCurrent();
-        var read = await _inner.GetValueWithDeadlineAsync(_cacheName, _key, token).ConfigureAwait(false);
+        var read = await _inner.GetValueWithDeadlineAsync(new CacheKey(_cacheName, _key), token).ConfigureAwait(false);
         RequireCurrent();
         return read;
     }

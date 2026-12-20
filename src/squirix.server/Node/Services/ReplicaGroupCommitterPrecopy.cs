@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 
@@ -45,7 +44,7 @@ internal static class ReplicaGroupCommitterPrecopy
         }
 
         internal async Task<(ReplicaTargetStageRecord Marker, List<byte[]> Items)?> OpenPrecopyAsync(
-            Guid cluster, HandoffInterval intent, ILocalCacheOwner<StoredValue> cache, CancellationToken token)
+            Guid cluster, HandoffInterval intent, ICacheOwner<StoredValue> cache, CancellationToken token)
         {
             if (source.Applier.SourceAuthority is not { } authority || source.Election == null ||
                 !source.Registry.TryGetLog(source.GroupId, out var log))
@@ -110,7 +109,7 @@ internal static class ReplicaGroupCommitterPrecopy
     }
 
     private static async Task<List<byte[]>?> CaptureWithBudgetAsync(
-        ILocalCacheOwner<StoredValue> cache, IFollowerLog log, ReplicaTargetStageRecord marker, TimeProvider clock, CancellationToken token)
+        ICacheOwner<StoredValue> cache, IFollowerLog log, ReplicaTargetStageRecord marker, TimeProvider clock, CancellationToken token)
     {
         using var deadline = new CancellationTokenSource(CaptureBudget, clock);
         using var capture = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token);
@@ -125,7 +124,7 @@ internal static class ReplicaGroupCommitterPrecopy
     }
 
     private static async Task<List<byte[]>?> CaptureItemsAsync(
-        ILocalCacheOwner<StoredValue> cache, IFollowerLog log, ReplicaTargetStageRecord marker, CancellationToken token)
+        ICacheOwner<StoredValue> cache, IFollowerLog log, ReplicaTargetStageRecord marker, CancellationToken token)
     {
         var items = new List<byte[]>();
         var budget = (Bytes: HandoffPrecopy.MaximumBytes, Chunks: HandoffPrecopy.MaximumChunks);

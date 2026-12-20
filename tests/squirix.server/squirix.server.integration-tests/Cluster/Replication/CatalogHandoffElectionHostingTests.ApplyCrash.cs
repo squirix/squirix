@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
@@ -39,7 +38,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var claim = paused.Claim;
                 var target = await FindLeaderAsync(hosts, claim.Target.ToString("N"), null, token);
                 var group = target.Committer.GroupId;
-                var gate = ThrowHelper.Required(target.App.Services.Require<ILocalCacheMutationOperations<StoredValue>>() as ApplyGate, "Missing activation gate.");
+                var gate = ThrowHelper.Required(target.App.Services.Require<ICacheMutationOperations<StoredValue>>() as ApplyGate, "Missing activation gate.");
                 gate.Target = claim.Target;
                 var activation = Task.Run(() => ActivateOnlyAsync(hosts, paused, token), token);
                 try
@@ -83,14 +82,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
             private static async Task<ReplicaEntryOrigin> VerifyPrefixAsync(
                 ServerApplication app, CatalogTransferClaim claim, string applied, string pending, CancellationToken token)
             {
-                var cache = app.Services.Require<ILocalCacheRawReader<StoredValue>>();
+                var cache = app.Services.Require<ICacheRawReader<StoredValue>>();
                 var origin = cache.GetEntryRaw(new CacheKey("default", applied), token)!.ReplicaOrigin;
                 _ = await Assert.That(origin.Group).IsEqualTo(claim.Target);
                 _ = await Assert.That(cache.GetEntryRaw(new CacheKey("default", pending), token)!.ReplicaOrigin.Group).IsEqualTo(claim.Source);
                 return origin;
             }
 
-            private sealed record ApplyGate(ILocalCacheMutationOperations<StoredValue> Inner) : ILocalCacheMutationOperations<StoredValue>
+            private sealed record ApplyGate(ICacheMutationOperations<StoredValue> Inner) : ICacheMutationOperations<StoredValue>
             {
                 private int _writes;
 
@@ -129,12 +128,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 internal static void Attach(TestServiceCollection services)
                 {
                     ManualWorker.Suppress<CatalogHandoffWorker>(services);
-                    var index = services.FindIndex(static entry => entry.ServiceType == typeof(ILocalCacheMutationOperations<StoredValue>));
+                    var index = services.FindIndex(static entry => entry.ServiceType == typeof(ICacheMutationOperations<StoredValue>));
                     var registration = services[index];
                     var factory = registration.ImplementationFactory!;
                     services[index] = registration with
                     {
-                        ImplementationFactory = provider => new ApplyGate(ThrowHelper.Required(factory(provider) as ILocalCacheMutationOperations<StoredValue>, "Missing mutation service.")),
+                        ImplementationFactory = provider => new ApplyGate(ThrowHelper.Required(factory(provider) as ICacheMutationOperations<StoredValue>, "Missing mutation service.")),
                     };
                 }
             }

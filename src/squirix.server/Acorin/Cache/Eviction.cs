@@ -94,7 +94,7 @@ internal sealed class Eviction<T>
         return added;
     }
 
-    internal void ReassignLocked(in CacheSlot<T> slot, in ReplicaEntryOrigin origin)
+    internal void ReassignLocked(in CacheSlot<T> slot, in EntryOrigin origin)
     {
         // Activation installs the target origin before the catalog publishes the new owner.
         if (_groupForKey == null || !origin.IsKnown || slot.Policy is not { } old || old.Scope.ReplicaGroup == origin.Group)

@@ -364,7 +364,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
     private static async Task VerifyRebuiltTargetAsync(ServerApplication blank, RecoveryTarget target, CancellationToken token)
     {
         var registry = blank.Services.Require<ReplicaGroupRegistry>();
-        var local = blank.Services.Require<OwnerLocalCache>().Value;
+        var local = blank.Services.Require<OwnerCache>().Value;
         try
         {
             await (Registry: registry, Target: target, Local: local).WaitUntilValueAsync(
@@ -373,7 +373,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                     return state.Registry.TryGetLog(state.Target.Group, out var log) &&
                            (await log.GetRetentionAsync(stopping)).SnapshotIndex >= state.Target.Through &&
                            (await log.GetStatusAsync(stopping)).MemberState == GroupMemberState.Complete &&
-                           string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync("default", state.Target.Key, stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
+                           string.Equals(StoredValueProbe.Text((await state.Local.GetEntryAsync(new CacheKey("default", state.Target.Key), stopping))?.Value), "catalog-ready", StringComparison.Ordinal);
                 },
                 TimeSpan.FromSeconds(90),
                 token);
@@ -385,7 +385,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
             var status = await log.GetStatusAsync(token);
             var retention = await log.GetRetentionAsync(token);
-            var key = await local.GetEntryAsync("default", target.Key, token);
+            var key = await local.GetEntryAsync(new CacheKey("default", target.Key), token);
             throw new InvalidOperationException(
                 $"Blank target group {target.Group} did not restore the selected key. Expected snapshot index >= {target.Through}; observed {retention.SnapshotIndex}. Member {status.MemberState}, committed {status.CommitIndex}, applied {status.LastAppliedIndex}, key present {key != null}.",
                 error);
@@ -819,8 +819,8 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var installed = await log.ReadTargetStageAsync(claim.Slot, snapshot, token);
             _ = await Assert.That(installed?.ActivationDecisionIndex).IsEqualTo(batch.DecisionIndex);
             _ = await Assert.That(installed?.Ready).IsEqualTo(proof.Ready);
-            var restored = prior.Services.Require<OwnerLocalCache>().Value;
-            var local = await restored.GetEntryAsync("default", Key, token);
+            var restored = prior.Services.Require<OwnerCache>().Value;
+            var local = await restored.GetEntryAsync(new CacheKey("default", Key), token);
             _ = await Assert.That(StoredValueProbe.Text(local?.Value)).IsEqualTo("newer-than-activation");
             var current = await FindLeaderAsync(hosts, group, null, token);
             await WaitForCatalogAsync(current, paused.Revision, token);
@@ -842,7 +842,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             _ = await Assert.That(await current.Committer.CommitTargetStageAsync(activation, token)).IsNull();
             _ = await Assert.That(await current.Committer.CommitTargetStageAsync(chunk, token)).IsNull();
             await VerifyValueAsync(current.Address, Key, "newer-than-activation", token);
-            var after = await restored.GetEntryAsync("default", Key, token);
+            var after = await restored.GetEntryAsync(new CacheKey("default", Key), token);
             _ = await Assert.That(StoredValueProbe.Text(after?.Value)).IsEqualTo("newer-than-activation");
         }
 

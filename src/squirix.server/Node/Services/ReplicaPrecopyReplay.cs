@@ -7,7 +7,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 
@@ -63,7 +62,7 @@ internal sealed class ReplicaPrecopyReplay
     }
 
     internal async IAsyncEnumerable<ReplicaStateEntry> AtFenceAsync(
-        ILocalCacheOwner<StoredValue> cache, [EnumeratorCancellation] CancellationToken token)
+        ICacheOwner<StoredValue> cache, [EnumeratorCancellation] CancellationToken token)
     {
         for (var i = 0; i < _unchanged.Count; i++)
         {

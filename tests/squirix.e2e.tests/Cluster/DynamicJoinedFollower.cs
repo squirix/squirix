@@ -174,7 +174,7 @@ internal static class DynamicJoinedFollower
         return Task.WhenAll(tasks);
     }
 
-    private static async Task SaveAsync(
+    private static Task SaveAsync(
         string directory,
         (string Group, ulong Epoch, string[] Voters) placement,
         ((Uri Endpoint, ulong Term) Old, (Uri Endpoint, ulong Term) New, (Uri Endpoint, ulong Term, ulong JoinerTermAtStop, long FaultAt, long RecoveredAt, long WrittenAt) Successor) election,
@@ -218,6 +218,6 @@ internal static class DynamicJoinedFollower
             ["successorReadback"] = BySuccessor,
         };
         var file = string.Create(CultureInfo.InvariantCulture, $"{placement.Voters.Length}-replicas-joined-follower.json");
-        await File.WriteAllTextAsync(Path.Join(results, file), record.ToJsonString(), token);
+        return File.WriteAllTextAsync(Path.Join(results, file), record.ToJsonString(), token);
     }
 }

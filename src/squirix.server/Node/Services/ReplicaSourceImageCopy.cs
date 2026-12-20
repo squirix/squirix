@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
@@ -20,10 +19,10 @@ internal sealed class ReplicaSourceImageCopy
 
     private static readonly HandoffBoundary EmptySlotSplit = HandoffBoundary.FromKey(ServerCacheNames.DefaultNamespace, "m"u8);
 
-    private readonly ILocalCacheOwner<StoredValue> _local;
+    private readonly ICacheOwner<StoredValue> _local;
     private readonly CatalogHandoffEvents _events;
 
-    internal ReplicaSourceImageCopy(ILocalCacheOwner<StoredValue> local, CatalogHandoffEvents events)
+    internal ReplicaSourceImageCopy(ICacheOwner<StoredValue> local, CatalogHandoffEvents events)
     {
         _local = local;
         _events = events;
@@ -80,7 +79,7 @@ internal sealed class ReplicaSourceImageCopy
     }
 
     internal static async IAsyncEnumerable<ReplicaStateEntry> EnumerateImageEntriesAsync(
-        ILocalCacheOwner<StoredValue> cache, HandoffInterval interval, [EnumeratorCancellation] CancellationToken token)
+        ICacheOwner<StoredValue> cache, HandoffInterval interval, [EnumeratorCancellation] CancellationToken token)
     {
         await foreach (var (key, entry) in cache.Inventory.EnumerateSlotAsync(interval.Slot, token).ConfigureAwait(false))
         {

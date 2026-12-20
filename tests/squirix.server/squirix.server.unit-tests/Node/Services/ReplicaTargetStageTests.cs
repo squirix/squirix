@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -279,7 +278,7 @@ public sealed class ReplicaTargetStageTests
         var harness = new FusedWriteHarness(directory, journal);
         var fresh = new ReplicaEntryOrigin(Source, 40);
         foreach (var key in new[] { "a{reverse}", "b{reverse}" })
-            await harness.Cache.SetEntryAsync(NewOperationId(), "cache", key, Entry("fresh").WithReplicaOrigin(in fresh), null, (true, null), token);
+            await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", key), Entry("fresh").WithReplicaOrigin(in fresh), null, (true, null), token);
 
         for (var pass = 0; pass < 2; pass++)
         {
@@ -336,7 +335,7 @@ public sealed class ReplicaTargetStageTests
         _ = await Assert.That((await log.AdvanceAppliedAsync(index, token)).Success).IsTrue();
     }
 
-    private static async Task VerifyReverseAsync(NodeCache<StoredValue> cache, CancellationToken token)
+    private static async Task VerifyReverseAsync(ICacheOwner<StoredValue> cache, CancellationToken token)
     {
         foreach (var key in new[] { "a{reverse}", "b{reverse}", "z{reverse}" })
         {

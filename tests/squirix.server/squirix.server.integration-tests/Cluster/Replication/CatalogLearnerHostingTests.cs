@@ -8,6 +8,7 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
@@ -103,9 +104,9 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         _ = await Assert.That(snapshotIndex).IsGreaterThan(0UL);
         _ = await Assert.That(snapshotIndex).IsLessThan(entry.LogIndex);
         _ = await Assert.That(status.CommitIndex).IsLessThan(entry.LogIndex);
-        var local = candidate.Services.Require<OwnerLocalCache>().Value;
-        _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync("default", data.SnapshotKey, token))?.Value)).IsEqualTo("catalog-ready");
-        _ = await Assert.That(await local.GetEntryAsync("default", suffixKey, token)).IsNull();
+        var local = candidate.Services.Require<OwnerCache>().Value;
+        _ = await Assert.That(StoredValueProbe.Text((await local.GetEntryAsync(new CacheKey("default", data.SnapshotKey), token))?.Value)).IsEqualTo("catalog-ready");
+        _ = await Assert.That(await local.GetEntryAsync(new CacheKey("default", suffixKey), token)).IsNull();
         await VerifyLearnerIsNonvoterAsync(candidate, learner, group, token);
 
         await VerifyLearnerCannotReplaceQuorumAsync(originals, candidate, data, (group, status.CurrentTerm, faults.Network), token);
@@ -116,7 +117,7 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
             token);
         await (local, suffixKey).WaitUntilValueAsync(
             static async (state, stopping) =>
-                string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync("default", state.suffixKey, stopping))?.Value), "catalog-ready", StringComparison.Ordinal),
+                string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.suffixKey), stopping))?.Value), "catalog-ready", StringComparison.Ordinal),
             token);
         await CatalogElectionHostingTests.VerifyCatchUpBarrierAsync((originals.First, candidate), data.Range.GroupId, learner, token);
     }

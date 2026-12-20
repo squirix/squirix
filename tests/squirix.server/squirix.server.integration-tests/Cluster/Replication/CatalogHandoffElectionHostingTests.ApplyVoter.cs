@@ -8,7 +8,6 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -231,7 +230,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var group = claim.Target.ToString("N");
             var applier = app.Services.Require<ReplicaGroupAppliers>().For(group);
             await applier.WaitAppliedAsync(position.Index, token).WaitAsync(TimeSpan.FromSeconds(8), TimeProvider.System, token);
-            var cache = app.Services.Require<ILocalCacheRawReader<StoredValue>>();
+            var cache = app.Services.Require<ICacheRawReader<StoredValue>>();
             foreach (var key in new[] { Key, "second" + Tag })
             {
                 var entry = cache.GetEntryRaw(new CacheKey("default", key), token);

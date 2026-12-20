@@ -9,7 +9,6 @@ using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
 using Squirix.Server.Logging;
 using Squirix.Server.Networking.Scurry;
 using Squirix.Server.Node.Observability;
@@ -162,9 +161,9 @@ internal static class CatalogHosting
         _ = services.Own<IClusterKeyScan>(static sp => new CatalogKeyScan(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupCommitters>(),
-            sp.Require<ILocalCacheOwner<StoredValue>>(),
+            sp.Require<ICacheOwner<StoredValue>>(),
             sp.Require<INodeLocator>(),
-            sp.Require<OwnerLocalCache>().Value));
+            sp.Require<OwnerCache>().Value));
         _ = services.Own<IClusterTopologyDiscovery>(static sp => new CatalogTopologyDiscovery(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
         _ = services.RunService(static sp => new CatalogBootstrapService(

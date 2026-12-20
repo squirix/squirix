@@ -4,10 +4,12 @@ using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
-using Squirix.Server.LocalCache;
+using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Journaling;
@@ -183,8 +185,8 @@ public sealed class HandoffPrecopyTests
     internal static async Task VerifyReplayedStateAsync(
         ReplicaPrecopyReplay replay, FollowerLogEntry[] history, CancellationToken token)
     {
-        var cache = new NodeCache<StoredValue>(TimeProvider.System, null, (null, true), expiry: CacheExpiryAuthority.CommittedRecords);
-        var logical = new ClientCache<StoredValue>(cache, cache);
+        var cache = new AcorinCacheAdapter<StoredValue>(new NodeCache<SlotValue>(TimeProvider.System, null, (null, true), expiry: DeadlineAuthority.CommittedRecords), TimeProvider.System);
+        var logical = new RequestCacheAdapter<StoredValue>(cache);
         foreach (var entry in history)
         {
             var record = ReplicaLogCodec.DecodeBorrowed(entry.Payload)!.Value;
@@ -192,7 +194,7 @@ public sealed class HandoffPrecopyTests
         }
 
         var values = new Dictionary<CacheKey, long>();
-        await foreach (var entry in replay.AtFenceAsync(cache, token))
+        await foreach (var entry in replay.AtFenceAsync(cache, token).WithCancellation(token))
         {
             _ = await Assert.That(JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(entry.Payload.Span, entry.ExpiresUtcTicks, out var value, out _)).IsTrue();
             values.Add(new CacheKey(entry.CacheName, Encoding.UTF8.GetString(entry.Key.Span)), value!.Value.Integer);

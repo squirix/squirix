@@ -505,12 +505,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await AppendAsync(bytes.ToArray(), token);
         }
 
-        private async Task AppendAsync(byte[] encoded, CancellationToken token)
-        {
-            if (_evidence == null)
-                return;
-            await File.AppendAllTextAsync(_evidence, Encoding.UTF8.GetString(encoded) + "\n", token);
-        }
+        private Task AppendAsync(byte[] encoded, CancellationToken token) =>
+            _evidence == null ? Task.CompletedTask : File.AppendAllTextAsync(_evidence, Encoding.UTF8.GetString(encoded) + "\n", token);
 
         private sealed record Keys(int Slot, string Native, string Resp, string Missing)
         {

@@ -87,7 +87,7 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
 
     /// <summary>Reports request latency and physically received requests, then closes the sample.</summary>
     [GlobalCleanup]
-    public async Task CleanupAsync()
+    public Task CleanupAsync()
     {
         Array.Sort(_latencies);
         var reads = Interlocked.Read(ref _reads);
@@ -99,7 +99,7 @@ public class RespReplicatedRoutingBenchmarks : IAsyncDisposable
                 $"// Replicated RESP throughput (Clients={Clients}): p50={Percentile(50):F2} ms p95={Percentile(95):F2} ms p99={Percentile(99):F2} ms operations={reads + writes} reads={reads} writes={writes} {RoutingCounters}"));
         }
 
-        await ReleaseAsync().ConfigureAwait(false);
+        return ReleaseAsync();
     }
 
     /// <inheritdoc />

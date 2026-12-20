@@ -102,7 +102,7 @@ internal static class ReplicaCacheApplier
                 break;
             case ReplicaEffectKind.DeleteMany:
                 foreach (var member in ReplicaAtomicRemove.ReadKeys(in record))
-                    _ = await RemoveAsync(member).ConfigureAwait(false);
+                    _ = await RemoveAsync(new CacheKey(record.CacheName, member)).ConfigureAwait(false);
                 break;
             case ReplicaEffectKind.Unchanged or ReplicaEffectKind.NoCacheEffect:
                 break;

@@ -42,7 +42,7 @@ public sealed class ReplicaActivationBarrierTests
         await using var journal = await StallableJournal.CreateAsync(directory, false, token);
         var harness = new FusedWriteHarness(directory, journal);
         var origin = new ReplicaEntryOrigin(Source, FrozenAt.Index - 1);
-        await harness.Cache.SetEntryAsync(NewOperationId(), "cache", Key, Entry("source").WithReplicaOrigin(in origin), null, (true, null), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", Key), Entry("source").WithReplicaOrigin(in origin), null, (true, null), token);
         await using var log = Open(directory, TimeProvider.System);
         var intent = Intent with { Slot = RedisHashSlot.GetSlot(Key) };
         await StageAsync(log, intent, FrozenAt, token);

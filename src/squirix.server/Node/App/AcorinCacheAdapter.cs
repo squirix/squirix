@@ -65,11 +65,15 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
             var storedRead = adapter._storedCache.GetEntryRead(cacheKey.ToSlot(), token);
             return storedRead == null
                 ? null
-                : new NodeCacheEntry<T>(adapter.FromStoredValue(storedRead.Value.Value), storedRead.Value.Version, storedRead.Value.ExpiresUtc, null, storedRead.Value.Tags);
+                : new NodeCacheEntry<T>(adapter.FromStoredValue(storedRead.Value.Value), storedRead.Value.Version, storedRead.Value.ExpiresUtc, null, storedRead.Value.Tags)
+                {
+                    ReplicaOrigin = AcorinConversions.ToCoreOrigin(storedRead.Value.ReplicaOrigin),
+                    InheritedVersion = AcorinConversions.ToCoreInherited(storedRead.Value.InheritedVersion),
+                };
         }
 
         var read = adapter._cache!.GetEntryRead(cacheKey.ToSlot(), token);
-        return read == null ? null : new NodeCacheEntry<T>(read.Value.Value, read.Value.Version, read.Value.ExpiresUtc, null, read.Value.Tags);
+        return read?.ToCoreEntry();
     });
 
     NodeCacheValueResult<T> ICacheReadOperations<T>.GetValue(CacheKey key, CancellationToken cancellationToken) => Call((this, key, cancellationToken), static s =>
@@ -126,9 +130,9 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
             var (adapter, cacheKey, cacheEntry, token, length) = s;
             var materialized = adapter.Materialize(cacheEntry);
             if (adapter._storedCache != null)
-                adapter._storedCache.Set(cacheKey.ToSlot(), new EntryWrite<SlotValue>(adapter.ToStoredValue(materialized.Value), materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), token, length);
+                adapter._storedCache.Set(cacheKey.ToSlot(), ToWrite(materialized, adapter.ToStoredValue(materialized.Value)), token, length);
             else
-                adapter._cache!.Set(cacheKey.ToSlot(), new EntryWrite<T>(materialized.Value, materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), token, length);
+                adapter._cache!.Set(cacheKey.ToSlot(), ToWrite(materialized, materialized.Value), token, length);
         });
 
     bool ICacheMutationOperations<T>.Touch(CacheKey key, TimeSpan expiration, CancellationToken cancellationToken) => Call((this, key, expiration, cancellationToken), static s =>
@@ -141,16 +145,16 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
     {
         var (adapter, cacheKey, cacheEntry, token, length) = s;
         var materialized = adapter.Materialize(cacheEntry);
-        return adapter._storedCache?.TryAdd(cacheKey.ToSlot(), new EntryWrite<SlotValue>(adapter.ToStoredValue(materialized.Value), materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), token, length)
-            ?? adapter._cache!.TryAdd(cacheKey.ToSlot(), new EntryWrite<T>(materialized.Value, materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), token, length);
+        return adapter._storedCache?.TryAdd(cacheKey.ToSlot(), ToWrite(materialized, adapter.ToStoredValue(materialized.Value)), token, length)
+            ?? adapter._cache!.TryAdd(cacheKey.ToSlot(), ToWrite(materialized, materialized.Value), token, length);
     });
 
     bool ICacheMutationOperations<T>.TryReplace(CacheKey key, NodeCacheEntry<T> entry, CancellationToken cancellationToken) => Call((this, key, entry, cancellationToken), static s =>
     {
         var (adapter, cacheKey, cacheEntry, token) = s;
         var materialized = adapter.Materialize(cacheEntry);
-        return adapter._storedCache?.TryReplace(cacheKey.ToSlot(), new EntryWrite<SlotValue>(adapter.ToStoredValue(materialized.Value), materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), token)
-            ?? adapter._cache!.TryReplace(cacheKey.ToSlot(), new EntryWrite<T>(materialized.Value, materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), token);
+        return adapter._storedCache?.TryReplace(cacheKey.ToSlot(), ToWrite(materialized, adapter.ToStoredValue(materialized.Value)), token)
+            ?? adapter._cache!.TryReplace(cacheKey.ToSlot(), ToWrite(materialized, materialized.Value), token);
     });
 
     bool ICacheMutationOperations<T>.Update(CacheKey key, T? value, CancellationToken cancellationToken) => Call((this, key, value, cancellationToken), static s =>
@@ -163,8 +167,8 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
     {
         var (adapter, cacheKey, cacheEntry, token, length) = s;
         var materialized = adapter.Materialize(cacheEntry);
-        return adapter._storedCache?.InsertRecoveryAsync(cacheKey.ToSlot(), new EntryWrite<SlotValue>(adapter.ToStoredValue(materialized.Value), materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), token, length)
-            ?? adapter._cache!.InsertRecoveryAsync(cacheKey.ToSlot(), new EntryWrite<T>(materialized.Value, materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), token, length);
+        return adapter._storedCache?.InsertRecoveryAsync(cacheKey.ToSlot(), ToWrite(materialized, adapter.ToStoredValue(materialized.Value)), token, length)
+            ?? adapter._cache!.InsertRecoveryAsync(cacheKey.ToSlot(), ToWrite(materialized, materialized.Value), token, length);
     });
 
     ValueTask<bool> ICacheRecovery<T>.RemoveRecoveryAsync(CacheKey key, CancellationToken cancellationToken) => ValueTask.FromResult(
@@ -206,9 +210,9 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
     {
         var (adapter, cacheKey, cacheEntry, length, token, victimKey) = s;
         var materialized = adapter.Materialize(cacheEntry);
-        return adapter._storedCache?.Upsert(cacheKey.ToSlot(), new EntryWrite<SlotValue>(adapter.ToStoredValue(materialized.Value), materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), length, WriteKind.JournaledTryAdd, token, victimKey?.ToSlot()) ?? adapter._cache!.Upsert(
+        return adapter._storedCache?.Upsert(cacheKey.ToSlot(), ToWrite(materialized, adapter.ToStoredValue(materialized.Value)), length, WriteKind.JournaledTryAdd, token, victimKey?.ToSlot()) ?? adapter._cache!.Upsert(
             cacheKey.ToSlot(),
-            new EntryWrite<T>(materialized.Value, materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags),
+            ToWrite(materialized, materialized.Value),
             length,
             WriteKind.JournaledTryAdd,
             token,
@@ -219,9 +223,9 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
     {
         var (adapter, cacheKey, cacheEntry, length, token, victimKey) = s;
         var materialized = adapter.Materialize(cacheEntry);
-        return adapter._storedCache?.Upsert(cacheKey.ToSlot(), new EntryWrite<SlotValue>(adapter.ToStoredValue(materialized.Value), materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags), length, WriteKind.JournaledSet, token, victimKey?.ToSlot()) ?? adapter._cache!.Upsert(
+        return adapter._storedCache?.Upsert(cacheKey.ToSlot(), ToWrite(materialized, adapter.ToStoredValue(materialized.Value)), length, WriteKind.JournaledSet, token, victimKey?.ToSlot()) ?? adapter._cache!.Upsert(
             cacheKey.ToSlot(),
-            new EntryWrite<T>(materialized.Value, materialized.Version, materialized.ExpiresUtc, materialized.Expiration, materialized.Tags),
+            ToWrite(materialized, materialized.Value),
             length,
             WriteKind.JournaledSet,
             token,
@@ -260,16 +264,16 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
         }
     }
 
-    async IAsyncEnumerable<CacheKey> ICacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    async IAsyncEnumerable<CacheKey> ICacheSnapshotReader<T>.EnumerateLiveKeysAsync([EnumeratorCancellation] CancellationToken cancellationToken, bool includeExpired)
     {
         if (_storedCache != null)
         {
-            await foreach (var key in _storedCache.EnumerateLiveKeysAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (var key in _storedCache.EnumerateLiveKeysAsync(cancellationToken, includeExpired).ConfigureAwait(false))
                 yield return key.ToCore();
         }
         else
         {
-            await foreach (var key in _cache!.EnumerateLiveKeysAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (var key in _cache!.EnumerateLiveKeysAsync(cancellationToken, includeExpired).ConfigureAwait(false))
                 yield return key.ToCore();
         }
     }
@@ -308,6 +312,16 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
         }
     }
 
+    private static EntryWrite<TValue> ToWrite<TValue>(NodeCacheEntry<T> entry, TValue? value) =>
+        new(
+            value,
+            entry.Version,
+            entry.ExpiresUtc,
+            entry.Expiration,
+            entry.Tags,
+            AcorinConversions.ToEntryOrigin(entry.ReplicaOrigin),
+            AcorinConversions.ToEntryInherited(entry.InheritedVersion));
+
     private static NodeCacheValueResult<T> FromSlotResult(SlotReadResult<T> result) => new(result.Found, result.Value);
 
     private static NodeCacheEntry<T>? FromSlotEntry(SlotEntry<T>? entry) => entry?.ToCore();
@@ -332,7 +346,13 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
     }
 
     private NodeCacheEntry<T>? FromStoredEntry(SlotEntry<SlotValue>? entry) =>
-        entry == null ? null : new NodeCacheEntry<T>(FromStoredValue(entry.Value), entry.Version, entry.ExpiresUtc, entry.Expiration, entry.Tags);
+        entry == null
+            ? null
+            : new NodeCacheEntry<T>(FromStoredValue(entry.Value), entry.Version, entry.ExpiresUtc, entry.Expiration, entry.Tags)
+            {
+                ReplicaOrigin = AcorinConversions.ToCoreOrigin(entry.ReplicaOrigin),
+                InheritedVersion = AcorinConversions.ToCoreInherited(entry.InheritedVersion),
+            };
 
     private sealed class SlotInventoryAdapter : ICacheSlotInventory<T>
     {
@@ -354,6 +374,20 @@ internal sealed class AcorinCacheAdapter<T> : ICacheOwner<T>, ICacheRawReader<T>
             {
                 await foreach (var (key, entry) in _owner._cache!.Inventory.EnumerateSlotAsync(slot, cancellationToken).ConfigureAwait(false))
                     yield return (key.ToCore(), entry.ToCore());
+            }
+        }
+
+        public async IAsyncEnumerable<CacheKey> EnumerateKeysAsync(int slot, bool includeExpired, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            if (_owner._storedCache != null)
+            {
+                await foreach (var key in _owner._storedCache.Inventory.EnumerateKeysAsync(slot, includeExpired, cancellationToken).ConfigureAwait(false))
+                    yield return key.ToCore();
+            }
+            else
+            {
+                await foreach (var key in _owner._cache!.Inventory.EnumerateKeysAsync(slot, includeExpired, cancellationToken).ConfigureAwait(false))
+                    yield return key.ToCore();
             }
         }
 

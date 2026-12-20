@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin.Cache;
@@ -27,7 +26,6 @@ internal sealed partial class NodeCache<T>
     private readonly MemoryStore? _backing;
     private readonly PayloadStore.BackingCompaction? _compaction;
     private readonly AdmissionBounds _eviction;
-    private readonly Func<string, string, string>? _ownerForKey;
 
     internal NodeCache(
         TimeProvider timeProvider,
@@ -56,7 +54,6 @@ internal sealed partial class NodeCache<T>
         _compaction = payloads?.Compaction;
         _backing = payloads?.BackingStore;
         _eviction = eviction ?? new AdmissionBounds();
-        _ownerForKey = groupForKey;
         var options = estimator == null ? null : EntrySizeEstimator<T>.ForEviction(estimator, _eviction);
         var budget = options != null && criticalMemoryThresholdBytes is { } threshold ? new Budget(threshold) : null;
 
@@ -100,9 +97,9 @@ internal sealed partial class NodeCache<T>
         ? _groups[0].Snapshot.EnumerateLiveAsync(cancellationToken)
         : Snapshots.LiveEntriesAsync(_groups, cancellationToken);
 
-    internal IAsyncEnumerable<SlotKey> EnumerateLiveKeysAsync(CancellationToken cancellationToken) => _groups.Length == 1
-        ? _groups[0].Snapshot.EnumerateLiveKeysAsync(cancellationToken)
-        : Snapshots.LiveKeysAsync(_groups, cancellationToken);
+    internal IAsyncEnumerable<SlotKey> EnumerateLiveKeysAsync(CancellationToken cancellationToken, bool includeExpired = false) => _groups.Length == 1
+        ? _groups[0].Snapshot.EnumerateLiveKeysAsync(cancellationToken, includeExpired)
+        : Snapshots.LiveKeysAsync(_groups, cancellationToken, includeExpired);
 
     internal SlotEntry<T>? GetEntryRaw(SlotKey key, CancellationToken cancellationToken) =>
         TryRead(key, false, cancellationToken, out var read) ? read.ToSlotEntry() : null;
@@ -135,7 +132,7 @@ internal sealed partial class NodeCache<T>
     {
         cancellationToken.ThrowIfCancellationRequested();
         var lookup = new CacheLookupKey(cacheName, default, key.Bytes.Span);
-        var policyGroup = HasCapacity ? PolicyGroup(cacheName, _ownerForKey?.Invoke(cacheName, Encoding.UTF8.GetString(key.Bytes.Span)) ?? string.Empty) : null;
+        var policyGroup = HasCapacity ? PolicyGroup(cacheName) : null;
         return TryRead(in lookup, key.Hash, policyGroup, true, out var read, key.Destination) ? new SlotReadResult<T>(true, read.Value) : default;
     }
 
@@ -214,7 +211,7 @@ internal sealed partial class NodeCache<T>
         return group.AccessDistributed(key, refresh, cancellationToken, in prepared);
     }
 
-    internal SlotKey? SelectCapacityVictim(SlotKey key) => HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty).SelectCapacityVictim(key) : null;
+    internal SlotKey? SelectCapacityVictim(SlotKey key) => HasCapacity ? PolicyGroup(key.Namespace).SelectCapacityVictim(key) : null;
 
     internal SlotKey? SelectPressureVictim(string group)
     {
@@ -255,7 +252,7 @@ internal sealed partial class NodeCache<T>
 
     private KeyedSlotIndex<T>.EncodedKey PrepareMutation(SlotKey key, Span<byte> scratch, out Group<T> group, out PreparedAcorinKey prepared)
     {
-        var policyGroup = HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty) : null;
+        var policyGroup = HasCapacity ? PolicyGroup(key.Namespace) : null;
         if (_backing == null)
         {
             group = policyGroup ?? _groups[key.GetHashCode() & (_groups.Length - 1)];
@@ -276,7 +273,7 @@ internal sealed partial class NodeCache<T>
         cancellationToken.ThrowIfCancellationRequested();
         var lookup = new CacheLookupKey(key.Namespace, key.Key);
         var hash = _backing == null ? key.GetHashCode() : 0;
-        return TryRead(in lookup, hash, HasCapacity ? PolicyGroup(key.Namespace, _ownerForKey?.Invoke(key.Namespace, key.Key) ?? string.Empty) : null, live, out read);
+        return TryRead(in lookup, hash, HasCapacity ? PolicyGroup(key.Namespace) : null, live, out read);
     }
 
     private bool TryRead(in CacheLookupKey lookup, int textHash, Group<T>? policyGroup, bool live, out CacheEntryRead<T> read, ReadBuffer? destination = null)
@@ -291,11 +288,10 @@ internal sealed partial class NodeCache<T>
         return group.Reader.TryRead(in lookup, textHash, live, out read, in prepared);
     }
 
-    /// <summary>Routes an entire eviction scope to one group so insertion and eviction use the same lock.</summary>
+    /// <summary>Keep capacity writes and their victims under one lock. A handoff changes the eviction queue, never the physical partition.</summary>
     /// <param name="scope">The policy namespace.</param>
-    /// <param name="owner">The original replication owner.</param>
     /// <returns>The group responsible for this eviction scope.</returns>
-    private Group<T> PolicyGroup(string scope, string owner) => _groups[HashCode.Combine(scope, owner) & (_groups.Length - 1)];
+    private Group<T> PolicyGroup(string scope) => _groups[StringComparer.Ordinal.GetHashCode(scope) & (_groups.Length - 1)];
 
     private static class Snapshots
     {
@@ -313,14 +309,14 @@ internal sealed partial class NodeCache<T>
             }
         }
 
-        internal static async IAsyncEnumerable<SlotKey> LiveKeysAsync(Group<T>[] groups, [EnumeratorCancellation] CancellationToken cancellationToken)
+        internal static async IAsyncEnumerable<SlotKey> LiveKeysAsync(Group<T>[] groups, [EnumeratorCancellation] CancellationToken cancellationToken, bool includeExpired = false)
         {
             foreach (var group in groups)
             {
                 if (group.IsEmpty)
                     continue;
 
-                await foreach (var key in group.Snapshot.EnumerateLiveKeysAsync(cancellationToken).ConfigureAwait(false))
+                await foreach (var key in group.Snapshot.EnumerateLiveKeysAsync(cancellationToken, includeExpired).ConfigureAwait(false))
                     yield return key;
             }
         }

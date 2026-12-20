@@ -50,7 +50,7 @@ public sealed class ReplicaPublishedReplayTests
         var intent = new HandoffInterval(RedisHashSlot.GetSlot(Moved), source, Guid.NewGuid(), 1, 3, 5, null, HandoffBoundary.FromKey(Cache, "z{pending}"u8));
         var freeze = new ReplicaSourceHandoffRecord(1, cluster, new(2, 1), ReplicaSourceHandoffAction.Freeze, intent);
         foreach (var key in new[] { Moved, Retained })
-            await storage.Cache.SetEntryAsync(NewOperationId(), Cache, key, Entry("old"), null, (true, null), token);
+            await storage.Cache.SetEntryAsync(NewOperationId(), new CacheKey(Cache, key), Entry("old"), null, (true, null), token);
 
         var mutation = await PrepareAsync(storage, (cluster, group), atomic, evictMoved, token);
         await using var log = new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
@@ -59,7 +59,7 @@ public sealed class ReplicaPublishedReplayTests
         _ = await Assert.That((await log.AppendAsync(new FollowerLogAppendRequest("n1", 1, 0, 0, 0, entries), token)).Success).IsTrue();
         _ = await Assert.That((await log.AdvanceCommitAsync(2, token)).Success).IsTrue();
         var current = new ReplicaEntryOrigin(intent.Target, 13);
-        await storage.Cache.SetEntryAsync(NewOperationId(), Cache, Moved, Entry("target-ack").WithReplicaOrigin(in current), null, (true, null), token);
+        await storage.Cache.SetEntryAsync(NewOperationId(), new CacheKey(Cache, Moved), Entry("target-ack").WithReplicaOrigin(in current), null, (true, null), token);
         var routing = new PublishedRoute(freeze);
         _ = await Assert.That(routing.IsPublishedSource(source, 2, Cache, Moved)).IsFalse();
         _ = await Assert.That(routing.IsPublishedSource(intent.Target, 1, Cache, Moved)).IsFalse();

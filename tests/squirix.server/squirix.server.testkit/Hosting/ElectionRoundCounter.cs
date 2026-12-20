@@ -142,21 +142,16 @@ internal sealed class ElectionRoundCounter
             CancellationToken cancellationToken)
         {
             var start = Stopwatch.GetTimestamp();
-            var outcome = "no reply";
             try
             {
                 var result = await _inner.AskVoteAsync(false, nodeId, header, last, replyBudget, cancellationToken);
-                outcome = $"granted={result.Granted} term={result.CurrentTerm} refusal={result.RefusalCode}";
+                report($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} granted={result.Granted} term={result.CurrentTerm} refusal={result.RefusalCode}");
                 return result;
             }
             catch (Exception error)
             {
-                outcome = $"roundCancelled={cancellationToken.IsCancellationRequested} {error}";
+                report($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} roundCancelled={cancellationToken.IsCancellationRequested} {error}");
                 throw;
-            }
-            finally
-            {
-                report($"Vote {header.GroupId} {header.SenderNodeId}->{nodeId} term={header.Term} last={last} elapsed={Stopwatch.GetElapsedTime(start)} replyBudget={replyBudget.Timeout} {outcome}");
             }
         }
 
