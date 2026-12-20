@@ -22,7 +22,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Node.Services;
 
 /// <summary>Restart the real participant over retained group journals and published range snapshots.</summary>
-public sealed class RangeParticipantTests
+public sealed partial class RangeParticipantTests
 {
     private static readonly Guid Cluster = Guid.NewGuid();
     private static readonly CatalogGroupPlan Source = new(Guid.NewGuid(), Guid.NewGuid(), "b", ["a", "b", "c"]);
