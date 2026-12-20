@@ -1,0 +1,195 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+/// <summary>Recreate the coordinator between every action using applied participant records as the only progress cursor.</summary>
+public sealed class RangeHandoffDriverTests
+{
+    private static readonly Guid Cluster = Id(1);
+    private static readonly Guid Source = Id(2);
+    private static readonly Guid Target = Id(3);
+    private static readonly RangeRoute Parent = new(Id(4), 0, RangeBoundaryCodec.EndOfSpace, Source, 1);
+    private static readonly RangeRoute Successor = Parent with { Id = Id(5), Owner = Target, Epoch = 2 };
+    private static readonly RangeChange Change = new(Id(6), Id(7), 1, 1, [Parent], [Successor]);
+    private static readonly RangeTransferIdentity Identity = RangeHandoffProof.Identity(Cluster, Change);
+
+    /// <summary>A late target can rely on a completed local retirement only for the same committed transfer.</summary>
+    [Test]
+    public async Task LaggingTargetAcceptsOnlyMatchingAppliedRetirement()
+    {
+        var freeze = new RangeTransferRecord(Identity, new(2, 1), RangeTransferStep.Freeze, new(2, 1), 0, ReplicaTargetStageDigest.Empty);
+        var activation = new RangeTransferRecord(Identity, new(5, 2), RangeTransferStep.Activate, freeze.Position,
+            1, new string('A', 64), Seal: new(4, 2), Decision: new(8, 3));
+        var retired = freeze with
+        {
+            Step = RangeTransferStep.Retire, Position = new(7, 3), Decision = activation.Decision,
+            Seal = activation.Seal, Publication = new(10, 3),
+        };
+        _ = await Assert.That(RangeHandoffProof.CoversActivation(freeze, activation, 2)).IsTrue();
+        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired, activation, 7)).IsTrue();
+        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired, activation, 6)).IsFalse();
+        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Decision = new(8, 4) }, activation, 7)).IsFalse();
+        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Seal = new(4, 3) }, activation, 7)).IsFalse();
+        _ = await Assert.That(RangeHandoffProof.CoversActivation(retired with { Step = RangeTransferStep.ReleaseFence }, activation, 7)).IsFalse();
+    }
+
+    /// <summary>A lost ACK can neither duplicate a chunk nor let a different export replace the first prefix.</summary>
+    /// <param name="seal">Lose the response for the seal rather than the first chunk.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ResumesOnlyMatchingExport(bool seal, CancellationToken token)
+    {
+        var run = new Run();
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        run.Drop = seal ? RangeTransferStep.Seal : RangeTransferStep.Chunk;
+        _ = await Assert.That(async () => await run.StepAsync(token)).Throws<IOException>();
+        run.Bytes[0] = 15;
+        if (seal)
+            _ = await Assert.That(await run.StepAsync(token)).IsFalse();
+        else
+            _ = await Assert.That(async () => await run.StepAsync(token)).Throws<InvalidDataException>();
+
+        _ = await Assert.That(run.Decision.Decision).IsEqualTo(0UL);
+        _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
+        run.Bytes[0] = 0;
+        for (int step = 0; step < 8 && run.Decision.Released == 0; step++)
+            _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+
+        _ = await Assert.That(run.Decision.Released).IsGreaterThan(0UL);
+        _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Successor);
+        _ = await Assert.That(run.Chunks).IsEqualTo(2);
+        _ = await Assert.That(await run.StepAsync(token)).IsFalse();
+    }
+
+    /// <summary>An old catalog view or foreign source proof cannot make a replacement driver acknowledge the decision.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task RejectsCrossedAttemptAndLostDecisionRace(CancellationToken token)
+    {
+        var run = new Run();
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        run.Crossed = true;
+        _ = await Assert.That(await run.StepAsync(token)).IsFalse();
+        _ = await Assert.That(run.Chunks).IsEqualTo(0);
+        run.Crossed = false;
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        run.AbortFirst = true;
+        _ = await Assert.That(await run.StepAsync(token)).IsFalse();
+        _ = await Assert.That(run.Decision.Aborted).IsTrue();
+        for (int step = 0; step < 3; step++)
+            _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+
+        _ = await Assert.That(run.Decision.Released).IsGreaterThan(0UL);
+        _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
+        _ = await Assert.That(run.Decision.Published).IsEqualTo(0UL);
+    }
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
+
+    private static CatalogCheckpoint Reserve()
+    {
+        var manifest = new GenesisManifest(1, Cluster, [Node("a"), Node("b"), Node("c")]);
+        var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
+        var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
+        var state = new CatalogCheckpoint(Cluster, 8, null, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent], metadata) };
+        return RangeDecisionLedger.Apply(state, new(RangeCatalogAction.Reserve, 8, Change), 9, 2);
+    }
+
+    private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>
+        new(new CatalogGroupPlan(operation, group, "a", ["a", "b", "c"]), revision,
+            new CatalogGroupProof(group, operation, 2, 2, 1), revision + 1);
+
+    private static CatalogNodeIdentity Node(string name) =>
+        new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
+
+    private sealed class Run
+    {
+        private readonly RangeTransferReplay _source = new(Cluster, Source, 1);
+        private readonly RangeTransferReplay _target = new(Cluster, Target, 1);
+
+        internal CatalogCheckpoint Catalog { get; private set; } = Reserve();
+
+        internal RangeDecision Decision => Catalog.Ranges!.Metadata.Decisions[0];
+
+        internal int Chunks { get; private set; }
+
+        internal RangeTransferStep? Drop { get; set; }
+
+        internal bool Crossed { get; set; }
+
+        internal bool AbortFirst { get; set; }
+
+        internal byte[] Bytes { get; } = new byte[HandoffFields.ImageChunkBytes + 1];
+
+        internal Task<bool> StepAsync(CancellationToken token)
+        {
+            var peers = new RangeHandoffDriver.Peers(ReadAsync, AppendAsync, DecideAsync,
+                (_, _) => Task.FromResult<Stream>(new MemoryStream(Bytes, writable: false)));
+            var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), "a", peers);
+            var phase = Decision.Decision == 0 ? RangeBatchScheduler.Phase.Frozen : RangeBatchScheduler.Phase.Decided;
+            return driver.AdvanceAsync(Catalog, [new(Identity, phase)], token);
+        }
+
+        private Task<RangeTransferRecord?> ReadAsync(Guid group, RangeTransferIdentity id, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var latest = (group == Source ? _source : _target).Latest(id.Attempt);
+            if (Crossed && latest != null)
+                latest = latest with { Identity = id with { Attempt = Id(99) } };
+            return Task.FromResult(latest);
+        }
+
+        private Task<RangeTransferRecord> AppendAsync(RangeTransferRecord command, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var log = command.Group == Source ? _source : _target;
+            var stamp = new HandoffLogPosition(Math.Max(log.Last.Index, 2UL) + 1, 3);
+            var committed = command with
+            {
+                Position = stamp,
+                Freeze = command.Step == RangeTransferStep.Freeze ? stamp : command.Freeze,
+                Seal = command.Step == RangeTransferStep.Seal ? stamp : command.Seal,
+            };
+            if (!RangeHandoffProof.Matches(Decision, committed, true))
+                throw new InvalidDataException("The attempted participant step has no reservation.");
+
+            log.Append(committed.Encode(), stamp);
+            if (committed.Step == RangeTransferStep.Chunk)
+                Chunks++;
+            if (Drop == committed.Step)
+            {
+                Drop = null;
+                throw new IOException("Lost response after apply.");
+            }
+
+            return Task.FromResult(committed);
+        }
+
+        private Task<CatalogCheckpoint> DecideAsync(CatalogLogCommand command, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (AbortFirst)
+            {
+                AbortFirst = false;
+                Catalog = RangeDecisionLedger.Apply(Catalog, new(RangeCatalogAction.Abort, Catalog.Revision, Change), Catalog.Revision + 1, 3);
+            }
+
+            Catalog = RangeDecisionLedger.Apply(Catalog, command.Range!, Catalog.Revision + 1, 3);
+            return Task.FromResult(Catalog);
+        }
+    }
+}

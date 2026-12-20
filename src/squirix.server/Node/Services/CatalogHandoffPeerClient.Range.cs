@@ -1,0 +1,151 @@
+using System;
+using System.IO;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Errors;
+using Squirix.Server.Node.Hosting;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+
+namespace Squirix.Server.Node.Services;
+
+internal sealed partial class CatalogHandoffPeerClient
+{
+    internal RangeHandoffDriver.Peers RangePeers(CatalogHostState catalog, ReplicaGroupCommitters committers) =>
+        new(
+            async (group, id, token) => (await DiscoverAsync(catalog, group, id, token).ConfigureAwait(false)).Frame.Record,
+            async (command, token) =>
+            {
+                var leader = await DiscoverAsync(catalog, command.Group, command.Identity, token).ConfigureAwait(false);
+                var request = new RangePeerFrame
+                {
+                    Action = RangePeerAction.Append, Group = command.Group, Identity = command.Identity,
+                    Record = command, Term = leader.Frame.Term,
+                };
+                var receipt = await ContactRangeAsync(leader.Node, request, token).ConfigureAwait(false);
+                return receipt?.Record ?? throw ServerOpContract.CommitOutcomeUnknown();
+            },
+            (command, token) => (committers.FindAuthorized(CatalogLogCommand.GroupId) ??
+                throw ServerOpContract.SlotTransferInProgress()).CommitCatalogAsync(command, token),
+            async (freeze, token) =>
+            {
+                var leader = await DiscoverAsync(catalog, freeze.Group, freeze.Identity, token).ConfigureAwait(false);
+                if (leader.Frame.Record == null || !freeze.Encode().AsSpan().SequenceEqual(leader.Frame.Record.Encode()))
+                    throw ServerOpContract.SlotTransferInProgress();
+
+                return await ReceiveExportAsync(freeze, leader.Frame.Term,
+                    (request, ct) => ContactRangeAsync(leader.Node, request, ct), token).ConfigureAwait(false);
+            });
+
+    internal static async Task<Stream> ReceiveExportAsync(RangeTransferRecord freeze, ulong term,
+        Func<RangePeerFrame, CancellationToken, Task<RangePeerFrame?>> send, CancellationToken token)
+    {
+        var session = Guid.NewGuid();
+        var output = RangeParticipantStage.CreateSpill();
+        try
+        {
+            long length = -1;
+            for (int part = 0; ; part++)
+            {
+                token.ThrowIfCancellationRequested();
+                var request = new RangePeerFrame
+                {
+                    Action = RangePeerAction.Export, Identity = freeze.Identity, Group = freeze.Group,
+                    Record = freeze, Term = term, Part = part, Session = session,
+                };
+                var reply = await send(request, token).ConfigureAwait(false);
+                if (reply == null || !Matches(request, reply) || reply.Record == null ||
+                    !freeze.Encode().AsSpan().SequenceEqual(reply.Record.Encode()) ||
+                    reply.Length < 0 || reply.Length > (long)int.MaxValue * HandoffFields.ImageChunkBytes ||
+                    (part != 0 && length != reply.Length) ||
+                    reply.Bytes.Length != Math.Min(HandoffFields.ImageChunkBytes, reply.Length - output.Position))
+                    throw ServerOpContract.SlotTransferInProgress();
+
+                length = reply.Length;
+                await output.WriteAsync(reply.Bytes, token).ConfigureAwait(false);
+                if (output.Position == length)
+                    break;
+            }
+
+            output.Position = 0;
+            return output;
+        }
+        catch
+        {
+            await output.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static bool Matches(RangePeerFrame request, RangePeerFrame reply) =>
+        reply.Term != 0 && (request.Term == 0 || reply.Term == request.Term) && reply.Group == request.Group &&
+        reply.Identity == request.Identity && reply.Action == request.Action && reply.Part == request.Part && reply.Session == request.Session &&
+        (reply.Record == null || (reply.Record.Identity == request.Identity && reply.Record.Group == request.Group &&
+            reply.Record.Position.Term <= reply.Term && (request.Action != RangePeerAction.Append || reply.Record.Position.Term == reply.Term)));
+
+    private async Task<(string Node, RangePeerFrame Frame)> DiscoverAsync(CatalogHostState catalog, Guid group,
+        RangeTransferIdentity identity, CancellationToken token)
+    {
+        var state = catalog.Current;
+        if (RangeHandoffProof.Find(state, identity) is not { Released: 0 } ||
+            state?.Groups?.FindPlacement(group) is not { } placement)
+            throw ServerOpContract.SlotTransferInProgress();
+
+        var request = new RangePeerFrame { Action = RangePeerAction.Read, Group = group, Identity = identity };
+        string? contacted = null;
+        if (_leaders.TryGetLeader(placement.StorageId, out var hint) && placement.EffectiveVoters.AsSpan().Contains(hint.NodeId))
+        {
+            contacted = hint.NodeId;
+            if (await ContactRangeAsync(contacted, request, token).ConfigureAwait(false) is { } first)
+                return (contacted, first);
+        }
+
+        foreach (var voter in placement.EffectiveVoters)
+        {
+            if (voter != contacted && await ContactRangeAsync(voter, request, token).ConfigureAwait(false) is { } reply)
+                return (voter, reply);
+        }
+
+        throw ServerOpContract.SlotTransferInProgress();
+    }
+
+    private async Task<RangePeerFrame?> ContactRangeAsync(string node, RangePeerFrame request, CancellationToken token)
+    {
+        using var budget = new CancellationTokenSource(request.Action == RangePeerAction.Export ? ImageBudget : ShortBudget, _clock);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token, budget.Token);
+        try
+        {
+            RangePeerFrame? reply;
+            if (node == _self)
+            {
+                reply = _local is IRangeHandoffHandler ranges
+                    ? await ranges.ExecuteRangeAsync(node, request, attempt.Token).ConfigureAwait(false) : null;
+            }
+            else
+            {
+                using var channel = _peers.LeaseChannel(node, attempt.Token);
+                reply = await channel.Client.SendAsync(PeerOperation.SlotHandoff, request, RangePeerFrame.Parser, channel.Token).ConfigureAwait(false);
+            }
+
+            return reply != null && Matches(request, reply) ? reply : null;
+        }
+        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition or FrameStatus.DeadlineExceeded)
+        {
+            return null;
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception error) when (error is IOException or SocketException)
+        {
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+}

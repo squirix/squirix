@@ -8,6 +8,8 @@ internal sealed record RangeBatchPin(
     RangeGroupImage Image, FollowerLogStatus Status, HandoffLogPosition InventoryThrough,
     bool OutcomesRebuilt, bool HasPendingEffects)
 {
+    internal RangeTransferReplay? Replay { get; init; }
+
     internal bool Covers(RangeTransferRecord freeze, bool allowFloors = false)
     {
         var interval = freeze.Identity;
@@ -21,7 +23,9 @@ internal sealed record RangeBatchPin(
             !voting.IsAtOrBefore(freeze.Position.Index, freeze.Position.Term))
             return false;
 
-        var replay = Image.Restore();
+        var replay = Replay ?? Image.Restore();
+        if (!replay.Matches(Image))
+            return false;
         // Empty decoded buffers need not have the same backing array as the proposed freeze.
         if (!freeze.Chunk.IsEmpty || replay.Latest(interval.Attempt) is not { Step: RangeTransferStep.Freeze } applied ||
             applied != (freeze with { Chunk = applied.Chunk }) || !replay.Pins(freeze.Position.Index))

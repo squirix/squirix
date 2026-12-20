@@ -1,0 +1,331 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Errors;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>One data group's applied participant state. Writers hold the group driver lease.</summary>
+internal sealed class RangeParticipant : IRangeParticipant
+{
+    private readonly Guid _cluster;
+    private readonly Guid _group;
+    private readonly Func<CatalogCheckpoint?> _catalog;
+    private readonly RangeTransferPayload _payload;
+    private readonly Func<RangeTransferRecord, CancellationToken, Task> _persistSource;
+    private IFollowerLog? _log;
+    private RangePrecopy? _speculative;
+    private RangeServingPrefix? _current;
+    private bool _applying;
+
+    internal RangeParticipant(Guid cluster, Guid group, Func<CatalogCheckpoint?> catalog,
+        RangeTransferPayload payload, Func<RangeTransferRecord, CancellationToken, Task> persistSource)
+    {
+        _cluster = cluster;
+        _group = group;
+        _catalog = catalog;
+        _payload = payload;
+        _persistSource = persistSource;
+    }
+
+    public bool Authorizes(RangeTransferRecord record)
+    {
+        var catalog = _catalog();
+        if (record.Group != _group || record.Identity.Cluster != _cluster ||
+            RangeHandoffProof.Find(catalog, record.Identity) is not { } item || !RangeHandoffProof.Matches(item, record, true))
+            return false;
+
+        if (record.Step != RangeTransferStep.Freeze)
+            return true;
+
+        var current = Volatile.Read(ref _current);
+        return catalog?.Ranges is { Revision: > 0 } ranges && ranges.Routes.AsSpan().Contains(record.Identity.Parent) &&
+            current != null && !Volatile.Read(ref _applying) && current.ForkReplay().Latest(record.Identity.Attempt) == null &&
+            current.Image.Configuration == record.Identity.SourceConfiguration &&
+            WithInitial(current.Image, catalog).Owned.AsSpan().Contains(record.Identity.Parent);
+    }
+
+    internal async Task PrepareAsync(RangeTransferIdentity id, CancellationToken token)
+    {
+        var prefix = Volatile.Read(ref _current);
+        if (prefix == null || Volatile.Read(ref _applying) || prefix.Image.Configuration != id.SourceConfiguration ||
+            prefix.Image.Group != id.Parent.Owner || !prefix.Image.Owned.AsSpan().Contains(id.Parent))
+            return;
+
+        var copy = await _payload.PrepareAsync(id, prefix.Image.Applied, token).ConfigureAwait(false);
+        if (copy != null && !Volatile.Read(ref _applying) && ReferenceEquals(prefix, Volatile.Read(ref _current)))
+            Volatile.Write(ref _speculative, copy);
+    }
+
+    internal async Task<Stream> ExportAsync(RangeTransferRecord freeze, CancellationToken token)
+    {
+        var log = _log ?? throw ServerOpContract.SlotTransferInProgress();
+        var prefix = Volatile.Read(ref _current) ?? throw ServerOpContract.SlotTransferInProgress();
+        var status = await log.GetStatusAsync(token).ConfigureAwait(false);
+        var pin = new RangeBatchPin(prefix.Image, status, prefix.Image.Applied, true, false)
+        {
+            Replay = prefix.ForkReplay(),
+        };
+        if (Current() == null || !pin.Covers(freeze, allowFloors: true))
+            throw ServerOpContract.SlotTransferInProgress();
+
+        try
+        {
+            var candidate = Interlocked.Exchange(ref _speculative, null);
+            var copy = candidate == null ? null :
+                await candidate.VerifyAsync(log, freeze, prefix.Image.Applied.Index, token).ConfigureAwait(false);
+            return await RangeHandoffDriver.ExportLocalAsync(
+                _payload, freeze, Current, RangeParticipantStage.CreateSpill, token, copy).ConfigureAwait(false);
+        }
+        catch (InvalidDataException) when (Current() == null)
+        {
+            throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        RangeBatchPin? Current() =>
+            !Volatile.Read(ref _applying) && ReferenceEquals(prefix, Volatile.Read(ref _current)) &&
+            ReferenceEquals(log, _log) ? pin : null;
+    }
+
+    public ReadOnlyMemory<byte> Capture(ulong applied)
+    {
+        var current = Volatile.Read(ref _current);
+        if (current == null || current.Image.Applied.Index != applied || Volatile.Read(ref _applying) ||
+            current.ForkReplay().Pins(applied))
+            return default;
+
+        return current.Image.Pack();
+    }
+
+    public async ValueTask<RangeServingPrefix?> RestoreAsync(IFollowerLog log, ulong appliedIndex, CancellationToken token)
+    {
+        Volatile.Write(ref _applying, true);
+        Volatile.Write(ref _current, null);
+        Volatile.Write(ref _speculative, null);
+        _log = log;
+        if (!Guid.TryParseExact(log.GroupId, "N", out var id) || id != _group)
+            throw new InvalidDataException("A range participant cannot restore another group.");
+
+        var baseline = await log.ReadRangeImageAsync(token).ConfigureAwait(false);
+        if (baseline != null)
+        {
+            if (baseline.Cluster != _cluster || baseline.Group != _group || baseline.Applied.Index > appliedIndex)
+                throw new InvalidDataException("The captured participant exceeds the durable cache boundary.");
+            _current = new RangeServingPrefix(baseline);
+            foreach (var frame in baseline.History)
+                _ = RequireProof(RangeTransferRecord.Decode(frame.Span));
+        }
+
+        ulong index = baseline?.Applied.Index ?? 0;
+        while (index < appliedIndex)
+        {
+            var batch = await log.ReadEntriesAsync(index + 1, 1, token).ConfigureAwait(false);
+            if (!batch.Retained || batch.CommitIndex < appliedIndex || batch.Entries.Count != 1 ||
+                batch.Entries[0].LogIndex != index + 1 || batch.Entries[0].Term < batch.PrevLogTerm)
+                throw new InvalidDataException("Missing committed range recovery prefix.");
+
+            var entry = batch.Entries[0];
+            var position = new HandoffLogPosition(entry.LogIndex, entry.Term);
+            if (ReplicaEntryPolicy.IsRangeTransfer(entry.PayloadSpan))
+            {
+                var record = RangeTransferRecord.Decode(entry.PayloadSpan);
+                if (record.Position != position)
+                    throw new InvalidDataException("Range recovery position mismatch.");
+                _ = await ApplyCoreAsync(record, true, token).ConfigureAwait(false);
+            }
+            else
+            {
+                ReplicaVotingRecord? voting = null;
+                if (!ReplicaEntryPolicy.IsLeaderNoop(in entry) &&
+                    (!ReplicaVotingRecordCodec.TryDecode(entry.PayloadSpan, out voting) || voting.Index != position.Index || voting.Term != position.Term))
+                    throw new InvalidDataException("Unknown participant record during replay.");
+
+                Advance(position, voting);
+            }
+
+            index++;
+        }
+
+        Volatile.Write(ref _applying, false);
+        return _current;
+    }
+
+    public ValueTask<RangeServingPrefix?> AdvanceAsync(HandoffLogPosition applied, ReplicaVotingRecord? voting, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Volatile.Write(ref _applying, true);
+        Advance(applied, voting);
+        Volatile.Write(ref _applying, false);
+        return ValueTask.FromResult(_current);
+    }
+
+    public async ValueTask<RangeServingPrefix> ApplyAsync(RangeTransferRecord record, CancellationToken token)
+    {
+        Volatile.Write(ref _applying, true);
+        var next = await ApplyCoreAsync(record, false, token).ConfigureAwait(false);
+        Volatile.Write(ref _applying, false);
+        return next;
+    }
+
+    private void Advance(HandoffLogPosition position, ReplicaVotingRecord? voting)
+    {
+        var image = _current?.Image;
+        if (!position.IsValid() || position.Index != (image?.Applied.Index ?? 0) + 1 ||
+            (image != null && !position.Follows(image.Applied)))
+            throw new InvalidDataException("Range authority cannot skip a committed position.");
+
+        if (image == null)
+        {
+            if (voting is not { IsJoint: false, Index: 1 })
+                throw new InvalidDataException("Range recovery needs a stable first configuration.");
+            image = new RangeGroupImage(_cluster, _group, voting.Index, position, [], [], [], []);
+        }
+
+        image = image with { Applied = position, Configuration = voting?.Index ?? image.Configuration };
+        image = WithInitial(image, _catalog());
+        var replay = _current?.ForkReplay();
+        if (voting != null)
+            replay = replay?.Reconfigure(voting.Index);
+        replay?.CompletePrefix(position);
+        Volatile.Write(ref _current, new RangeServingPrefix(image, replay));
+    }
+
+    private async ValueTask<RangeServingPrefix> ApplyCoreAsync(RangeTransferRecord record, bool restoring, CancellationToken token)
+    {
+        var current = _current ?? throw new ReplicaUnseededException("The participant has not recovered its voting prefix.");
+        var proof = RequireProof(record);
+        var configuration = _group == record.Identity.Target ? record.Identity.TargetConfiguration : record.Identity.SourceConfiguration;
+        if (current.Image.Configuration != configuration || record.Position.Index != current.Image.Applied.Index + 1)
+            throw new InvalidDataException("Transfer is outside the applied configuration.");
+
+        var replay = current.ForkReplay();
+        var frame = record.Encode();
+        replay.Append(frame, record.Position);
+        var image = WithInitial(current.Image, _catalog()) with { Applied = record.Position };
+        if (record.Step == RangeTransferStep.Freeze && !image.Owned.AsSpan().Contains(record.Identity.Parent))
+            throw new InvalidDataException("Source does not hold the frozen generation.");
+
+        if (record.Step != RangeTransferStep.Chunk)
+            image = image with { History = [.. image.History, frame] };
+
+        if (record.Step is RangeTransferStep.Publish or RangeTransferStep.Abort && record.Sequence > 0)
+            image = image.Summarize(record.Identity.Attempt);
+
+        if (record.Step == RangeTransferStep.Activate)
+        {
+            if (!restoring)
+                await _persistSource(record, token).ConfigureAwait(false);
+            await using var stream = await RangeParticipantStage.OpenAsync(_log!, record, token).ConfigureAwait(false);
+            var manifest = new RangeTransferManifest(record.Identity, record.Freeze, stream.Length, record.Sequence, record.Digest);
+            if (stream.Length == 0)
+                throw new InvalidDataException("An empty transfer needs an explicit absence proof.");
+            var result = await RangeTransferPayload.ReadMetadataAsync(manifest, record, stream, token).ConfigureAwait(false);
+            image = RangePayloadEffects.Import(image, record, result, replay);
+            if (!restoring)
+                _ = await _payload.ActivateAsync(manifest, record, stream, IsCurrent, token).ConfigureAwait(false);
+        }
+        else if (record.Step == RangeTransferStep.Retire)
+        {
+            image = RangePayloadEffects.Retire(image, record, replay);
+            if (record.Identity.Through == null)
+                image = Remove(image, record.Identity.Parent);
+            if (!restoring)
+                await _payload.RetireAsync(record, IsCurrent, token).ConfigureAwait(false);
+        }
+        else if (record.Step == RangeTransferStep.Publish && record.Identity.Through == null)
+        {
+            image = Add(image, proof.Change.Successors[0]);
+        }
+
+        var next = new RangeServingPrefix(image, replay);
+        Volatile.Write(ref _current, next);
+        return next;
+
+        bool IsCurrent(RangeTransferRecord candidate) =>
+            ReferenceEquals(current, _current) && RangeHandoffProof.Find(_catalog(), candidate.Identity) is { } item &&
+            RangeHandoffProof.Matches(item, candidate, false);
+    }
+
+    private RangeDecision RequireProof(RangeTransferRecord record)
+    {
+        if (record.Group != _group || record.Identity.Cluster != _cluster)
+            throw new InvalidDataException("Participant belongs to another group.");
+        var proof = RangeHandoffProof.Find(_catalog(), record.Identity);
+        if (proof == null || record.Decision?.Index > proof.Decision || record.Publication?.Index > proof.Published)
+            throw new ReplicaUnseededException("Waiting for committed transfer evidence.");
+
+        return RangeHandoffProof.Matches(proof, record, false)
+            ? proof : throw new InvalidDataException("Range record contradicts its committed decision.");
+    }
+
+    private static RangeGroupImage WithInitial(RangeGroupImage image, CatalogCheckpoint? catalog) =>
+        image.Owned.Length == 0 && image.History.Length == 0 && catalog is { Ranges.Revision: > 0 }
+            ? Initial(image, catalog)
+            : image;
+
+    private static RangeGroupImage Initial(RangeGroupImage image, CatalogCheckpoint catalog)
+    {
+        var ranges = catalog.Ranges!;
+        var created = new HashSet<Guid>();
+        var candidates = new Dictionary<Guid, RangeRoute>();
+        foreach (var item in ranges.Metadata.Decisions)
+        {
+            if (item.Published == 0 || item.Change.Through != null)
+                continue;
+            foreach (var child in item.Change.Successors)
+                _ = created.Add(child.Id);
+            foreach (var parent in item.Change.Parents)
+                candidates[parent.Id] = parent;
+        }
+
+        foreach (var route in ranges.Routes)
+            candidates[route.Id] = route;
+        foreach (var route in candidates.Values)
+        {
+            if (route.Owner == image.Group && !created.Contains(route.Id))
+                image = Add(image, route);
+        }
+
+        return image;
+    }
+
+    private static RangeGroupImage Add(RangeGroupImage image, RangeRoute route)
+    {
+        var owned = new List<RangeRoute>(image.Owned);
+        if (route.Owner != image.Group)
+            throw new InvalidDataException("Wrong target for a published range.");
+        foreach (var other in owned)
+        {
+            if (other.Start < route.End && other.End > route.Start)
+                throw new InvalidDataException("Overlapping local range ownership.");
+        }
+
+        owned.Add(route);
+        owned.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+        if (!RangeRejectionFloor.Covers(image.Floors, route.Start, route.End))
+        {
+            if (route.Epoch != 1)
+                throw new InvalidDataException("Transferred authority requires complete rejection floors.");
+            var floors = new List<RangeRejectionFloor>(image.Floors) { new(route.Start, route.End, -1) };
+            floors.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+            image = image with { Floors = [.. floors] };
+        }
+
+        return image with { Owned = [.. owned] };
+    }
+
+    private static RangeGroupImage Remove(RangeGroupImage image, RangeRoute route)
+    {
+        var owned = new List<RangeRoute>(image.Owned);
+        if (!owned.Remove(route))
+            throw new InvalidDataException("Cannot retire a different range generation.");
+        return image with { Owned = [.. owned] };
+    }
+}

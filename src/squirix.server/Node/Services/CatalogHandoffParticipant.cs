@@ -12,7 +12,7 @@ using Squirix.Transport.Wire;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Runs handoff steps only for authenticated catalog voters and the locally committed exact interval.</summary>
-internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
+internal sealed partial class CatalogHandoffParticipant : IHandoffPeerHandler, IRangeHandoffHandler, IDisposable
 {
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
@@ -30,6 +30,9 @@ internal sealed class CatalogHandoffParticipant : IHandoffPeerHandler
 
     public async Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken)
     {
+        if (_catalog.Manifest.Version == GenesisManifest.RangeVersion)
+            return null;
+
         if (!_catalog.IsMetadataVoter(peer))
             throw new ServerCallException(FrameStatus.PermissionDenied, "Only metadata voters can request slot handoff actions.");
 

@@ -35,8 +35,34 @@ internal sealed class RangeTransferPayload
         _mutations = mutations;
     }
 
+    internal async Task<RangePrecopy?> PrepareAsync(RangeTransferIdentity id, HandoffLogPosition anchor, CancellationToken token)
+    {
+        var bounds = new RangeBatchFrontier.Bounds(id);
+        var copy = new RangePrecopy(id, anchor);
+        var count = 0;
+        await foreach (var key in _inventory.EnumerateRangeKeysAsync(id.Start, id.End, true, token).ConfigureAwait(false))
+        {
+            if (!bounds.Contains(RangeKeyInventory.Position.For(key)))
+                continue;
+
+            var entry = _raw.GetEntryRaw(new CacheKey(key.Namespace, key.Key), token);
+            if (entry == null || !copy.TryAdd(key, entry, EncodeItem(key, entry)))
+                break;
+            count++;
+        }
+
+        return count == 0 ? null : copy;
+    }
+
+    private static byte[] EncodeItem(SlotKey key, NodeCacheEntry<StoredValue> entry)
+    {
+        var item = new ReplicaHandoffImageItem(new ReplicaStateEntry(key.Namespace, WireReader.Utf8.GetBytes(key.Key),
+            ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0));
+        return ReplicaHandoffImageCodec.Encode(item);
+    }
+
     internal async Task<long> ExportAsync(
-        RangeTransferRecord freeze, Func<RangeBatchPin?> current, Stream destination, CancellationToken token)
+        RangeTransferRecord freeze, Func<RangeBatchPin?> current, Stream destination, CancellationToken token, RangePrecopy? copy = null)
     {
         var pin = current();
         if (pin == null || !pin.Covers(freeze, allowFloors: true) || !destination.CanSeek || destination.Length != 0 || destination.Position != 0)
@@ -77,9 +103,8 @@ internal sealed class RangeTransferPayload
             if (entry == null || !IsSource(entry.ReplicaOrigin, freeze))
                 throw new InvalidDataException("The frozen source inventory no longer matches the cache.");
 
-            var item = new ReplicaHandoffImageItem(new ReplicaStateEntry(key.Namespace, WireReader.Utf8.GetBytes(key.Key),
-                ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0));
-            await destination.WriteAsync(ReplicaHandoffImageCodec.Encode(item), token).ConfigureAwait(false);
+            var encoded = copy?.Find(key, entry) ?? EncodeItem(key, entry);
+            await destination.WriteAsync(encoded, token).ConfigureAwait(false);
         }
 
         if (!ReferenceEquals(pin, current()))
@@ -87,11 +112,16 @@ internal sealed class RangeTransferPayload
         return destination.Position;
     }
 
-    // isCurrent also verifies that a collocated source has persisted its freeze before any local change.
-    internal async Task<RangeTransferPayloadResult> ActivateAsync(
-        RangeTransferManifest manifest, RangeTransferRecord activation, Stream verified, Func<RangeTransferRecord, bool> isCurrent, CancellationToken token)
+    /// <summary>Revalidates the complete sealed stream without reapplying effects already durable in the cache.</summary>
+    internal static async Task<RangeTransferPayloadResult> ReadMetadataAsync(
+        RangeTransferManifest manifest, RangeTransferRecord activation, Stream verified, CancellationToken token) =>
+        (await ReadVerifiedAsync(manifest, activation, verified, token).ConfigureAwait(false)).Payload;
+
+    private static async Task<(RangeTransferPayloadResult Payload, RangeTransferRecord Frozen)> ReadVerifiedAsync(
+        RangeTransferManifest manifest, RangeTransferRecord activation, Stream verified, CancellationToken token)
     {
-        RequireCurrent(activation, RangeTransferStep.Activate, isCurrent);
+        if (activation.Step != RangeTransferStep.Activate)
+            throw new InvalidDataException("A verified range stream requires a committed activation.");
         _ = activation.Encode();
         if (manifest.Identity != activation.Identity || manifest.Freeze != activation.Freeze ||
             manifest.Digest != activation.Digest || manifest.Count != activation.Sequence ||
@@ -119,26 +149,42 @@ internal sealed class RangeTransferPayload
         }
 
         var grants = RangeGrantCheckpoint.Unpack(interval.Parent.Owner, activation.Freeze, await ReadFrameAsync(verified, token).ConfigureAwait(false));
+        var policies = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var grant in grants)
+            _ = policies.Add(grant.Cache);
         var entriesStart = verified.Position;
         RangeKeyInventory.Position? previous = null;
         while (verified.Position < verified.Length)
         {
-            var (key, _) = await ReadEntryAsync(verified, frozen, token).ConfigureAwait(false);
+            var (key, item) = await ReadItemAsync(verified, token).ConfigureAwait(false);
+            _ = ResolveEntry(item, frozen, null);
             var position = RangeKeyInventory.Position.For(new SlotKey(key.Namespace, key.Key));
-            if (!bounds.Contains(position) || (previous.HasValue && position.CompareTo(previous.Value) <= 0))
+            if (!policies.Contains(key.Namespace) || !bounds.Contains(position) || (previous.HasValue && position.CompareTo(previous.Value) <= 0))
                 throw new InvalidDataException("Out-of-order or foreign transfer tuple.");
 
             previous = position;
         }
 
-        // Merge the two ordered streams. Only an observed absence in the complete image is a tombstone.
         verified.Position = entriesStart;
+        return (new RangeTransferPayloadResult(receipts, floors, grants), frozen);
+    }
+
+    // isCurrent also verifies that a collocated source has persisted its freeze before any local change.
+    internal async Task<RangeTransferPayloadResult> ActivateAsync(
+        RangeTransferManifest manifest, RangeTransferRecord activation, Stream verified, Func<RangeTransferRecord, bool> isCurrent, CancellationToken token)
+    {
+        RequireCurrent(activation, RangeTransferStep.Activate, isCurrent);
+        var (payload, frozen) = await ReadVerifiedAsync(manifest, activation, verified, token).ConfigureAwait(false);
+        var interval = activation.Identity;
+        var bounds = new RangeBatchFrontier.Bounds(interval);
+
+        // Merge the two ordered streams. Only an observed absence in the complete image is a tombstone.
         var local = _inventory.EnumerateRangeKeysAsync(interval.Start, interval.End, true, token);
         await using var cursor = local.GetAsyncEnumerator(token);
         bool hasLocal = await cursor.MoveNextAsync().ConfigureAwait(false);
         while (verified.Position < verified.Length)
         {
-            var (key, entry) = await ReadEntryAsync(verified, frozen, token).ConfigureAwait(false);
+            var (key, item) = await ReadItemAsync(verified, token).ConfigureAwait(false);
             var incoming = new SlotKey(key.Namespace, key.Key);
             while (hasLocal && RangeKeyInventory.Compare(cursor.Current, incoming) < 0)
                 await AdvanceAsync(true).ConfigureAwait(false);
@@ -153,13 +199,14 @@ internal sealed class RangeTransferPayload
                 (existing.ReplicaOrigin.Group != interval.Target || existing.ReplicaOrigin.Index > origin.Index))
                 throw new InvalidDataException("A newer generation already occupies the target key.");
 
+            var entry = ResolveEntry(item, frozen, existing);
             await _mutations.SetEntryAsync(string.Empty, key, entry.MoveToReplica(in origin), null, (true, null), token).ConfigureAwait(false);
         }
 
         while (hasLocal)
             await AdvanceAsync(true).ConfigureAwait(false);
         RequireCurrent(activation, RangeTransferStep.Activate, isCurrent);
-        return new RangeTransferPayloadResult(receipts, floors, grants);
+        return payload;
 
         async Task AdvanceAsync(bool remove)
         {
@@ -208,16 +255,30 @@ internal sealed class RangeTransferPayload
             throw new InvalidDataException("This participant no longer holds the committed range decision.");
     }
 
-    private static async Task<(CacheKey Key, NodeCacheEntry<StoredValue> Entry)> ReadEntryAsync(
-        Stream source, RangeTransferRecord freeze, CancellationToken token)
+    private static async Task<(CacheKey Key, ReplicaStateEntry Entry)> ReadItemAsync(Stream source, CancellationToken token)
     {
         var item = ReplicaHandoffImageCodec.Decode(await ReadFrameAsync(source, token).ConfigureAwait(false));
-        if (item.Entry is not { } entry ||
-            !JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(entry.Payload.Span, entry.ExpiresUtcTicks, out var restored, out _) ||
+        if (item.Entry is not { } entry)
+            throw new InvalidDataException("Expected a range payload entry.");
+
+        return (new CacheKey(entry.CacheName, WireReader.Utf8.GetString(entry.Key.Span)), entry);
+    }
+
+    // The full sealed image was checked before the merge. Only reuse owned bytes, never a borrowed page or handle.
+    internal static NodeCacheEntry<StoredValue> ResolveEntry(
+        ReplicaStateEntry entry, RangeTransferRecord freeze, NodeCacheEntry<StoredValue>? local)
+    {
+        if (local != null && IsSource(local.ReplicaOrigin, freeze) && local.PendingWrite == null && local.ExpectedVersion == null &&
+            local.Expiration == null && (local.ExpiresUtc?.Ticks ?? 0) == entry.ExpiresUtcTicks &&
+            !local.Value.IsReference && !local.Value.IsAcorinReference && !local.Value.IsSlice &&
+            entry.Payload.Span.SequenceEqual(ReplicaCacheApplier.EncodeEntry(local)))
+            return local;
+
+        if (!JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(entry.Payload.Span, entry.ExpiresUtcTicks, out var restored, out _) ||
             restored == null || !IsSource(restored.ReplicaOrigin, freeze))
             throw new InvalidDataException("Invalid range payload entry or stale source origin.");
 
-        return (new CacheKey(entry.CacheName, WireReader.Utf8.GetString(entry.Key.Span)), restored);
+        return restored;
     }
 
     private static async Task WriteFrameAsync(Stream destination, byte[] bytes, CancellationToken token)

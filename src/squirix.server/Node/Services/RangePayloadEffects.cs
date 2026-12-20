@@ -1,0 +1,174 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>Projects retry evidence at the exact local WAL position of an activation or retirement.</summary>
+internal static class RangePayloadEffects
+{
+    internal static RangeGroupImage Import(RangeGroupImage image, RangeTransferRecord activation, RangeTransferPayloadResult payload) =>
+        Import(image, activation, payload, image.Restore());
+
+    internal static RangeGroupImage Import(
+        RangeGroupImage image, RangeTransferRecord activation, RangeTransferPayloadResult payload, RangeTransferReplay replay)
+    {
+        RequireApplied(image, activation, RangeTransferStep.Activate, replay);
+        var interval = activation.Identity;
+        var bounds = new RangeBatchFrontier.Bounds(interval);
+        var policies = CheckPolicies(image, payload.SourceGrants, activation);
+        var floors = MergeFloors(image.Floors, payload.Floors, interval);
+        var receipts = new List<GroupIdempotencyRecord>(image.Receipts);
+        var imports = new List<RangeReceiptImport>(image.Imports);
+        var known = new Dictionary<(string, string), int>();
+        for (int i = 0; i < receipts.Count; i++)
+        {
+            if (!known.TryAdd((receipts[i].OperationScope, receipts[i].OperationId), i))
+                throw new InvalidDataException("Duplicate receipt in the target range.");
+        }
+
+        var incoming = new HashSet<(string, string)>();
+        foreach (var receipt in payload.Receipts)
+        {
+            var id = (receipt.OperationScope, receipt.OperationId);
+            var position = new HandoffLogPosition(receipt.LogIndex, receipt.Term);
+            if (!incoming.Add(id) || !position.IsValid() || !activation.Freeze.Follows(position) ||
+                !policies.Contains(receipt.OperationScope) || !bounds.Contains(RangeBatchFrontier.ReceiptPosition(receipt)))
+                throw new InvalidDataException("Receipt has no matching source generation or namespace policy.");
+
+            if (known.TryGetValue(id, out int index))
+            {
+                if (!SameOutcome(receipts[index], receipt))
+                    throw new InvalidDataException("Conflicting retained outcome for one client operation.");
+
+                continue;
+            }
+
+            imports.Add(new RangeReceiptImport(receipts.Count, interval.Attempt, interval.Parent.Owner, activation.Position));
+            receipts.Add(receipt);
+        }
+
+        return image with { Floors = floors, Receipts = [.. receipts], Imports = [.. imports] };
+    }
+
+    internal static RangeGroupImage Retire(RangeGroupImage image, RangeTransferRecord retirement) =>
+        Retire(image, retirement, image.Restore());
+
+    internal static RangeGroupImage Retire(RangeGroupImage image, RangeTransferRecord retirement, RangeTransferReplay replay)
+    {
+        RequireApplied(image, retirement, RangeTransferStep.Retire, replay);
+        var bounds = new RangeBatchFrontier.Bounds(retirement.Identity);
+        var origins = new Dictionary<int, RangeReceiptImport>();
+        foreach (var import in image.Imports)
+            origins.Add(import.Receipt, import);
+
+        var receipts = new List<GroupIdempotencyRecord>();
+        var imports = new List<RangeReceiptImport>();
+        for (int i = 0; i < image.Receipts.Length; i++)
+        {
+            var receipt = image.Receipts[i];
+            var imported = origins.TryGetValue(i, out var origin);
+            var position = imported ? origin.Activation : new HandoffLogPosition(receipt.LogIndex, receipt.Term);
+            if (retirement.Freeze.Follows(position) && bounds.Contains(RangeBatchFrontier.ReceiptPosition(receipt)))
+                continue;
+
+            if (imported)
+                imports.Add(origin with { Receipt = receipts.Count });
+            receipts.Add(receipt);
+        }
+
+        // Floors remain durable rejection evidence, including for the portion not yet moved.
+        return image with { Receipts = [.. receipts], Imports = [.. imports] };
+    }
+
+    private static void RequireApplied(RangeGroupImage image, RangeTransferRecord record, RangeTransferStep step, RangeTransferReplay replay)
+    {
+        var interval = record.Identity;
+        var configuration = step == RangeTransferStep.Activate ? interval.TargetConfiguration : interval.SourceConfiguration;
+        if (record.Step != step || image.Cluster != interval.Cluster || image.Group != record.Group ||
+            image.Configuration != configuration || image.Applied != record.Position ||
+            !replay.Matches(image) || replay.Latest(interval.Attempt) != record || !RangeRejectionFloor.IsOrdered(image.Floors))
+            throw new InvalidDataException("Range effects do not match the applied participant prefix.");
+    }
+
+    private static HashSet<string> CheckPolicies(
+        RangeGroupImage image, RangeGrantState[] source, RangeTransferRecord activation)
+    {
+        var local = new Dictionary<string, RangeGrantState>(StringComparer.Ordinal);
+        foreach (var grant in image.Grants)
+            local.Add(grant.Cache, grant);
+
+        var policies = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var grant in source)
+        {
+            if (!policies.Add(grant.Cache) || !local.TryGetValue(grant.Cache, out var target) ||
+                grant.Configuration == 0 || target.Configuration != grant.Configuration ||
+                grant.Capacity <= 0 || target.Capacity != grant.Capacity)
+                throw new InvalidDataException("Source and target namespace policies differ.");
+
+            foreach (var move in grant.History)
+            {
+                if (!move.Settled || !activation.Freeze.Follows(move.Applied))
+                    throw new InvalidDataException("The source grant has not settled before the freeze.");
+            }
+        }
+
+        return policies;
+    }
+
+    private static bool SameOutcome(GroupIdempotencyRecord left, GroupIdempotencyRecord right) =>
+        left.Kind == right.Kind && left.CreatedUtc == right.CreatedUtc && left.ResolvedUtc == right.ResolvedUtc &&
+        left.OperationFingerprint.Span.SequenceEqual(right.OperationFingerprint.Span) &&
+        left.RoutingKey.Span.SequenceEqual(right.RoutingKey.Span) &&
+        left.OutcomePayload.Span.SequenceEqual(right.OutcomePayload.Span);
+
+    private static RangeRejectionFloor[] MergeFloors(
+        RangeRejectionFloor[] local, RangeRejectionFloor[] incoming, RangeTransferIdentity interval)
+    {
+        if (!RangeRejectionFloor.Covers(incoming, interval.Start, interval.End) ||
+            incoming[0].Start != interval.Start || incoming[^1].End != interval.End)
+            throw new InvalidDataException("Incomplete source retry floor coverage.");
+
+        // A tuple cursor can bisect a collision bucket. A second batch touching that bucket
+        // must agree with the first because the local floor is indexed by hash, not by namespace.
+        var start = interval.After == null ? interval.Start : RangePartitioner.HashUtf8(Convert.FromHexString(interval.After.Key));
+        var end = interval.Through == null ? interval.End : (UInt128)RangePartitioner.HashUtf8(Convert.FromHexString(interval.Through.Key)) + 1;
+        incoming = RangeRejectionFloor.Slice(incoming, start, end);
+        var result = new List<RangeRejectionFloor>();
+        int cursor = 0;
+        foreach (var prior in local)
+        {
+            if (prior.Start >= end)
+                break;
+            if (prior.End <= start)
+            {
+                result.Add(prior);
+                continue;
+            }
+
+            if (prior.Start < start)
+                result.Add(prior with { End = start });
+
+            while (cursor < incoming.Length && incoming[cursor].End <= prior.Start)
+                cursor++;
+            for (int i = cursor; i < incoming.Length && incoming[i].Start < prior.End; i++)
+            {
+                if (incoming[i].Issued < prior.Issued ||
+                    (interval.After != null && prior.Start <= start && i == 0 && incoming[i].Issued != prior.Issued))
+                    throw new InvalidDataException("Transfer would lower an existing rejection floor.");
+            }
+        }
+
+        result.AddRange(incoming);
+        foreach (var prior in local)
+        {
+            if (prior.End > end)
+                result.Add(prior.Start < end ? prior with { Start = checked((ulong)end) } : prior);
+        }
+
+        return [.. result];
+    }
+}

@@ -490,7 +490,7 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         if (baseline.LastIncludedIndex == 0)
             return null;
 
-        var image = RangeGroupImage.Unpack(baseline.RangeImage.Span);
+        var image = RangeGroupImage.ReadBaseline(baseline.RangeImage);
         if (image.Cluster != _journal.RangeCluster || image.Group.ToString("N") != GroupId ||
             image.Configuration != baseline.VotingConfiguration?.Index ||
             image.Applied != new HandoffLogPosition(baseline.LastIncludedIndex, baseline.LastIncludedTerm))

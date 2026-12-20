@@ -1,0 +1,200 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Errors;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Step = Squirix.Server.Node.Services.RangeHandoffProgress.Action;
+
+namespace Squirix.Server.Node.Services;
+
+/// <summary>Reconstructs each step from quorum reads. No in-memory continuation grants ownership.</summary>
+internal sealed class RangeHandoffDriver
+{
+    private readonly RangeBatchScheduler _scheduler;
+    private readonly string _localNode;
+    private readonly Peers _peers;
+
+    internal RangeHandoffDriver(RangeBatchScheduler scheduler, string localNode, Peers peers)
+    {
+        _scheduler = scheduler;
+        _localNode = localNode;
+        _peers = peers;
+    }
+
+    // Only authenticated leaders may implement these calls. Null denotes a proven absent attempt, never an unavailable peer.
+    internal sealed record Peers(
+        Func<Guid, RangeTransferIdentity, CancellationToken, Task<RangeTransferRecord?>> ReadAsync,
+        Func<RangeTransferRecord, CancellationToken, Task<RangeTransferRecord>> AppendAsync,
+        Func<CatalogLogCommand, CancellationToken, Task<CatalogCheckpoint>> DecideAsync,
+        Func<RangeTransferRecord, CancellationToken, Task<Stream>> ExportAsync);
+
+    internal static Peers Local(ReplicaGroupCommitters committers, Func<RangeTransferRecord, CancellationToken, Task<Stream>> export)
+    {
+        ReplicaGroupCommitter Require(string group) =>
+            committers.FindAuthorized(group) ?? throw ServerOpContract.SlotTransferInProgress();
+
+        return new Peers(
+            (group, id, token) => ReadLocalAsync(Require(group.ToString("N")), group, id, token),
+            (command, token) => Require(command.Group.ToString("N")).CommitRangeTransferAsync(command, token),
+            (command, token) => Require(CatalogLogCommand.GroupId).CommitCatalogAsync(command, token),
+            export);
+    }
+
+    internal static async Task<Stream> ExportLocalAsync(RangeTransferPayload payload, RangeTransferRecord freeze,
+        Func<RangeBatchPin?> current, Func<Stream> createPrivateSpool, CancellationToken token, RangePrecopy? copy = null)
+    {
+        var stream = createPrivateSpool();
+        try
+        {
+            long length = await payload.ExportAsync(freeze, current, stream, token, copy).ConfigureAwait(false);
+            if (!stream.CanRead || stream.Length != length)
+                throw new InvalidDataException("A range export requires a complete readable spool.");
+
+            stream.Position = 0;
+            return stream;
+        }
+        catch
+        {
+            await stream.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal async Task<bool> AdvanceAsync(CatalogCheckpoint catalog, IReadOnlyList<RangeBatchScheduler.Work> candidates, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!_scheduler.TryAcquire(catalog, candidates, _localNode, out var lease))
+            return false;
+
+        using (lease)
+        {
+            var id = lease.Work.Identity;
+            if (RangeHandoffProof.Find(catalog, id) is not { Released: 0 } decision)
+                return false;
+
+            var source = await _peers.ReadAsync(id.Parent.Owner, id, token).ConfigureAwait(false);
+            var target = await _peers.ReadAsync(id.Target, id, token).ConfigureAwait(false);
+            if (!ValidReply(source, id.Parent.Owner, id) || !ValidReply(target, id.Target, id))
+                return false;
+
+            RangeTransferManifest? export = null;
+            var step = RangeHandoffProgress.Next(catalog, id, source, target, null);
+            if (step == Step.Copy)
+            {
+                export = await CopyAsync(source!, target, true, token).ConfigureAwait(false);
+                var seal = new RangeTransferRecord(id, default, RangeTransferStep.Seal, source!.Position, export.Count, export.Digest);
+                await AppendAsync(seal, token).ConfigureAwait(false);
+                return true;
+            }
+
+            // After a lost seal reply the replacement coordinator must obtain independent source evidence.
+            if (step == Step.Wait && decision.Decision == 0 && source is { Step: RangeTransferStep.Freeze } &&
+                target is { Step: RangeTransferStep.Seal } && source.Identity == id && target.Identity == id &&
+                source.Position == source.Freeze && target.Freeze == source.Position)
+            {
+                export = await CopyAsync(source, null, false, token).ConfigureAwait(false);
+                step = RangeHandoffProgress.Next(catalog, id, source, target, export);
+            }
+
+            if (step is Step.Wait or Step.Done)
+                return false;
+
+            if (step is Step.Commit or Step.Publish or Step.Release)
+            {
+                var command = RangeHandoffProgress.CatalogStep(catalog, id, source!, target!, export);
+                var updated = await _peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId,
+                    0, 0, CatalogOperation.Range, null, null, null, Range: command), token).ConfigureAwait(false);
+                var actual = RangeHandoffProof.Find(updated, id);
+                return actual != null && actual.Reservation == decision.Reservation && step switch
+                {
+                    Step.Commit => actual.Decision > 0 && !actual.Aborted && actual.Barrier == command.Barrier &&
+                        actual.Ready == command.Ready && actual.Digest == command.Digest,
+                    Step.Publish => actual.Decision == command.Decision && actual.Published > 0 && actual.Applied == command.Applied,
+                    _ => actual.Decision == command.Decision && actual.Released > 0 && actual.Cleanup == command.Cleanup,
+                };
+            }
+
+            await AppendAsync(RangeHandoffProgress.ParticipantStep(catalog, id, source, target), token).ConfigureAwait(false);
+            return true;
+        }
+    }
+
+    private static bool ValidReply(RangeTransferRecord? record, Guid group, RangeTransferIdentity id)
+    {
+        if (record == null)
+            return true;
+        if (record.Group != group || record.Identity != id || !record.Position.IsValid())
+            return false;
+
+        // The applied chunk cursor contains a rolling digest and the next sequence, not a wire payload.
+        if (record.Step == RangeTransferStep.Chunk)
+            return record.Freeze.IsValid() && record.Sequence > 0 && record.Chunk.IsEmpty &&
+                record.Seal == null && record.Decision == null && record.Publication == null &&
+                record.Digest is { Length: 64 } && HandoffBoundary.IsHex(record.Digest);
+
+        _ = record.Encode();
+        return true;
+    }
+
+    internal static async Task<RangeTransferRecord?> ReadLocalAsync(ReplicaGroupCommitter leader, Guid group,
+        RangeTransferIdentity id, CancellationToken token)
+    {
+        var pipeline = leader.RunningPipeline;
+        await leader.ConfirmReadAsync(token).ConfigureAwait(false);
+        var configuration = group == id.Target ? id.TargetConfiguration : id.SourceConfiguration;
+        if (pipeline?.VotingConfiguration is not { IsJoint: false } voting || voting.Index != configuration ||
+            leader.Applier.RangePrefix is not { } prefix ||
+            !prefix.Matches(id.Cluster, group, configuration, new HandoffLogPosition(leader.Applier.AppliedIndex, pipeline.Term)) ||
+            !ReferenceEquals(pipeline, leader.RunningPipeline))
+            throw ServerOpContract.SlotTransferInProgress();
+
+        return prefix.ForkReplay().Latest(id.Attempt);
+    }
+
+    private async Task<RangeTransferManifest> CopyAsync(RangeTransferRecord source, RangeTransferRecord? previous,
+        bool send, CancellationToken token)
+    {
+        await using var stream = await _peers.ExportAsync(source, token).ConfigureAwait(false);
+        var resume = previous?.Sequence ?? 0;
+        var prefix = ReplicaTargetStageDigest.Empty;
+        if (previous != null && (previous.Step != RangeTransferStep.Chunk || resume <= 0))
+            throw new InvalidDataException("Invalid applied chunk prefix.");
+
+        var manifest = await RangeTransferChunks.SendAsync(source, stream, stream.Length, async (sequence, bytes, digest, cancellation) =>
+        {
+            if (!send)
+                return;
+            if (sequence < resume)
+            {
+                prefix = ReplicaTargetStageDigest.Extend(prefix, digest);
+                if (sequence + 1 == resume && previous!.Digest != prefix)
+                    throw new InvalidDataException("The resumed range prefix differs from the frozen source.");
+
+                return;
+            }
+
+            var chunk = new RangeTransferRecord(source.Identity, default, RangeTransferStep.Chunk, source.Position, sequence, digest, bytes);
+            await AppendAsync(chunk, cancellation).ConfigureAwait(false);
+        }, token).ConfigureAwait(false);
+
+        return manifest.Count >= resume ? manifest : throw new InvalidDataException("The export is shorter than its committed prefix.");
+    }
+
+    private async Task AppendAsync(RangeTransferRecord proposal, CancellationToken token)
+    {
+        var result = await _peers.AppendAsync(proposal, token).ConfigureAwait(false);
+        var expected = proposal with
+        {
+            Position = result.Position,
+            Freeze = proposal.Step == RangeTransferStep.Freeze ? result.Position : proposal.Freeze,
+            Seal = proposal.Step == RangeTransferStep.Seal ? result.Position : proposal.Seal,
+            Chunk = result.Chunk,
+        };
+        if (!result.Position.IsValid() || result != expected || !proposal.Chunk.Span.SequenceEqual(result.Chunk.Span))
+            throw ServerOpContract.CommitOutcomeUnknown();
+    }
+}

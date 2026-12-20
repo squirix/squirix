@@ -328,6 +328,16 @@ internal sealed class NativePeerEndpoint
         if (handler == null)
             return new BinaryResponse(FrameStatus.Unimplemented);
 
+        if (RangePeerFrame.HasMarker(body.Span))
+        {
+            if (handler is not IRangeHandoffHandler ranges)
+                return new BinaryResponse(FrameStatus.Unimplemented);
+
+            var input = RangePeerFrame.Parser.ParseFrom(body.Span);
+            var output = await ranges.ExecuteRangeAsync(peer, input, token).ConfigureAwait(false);
+            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
+        }
+
         var request = HandoffPeerRequest.Parser.ParseBorrowed(body);
         var receipt = await handler.ExecuteAsync(peer, request, token).ConfigureAwait(false);
         return receipt == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, receipt);

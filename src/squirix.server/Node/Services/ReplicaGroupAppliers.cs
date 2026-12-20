@@ -38,7 +38,8 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="metrics">Replication metrics counting the inconsistent records.</param>
     /// <param name="owners">Validates ownership of evicted keys on every apply.</param>
     /// <param name="snapshot">The local cache key walk used to clear absent target values.</param>
-    /// <param name="participant">Creates the owner of the range state for each data group.</param>
+    /// <param name="catalog">Applied range decisions used to resolve replicated ownership.</param>
+    /// <param name="payload">Access to the cache under the participant apply lease.</param>
     internal ReplicaGroupAppliers(
         ReplicaGroupRegistry registry,
         IRequestCache<StoredValue> local,
@@ -47,7 +48,8 @@ internal sealed class ReplicaGroupAppliers
         ReplicationMetrics metrics,
         INodeLocator? owners = null,
         ICacheSnapshotReader<StoredValue>? snapshot = null,
-        Func<Guid, IRangeParticipant>? participant = null)
+        Func<CatalogCheckpoint?>? catalog = null,
+        RangeTransferPayload? payload = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(local);
@@ -61,7 +63,9 @@ internal sealed class ReplicaGroupAppliers
         {
             Owners = owners,
             RangeCluster = groupId == CatalogLogCommand.GroupId ? null : cluster,
-            RangeParticipant = cluster.HasValue && Guid.TryParseExact(groupId, "N", out var data) ? participant?.Invoke(data) : null,
+            RangeParticipant = cluster.HasValue && catalog != null && payload != null && Guid.TryParseExact(groupId, "N", out var data)
+                ? new RangeParticipant(cluster.Value, data, catalog, payload, PersistRangeSourceAsync)
+                : null,
             SourceAuthority = preview && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
                 ? new ReplicaSourceAuthority(owners as ISlotEpochAuthority, groupId)
                 : null,
@@ -108,6 +112,20 @@ internal sealed class ReplicaGroupAppliers
 
     internal void AttachCatalog(CatalogReplicaState catalog) =>
         _appliers.GetOrAdd(CatalogLogCommand.GroupId, _create).Catalog = catalog;
+
+    private async Task PersistRangeSourceAsync(Storage.Replication.RangeTransferRecord activation, CancellationToken token)
+    {
+        var source = activation.Identity.Parent.Owner.ToString("N");
+        if (!_registry.TryGetLog(source, out _))
+            return;
+
+        var applier = For(source);
+        var record = applier.RangePrefix?.ForkReplay().Latest(activation.Identity.Attempt);
+        if (!RangeHandoffProof.CoversActivation(record, activation, applier.AppliedIndex))
+            throw new ReplicaUnseededException("Waiting for the local source to apply the exact range fence.");
+
+        await PersistSourceAsync(source, activation.Freeze.Index, token).ConfigureAwait(false);
+    }
 
     private async Task PersistSourceAsync(string source, ulong freeze, CancellationToken token)
     {

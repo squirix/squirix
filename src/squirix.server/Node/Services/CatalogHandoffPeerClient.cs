@@ -13,7 +13,7 @@ using Squirix.Server.Runtime.Contracts;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Finds the elected participant and sends an exact handoff request through its authenticated channel.</summary>
-internal sealed class CatalogHandoffPeerClient
+internal sealed partial class CatalogHandoffPeerClient
 {
     private static readonly TimeSpan ShortBudget = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ImageBudget = TimeSpan.FromSeconds(90);

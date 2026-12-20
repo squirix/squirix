@@ -1,0 +1,158 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Transport;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+
+namespace Squirix.Server.Node.Services;
+
+internal sealed partial class CatalogHandoffParticipant
+{
+    private readonly Dictionary<Guid, ExportLease> _exports = [];
+    private readonly Lock _leaseLock = new();
+    private int _reading;
+    private bool _disposed;
+
+    public void Dispose()
+    {
+        lock (_leaseLock)
+        {
+            _disposed = true;
+            foreach (var lease in _exports.Values)
+                lease.Stream.Dispose();
+
+            _exports.Clear();
+        }
+    }
+
+    public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken token)
+    {
+        if (!_catalog.IsMetadataVoter(peer))
+            throw new ServerCallException(FrameStatus.PermissionDenied, "Range handoff requires a current metadata voter.");
+
+        if (_catalog.Manifest.Version != GenesisManifest.RangeVersion || !request.IsRequest() ||
+            RangeHandoffProof.Find(_catalog.Current, request.Identity) is not { Released: 0 } reservation ||
+            _committers.FindAuthorized(request.Group.ToString("N")) is not { } leader ||
+            leader.RunningPipeline is not { } pipeline || (request.Term != 0 && request.Term != pipeline.Term))
+            return null;
+
+        var record = await RangeHandoffDriver.ReadLocalAsync(leader, request.Group, request.Identity, token).ConfigureAwait(false);
+        if (!Current() || (record != null && !RangeHandoffProof.Matches(reservation, record, false)))
+            return null;
+
+        ReadOnlyMemory<byte> bytes = default;
+        long length = 0;
+        if (request.Action == RangePeerAction.Append)
+        {
+            if (request.Record!.Step == RangeTransferStep.Freeze && record == null &&
+                leader.Applier.RangeParticipant is RangeParticipant source)
+            {
+                await source.PrepareAsync(request.Identity, token).ConfigureAwait(false);
+                if (!Current())
+                    return null;
+            }
+
+            record = await leader.CommitRangeTransferAsync(request.Record!, token, pipeline.Term).ConfigureAwait(false);
+        }
+        else if (request.Action == RangePeerAction.Export)
+        {
+            if (record == null || request.Record == null || !record.Encode().AsSpan().SequenceEqual(request.Record.Encode()) ||
+                reservation.Decision != 0 || leader.Applier.RangeParticipant is not RangeParticipant participant)
+                return null;
+
+            var part = await ReadPartAsync(peer, request, pipeline.Term, participant.ExportAsync, token).ConfigureAwait(false);
+            if (part == null)
+                return null;
+
+            (bytes, length) = part.Value;
+        }
+
+        return Current() ? new RangePeerFrame
+        {
+            Identity = request.Identity, Group = request.Group, Action = request.Action,
+            Record = record, Term = pipeline.Term, Part = request.Part, Bytes = bytes, Length = length, Session = request.Session,
+        } : null;
+
+        bool Current() => ReferenceEquals(pipeline, leader.RunningPipeline) &&
+            leader.Election?.ReadRoute() is { HasAuthority: true } view && view.Term == pipeline.Term &&
+            _catalog.IsMetadataVoter(peer) && RangeHandoffProof.Find(_catalog.Current, request.Identity) is { } current &&
+            current.Change.SameAs(reservation.Change) && (current with { Change = reservation.Change }) == reservation;
+    }
+
+    private async Task<(ReadOnlyMemory<byte> Bytes, long Length)?> ReadPartAsync(string peer, RangePeerFrame request,
+        ulong term, Func<RangeTransferRecord, CancellationToken, Task<Stream>> open, CancellationToken token)
+    {
+        Stream? source = null;
+        lock (_leaseLock)
+        {
+            if (_disposed || _reading >= 4)
+                return null;
+
+            if (request.Part != 0)
+            {
+                if (!_exports.TryGetValue(request.Session, out var item) || item.Peer != peer || item.Term != term ||
+                    item.Identity != request.Identity || item.Freeze != request.Record!.Position || item.Next != request.Part)
+                    return null;
+
+                _ = _exports.Remove(request.Session);
+                source = item.Stream;
+            }
+            else if (_exports.ContainsKey(request.Session))
+            {
+                return null;
+            }
+            else if (_reading + _exports.Count >= 4)
+            {
+                using var entries = _exports.GetEnumerator();
+                if (!entries.MoveNext())
+                    return null;
+
+                var expired = entries.Current;
+                _ = _exports.Remove(expired.Key);
+                expired.Value.Stream.Dispose();
+            }
+
+            _reading++;
+        }
+
+        try
+        {
+            source ??= await open(request.Record!, token).ConfigureAwait(false);
+            long length = source.Length;
+            long offset = (long)request.Part * HandoffFields.ImageChunkBytes;
+            if (length > (long)int.MaxValue * HandoffFields.ImageChunkBytes || offset > length || source.Position != offset)
+                return null;
+
+            var bytes = new byte[(int)Math.Min(HandoffFields.ImageChunkBytes, length - offset)];
+            await source.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+            if (source.Position < length)
+            {
+                lock (_leaseLock)
+                {
+                    if (_disposed || !_exports.TryAdd(request.Session, new ExportLease(peer, term, request.Identity,
+                        request.Record!.Position, request.Part + 1, source)))
+                        return null;
+
+                    source = null;
+                }
+            }
+
+            return (bytes, length);
+        }
+        finally
+        {
+            lock (_leaseLock)
+                _reading--;
+
+            if (source != null)
+                await source.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private sealed record ExportLease(string Peer, ulong Term, RangeTransferIdentity Identity, HandoffLogPosition Freeze, int Next, Stream Stream);
+}

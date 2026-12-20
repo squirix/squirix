@@ -13,11 +13,13 @@ internal sealed class RangeServingPrefix
     private readonly RangeGroupImage _image;
     private readonly RangeTransferReplay _replay;
 
-    private RangeServingPrefix(RangeGroupImage image)
+    internal RangeServingPrefix(RangeGroupImage image, RangeTransferReplay? replay = null)
     {
         _image = image;
-        _replay = image.Restore();
+        _replay = replay ?? image.Restore();
     }
+
+    internal RangeGroupImage Image => _image;
 
     internal static RangeServingPrefix Recover(Guid cluster, string group, ulong configuration, HandoffLogPosition applied, ReadOnlySpan<byte> bytes)
     {

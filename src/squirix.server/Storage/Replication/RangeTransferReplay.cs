@@ -28,6 +28,9 @@ internal sealed class RangeTransferReplay
 
     internal HandoffLogPosition Last { get; private set; }
 
+    internal bool Matches(RangeGroupImage image) =>
+        _cluster == image.Cluster && _group == image.Group && _configuration == image.Configuration && Last == image.Applied;
+
     internal bool Pins(ulong index)
     {
         foreach (ulong first in _pins.Values)
@@ -51,9 +54,18 @@ internal sealed class RangeTransferReplay
         return false;
     }
 
-    internal RangeTransferReplay Fork()
+    internal RangeTransferReplay Fork() => Copy(_configuration);
+
+    internal RangeTransferReplay Reconfigure(ulong configuration)
     {
-        var copy = new RangeTransferReplay(_cluster, _group, _configuration) { Last = Last };
+        if (configuration <= _configuration || _pins.Count != 0)
+            throw new InvalidDataException("A configuration cannot supersede active range transfers.");
+        return Copy(configuration);
+    }
+
+    private RangeTransferReplay Copy(ulong configuration)
+    {
+        var copy = new RangeTransferReplay(_cluster, _group, configuration) { Last = Last };
         foreach (var item in _latest)
             copy._latest.Add(item.Key, item.Value);
         foreach (var pin in _pins)
@@ -74,6 +86,16 @@ internal sealed class RangeTransferReplay
     internal void Append(ReadOnlySpan<byte> bytes, HandoffLogPosition expected)
     {
         var record = RangeTransferRecord.Decode(bytes);
+        AppendCore(record, expected, false);
+    }
+
+    // A snapshot can summarize the aggregate only after all of its effects have become durable.
+    // The image reader must also verify the matching terminal record before returning this replay.
+    internal void AppendSnapshot(RangeTransferRecord record, bool summarized) =>
+        AppendCore(record, record.Position, summarized);
+
+    private void AppendCore(RangeTransferRecord record, HandoffLogPosition expected, bool summarized)
+    {
         var intent = record.Identity;
         var source = intent.Parent.Owner == _group;
         var previous = Latest(intent.Attempt);
@@ -93,6 +115,16 @@ internal sealed class RangeTransferReplay
 
         var count = previous?.Sequence ?? 0;
         var digest = previous?.Digest ?? ReplicaTargetStageDigest.Empty;
+        if (summarized)
+        {
+            if (previous != null || source || record.Step is not (RangeTransferStep.Seal or RangeTransferStep.Abort) ||
+                record.Sequence <= 0 || (ulong)record.Sequence >= record.Position.Index ||
+                record.Digest == ReplicaTargetStageDigest.Empty)
+                throw new InvalidDataException("Invalid range snapshot chunk summary.");
+
+            count = record.Sequence;
+            digest = record.Digest;
+        }
         bool staging = previous == null || previous.Step == RangeTransferStep.Chunk;
         bool matches = record.Sequence == count && record.Digest == digest;
         bool valid = record.Step switch

@@ -2,9 +2,11 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -26,6 +28,23 @@ public sealed class RangeTransferReplayTests
     private static readonly HandoffLogPosition Freeze = new(45, 10);
     private static readonly RangeTransferRecord First = Chunk(1, 0, [1, 2]);
     private static readonly RangeTransferRecord Second = Chunk(6, 1, [3, 4]);
+
+    /// <summary>A delayed coordinator can retry a committed chunk after a leader change without invalidating the WAL.</summary>
+    [Test]
+    public async Task DelayedChunkIsRetryableOnlyBeforeAppend()
+    {
+        var image = RangeGroupImage.Unpack(Snapshot().RangeImage.Span);
+        var prefix = new RangeServingPrefix(image);
+        var duplicate = First with { Position = new(6, 3) };
+        var next = Second with { Position = duplicate.Position };
+        var refusal = NodeExceptionAssert.For<ServerCallException>().Throws(prefix, duplicate,
+            static (current, retry) => _ = ReplicaGroupCommitterCommits.PreviewRangeProposal(current, retry.Encode(), retry.Position));
+        _ = await Assert.That(refusal.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        Reject(prefix.ForkReplay(), duplicate);
+        var pending = ReplicaGroupCommitterCommits.PreviewRangeProposal(prefix, next.Encode(), next.Position);
+        _ = await Assert.That(pending.Latest(Intent.Attempt)!.Sequence).IsEqualTo(2);
+        _ = await Assert.That(prefix.ForkReplay().Latest(Intent.Attempt)!.Sequence).IsEqualTo(1);
+    }
 
     /// <summary>A restored cursor cannot accept an old suffix, missing chunk or unconfirmed activation.</summary>
     /// <param name="token">Test cancellation.</param>

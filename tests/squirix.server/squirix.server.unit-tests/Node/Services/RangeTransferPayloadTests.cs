@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
 using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -21,6 +22,37 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Range payloads carry absolute expiry, CAS identity, deletion outcomes and exact source retirement bounds.</summary>
 public sealed class RangeTransferPayloadTests
 {
+    /// <summary>Matching the key and generation is insufficient without matching bytes and absolute deadline.</summary>
+    [Test]
+    public async Task ReuseRequiresExactFrozenEntry()
+    {
+        var source = Guid.NewGuid();
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
+        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, Guid.NewGuid(), 1, 1, null, null);
+        var position = new HandoffLogPosition(7, 2);
+        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var deadline = DateTime.UnixEpoch.AddDays(1);
+        var original = new ReplicaEntryOrigin(source, 5);
+        var local = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline).WithReplicaOrigin(original);
+        var item = new ReplicaStateEntry("cache", "key"u8.ToArray(), ReplicaCacheApplier.EncodeEntry(local), deadline.Ticks);
+        _ = await Assert.That(ReferenceEquals(local, RangeTransferPayload.ResolveEntry(item, freeze, local))).IsTrue();
+
+        NodeCacheEntry<StoredValue>[] mismatches =
+        [
+            new NodeCacheEntry<StoredValue>(StoredValue.FromText("lost"), 11, deadline).WithReplicaOrigin(original),
+            new NodeCacheEntry<StoredValue>(local.Value, 11, deadline.AddTicks(1)).WithReplicaOrigin(original),
+            new NodeCacheEntry<StoredValue>(local.Value, 12, deadline).WithReplicaOrigin(original),
+            local.WithReplicaOrigin(new ReplicaEntryOrigin(source, 4)),
+        ];
+        foreach (var mismatch in mismatches)
+        {
+            var fallback = RangeTransferPayload.ResolveEntry(item, freeze, mismatch);
+            _ = await Assert.That(ReferenceEquals(mismatch, fallback)).IsFalse();
+            _ = await Assert.That(fallback.ExpiresUtc).IsEqualTo(deadline);
+            _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(fallback).AsSpan().SequenceEqual(item.Payload.Span)).IsTrue();
+        }
+    }
+
     /// <summary>A late source cleanup cannot remove the target copy or a newer return to the source.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
@@ -55,6 +87,8 @@ public sealed class RangeTransferPayloadTests
         var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText("kept"), 11, deadline);
         var original = new ReplicaEntryOrigin(source, 5);
         await PutAsync(key, original);
+        _ = await Assert.That(await payload.PrepareAsync(interval, new(4, 1), token)).IsNull();
+        _ = await Assert.That(await payload.PrepareAsync(interval, new(6, 2), token)).IsNotNull();
         using var stream = new MemoryStream();
         var length = await payload.ExportAsync(freeze, () => pin, stream, token);
         stream.Position = 0;
@@ -66,6 +100,15 @@ public sealed class RangeTransferPayloadTests
         {
             _ = await payload.ActivateAsync(manifest, activate, stream, static _ => false, token);
         }).Throws<InvalidDataException>();
+        var damaged = stream.ToArray();
+        damaged[^1] ^= 1;
+        using var corrupted = new MemoryStream(damaged);
+        _ = await Assert.That(async () =>
+        {
+            _ = await payload.ActivateAsync(manifest, activate, corrupted, current => current == activate, token);
+        }).Throws<InvalidDataException>();
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.ReplicaOrigin).IsEqualTo(original);
+        _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(gone, token)!.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(target, 1));
         var result = await payload.ActivateAsync(manifest, activate, stream, current => current == activate, token);
         _ = await Assert.That(result.Receipts[0].Kind).IsEqualTo(GroupRecordKind.Expiration);
         _ = await Assert.That(result.Floors[0].Issued).IsEqualTo(4L);
@@ -80,6 +123,14 @@ public sealed class RangeTransferPayloadTests
         _ = await Assert.That(restored.ExpiresUtc).IsEqualTo(deadline);
         var newer = new ReplicaEntryOrigin(source, 10);
         await PutAsync(key, newer);
+        var recovered = await RangeTransferPayload.ReadMetadataAsync(manifest, activate, stream, token);
+        _ = await Assert.That(recovered.Receipts[0].OperationId).IsEqualTo(result.Receipts[0].OperationId);
+        _ = await Assert.That(recovered.Floors[0]).IsEqualTo(result.Floors[0]);
+        _ = await Assert.That(recovered.SourceGrants[0].Charged).IsEqualTo(result.SourceGrants[0].Charged);
+        _ = await Assert.That(async () =>
+        {
+            _ = await RangeTransferPayload.ReadMetadataAsync(manifest, activate with { Step = RangeTransferStep.Seal }, stream, token);
+        }).Throws<InvalidDataException>();
         await payload.RetireAsync(retire, current => current == retire, token);
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.ReplicaOrigin).IsEqualTo(newer);
 

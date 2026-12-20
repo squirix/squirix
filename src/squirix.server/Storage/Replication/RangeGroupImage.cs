@@ -20,6 +20,22 @@ internal sealed record RangeGroupImage(
 
     internal RangeReceiptImport[] Imports { get; init; } = [];
 
+    // Only the first seal (or unsealed abort) may carry the digest in place of its discarded chunks.
+    internal Guid[] SummarizedAttempts { get; init; } = [];
+
+    internal RangeGroupImage Summarize(Guid attempt)
+    {
+        var frames = new List<ReadOnlyMemory<byte>>(History.Length);
+        foreach (var frame in History)
+        {
+            var record = RangeTransferRecord.Decode(frame.Span);
+            if (record.Step != RangeTransferStep.Chunk || record.Identity.Attempt != attempt)
+                frames.Add(frame);
+        }
+
+        return this with { History = [.. frames], SummarizedAttempts = [.. SummarizedAttempts, attempt] };
+    }
+
     internal byte[] Pack()
     {
         _ = Restore();
@@ -61,6 +77,14 @@ internal sealed record RangeGroupImage(
             writer.Bytes(frame);
         }
 
+        if (SummarizedAttempts.Length > 0)
+        {
+            writer.Raw("RCS1"u8);
+            writer.ItemCount(SummarizedAttempts.Length);
+            foreach (var attempt in SummarizedAttempts)
+                WriteGuid(ref writer, attempt);
+        }
+
         return output.WrittenCount <= GroupSnapshotStore.DefaultMaxSnapshotBytes
             ? output.WrittenSpan.ToArray()
             : throw new InvalidDataException("Range snapshot exceeds the closed snapshot limit.");
@@ -84,15 +108,24 @@ internal sealed record RangeGroupImage(
         }
 
         var activations = new Dictionary<Guid, RangeTransferRecord>();
+        var pending = new HashSet<Guid>(SummarizedAttempts);
+        if (pending.Count != SummarizedAttempts.Length)
+            throw new InvalidDataException("Duplicate range snapshot chunk summary.");
         foreach (var frame in History)
         {
             var record = RangeTransferRecord.Decode(frame.Span);
             if (record.Position != Applied && !Applied.Follows(record.Position))
                 throw new InvalidDataException("Transfer history exceeds the applied prefix.");
 
-            replay.Append(frame.Span, record.Position);
+            replay.AppendSnapshot(record, pending.Remove(record.Identity.Attempt));
             if (record.Step == RangeTransferStep.Activate)
                 activations.Add(record.Identity.Attempt, record);
+        }
+
+        foreach (var attempt in SummarizedAttempts)
+        {
+            if (replay.Latest(attempt) is not { Step: RangeTransferStep.Publish or RangeTransferStep.Abort })
+                throw new InvalidDataException("Unfinished range stages must retain their exact payload.");
         }
 
         foreach (var record in replay.Participants)
@@ -138,12 +171,17 @@ internal sealed record RangeGroupImage(
         return replay;
     }
 
-    internal static RangeGroupImage Unpack(ReadOnlySpan<byte> image)
+    internal static RangeGroupImage Unpack(ReadOnlySpan<byte> image) => UnpackCore(image, default);
+
+    internal static RangeGroupImage ReadBaseline(ReadOnlyMemory<byte> image) =>
+        UnpackCore(image.Span, image.Length >= 4 ? image[4..] : default);
+
+    private static RangeGroupImage UnpackCore(ReadOnlySpan<byte> image, ReadOnlyMemory<byte> borrowed)
     {
         if (image.Length > GroupSnapshotStore.DefaultMaxSnapshotBytes || !image.StartsWith("SQR3"u8))
             throw new InvalidDataException("Range image marker missing.");
 
-        var reader = new WireReader(image[4..]);
+        var reader = new WireReader(image[4..], borrowed);
         if (reader.Byte() != 1 || reader.Byte() != RangePartitioner.Version)
             throw new InvalidDataException("Incompatible range image.");
 
@@ -185,10 +223,26 @@ internal sealed record RangeGroupImage(
         for (int i = 0; i < count; i++)
             history[i] = reader.Bytes(out _);
 
+        Guid[] summaries = [];
+        if (reader.Remaining != 0)
+        {
+            if (!reader.ReadBytes(4, out _).Span.SequenceEqual("RCS1"u8))
+                throw new InvalidDataException("Invalid range snapshot summary marker.");
+            int summaryCount = reader.ItemCount();
+            if (summaryCount == 0 || summaryCount > history.Length || summaryCount > reader.Remaining / 16)
+                throw new InvalidDataException("Truncated range snapshot chunk summaries.");
+            summaries = new Guid[summaryCount];
+            for (int i = 0; i < summaryCount; i++)
+                summaries[i] = ReadGuid(ref reader);
+        }
+
         if (reader.Remaining != 0)
             throw new InvalidDataException("Trailing data in range snapshot.");
 
-        var result = new RangeGroupImage(cluster, group, generation, applied, routes, floors, receipts, history) { Grants = grants, Imports = imports };
+        var result = new RangeGroupImage(cluster, group, generation, applied, routes, floors, receipts, history)
+        {
+            Grants = grants, Imports = imports, SummarizedAttempts = summaries,
+        };
         _ = result.Restore();
         return result;
     }

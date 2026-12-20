@@ -200,15 +200,17 @@ internal static class CatalogHosting
             sp.Require<TimeProvider>(),
             new CatalogSeedClient(sp.Require<MtlsCertificate>(), sp.Require<TimeProvider>()),
             sp.Require<CatalogLearnerProofObserver>()));
-        _ = services.RunService(sp => new CatalogHandoffWorker(
-            sp.Require<CatalogHostState>(),
-            sp.Require<ReplicaGroupCommitters>(),
-            new CatalogHandoffPeerClient(
-                localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
-            sp.Require<TimeProvider>(),
-            sp.Require<CatalogHandoffEvents>(),
-            sp.Require<CatalogHandoffLoad>(),
-            sp.Require<TopologyOptions>()));
+        _ = services.RunService(sp =>
+        {
+            var catalog = sp.Require<CatalogHostState>();
+            var committers = sp.Require<ReplicaGroupCommitters>();
+            var clock = sp.Require<TimeProvider>();
+            var peers = new CatalogHandoffPeerClient(
+                localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), clock);
+            return new CatalogHandoffWorker(
+                catalog, committers, peers, clock, sp.Require<CatalogHandoffEvents>(), sp.Require<CatalogHandoffLoad>(),
+                sp.Require<TopologyOptions>(), peers.RangePeers(catalog, committers));
+        });
 
         _ = services.RunService(static sp => new CatalogLearnerSyncService(
             sp.Require<CatalogHostState>(),

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
@@ -19,6 +20,22 @@ internal static class ReplicaGroupCommitterCommits
 {
     /// <summary>The most keys one expiry batch decides, so one batch fits the acknowledgement buffer of a follower slot and the backlog of a sender.</summary>
     internal const int MaxExpiriesPerCommit = 64;
+
+    internal static RangeTransferReplay PreviewRangeProposal(RangeServingPrefix prefix, ReadOnlySpan<byte> encoded, HandoffLogPosition stamp)
+    {
+        var pending = prefix.ForkReplay();
+        try
+        {
+            pending.Append(encoded, stamp);
+            return pending;
+        }
+        catch (InvalidDataException)
+        {
+            // A new coordinator can advance the cursor between discovery and the commit gate.
+            // Only a locally encoded proposal can be refused here. Committed replay remains strict.
+            throw ServerOpContract.SlotTransferInProgress();
+        }
+    }
 
     extension(ReplicaGroupCommitter committer)
     {
@@ -347,7 +364,7 @@ internal static class ReplicaGroupCommitterCommits
             return source.Read(command.Intent.Slot)?.LastPosition == stamp ? stamp : null;
         }
 
-        internal async Task<RangeTransferRecord> CommitRangeTransferAsync(RangeTransferRecord command, CancellationToken token)
+        internal async Task<RangeTransferRecord> CommitRangeTransferAsync(RangeTransferRecord command, CancellationToken token, ulong? expectedTerm = null)
         {
             if (committer.Registry.EntryPolicy.RangeCluster is not { } cluster ||
                 committer.Applier.RangeParticipant is not { } participant || committer.Election == null ||
@@ -360,7 +377,8 @@ internal static class ReplicaGroupCommitterCommits
             var (coordinator, factory) = await committer.EnsureStartedAsync(true, token).ConfigureAwait(false);
             var stamp = new HandoffLogPosition(committer.PeekNextIndex(), committer.Tenure!.Term);
             var configuration = command.Group == command.Identity.Target ? command.Identity.TargetConfiguration : command.Identity.SourceConfiguration;
-            if (committer.RunningPipeline?.VotingConfiguration is not { IsJoint: false } voting || voting.Index != configuration ||
+            if ((expectedTerm.HasValue && expectedTerm != stamp.Term) ||
+                committer.RunningPipeline?.VotingConfiguration is not { IsJoint: false } voting || voting.Index != configuration ||
                 committer.Applier.RangePrefix is not { } prefix || stamp.Index != committer.Applier.AppliedIndex + 1 ||
                 !prefix.Matches(cluster, command.Group, configuration, new HandoffLogPosition(stamp.Index - 1, stamp.Term)))
                 throw ServerOpContract.SlotTransferInProgress();
@@ -372,8 +390,7 @@ internal static class ReplicaGroupCommitterCommits
                 Seal = command.Step == RangeTransferStep.Seal ? stamp : command.Seal,
             };
             var entry = new FollowerLogEntry(stamp.Index, stamp.Term, stamped.Encode());
-            var pending = prefix.ForkReplay();
-            pending.Append(entry.PayloadSpan, stamp);
+            var pending = PreviewRangeProposal(prefix, entry.PayloadSpan, stamp);
             if (!participant.Authorizes(stamped))
                 throw ServerOpContract.SlotTransferInProgress();
 

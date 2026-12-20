@@ -5,6 +5,8 @@ using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Adapters.Wire.Replication;
 using Squirix.Server.Attributes;
@@ -24,6 +26,7 @@ using Squirix.Server.Node.Observability;
 using Squirix.Server.Node.Observability.Metrics;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage;
 using Squirix.Server.Storage.Journaling.Abstractions;
 using Squirix.Server.Storage.Replication;
@@ -563,7 +566,12 @@ internal static class ServerHostingComposition
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
             sp.Require<INodeLocator>(),
-            sp.Require<ICacheOwner<StoredValue>>())
+            sp.Require<ICacheOwner<StoredValue>>(),
+            () => sp.Find<CatalogHostState>()?.Current,
+            sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster.HasValue
+                ? new RangeTransferPayload(sp.Require<NodeCache<SlotValue>>().Inventory, sp.Require<ICacheRawReader<StoredValue>>(),
+                    (IReplicaCacheMutations<StoredValue>)sp.Require<OwnerCache>().Value)
+                : null)
         {
             Durability = sp.Require<IJournalCoordinator>(),
         });

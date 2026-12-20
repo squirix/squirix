@@ -33,6 +33,22 @@ internal static class RangeHandoffProof
         return null;
     }
 
+    // A colocated source may have applied retirement before this target follower catches up.
+    internal static bool CoversActivation(RangeTransferRecord? source, RangeTransferRecord activation, ulong applied)
+    {
+        if (activation.Step != RangeTransferStep.Activate || source == null || source.Identity != activation.Identity ||
+            source.Freeze != activation.Freeze || applied < source.Position.Index)
+            return false;
+
+        return source.Step switch
+        {
+            RangeTransferStep.Freeze => source.Position == activation.Freeze,
+            RangeTransferStep.Retire => source.Position.Follows(activation.Freeze) && source.Publication != null &&
+                source.Seal != null && source.Seal == activation.Seal && source.Decision != null && source.Decision == activation.Decision,
+            _ => false,
+        };
+    }
+
     internal static bool Matches(RangeDecision decision, RangeTransferRecord record, bool proposing)
     {
         if (!decision.Change.IsTransfer || Identity(record.Identity.Cluster, decision.Change) != record.Identity ||

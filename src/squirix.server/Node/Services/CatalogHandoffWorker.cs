@@ -27,6 +27,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
     private readonly CatalogHostState _catalog;
     private readonly ReplicaGroupCommitters _committers;
     private readonly CatalogHandoffPeerClient _peers;
+    private readonly RangeHandoffDriver.Peers? _rangePeers;
     private readonly TimeProvider _clock;
     private readonly CatalogHandoffEvents _events;
     private readonly CatalogHandoffLoad _load;
@@ -40,11 +41,13 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         TimeProvider clock,
         CatalogHandoffEvents events,
         CatalogHandoffLoad load,
-        TopologyOptions options)
+        TopologyOptions options,
+        RangeHandoffDriver.Peers? rangePeers = null)
     {
         _catalog = catalog;
         _committers = committers;
         _peers = peers;
+        _rangePeers = rangePeers;
         _clock = clock;
         _events = events;
         _load = load;
@@ -68,7 +71,18 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
                 if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } metadata)
                 {
                     using var term = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, tenure.Token);
-                    await RunLeaderAsync(metadata, term).ConfigureAwait(false);
+                    if (_catalog.Manifest.Version != GenesisManifest.RangeVersion)
+                    {
+                        await RunLeaderAsync(metadata, term).ConfigureAwait(false);
+                    }
+                    else if (_rangePeers != null)
+                    {
+                        var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, _rangePeers);
+                        await worker.RunAsync(
+                            () => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized ? metadata.Applier.Catalog?.Current : null,
+                            () => CatalogHandoffLoad.ObserveGroup(metadata) | _load.ObserveProcess(),
+                            term.Token).ConfigureAwait(false);
+                    }
                 }
 
                 await Task.Delay(Idle, _clock, stoppingToken).ConfigureAwait(false);
@@ -99,7 +113,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         return (progress, retrying);
     }
 
-    private static bool Retryable(Exception error) =>
+    internal static bool Retryable(Exception error) =>
         error is IOException or ServerCallException { StatusCode: FrameStatus.Unavailable or FrameStatus.FailedPrecondition } or
             SquirixException { Code: SquirixErrorCode.CommitOutcomeUnknown or SquirixErrorCode.TooManyRequests };
 
