@@ -24,17 +24,17 @@ public sealed class CatalogMembershipTests
     public async Task AdmissionRetryUsesDurableIdentity(CancellationToken cancellationToken)
     {
         using var directory = new TempDirectory("admission-retry");
-        var store = new CatalogCheckpointStore(directory);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
         var original = Bootstrap();
-        await store.WriteAsync(new CatalogCheckpoint(Cluster, 1, null, original), cancellationToken);
+        await store.WriteAsync(Pending(1, original), cancellationToken);
 
         var request = Request();
         var (admitted, first) = original.ApplyAdmission(request, "d", 2);
-        await store.WriteAsync(new CatalogCheckpoint(Cluster, 2, null, admitted), cancellationToken);
+        await store.WriteAsync(Pending(2, admitted), cancellationToken);
 
-        var restored = await new CatalogCheckpointStore(directory).ReadAsync(cancellationToken);
+        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReadAsync(cancellationToken);
         var (retry, response) = restored!.Membership!.ApplyAdmission(request, "d", 3);
-        _ = await Assert.That(restored.Slots).IsNull();
+        _ = await Assert.That(restored.Ranges!.Routes.IsEmpty).IsTrue();
         _ = await Assert.That(retry.Admissions.Length).IsEqualTo(4);
         _ = await Assert.That(retry.Revision).IsEqualTo(2UL);
         _ = await Assert.That(response!.OperationId).IsEqualTo(Operation);
@@ -45,21 +45,22 @@ public sealed class CatalogMembershipTests
     /// <summary>Admission advances catalog state while the existing route and its epoch remain valid.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
-    public async Task AdmissionDoesNotAdvanceSlotRevision(CancellationToken cancellationToken)
+    public async Task AdmissionDoesNotAdvanceRangeRevision(CancellationToken cancellationToken)
     {
         using var directory = new TempDirectory("admission-routing");
-        var store = new CatalogCheckpointStore(directory);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
         var original = Bootstrap();
-        var slots = new CatalogSlotMap(2, [new CatalogSlotRange(0, 16384, Id(4), 1)]);
-        await store.WriteAsync(new CatalogCheckpoint(Cluster, 2, slots, original), cancellationToken);
+        var published = RangeHostingManifest.CreateReady(Manifest());
+        await store.WriteAsync(published, cancellationToken);
 
-        var (admitted, _) = original.ApplyAdmission(Request(), "d", 3);
-        await store.WriteAsync(new CatalogCheckpoint(Cluster, 3, slots, admitted), cancellationToken);
+        var (admitted, _) = original.ApplyAdmission(Request(), "d", published.Revision + 1);
+        await store.WriteAsync(published with { Revision = published.Revision + 1, Membership = admitted }, cancellationToken);
 
-        var restored = await new CatalogCheckpointStore(directory).ReadAsync(cancellationToken);
-        _ = await Assert.That(restored!.Revision).IsEqualTo(3UL);
-        _ = await Assert.That(restored.Slots!.Revision).IsEqualTo(2UL);
-        _ = await Assert.That(restored.Slots.Find(6000).Epoch).IsEqualTo(1UL);
+        var restored = await new CatalogCheckpointStore(directory, rangeFormat: true).ReadAsync(cancellationToken);
+        _ = await Assert.That(restored!.Revision).IsEqualTo(published.Revision + 1);
+        _ = await Assert.That(restored.Ranges!.Revision).IsEqualTo(published.Ranges!.Revision);
+        _ = await Assert.That(restored.Ranges.Routes.AsSpan().SequenceEqual(published.Ranges.Routes.AsSpan())).IsTrue();
+        _ = await Assert.That(restored.Ranges.Routes[0].Epoch).IsEqualTo(1UL);
         _ = await Assert.That(restored.Membership!.Admissions.Length).IsEqualTo(4);
     }
 
@@ -70,6 +71,8 @@ public sealed class CatalogMembershipTests
     [Arguments("cluster")]
     [Arguments("peer")]
     [Arguments("protocol")]
+    [Arguments("agreement")]
+    [Arguments("width")]
     [Arguments("op")]
     [Arguments("disk")]
     [Arguments("address")]
@@ -85,7 +88,9 @@ public sealed class CatalogMembershipTests
         {
             "cluster" => (request with { ClusterId = Id(12) }, "d", 3UL),
             "peer" => (request, "e", 3UL),
-            "protocol" => (request with { ProtocolVersion = 2 }, "d", 3UL),
+            "agreement" => (request with { Agreement = null }, "d", 3UL),
+            "width" => (request with { ExpectedReplicaCount = 5 }, "d", 3UL),
+            "protocol" => (request with { ProtocolVersion = 1 }, "d", 3UL),
             "op" => (request with { Node = Node("e", 6) }, "e", 3UL),
             "disk" => (request with { OperationId = Id(20), Node = Node("d", 6) }, "d", 3UL),
             "address" => (request with { OperationId = Id(20), Node = Node("e", 6) with { NativeAddress = request.Node.NativeAddress } }, "e", 3UL),
@@ -108,8 +113,8 @@ public sealed class CatalogMembershipTests
     {
         var original = Bootstrap();
         var (admitted, _) = original.ApplyAdmission(Request(), "d", 2);
-        var checkpoint = new CatalogCheckpoint(Cluster, 2, null, admitted);
-        var stale = new CatalogCheckpoint(Cluster, 3, null, original);
+        var checkpoint = Pending(2, admitted);
+        var stale = Pending(3, original);
 
         _ = NodeExceptionAssert.For<InvalidDataException>().Throws((checkpoint, stale), static pair => pair.checkpoint.ValidateSuccessor(pair.stale));
     }
@@ -124,7 +129,7 @@ public sealed class CatalogMembershipTests
     public void ValidatesAdmissionAtCheckpoint(ulong index, bool accepted)
     {
         var original = Bootstrap();
-        var current = new CatalogCheckpoint(Cluster, 100, null, original);
+        var current = Pending(100, original);
         var (membership, _) = original.ApplyAdmission(Request(), "d", index);
         var successor = current with { Revision = 101, Membership = membership };
         if (accepted)
@@ -137,9 +142,9 @@ public sealed class CatalogMembershipTests
     [Test]
     public async Task RetiredVoterCannotBlockNextReplacement()
     {
-        var manifest = new GenesisManifest(1, Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]);
+        var manifest = Manifest();
         var membership = Bootstrap().ApplyAdmission(Request(), "d", 2).Membership;
-        var next = new CatalogJoinRequest(Cluster, Id(20), CatalogMembership.AdmissionVersion, Node("e", 5));
+        var next = CatalogJoinRequest.ForRange(Cluster, Id(20), Node("e", 5), 3);
         var first = new CatalogLearnerPlan(Id(21), Cluster, "d", "c");
         var state = new CatalogCheckpoint(Cluster, 8, null, membership.ApplyAdmission(next, "e", 8).Membership)
         {
@@ -155,10 +160,23 @@ public sealed class CatalogMembershipTests
         _ = await Assert.That(CatalogMetadataLearners.Pending(accepted.MetadataLearners)?.Plan).IsEqualTo(valid);
     }
 
-    private static CatalogMembership Bootstrap() =>
-        CatalogMembership.Bootstrap(new GenesisManifest(1, Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]), 1);
+    private static GenesisManifest Manifest() =>
+        RangeHostingManifest.Create(Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]);
 
-    private static CatalogJoinRequest Request() => new(Cluster, Operation, CatalogMembership.AdmissionVersion, Node("d", 4));
+    private static CatalogCheckpoint Pending(ulong revision, CatalogMembership membership) =>
+        new(Cluster, revision, null, membership)
+        {
+            Ranges = new RangeCatalogState(0, [], new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
+            {
+                Budget = Manifest().PlacementBudget,
+                NamespaceQuota = RangeNamespaceQuota.From(Manifest()),
+            }),
+        };
+
+    private static CatalogMembership Bootstrap() =>
+        CatalogMembership.Bootstrap(Manifest(), 1);
+
+    private static CatalogJoinRequest Request() => CatalogJoinRequest.ForRange(Cluster, Operation, Node("d", 4), 3);
 
     private static CatalogNodeIdentity Node(string name, int incarnation) => new(
         name,

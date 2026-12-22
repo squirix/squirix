@@ -277,17 +277,7 @@ public sealed partial class CatalogGroupBootstrapTests
     private static RangeChange Move(int id) =>
         new(Id(69), Id(id), 1, 1, [Parent], [Parent with { Id = Id(id + 1), Owner = Target.GroupId, Epoch = 2 }]);
 
-    private static HandoffBoundary Boundary()
-    {
-        for (int i = 33; i < 127; i++)
-        {
-            byte[] key = [(byte)i];
-            if (RangePartitioner.HashUtf8(key) < Parent.End)
-                return HandoffBoundary.FromKey("cache", key);
-        }
-
-        throw new InvalidOperationException("No fixture key in the source range.");
-    }
+    private static HandoffBoundary Boundary() => RangeHostingManifest.Boundary(Parent.End);
 
     private static CatalogLogCommand Initial(ulong index, bool pair = false) =>
         Command(index, CatalogOperation.Range) with

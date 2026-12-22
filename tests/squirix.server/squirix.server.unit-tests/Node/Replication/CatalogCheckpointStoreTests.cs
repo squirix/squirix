@@ -16,27 +16,34 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 public sealed class CatalogCheckpointStoreTests
 {
     private static readonly Guid Cluster = new(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    private static readonly Guid Source = new(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     private static readonly Guid Target = new(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
-    /// <summary>Recovery sees the newest committed revision and retains neighboring slot epochs.</summary>
+    /// <summary>Recovery sees the newest committed revision and retains neighboring range epochs.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RecoveryRestoresCommittedMap(CancellationToken cancellationToken)
     {
         using var directory = new TempDirectory("catalog-recovery");
-        var store = new CatalogCheckpointStore(directory);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
         _ = await Assert.That(await store.ReadAsync(cancellationToken)).IsNull();
 
-        var first = Initial();
+        var first = Initial(Cluster);
         await store.WriteAsync(first, cancellationToken);
-        var next = first.Slots!.Move(5000, first.Slots.Find(5000), Target, 21);
-        await store.WriteAsync(new CatalogCheckpoint(Cluster, next), cancellationToken);
+        var routes = first.Ranges!.Routes;
+        var replacement = routes[1] with { Id = Id(60), Owner = routes[2].Owner, Epoch = 2 };
+        var change = new RangeChange(Id(61), Id(62), 1, 1, [routes[1]], [replacement]);
+        var reserved = RangeDecisionLedger.Apply(first, new(RangeCatalogAction.Reserve, 18, change), 19, 1);
+        var decided = RangeDecisionLedger.Apply(reserved, new(RangeCatalogAction.Commit, 19, change, new(4, 2), new(8, 2), new string('a', 64)), 20, 1);
+        var next = RangeDecisionLedger.Apply(decided, new(RangeCatalogAction.Publish, 20, change, Decision: 20, Applied: new(9, 2)), 21, 1);
+        await store.WriteAsync(next, cancellationToken);
 
-        var recovered = await new CatalogCheckpointStore(directory).ReadAsync(cancellationToken);
+        var recovered = await new CatalogCheckpointStore(directory, rangeFormat: true).ReadAsync(cancellationToken);
         _ = await Assert.That(recovered!.ClusterId).IsEqualTo(Cluster);
-        _ = await Assert.That(recovered.Slots!.Revision).IsEqualTo(21UL);
-        _ = await Assert.That(recovered.Slots.Ranges.AsSpan().SequenceEqual(next.Ranges.AsSpan())).IsTrue();
+        _ = await Assert.That(recovered.Ranges!.Revision).IsEqualTo(21UL);
+        _ = await Assert.That(recovered.Ranges.Routes.Length).IsEqualTo(3);
+        _ = await Assert.That(recovered.Ranges.Routes[0]).IsEqualTo(routes[0]);
+        _ = await Assert.That(recovered.Ranges.Routes[1]).IsEqualTo(replacement);
+        _ = await Assert.That(recovered.Ranges.Routes[2]).IsEqualTo(routes[2]);
     }
 
     /// <summary>Stale revisions and foreign cluster checkpoints leave committed bytes untouched.</summary>
@@ -48,29 +55,27 @@ public sealed class CatalogCheckpointStoreTests
     public async Task RefusesIncompatibleCheckpoint(bool foreign, CancellationToken cancellationToken)
     {
         using var directory = new TempDirectory("catalog-refusal");
-        var store = new CatalogCheckpointStore(directory);
-        var first = Initial();
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        var first = Initial(Cluster);
         await store.WriteAsync(first, cancellationToken);
         var path = Path.Join(directory, CatalogCheckpointStore.FirstName);
         var original = await File.ReadAllBytesAsync(path, cancellationToken);
 
-        var invalid = foreign
-            ? new CatalogCheckpoint(Target, first.Slots!.Move(5000, first.Slots.Find(5000), Target, 21))
-            : first;
+        var invalid = foreign ? Initial(Target) with { Revision = 21 } : first;
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(store.WriteAsync(invalid, cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
 
         var persisted = await File.ReadAllBytesAsync(path, cancellationToken);
         _ = await Assert.That(persisted.AsSpan().SequenceEqual(original)).IsTrue();
     }
 
-    /// <summary>Recovery refuses a checkpoint whose slot epoch was changed without a matching checksum.</summary>
+    /// <summary>Recovery refuses a checkpoint whose payload was changed without a matching checksum.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task RefusesCorruptCheckpoint(CancellationToken cancellationToken)
     {
         using var directory = new TempDirectory("catalog-checksum");
-        var store = new CatalogCheckpointStore(directory);
-        await store.WriteAsync(Initial(), cancellationToken);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        await store.WriteAsync(Initial(Cluster), cancellationToken);
         var path = Path.Join(directory, CatalogCheckpointStore.FirstName);
         var bytes = await File.ReadAllBytesAsync(path, cancellationToken);
 
@@ -80,5 +85,11 @@ public sealed class CatalogCheckpointStoreTests
         _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(store.ReadAsync(cancellationToken), TimeSpan.FromSeconds(10), TimeProvider.System, cancellationToken);
     }
 
-    private static CatalogCheckpoint Initial() => new(Cluster, new CatalogSlotMap(20, [new CatalogSlotRange(0, 16384, Source, 1)]));
+    private static CatalogCheckpoint Initial(Guid cluster) =>
+        RangeHostingManifest.CreateReady(RangeHostingManifest.Create(cluster, [Node(1), Node(2), Node(3)])) with { Revision = 18 };
+
+    private static CatalogNodeIdentity Node(int index) => new($"node-{index}", Id(30 + index),
+        new Uri($"https://node-{index}:5100"), new Uri($"https://node-{index}:6100"), new Uri($"rediss://node-{index}:7100"));
+
+    private static Guid Id(int value) => new(value, 0, 0, new byte[8]);
 }
