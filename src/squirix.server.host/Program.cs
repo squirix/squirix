@@ -25,7 +25,7 @@ internal static class Program
             "  --expiration-sweep-interval-ms MS       Background TTL sweep interval in milliseconds (-1 disables; otherwise positive).\n" +
             "  --journal-group-commit-max-wait-ms MS   Journal batching wait in whole milliseconds (0..100; 0 adds no delay).\n";
 
-        private const string HelpText = "Squirix.Server.Host\n\n" + "Commands:\n" + "  run [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
+        private const string HelpText = "Squirix.Server.Host\n\n" + "Commands:\n" + "  run [--expansion-request PATH] [--strict] [--tls] [--persist] [--enable-replication] [--metrics] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" +
                                         "  pair | pair list | pair revoke <id>\n" + "  init [--settings PATH]\n" + "  validate-config --settings PATH [--strict]\n" +
                                         "  doctor [--strict] [--tls] [--persist] [--memory-accounting] [--urls URL] [--data-dir PATH] [--settings PATH] [--cache-eviction disabled|keyCount|memory] [--max-keys COUNT] [runtime options]\n" + "  version\n" + "  help\n\nRuntime options for run and doctor:\n" + RuntimeOptionsHelp;
 
@@ -149,6 +149,8 @@ internal static class Program
             await WriteRunServerStatusAsync(command, options, server.ManagementUri).ConfigureAwait(false);
             if (server.RespUri is { } resp)
                 await WriteConsoleLineAsync(Console.Out, $"[Squirix.Server] RESP: {resp}").ConfigureAwait(false);
+            if (command.ExpansionPath != null)
+                await ExpansionRequest.ReconcileAsync(server, command.ExpansionPath).ConfigureAwait(false);
             await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, server.ApplicationStopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             return 0;
         }
@@ -252,6 +254,8 @@ internal static class Program
         [Immutable]
         private sealed record SquirixServerCommand(string Name, bool Strict, Uri? Uri, string? DataDirectory, bool Persist, bool EnableReplication, bool EnableMetrics, string? SettingsPath)
         {
+            internal string? ExpansionPath { get; init; }
+
             private string? EvictionMode { get; init; }
 
             private bool Tls { get; init; }
@@ -306,6 +310,7 @@ internal static class Program
 
                 return new SquirixServerCommand(name, state.Strict, state.Uri, state.DataDirectory, state.Persist, state.EnableReplication, state.EnableMetrics, state.SettingsPath)
                 {
+                    ExpansionPath = state.ExpansionPath,
                     Tls = state.Tls,
                     EvictionMode = state.EvictionMode,
                     MaxKeys = state.MaxKeys,
@@ -318,6 +323,8 @@ internal static class Program
 
             private static void ValidateCommandFlags(string name, FlagState state)
             {
+                if (state.ExpansionPath != null && name != "run")
+                    throw new InvalidOperationException("--expansion-request applies only to run.");
                 if (string.Equals(name, "run", StringComparison.Ordinal) || string.Equals(name, "doctor", StringComparison.Ordinal))
                     return;
                 if (state.Tls)
@@ -445,6 +452,9 @@ internal static class Program
                     case "--data-dir":
                         state.SetDataDirectory(ReadFlagValue(args, ref index));
                         return true;
+                    case "--expansion-request":
+                        state.ExpansionPath = Path.GetFullPath(ReadFlagValue(args, ref index));
+                        return true;
                     case "--settings":
                         state.SetSettingsPath(ReadFlagValue(args, ref index));
                         return true;
@@ -483,6 +493,7 @@ internal static class Program
 
                 internal bool Persist { get; private set; }
 
+                internal string? ExpansionPath { get; set; }
                 internal string? SettingsPath { get; private set; }
 
                 internal bool Tls { get; set; }

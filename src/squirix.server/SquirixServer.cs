@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
@@ -41,7 +42,7 @@ public sealed class SquirixServer : IAsyncDisposable
     public Task<bool> TryExpandAsync(SquirixPlacementPolicy snapshot, Guid target, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        return _handle.Placement().ExpandAsync(snapshot, target, cancellationToken);
+        return ObservePlacementAsync(_handle.Placement().ExpandAsync(snapshot, target, cancellationToken));
     }
 
     /// <summary>Declares an empty data group through the current catalog leader. This does not move keys or grant serving authority.</summary>
@@ -56,7 +57,7 @@ public sealed class SquirixServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(preferredLeader);
         ArgumentNullException.ThrowIfNull(voters);
-        return _handle.Placement().DeclareGroupAsync(clusterId, operationId, preferredLeader, voters, cancellationToken);
+        return ObservePlacementAsync(_handle.Placement().DeclareGroupAsync(clusterId, operationId, preferredLeader, voters, cancellationToken));
     }
 
     /// <summary>Reads placement controls on the local catalog leader through a fresh quorum barrier.</summary>
@@ -64,7 +65,7 @@ public sealed class SquirixServer : IAsyncDisposable
     /// <returns>A detached policy for the host administrator to inspect or edit.</returns>
     /// <exception cref="InvalidOperationException">The host is not an active range catalog leader.</exception>
     public Task<SquirixPlacementPolicy> ReadPlacementAsync(CancellationToken cancellationToken = default) =>
-        _handle.Placement().ReadPolicyAsync(cancellationToken);
+        ObservePlacementAsync(_handle.Placement().ReadPolicyAsync(cancellationToken));
 
     /// <summary>Applies an in-process administrative edit if the observed catalog revision is still current.</summary>
     /// <param name="policy">An edited snapshot from <see cref="ReadPlacementAsync"/>.</param>
@@ -73,7 +74,7 @@ public sealed class SquirixServer : IAsyncDisposable
     public Task<bool> TryApplyPlacementAsync(SquirixPlacementPolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
-        return _handle.Placement().ApplyPolicyAsync(policy, cancellationToken);
+        return ObservePlacementAsync(_handle.Placement().ApplyPolicyAsync(policy, cancellationToken));
     }
 
     /// <summary>Reads an admitted node and its placement budget through a fresh catalog quorum barrier.</summary>
@@ -84,7 +85,7 @@ public sealed class SquirixServer : IAsyncDisposable
     public Task<SquirixPlacementHost> ReadPlacementHostAsync(string nodeId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
-        return _handle.Placement().ReadHostAsync(nodeId, cancellationToken);
+        return ObservePlacementAsync(_handle.Placement().ReadHostAsync(nodeId, cancellationToken));
     }
 
     /// <summary>Approves a joined host for placement without assigning any replicas or changing the voter set.</summary>
@@ -94,7 +95,19 @@ public sealed class SquirixServer : IAsyncDisposable
     public Task<bool> TryEnrollPlacementHostAsync(SquirixPlacementHost host, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
-        return _handle.Placement().EnrollHostAsync(host, cancellationToken);
+        return ObservePlacementAsync(_handle.Placement().EnrollHostAsync(host, cancellationToken));
+    }
+
+    private static async Task<T> ObservePlacementAsync<T>(Task<T> operation)
+    {
+        try
+        {
+            return await operation.ConfigureAwait(false);
+        }
+        catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded or FrameStatus.Aborted)
+        {
+            throw new InvalidOperationException("Placement outcome is uncertain. Read the current catalog before retrying.", error);
+        }
     }
 
     /// <summary>Starts the Squirix server host runtime using discovered settings or ephemeral defaults.</summary>

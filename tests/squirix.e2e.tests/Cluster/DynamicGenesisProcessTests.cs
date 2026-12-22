@@ -129,7 +129,7 @@ public sealed class DynamicGenesisProcessTests
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var failure = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(JoinAsync(), TimeSpan.FromSeconds(25), TimeProvider.System, token);
         _ = await Assert.That(failure.Message).Contains("No configured seed could reach the metadata leader for admission.", StringComparison.Ordinal);
-        var disk = Path.Join(directory, candidate.NodeId);
+        var disk = Path.Join(directory, candidate.NodeId, "range-data");
         _ = await Assert.That(File.Exists(Path.Join(disk, "cluster-join-request"))).IsTrue();
         _ = await Assert.That(File.Exists(Path.Join(disk, "cluster-join-receipt"))).IsFalse();
 

@@ -37,6 +37,8 @@ internal sealed class DynamicProcessNode : IDisposable
     internal Uri RespUri => new UriBuilder(_resp.Uri) { Scheme = "rediss" }.Uri;
     internal string NodeId { get; }
 
+    internal bool AcceptExpansion { get; init; }
+
     internal int? RebalanceDiagnosticSlot { get; init; }
 
     public void Dispose()
@@ -146,6 +148,11 @@ internal sealed class DynamicProcessNode : IDisposable
                 }
 
                 start.ArgumentList.Add("--metrics");
+                if (AcceptExpansion && manifest != null)
+                {
+                    start.ArgumentList.Add("--expansion-request");
+                    start.ArgumentList.Add(Path.Join(directory, "expansion.json"));
+                }
                 if (_observeHandoff)
                 {
                     start.Environment["Logging__Console__FormatterName"] = "simple";

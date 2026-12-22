@@ -74,7 +74,7 @@ public sealed class DynamicMetadataReplacementTests
         try
         {
             await relay.WaitUntilAsync(static proxy => proxy.RefusedConnections > 0, attempt.Token);
-            var request = Path.Join(settings.Directory, candidate.NodeId, "cluster-join-request");
+            var request = Path.Join(settings.Directory, candidate.NodeId, "range-data", "cluster-join-request");
             var original = await File.ReadAllBytesAsync(request, attempt.Token);
             relay.Heal();
             var admitted = await joining;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -47,6 +48,84 @@ public sealed class DynamicWholeBalanceTests
     [Timeout(9_600_000)]
     public Task PopulatedRfFiveBalancesAllRanges(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(5, true, token);
 
+    [Test]
+    [Explicit]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(55_000)]
+    public Task OperatorExpandsFounders(int replicas, CancellationToken token) =>
+        DynamicProcessTests.RunAsync(replicas, DynamicProcessTests.Scenario.OperatorExpansion, token);
+
+    internal static async Task VerifyOperatorAsync(string directory, Guid clusterId, DynamicProcessNode[] founders, CancellationToken token)
+    {
+        var initial = await DynamicTopologyProbe.ReadInitialMapAsync(founders[0].Uri, founders.Length, token);
+        using var candidate = new DynamicProcessNode("operator-candidate");
+        await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
+        await using var joined = await candidate.JoinAsync(directory, clusterId, founders[^1], founders.Length, token);
+        await RequestExpansionAsync(directory, clusterId, founders, candidate, token);
+        var settled = await DynamicTopologyProbe.WaitForBalancedRangesAsync(joined.Uri, initial, TimeSpan.FromSeconds(30), token);
+        await VerifyCandidateAsync(settled.Voters, founders, candidate);
+        _ = await Assert.That(settled.RangeCount).IsEqualTo(founders.Length * 2);
+        _ = await Assert.That(settled.HashesPerGroup).IsEqualTo((ulong)((UInt128.One << 64) / (uint)(founders.Length + 1)));
+    }
+
+    private static async Task VerifyCandidateAsync(JsonObject membership, DynamicProcessNode[] founders, DynamicProcessNode candidate)
+    {
+        var expected = new HashSet<string>(StringComparer.Ordinal) { candidate.NodeId };
+        for (int i = 1; i < founders.Length; i++)
+            _ = expected.Add(founders[i].NodeId);
+
+        int assigned = 0;
+        foreach (var group in membership)
+        {
+            var members = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var voter in group.Value!.AsArray())
+                _ = members.Add(voter!.GetValue<string>());
+            if (!members.Contains(candidate.NodeId))
+                continue;
+            _ = await Assert.That(expected.SetEquals(members)).IsTrue();
+            assigned++;
+        }
+
+        _ = await Assert.That(assigned).IsEqualTo(1);
+    }
+
+    private static async Task RequestExpansionAsync(
+        string directory, Guid clusterId, DynamicProcessNode[] founders, DynamicProcessNode candidate, CancellationToken token)
+    {
+        var path = Path.Join(directory, candidate.NodeId, "range-data", "cluster-join-request");
+        var admission = JsonNode.Parse(await File.ReadAllBytesAsync(path, token))!.AsObject();
+        _ = await Assert.That(admission["ClusterId"]!.GetValue<Guid>()).IsEqualTo(clusterId);
+        _ = await Assert.That(admission["Node"]!["NodeId"]!.GetValue<string>()).IsEqualTo(candidate.NodeId);
+        var voters = new JsonArray(candidate.NodeId);
+        for (int i = 1; i < founders.Length; i++)
+            voters.Add(founders[i].NodeId);
+
+        var request = new JsonObject
+        {
+            ["ClusterId"] = clusterId,
+            ["OperationId"] = Guid.NewGuid(),
+            ["AdmissionId"] = admission["OperationId"]!.DeepClone(),
+            ["Incarnation"] = admission["Node"]!["Incarnation"]!.DeepClone(),
+            ["Candidate"] = candidate.NodeId,
+            ["Voters"] = voters,
+            ["Host"] = candidate.NodeId,
+            ["Domain"] = candidate.NodeId,
+            ["ReplicaLimit"] = 64,
+            ["LeaderLimit"] = 32,
+            ["Capacity"] = DynamicProcessTests.Resources(8L << 30, 64L << 30, 8 * TimeSpan.TicksPerSecond, 1L << 30, 100000),
+            ["Reserved"] = DynamicProcessTests.Resources(0, 0, 0, 0, 0),
+            ["PerReplica"] = DynamicProcessTests.Resources(64L << 20, 512L << 20, 1000000, 8L << 20, 1000),
+            ["DiskBytesPerSecond"] = 100000000,
+            ["ReservedDiskBytesPerSecond"] = 0,
+            ["ControlP99Ticks"] = 100000,
+            ["ControlRequestsPerSecond"] = 1000,
+        };
+        var file = Path.Join(directory, "expansion.json");
+        await File.WriteAllTextAsync(file + ".tmp", request.ToJsonString(), token);
+        File.Move(file + ".tmp", file);
+    }
+
     internal static async Task VerifyAsync(
         string directory, Guid clusterId, (DynamicProcessNode[] Nodes, ServerProcess[] Processes) cluster, bool populated, CancellationToken token)
     {
@@ -65,7 +144,9 @@ public sealed class DynamicWholeBalanceTests
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var started = Stopwatch.GetTimestamp();
         await using var joined = await candidate.JoinAsync(directory, clusterId, cluster.Nodes[^1], replicas, token);
+        await RequestExpansionAsync(directory, clusterId, cluster.Nodes, candidate, token);
         var (revision, smallest, moved, ranges, voters) = await DynamicTopologyProbe.WaitForBalancedRangesAsync(joined.Uri, initial, TimeSpan.FromMinutes(150), token);
+        await VerifyCandidateAsync(voters, cluster.Nodes, candidate);
         var space = UInt128.One << 64;
         var minimum = checked((ulong)(space / (uint)(replicas + 1)));
         var remainder = space % (uint)(replicas + 1);

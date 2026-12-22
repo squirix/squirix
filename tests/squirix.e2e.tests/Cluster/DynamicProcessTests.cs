@@ -79,6 +79,8 @@ public sealed class DynamicProcessTests
 
         /// <summary>Balances every slot after preloading every slot with confirmed data.</summary>
         PopulatedWholeBalance = 17,
+
+        OperatorExpansion = 18,
     }
 
     /// <summary>A warmed client reads the confirmed value after losing its seed and serving primary in one process kill.</summary>
@@ -150,6 +152,7 @@ public sealed class DynamicProcessTests
                 var node = new DynamicProcessNode(
                     string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario == Scenario.RegisterHandoff)
                 {
+                    AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion,
                     RebalanceDiagnosticSlot = diagnosticSlot,
                 };
                 nodes[index] = node;
@@ -189,7 +192,7 @@ public sealed class DynamicProcessTests
         throw new InvalidOperationException("The catalog advertised a leader outside this cluster.");
     }
 
-    private static JsonObject Resources(long memory, long disk, long cpu, long network, long flush) => new()
+    internal static JsonObject Resources(long memory, long disk, long cpu, long network, long flush) => new()
     {
         ["Memory"] = memory,
         ["Disk"] = disk,
@@ -292,6 +295,7 @@ public sealed class DynamicProcessTests
                 Scenario.ActiveDiskLoss => DynamicDiskProcessTests.VerifyAsync(directory, clusterId, nodes, processes, token),
                 Scenario.ConflictingGenesis => DynamicGenesisProcessTests.VerifyAsync((directory, clusterId), nodes, processes, token),
                 Scenario.AdmittedPeerPartition or Scenario.AdmittedProxyPartition => DynamicPartitionProcessTests.VerifyAsync((directory, clusterId), nodes, processes, fault.Relays, token),
+                Scenario.OperatorExpansion => DynamicWholeBalanceTests.VerifyOperatorAsync(directory, clusterId, nodes, token),
                 Scenario.WholeBalance or Scenario.PopulatedWholeBalance => DynamicWholeBalanceTests.VerifyAsync(
                     directory, clusterId, (nodes, processes), fault.Case == Scenario.PopulatedWholeBalance, token),
                 _ => throw new ArgumentOutOfRangeException(nameof(fault), fault.Case, "Unknown dynamic cluster scenario."),
