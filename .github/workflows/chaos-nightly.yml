@@ -370,6 +370,7 @@ jobs:
                       'RecoversInterruptedSnapshotAndSuffix',
                       'RedisClientDiscoversServingPrimaries',
                       'RangePlannerBoundsEncodedValues(1000, 7)', 'RangePlannerBoundsEncodedValues(1024, 6)',
+                      'AtomicRetrySurvivesElection(3)', 'AtomicRetrySurvivesElection(5)',
                       'RangeTrafficSurvivesRoundTrip',
                       'ReplacedMetadataQuorumRestartsSeedless',
                       'RestartBeforeActivationPublication',
