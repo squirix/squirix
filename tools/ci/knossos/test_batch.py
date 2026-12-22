@@ -60,8 +60,10 @@ def fixture(root, replicas):
         for rf in (3, 5):
             name = f"{rf}-replicas-handoff"
             keys = ["moving", "stationary"]
-            save(folder / (name + ".restart.json"), dict(seedless=True, startedNodes=rf+1))
-            save(folder / (name + ".fault.json"), dict(movingKey=keys[0], stationaryKey=keys[1]))
+            save(folder / (name + ".restart.json"), dict(seedless=True, startedNodes=rf+1,
+                movingGroup="target", movingEpoch=2, stoppingAt=8, stoppedAt=8, startingAt=9, startedAt=9, verifiedAt=20))
+            save(folder / (name + ".fault.json"), dict(movingKey=keys[0], stationaryKey=keys[1],
+                targetGroup="target", targetEpoch=2))
             history = register(keys, "dynamic-history")
             for key in keys:
                 add(history, key, rf, 1, write=True)
@@ -115,6 +117,11 @@ class BatchTests(unittest.TestCase):
             ("run/control/1.history.json", lambda r: r["reads"].pop()),
             ("dynamic-handoff/5-replicas-handoff.before-restart.history.json", lambda r: r["writes"][0].__setitem__(1, 42)),
             ("dynamic-handoff/3-replicas-handoff.history.json", lambda r: r["reads"].pop()),
+            ("dynamic-handoff/3-replicas-handoff.restart.json", lambda r: r.update(startedAt=10)),
+            ("dynamic-handoff/5-replicas-handoff.restart.json", lambda r: r.update(stoppingAt=7)),
+            ("dynamic-handoff/3-replicas-handoff.restart.json", lambda r: r.update(verifiedAt=19)),
+            ("dynamic-handoff/5-replicas-handoff.restart.json", lambda r: r.update(movingEpoch=1)),
+            ("dynamic-handoff/3-replicas-handoff.restart.json", lambda r: r.update(movingGroup="source")),
         ]:
             with self.subTest(filename=filename), TemporaryDirectory() as temp:
                 root = Path(temp)

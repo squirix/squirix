@@ -67,11 +67,23 @@ def handoff(folder, replicas):
             f"RF{replicas}: wrong handoff history or restart")
     require(before["scope"] == "prefix" and all(before[k] == history[k] for k in ("version", "namespace", "keys", "initial"))
             and before["failedReads"] == len(before["failedReadCalls"]), "invalid pre-restart capture")
+    require((restart["movingGroup"], restart["movingEpoch"]) == (fault["targetGroup"], fault["targetEpoch"]),
+            f"RF{replicas}: restored range differs from the published target")
+    # The observer and the restart probe run in the same process on the same Stopwatch clock.
+    times = [restart[name] for name in ("stoppingAt", "stoppedAt", "startingAt", "startedAt", "verifiedAt")]
+    require(all(type(t) is int for t in times) and times == sorted(times),
+            f"RF{replicas}: invalid restart chronology")
     count = 0
     for table in ("writes", "reads", "failedReadCalls"):
         rows = before[table]
         require(rows == history[table][:len(rows)] and all(row[-1][3] <= before["eventCount"] for row in rows),
                 "pre-restart operations diverged")
+        start = 2 if table == "writes" else 1
+        require(all(row[start] <= row[start + 1] <= restart["stoppingAt"] for row in rows),
+                f"RF{replicas}: operation crosses the shutdown boundary")
+        require(all(restart["startedAt"] <= row[start] <= row[start + 1] <= restart["verifiedAt"]
+                    for row in history[table][len(rows):]),
+                f"RF{replicas}: operation outside the recovery window")
         count += len(rows)
     require(count * 2 == before["eventCount"] > 0, "incomplete pre-restart capture")
     for key in history["keys"]:
