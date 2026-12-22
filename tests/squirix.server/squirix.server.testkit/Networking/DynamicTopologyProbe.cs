@@ -37,7 +37,7 @@ internal static class DynamicTopologyProbe
         return report.ToString();
     }
 
-    internal static async Task<Dictionary<string, string>> ReadGroupKeysAsync(Uri endpoint, int count, CancellationToken token, string? credential = null)
+    internal static async Task<Dictionary<string, string>> ReadGroupKeysAsync(Uri endpoint, int count, CancellationToken token, string? credential = null, string prefix = "process")
     {
         using var channel = new PublicBinaryChannel(endpoint, credential);
         var client = new CacheWireClient(channel);
@@ -50,7 +50,7 @@ internal static class DynamicTopologyProbe
                 var keys = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
                 {
-                    if (FindKey(view, group.GroupId) is { } key)
+                    if (FindKey(view, group.GroupId, prefix) is { } key)
                         keys.Add(group.GroupId, key);
                 }
 
@@ -558,20 +558,28 @@ internal static class DynamicTopologyProbe
         return null;
     }
 
-    private static string? FindKey(ClusterTopologyResponse view, string groupId)
+    private static string? FindKey(ClusterTopologyResponse view, string groupId, string prefix = "process")
     {
         foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
         {
             if (!string.Equals(range.GroupId, groupId, StringComparison.Ordinal))
                 continue;
 
-            for (var index = 0; index < 16_384; index++)
-            {
-                var key = string.Create(CultureInfo.InvariantCulture, $"process{index}");
-                var hash = RangePartitioner.Hash(key);
-                if (hash >= Boundary(range.Start) && hash < Upper(view, range))
-                    return key;
-            }
+            if (FindRangeKey(prefix, Boundary(range.Start), Upper(view, range)) is { } key)
+                return key;
+        }
+
+        return null;
+    }
+
+    internal static string? FindRangeKey(string prefix, UInt128 start, UInt128 end)
+    {
+        for (var index = 0; index < 16_384; index++)
+        {
+            var key = string.Create(CultureInfo.InvariantCulture, $"{prefix}{index}");
+            var hash = RangePartitioner.Hash(key);
+            if (hash >= start && hash < end)
+                return key;
         }
 
         return null;

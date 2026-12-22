@@ -176,7 +176,7 @@ public sealed class DynamicWholeBalanceTests
         ServerProcess[] processes = [.. cluster.Processes, joined];
         var authority = await VerifyLiveAuthorityAsync(nodes, processes, initial, revision, token);
         await VerifyDataAsync(joined.Uri, keys, populated, token);
-        await VerifyFreshOperationsAsync(joined.Uri, replicas + 1, "before-restart", token);
+        var freshKeys = await VerifyFreshOperationsAsync(joined.Uri, replicas + 1, "before-restart", token);
         var recovered = await VerifyColdRestartAsync((directory, clusterId, nodes, processes), initial, authority, keys, populated, token);
         var summary = new JsonObject
         {
@@ -190,6 +190,7 @@ public sealed class DynamicWholeBalanceTests
             ["movedHashes"] = moved.ToString(CultureInfo.InvariantCulture),
             ["ranges"] = ranges,
             ["authority"] = authority,
+            ["freshKeys"] = freshKeys,
             ["restart"] = recovered,
             ["seconds"] = Stopwatch.GetElapsedTime(started).TotalSeconds,
         };
@@ -315,14 +316,15 @@ public sealed class DynamicWholeBalanceTests
             _ = await Assert.That(JsonNode.DeepEquals(restored["voters"], authority["voters"])).IsTrue();
             restoredAuthority = true;
             await VerifyDataAsync(cluster.Nodes[^1].Uri, keys, populated, token);
-            await VerifyFreshOperationsAsync(cluster.Nodes[^1].Uri, starts.Length, "after-restart", token);
+            var freshKeys = await VerifyFreshOperationsAsync(cluster.Nodes[^1].Uri, starts.Length, "after-restart", token);
             return new JsonObject
             {
                 ["seedless"] = true,
                 ["startedNodes"] = starts.Length,
                 ["readbackKeys"] = keys.Length,
                 ["authority"] = restored,
-                ["freshOperationsGroups"] = starts.Length,
+                ["freshOperationsGroups"] = freshKeys.Count,
+                ["freshKeys"] = freshKeys,
             };
         }
         finally
@@ -356,25 +358,54 @@ public sealed class DynamicWholeBalanceTests
         }
     }
 
-    private static async Task VerifyFreshOperationsAsync(Uri endpoint, int groups, string phase, CancellationToken token)
+    private static async Task<JsonObject> VerifyFreshOperationsAsync(Uri endpoint, int groups, string phase, CancellationToken token)
     {
-        var keys = await DynamicTopologyProbe.ReadGroupKeysAsync(endpoint, groups, token);
+        var keys = await DynamicTopologyProbe.ReadGroupKeysAsync(endpoint, groups, token, prefix: phase + "-");
+        var verified = new JsonObject();
         await using var client = await ConnectAsync(endpoint, token);
         var cache = await client.GetCacheAsync<string>("dynamic-balance", token);
-        foreach (var key in keys.Values)
+        foreach (var (group, fresh) in keys)
         {
-            var fresh = "{" + key + "}-" + phase;
+            var owner = await DynamicTopologyProbe.ReadOwnershipAsync(endpoint, fresh, 0, token);
+            _ = await Assert.That(owner.GroupId).IsEqualTo(group);
             await cache.SetAsync(fresh, "created", cancellationToken: token);
             _ = await Assert.That((await cache.GetValueAsync(fresh, token)).Value).IsEqualTo("created");
             await cache.SetAsync(fresh, "overwritten", cancellationToken: token);
             _ = await Assert.That((await cache.GetValueAsync(fresh, token)).Value).IsEqualTo("overwritten");
             _ = await Assert.That(await cache.RemoveAsync(fresh, token)).IsTrue();
             _ = await Assert.That((await cache.GetValueAsync(fresh, token)).Found).IsFalse();
+            verified.Add(group, fresh);
         }
+
+        _ = await Assert.That(verified.Count).IsEqualTo(groups);
+        return verified;
     }
 
     private static ValueTask<ISquirixClient> ConnectAsync(Uri endpoint, CancellationToken token) => SquirixClient.ConnectAsync(
         new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { endpoint } }, DynamicProcessTls.CreateClientOptions(), token);
+
+    /// <summary>Every final workload key must stay inside its selected 64-bit interval.</summary>
+    /// <param name="groups">Group count after admission.</param>
+    [Test]
+    [Arguments(4)]
+    [Arguments(6)]
+    public async Task FreshKeysCoverExpandedGroups(int groups)
+    {
+        var space = UInt128.One << 64;
+        foreach (var prefix in new[] { "before-restart-", "after-restart-" })
+        {
+            for (var i = 0; i < groups; i++)
+            {
+                var start = space * (uint)i / (uint)groups;
+                var end = space * (uint)(i + 1) / (uint)groups;
+                var key = DynamicTopologyProbe.FindRangeKey(prefix, start, end);
+                _ = await Assert.That(key).IsNotNull();
+                _ = await Assert.That(key!).StartsWith(prefix, StringComparison.Ordinal);
+                var hash = RangePartitioner.Hash(key!);
+                _ = await Assert.That(hash >= start && hash < end).IsTrue();
+            }
+        }
+    }
 
     private static string[] CreateSampleKeys()
     {
