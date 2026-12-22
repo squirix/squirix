@@ -14,8 +14,8 @@ public class ReplicaPlacementBenchmarks
 {
     private string[] _groupBuffer = [];
     private INodeLocator? _locator;
-    private BenchmarkSlotCatalog? _rf3;
-    private BenchmarkSlotCatalog? _rf5;
+    private BenchmarkRangeCatalog? _rf3;
+    private BenchmarkRangeCatalog? _rf5;
 
     /// <summary>Computes the canonical five-node catalog digest.</summary>
     /// <returns>Digest length.</returns>
@@ -61,13 +61,13 @@ public class ReplicaPlacementBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _rf3 = new BenchmarkSlotCatalog(false);
-        _rf5 = new BenchmarkSlotCatalog(true);
+        _rf3 = new BenchmarkRangeCatalog(false);
+        _rf5 = new BenchmarkRangeCatalog(true);
         _locator = _rf3;
         _groupBuffer = new string[PolicyOptions.MaxReplicaCount];
     }
 
-    private string WriteCatalogGroup(BenchmarkSlotCatalog? catalog, int count, bool route = false)
+    private string WriteCatalogGroup(BenchmarkRangeCatalog? catalog, int count, bool route = false)
     {
         var placement = ThrowHelper.Required(catalog, "Benchmark was not initialized.");
         var group = route ? placement.GetOwner("cache", "bench-key") : placement.Group;

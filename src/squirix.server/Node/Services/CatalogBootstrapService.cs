@@ -13,7 +13,7 @@ using Squirix.Server.Node.Hosting;
 
 namespace Squirix.Server.Node.Services;
 
-/// <summary>Reconciles committed membership with local placement and the initial serving slots.</summary>
+/// <summary>Reconciles committed membership with local placement and the initial serving ranges.</summary>
 internal sealed class CatalogBootstrapService : NodeWorkerBase
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(200);
@@ -60,27 +60,17 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         }
     }
 
-    private static CatalogLogCommand? ExpansionCommand(CatalogLogCommand genesis, CatalogCheckpoint current, int replicaCount)
-    {
-        var pending = genesis with { GenesisDigest = null };
-        return CatalogExpansionPlacement.FindNext(current, replicaCount) switch
-        {
-            { } plan => pending with { Operation = CatalogOperation.DeclareGroup, Plan = plan },
-            null when CatalogExpansionPlacement.FindLearner(current) is { } learner =>
-                pending with { Operation = CatalogOperation.AssignLearner, Learner = learner },
-            null => null,
-        };
-    }
-
     private async Task RunReconciliationAsync(CancellationToken stoppingToken)
     {
         if (_catalog.Genesis is not { } genesis)
             throw new InvalidOperationException("The catalog bootstrap worker requires an authenticated cluster identity.");
 
-        bool ranges = genesis.Manifest.Version == GenesisManifest.RangeVersion;
-        var request = new CatalogLogCommand(ranges ? CatalogLogCommand.RangeVersion : CatalogLogCommand.CurrentVersion,
+        if (genesis.Manifest.Version != GenesisManifest.RangeVersion)
+            throw new InvalidOperationException("Bootstrap requires a range cluster manifest.");
+
+        var request = new CatalogLogCommand(CatalogLogCommand.RangeVersion,
             genesis.Manifest.ClusterId, 0, 0, CatalogOperation.Genesis, genesis.Digest, null, null);
-        var plans = ranges ? RangeGroupAdmission.Initial(genesis.Manifest) : CatalogInitialPlacement.CreatePlans(genesis.Manifest);
+        var plans = RangeGroupAdmission.Initial(genesis.Manifest);
         var registeredMembership = 0UL;
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -113,7 +103,7 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
         if (mirrored == null)
             return Task.Delay(RetryInterval, _clock, token);
 
-        var delay = mirrored.Transfers.IsEmpty ? RetryInterval : PendingTransferSync;
+        var delay = NativeRangeAuthority.HasPendingChanges(mirrored) ? PendingTransferSync : RetryInterval;
         return _catalog.MirrorRefresh.WaitAsync(delay, _clock, token);
     }
 
@@ -128,10 +118,9 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
                 return;
             }
 
-            var command = current.Slots == null && current.Ranges is not { Revision: > 0 }
+            var command = current.Ranges is not { Revision: > 0 }
                 ? await NextPlacementAsync(genesis, current, plans, token).ConfigureAwait(false)
                 : await MetadataProgressAsync(genesis, current, token).ConfigureAwait(false) ??
-                  (current.Ranges == null ? ExpansionCommand(genesis, current, plans.Length) : null) ??
                   await ObserveNewGroupsAsync(genesis, current.Groups, token).ConfigureAwait(false) ??
                   await LearnerProgressAsync(genesis, current.Groups, token).ConfigureAwait(false);
             if (command != null)
@@ -170,18 +159,13 @@ internal sealed class CatalogBootstrapService : NodeWorkerBase
             owners.Add(plan.GroupId);
         }
 
-        if (current.Ranges != null)
-        {
-            var ids = ImmutableArray.CreateBuilder<Guid>(plans.Length);
-            for (int i = 0; i < plans.Length; i++)
-                ids.Add(RangeGroupAllocation.InitialRangeId(current.ClusterId, i));
+        var ids = ImmutableArray.CreateBuilder<Guid>(plans.Length);
+        for (int i = 0; i < plans.Length; i++)
+            ids.Add(RangeGroupAllocation.InitialRangeId(current.ClusterId, i));
 
-            var placement = new RangeCatalogCommand(RangeCatalogAction.Initial, current.Revision,
-                Owners: owners.MoveToImmutable(), Ids: ids.MoveToImmutable());
-            return pending with { Operation = CatalogOperation.Range, Range = placement };
-        }
-
-        return pending with { Operation = CatalogOperation.PublishSlots, InitialOwners = owners.MoveToImmutable() };
+        var placement = new RangeCatalogCommand(RangeCatalogAction.Initial, current.Revision,
+            Owners: owners.MoveToImmutable(), Ids: ids.MoveToImmutable());
+        return pending with { Operation = CatalogOperation.Range, Range = placement };
     }
 
     private async Task<CatalogLogCommand?> ObserveNewGroupsAsync(CatalogLogCommand genesis, CatalogGroupDirectory? groups, CancellationToken token)
