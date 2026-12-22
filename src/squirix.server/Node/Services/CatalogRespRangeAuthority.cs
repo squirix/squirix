@@ -98,7 +98,26 @@ internal sealed class CatalogRespRangeAuthority : IRespRangeAuthority
             return null;
 
         if (destination != null)
+        {
+            // A committed handoff has fenced the source. Before publication even a successful
+            // forward cannot serve this interval. Reject locally before risking a lost reply.
+            foreach (var decision in current!.Ranges!.Metadata.Decisions)
+            {
+                var change = decision.Change;
+                if (decision.Decision == 0 || decision.Aborted || decision.Published != 0 ||
+                    !change.IsTransfer || change.Parents[0] != owner.Parent)
+                    continue;
+
+                var transfer = RangeHandoffProof.Identity(current.ClusterId, change);
+                foreach (var key in keys)
+                {
+                    if (RangeServingPrefix.Inside(transfer, RangePartitioner.Hash(key), cache, key))
+                        return null;
+                }
+            }
+
             leaders.Learn(placement.StorageId, new LeaderRoute(destination, term));
+        }
         return new RespRangeRoute(destination, hint);
     }
 }

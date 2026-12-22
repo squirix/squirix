@@ -427,6 +427,9 @@ internal static class ReplicaGroupCommitterCommits
                 command.Identity.Cluster != cluster || command.Group != committer.Applier.ReplicaGroup)
                 throw ServerOpContract.SlotTransferInProgress();
 
+            if (command is { Step: RangeTransferStep.Seal or RangeTransferStep.Activate, Sequence: 0 })
+                return await committer.CommitControlAsync(command, expectedTerm, token).ConfigureAwait(false);
+
             await committer.WaitForLocalRecoveryAsync(token).ConfigureAwait(false);
             using var catchUp = await committer.CatchUpGate.LockAsync(token).ConfigureAwait(false);
             using var guard = await committer.Gate.LockAsync(token).ConfigureAwait(false);

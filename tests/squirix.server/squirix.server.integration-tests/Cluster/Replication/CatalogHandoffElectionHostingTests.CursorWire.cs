@@ -223,7 +223,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(actual).IsEqualTo(expected);
         }
 
-        private static async Task VerifyNativeRefusalAsync<T>(
+        internal static async Task VerifyNativeRefusalAsync<T>(
             PublicBinaryChannel channel, ClusterDirectHint hint, BinaryOperation operation, WireMessage request, WireParser<T> parser, ClientHistory.Call? call, CancellationToken token)
             where T : WireMessage
         {

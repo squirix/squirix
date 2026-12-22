@@ -177,6 +177,8 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     /// <summary>Gets the writes that wait for a commit batch, and the leadership of the batch former.</summary>
     internal ReplicaCommitQueue Combiner { get; } = new();
 
+    internal HandoffCommitQueue<RangeControlRun.Request, RangeTransferRecord?> RangeControls { get; } = new();
+
     internal HandoffCommitQueue<ReplicaTargetStageRecord, ReplicaTargetStageState?> HandoffStages { get; } = new();
 
     internal HandoffCommitQueue<ReplicaSourceHandoffRecord, HandoffLogPosition?> SourceHandoffs { get; } = new();

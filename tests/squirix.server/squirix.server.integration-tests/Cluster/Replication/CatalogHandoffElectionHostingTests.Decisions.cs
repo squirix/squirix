@@ -197,7 +197,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return seal;
         }
 
-        private static RangeHandoffDriver.Peers Peers(Authority metadata)
+        internal static RangeHandoffDriver.Peers Peers(Authority metadata)
         {
             var services = metadata.App.Services;
             return ConnectParticipants(services).RangePeers(services.Require<CatalogHostState>(), services.Require<ReplicaGroupCommitters>(), null);

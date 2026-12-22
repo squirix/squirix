@@ -134,6 +134,13 @@ public sealed class RangeBatchSchedulerTests
         var pending = Reserve(state, first);
         _ = await Assert.That(pending.Revision).IsEqualTo(state.Revision + 1);
         _ = await Assert.That(Reserve(pending, reverse).Revision).IsEqualTo(pending.Revision);
+        var other = Candidate(pending, 3, 4);
+        using (var lease = Take(scheduler, pending, reverse, other))
+            _ = await Assert.That(lease.Work).IsEqualTo(other);
+        var parallel = Reserve(pending, other);
+        _ = await Assert.That(parallel.Revision).IsEqualTo(pending.Revision + 1);
+        _ = await Assert.That(parallel.Ranges!.Metadata.Decisions.Length).IsEqualTo(2);
+        _ = await Assert.That(Reserve(parallel, reverse).Revision).IsEqualTo(parallel.Revision);
         var change = pending.Ranges!.Metadata.Decisions[0].Change;
         var aborted = RangeDecisionLedger.Apply(pending, new(RangeCatalogAction.Abort, pending.Revision, change), pending.Revision + 1, 3);
         _ = await Assert.That(aborted.Ranges!.Metadata.Decisions[0].Aborted).IsTrue();

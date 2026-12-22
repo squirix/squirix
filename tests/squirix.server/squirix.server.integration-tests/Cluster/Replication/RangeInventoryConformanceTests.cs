@@ -14,10 +14,10 @@ using Squirix.Server.Logging;
 using Squirix.Server.Node.App;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
-using Squirix.Server.Storage.Journaling;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Testing;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -25,17 +25,19 @@ using TUnit.Core;
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 /// <summary>Compares real handoff inventory with an independent model of applied records.</summary>
-public sealed class SlotInventoryConformanceTests
+public sealed class RangeInventoryConformanceTests
 {
-    private const int MovedSlot = 12_739;
-    private const int OtherSlot = 12_182;
-    private const string FirstKey = "{123456789}ж";
-    private const string SecondKey = "{123456789}字";
-    private const string OtherKey = "{foo}other";
-    private static readonly HandoffInterval Interval = new(MovedSlot, new Guid(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), new Guid(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 1, 2, 3, null, null);
+    // Independent XXH3 vectors include composed and decomposed Unicode keys.
+    private const ulong FirstHash = 0xDC0BA6F9447885A8UL;
+    private const ulong SecondHash = 0xF7940A006CF10CB3UL;
+    private const ulong OtherHash = 0x78AF5F94892F3950UL;
+    private const string FirstKey = "e\u0301";
+    private const string SecondKey = "é";
+    private const string OtherKey = "abc";
+    private static readonly UInt128 End = (UInt128)SecondHash + 1;
 
     /// <summary>Indexed traversal and fallback agree with the model through apply and cold restoration.</summary>
-    /// <param name="indexed">Whether the resident slot index is active.</param>
+    /// <param name="indexed">Whether the resident range index is active.</param>
     /// <param name="keyed">Whether to split values over Acorin groups.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -47,46 +49,46 @@ public sealed class SlotInventoryConformanceTests
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         using var payloads = keyed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
-        ICacheOwner<StoredValue> cache = NewCache(clock, indexed, payloads);
+        var (cache, inventory) = NewCache(clock, indexed, payloads);
         var applied = new RequestCacheAdapter<StoredValue>(cache);
-        var model = new SlotInventoryTrace();
+        var model = new RangeInventoryTrace();
         var deadline = clock.GetUtcNow().AddSeconds(2).UtcDateTime.Ticks;
-        var a = new SlotInventoryTraceEntry(MovedSlot, "alpha", FirstKey, 10, 1, deadline);
-        var b = new SlotInventoryTraceEntry(MovedSlot, "beta", FirstKey, 20, 1, 0);
-        var c = new SlotInventoryTraceEntry(MovedSlot, "alpha", SecondKey, 30, 1, 0);
-        var outside = new SlotInventoryTraceEntry(OtherSlot, "alpha", OtherKey, 90, 1, 0);
-        await ApplyAndVerifyAsync((cache, applied, model), a, 1, "first write", token);
-        await ApplyAndVerifyAsync((cache, applied, model), b, 2, "same key in another namespace", token);
-        await ApplyAndVerifyAsync((cache, applied, model), c, 3, "second key in the selected slot", token);
+        var a = new RangeInventoryTraceEntry(FirstHash, "alpha", FirstKey, 10, 1, deadline);
+        var b = new RangeInventoryTraceEntry(FirstHash, "beta", FirstKey, 20, 1, 0);
+        var c = new RangeInventoryTraceEntry(SecondHash, "alpha", SecondKey, 30, 1, 0);
+        var outside = new RangeInventoryTraceEntry(OtherHash, "alpha", OtherKey, 90, 1, 0);
+        await ApplyAndVerifyAsync((cache, inventory, applied, model), a, 1, "first write", token);
+        await ApplyAndVerifyAsync((cache, inventory, applied, model), b, 2, "same key in another namespace", token);
+        await ApplyAndVerifyAsync((cache, inventory, applied, model), c, 3, "second key in the selected range", token);
         await ApplyWriteAsync(applied, outside, 4, token);
         model.Apply(outside);
-        await VerifyImageAsync(cache, model, "initial", token);
+        await VerifyImageAsync(cache, inventory, model, "initial", token);
 
         var newer = c with { Value = 31, Version = 2 };
         await ApplyWriteAsync(applied, newer, 5, token);
         model.Apply(newer);
-        var checkpoint = await CaptureAsync(cache, token);
-        _ = await Assert.That(model.Accepts(MovedSlot, checkpoint)).IsTrue().Because("overwrite before recovery");
+        var checkpoint = await CaptureAsync(cache, inventory, token);
+        _ = await Assert.That(model.Accepts(FirstHash, End, checkpoint)).IsTrue().Because("overwrite before recovery");
         VerifyNegativeControls(model, checkpoint);
 
         clock.Advance(TimeSpan.FromSeconds(3));
-        await VerifyImageAsync(cache, model, "elapsed deadline before committed expiry", token);
+        await VerifyImageAsync(cache, inventory, model, "elapsed deadline before committed expiry", token);
         await ApplyDeleteAsync(applied, b, 6, token);
-        model.Remove(b.Slot, b.Namespace, b.Key);
-        await VerifyImageAsync(cache, model, "delete in one namespace", token);
+        model.Remove(b.Hash, b.Namespace, b.Key);
+        await VerifyImageAsync(cache, inventory, model, "delete in one namespace", token);
         await ApplyDeleteAsync(applied, a, 7, token);
-        model.Remove(a.Slot, a.Namespace, a.Key);
-        await VerifyImageAsync(cache, model, "remove and committed expiry", token);
+        model.Remove(a.Hash, a.Namespace, a.Key);
+        await VerifyImageAsync(cache, inventory, model, "remove and committed expiry", token);
 
         using var restartedPayloads = keyed ? PayloadStore.Create(new DiagnosticSinkAdapter(NullLogger<PayloadStore>.Instance)) : null;
-        ICacheOwner<StoredValue> restarted = NewCache(clock, indexed, restartedPayloads);
+        var (restarted, restoredInventory) = NewCache(clock, indexed, restartedPayloads);
         foreach (var row in checkpoint)
             await RestoreAsync(restarted, row, token);
 
         var replay = new RequestCacheAdapter<StoredValue>(restarted);
         await ApplyDeleteAsync(replay, b, 6, token);
         await ApplyDeleteAsync(replay, a, 7, token);
-        await VerifyImageAsync(restarted, model, "restored image and committed suffix", token);
+        await VerifyImageAsync(restarted, restoredInventory, model, "restored image and committed suffix", token);
     }
 
     /// <summary>Checks range order against fixed XXH3 vectors and physical enumeration through replay.</summary>
@@ -103,7 +105,7 @@ public sealed class SlotInventoryConformanceTests
         ICacheOwner<StoredValue> cache = new AcorinCacheAdapter<StoredValue>(node, clock, payloads);
         var applied = new RequestCacheAdapter<StoredValue>(cache);
         var deadline = clock.GetUtcNow().AddSeconds(2).UtcDateTime.Ticks;
-        var first = new SlotInventoryTraceEntry(0, "alpha", "abc", 10, 1, deadline);
+        var first = new RangeInventoryTraceEntry(0, "alpha", "abc", 10, 1, deadline);
         var sibling = first with { Namespace = "beta", Value = 20, Deadline = 0 };
         var tagged = sibling with { Key = "{a}", Value = 30 };
         var literal = sibling with { Key = "a", Value = 40 };
@@ -114,11 +116,11 @@ public sealed class SlotInventoryConformanceTests
         await VerifyRangesAsync(node.Inventory, cache, [first, sibling, tagged, literal], token);
         tagged = tagged with { Value = 31, Version = 2 };
         await ApplyWriteAsync(applied, tagged, 5, token);
-        SlotInventoryTraceEntry[] checkpoint = [first, sibling, tagged, literal];
+        RangeInventoryTraceEntry[] checkpoint = [first, sibling, tagged, literal];
         await VerifyRangesAsync(node.Inventory, cache, checkpoint, token);
-        var image = new List<SlotInventoryTraceEntry>();
+        var image = new List<RangeInventoryTraceEntry>();
         await foreach (var (key, entry) in cache.EnumerateLiveAsync(token))
-            image.Add(new SlotInventoryTraceEntry(0, key.Namespace, key.Key, entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0));
+            image.Add(new RangeInventoryTraceEntry(0, key.Namespace, key.Key, entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0));
 
         clock.Advance(TimeSpan.FromSeconds(3));
         await VerifyRangesAsync(node.Inventory, cache, checkpoint, token);
@@ -141,7 +143,7 @@ public sealed class SlotInventoryConformanceTests
     }
 
     private static async Task VerifyRangesAsync(
-        NodeCache<SlotValue>.InventoryTraversal inventory, ICacheOwner<StoredValue> cache, SlotInventoryTraceEntry[] expected, CancellationToken token)
+        NodeCache<SlotValue>.InventoryTraversal inventory, ICacheOwner<StoredValue> cache, RangeInventoryTraceEntry[] expected, CancellationToken token)
     {
         var physical = new HashSet<CacheKey>();
         await foreach (var key in cache.EnumerateLiveKeysAsync(token, includeExpired: true))
@@ -182,9 +184,9 @@ public sealed class SlotInventoryConformanceTests
         _ = await Assert.That(physical).IsEmpty();
     }
 
-    /// <summary>Outcomes remain enumerable by slot and durable boundary after snapshot replacement.</summary>
+    /// <summary>Snapshot replacement preserves namespace, route and applied-index filtering even for absent keys.</summary>
     [Test]
-    public async Task SlotTraceKeepsReceiptsForAbsentKeys()
+    public async Task RangeTraceKeepsReceiptsForAbsentKeys()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.UnixEpoch);
         var now = clock.GetUtcNow().UtcDateTime;
@@ -193,72 +195,96 @@ public sealed class SlotInventoryConformanceTests
         var later = Receipt("later", SecondKey, 5, now);
         var outside = Receipt("outside", OtherKey, 3, now);
         state.RestoreFromSnapshot([same, later, outside], now, []);
-        var actual = state.ExportResolved(out _, 3, MovedSlot);
+        var actual = Select(3, FirstHash, End);
         _ = await Assert.That(actual.Count).IsEqualTo(1);
         _ = await Assert.That((actual[0].OperationId, actual[0].LogIndex)).IsEqualTo(("retained-remove", 2UL));
         _ = await Assert.That(ReplicaOutcomeCodec.DecodeApplied(actual[0].OutcomePayload)).IsTrue();
-
-        var returned = Receipt("replacement", SecondKey, 6, now);
-        state.RestoreFromSnapshot([returned, outside], now, []);
-        var rebuilt = state.ExportResolved(out _, 6, MovedSlot);
+        _ = await Assert.That(Select(5, FirstHash, End).Count).IsEqualTo(2);
+        state.RestoreFromSnapshot([Receipt("replacement", SecondKey, 6, now), outside], now, []);
+        var rebuilt = Select(6, FirstHash, End);
         _ = await Assert.That(rebuilt.Count).IsEqualTo(1);
         _ = await Assert.That(rebuilt[0].OperationId).IsEqualTo("replacement");
-        _ = await Assert.That(state.ExportResolved(out _, 6, OtherSlot)[0].OperationId).IsEqualTo("outside");
+        _ = await Assert.That(Select(6, 0, FirstHash)[0].OperationId).IsEqualTo("outside");
+
+        List<GroupIdempotencyRecord> Select(ulong through, ulong start, UInt128 end)
+        {
+            var route = new RangeRoute(Guid.NewGuid(), start, end, Guid.NewGuid(), 1);
+            var bounds = new RangeBatchFrontier.Bounds(new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                route, start, end, Guid.NewGuid(), 1, 1, null, null));
+            var selected = new List<GroupIdempotencyRecord>();
+            foreach (var receipt in state.ExportResolved(out _, through))
+                if (bounds.Contains(RangeBatchFrontier.ReceiptPosition(receipt)))
+                    selected.Add(receipt);
+            return selected;
+        }
     }
 
-    private static AcorinCacheAdapter<StoredValue> NewCache(TimeProvider clock, bool indexed, PayloadStore? payloads) =>
-        new(new NodeCache<SlotValue>(clock, null, (payloads, indexed), expiry: DeadlineAuthority.CommittedRecords), clock, payloads);
+    private static (ICacheOwner<StoredValue> Cache, NodeCache<SlotValue>.InventoryTraversal? Inventory) NewCache(
+        TimeProvider clock, bool indexed, PayloadStore? payloads)
+    {
+        var node = new NodeCache<SlotValue>(clock, null, (payloads, indexed), expiry: DeadlineAuthority.CommittedRecords);
+        return (new AcorinCacheAdapter<StoredValue>(node, clock, payloads), indexed ? node.Inventory : null);
+    }
 
     private static async Task VerifyImageAsync(
-        ICacheOwner<StoredValue> cache, SlotInventoryTrace model, string checkpoint, CancellationToken token)
+        ICacheOwner<StoredValue> cache, NodeCache<SlotValue>.InventoryTraversal? inventory, RangeInventoryTrace model, string checkpoint, CancellationToken token)
     {
-        var actual = await CaptureAsync(cache, token);
-        _ = await Assert.That(model.Accepts(MovedSlot, actual)).IsTrue().Because(checkpoint);
+        var actual = await CaptureAsync(cache, inventory, token);
+        _ = await Assert.That(model.Accepts(FirstHash, End, actual)).IsTrue().Because(checkpoint);
     }
 
-    private static async Task<SlotInventoryTraceEntry[]> CaptureAsync(ICacheOwner<StoredValue> cache, CancellationToken token)
+    private static async Task<RangeInventoryTraceEntry[]> CaptureAsync(
+        ICacheOwner<StoredValue> cache, NodeCache<SlotValue>.InventoryTraversal? inventory, CancellationToken token)
     {
-        var rows = new List<SlotInventoryTraceEntry>();
-        await foreach (var image in ReplicaSourceImageCopy.EnumerateImageEntriesAsync(cache, Interval, token))
+        var rows = new List<RangeInventoryTraceEntry>();
+        if (inventory != null)
         {
-            if (!JournalEntryPayload.TryDecodeWithDeadline<StoredValue>(image.Payload.Span, image.ExpiresUtcTicks, out var entry, out _) || entry == null)
-                throw new InvalidOperationException("The server emitted a malformed handoff image entry.");
-
-            rows.Add(new SlotInventoryTraceEntry(
-                MovedSlot,
-                image.CacheName,
-                Encoding.UTF8.GetString(image.Key.Span),
-                entry.Value.Integer,
-                entry.Version,
-                entry.ExpiresUtc?.Ticks ?? 0));
+            await foreach (var key in inventory.EnumerateRangeKeysAsync(FirstHash, End, true, token))
+                Add(new CacheKey(key.Namespace, key.Key));
+        }
+        else
+        {
+            await foreach (var key in cache.EnumerateLiveKeysAsync(token, includeExpired: true))
+            {
+                var hash = RangePartitioner.Hash(key.Key);
+                if (hash >= FirstHash && hash < End)
+                    Add(key);
+            }
         }
 
         return [.. rows];
+
+        void Add(CacheKey key)
+        {
+            var entry = cache.RawReader.GetEntryRaw(key, token) ?? throw new InvalidOperationException("Missing physical entry.");
+            rows.Add(new RangeInventoryTraceEntry(RangePartitioner.Hash(key.Key), key.Namespace, key.Key,
+                entry.Value.Integer, entry.Version, entry.ExpiresUtc?.Ticks ?? 0));
+        }
     }
 
-    private static void VerifyNegativeControls(SlotInventoryTrace model, SlotInventoryTraceEntry[] image)
+    private static void VerifyNegativeControls(RangeInventoryTrace model, RangeInventoryTraceEntry[] image)
     {
-        if (image.Length != 3 || model.Accepts(MovedSlot, [image[0], image[1]]) ||
-            model.Accepts(MovedSlot, [image[0], image[1], image[2] with { Version = 199 }]) ||
-            model.Accepts(MovedSlot, [image[0], image[1], image[2] with { Slot = OtherSlot }]) ||
-            model.Accepts(MovedSlot, [image[0], image[1], image[2] with { Value = 777 }]) ||
-            model.Accepts(MovedSlot, [image[0], image[1], image[2] with { Deadline = 799 }]))
+        if (image.Length != 3 || model.Accepts(FirstHash, End, [image[0], image[1]]) ||
+            model.Accepts(FirstHash, End, [image[0], image[1], image[2] with { Version = 199 }]) ||
+            model.Accepts(FirstHash, End, [image[0], image[1], image[2] with { Hash = OtherHash }]) ||
+            model.Accepts(FirstHash, End, [image[0], image[1], image[2] with { Value = 777 }]) ||
+            model.Accepts(FirstHash, End, [image[0], image[1], image[2] with { Deadline = 799 }]))
             throw new InvalidOperationException("The model failed to reject a corrupted observation.");
     }
 
     private static async Task ApplyAndVerifyAsync(
-        (ICacheOwner<StoredValue> Physical, IRequestCache<StoredValue> Client, SlotInventoryTrace Model) context,
-        SlotInventoryTraceEntry row,
+        (ICacheOwner<StoredValue> Physical, NodeCache<SlotValue>.InventoryTraversal? Inventory, IRequestCache<StoredValue> Client, RangeInventoryTrace Model) context,
+        RangeInventoryTraceEntry row,
         ulong index,
         string checkpoint,
         CancellationToken token)
     {
         await ApplyWriteAsync(context.Client, row, index, token);
         context.Model.Apply(row);
-        await VerifyImageAsync(context.Physical, context.Model, checkpoint, token);
+        await VerifyImageAsync(context.Physical, context.Inventory, context.Model, checkpoint, token);
     }
 
-    private static Task ApplyWriteAsync(IRequestCache<StoredValue> cache, SlotInventoryTraceEntry row, ulong index, CancellationToken token)
+    private static Task ApplyWriteAsync(IRequestCache<StoredValue> cache, RangeInventoryTraceEntry row, ulong index, CancellationToken token)
     {
         var entry = MakeEntry(row);
         var request = Record(row, index, ReplicaMutationKinds.Set) with
@@ -269,13 +295,13 @@ public sealed class SlotInventoryConformanceTests
         return ReplicaCacheApplier.ApplyAsync(cache, in request, token);
     }
 
-    private static Task ApplyDeleteAsync(IRequestCache<StoredValue> cache, SlotInventoryTraceEntry row, ulong index, CancellationToken token)
+    private static Task ApplyDeleteAsync(IRequestCache<StoredValue> cache, RangeInventoryTraceEntry row, ulong index, CancellationToken token)
     {
         var request = Record(row, index, row.Deadline != 0 ? ReplicaMutationKinds.Expire : ReplicaMutationKinds.Remove);
         return ReplicaCacheApplier.ApplyAsync(cache, in request, token);
     }
 
-    private static ReplicaLogRecord Record(SlotInventoryTraceEntry row, ulong index, string kind) => new(
+    private static ReplicaLogRecord Record(RangeInventoryTraceEntry row, ulong index, string kind) => new(
         index,
         1,
         index.ToString(CultureInfo.InvariantCulture),
@@ -291,10 +317,10 @@ public sealed class SlotInventoryConformanceTests
         0,
         0);
 
-    private static ValueTask RestoreAsync(ICacheOwner<StoredValue> cache, SlotInventoryTraceEntry row, CancellationToken token) =>
+    private static ValueTask RestoreAsync(ICacheOwner<StoredValue> cache, RangeInventoryTraceEntry row, CancellationToken token) =>
         cache.InsertRecoveryAsync(new CacheKey(row.Namespace, row.Key), MakeEntry(row), token);
 
-    private static NodeCacheEntry<StoredValue> MakeEntry(SlotInventoryTraceEntry row) =>
+    private static NodeCacheEntry<StoredValue> MakeEntry(RangeInventoryTraceEntry row) =>
         new(StoredValue.FromInteger(row.Value), row.Version, row.Deadline == 0 ? null : new DateTime(row.Deadline, DateTimeKind.Utc));
 
     private static GroupIdempotencyRecord Receipt(string operation, string key, ulong index, DateTime now) =>

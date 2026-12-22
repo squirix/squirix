@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Composition;
@@ -7,6 +6,7 @@ using Squirix.Server.Node.Hosting;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
@@ -22,12 +22,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
         internal const string Active = "resp-active";
         private const string Electing = "resp-electing";
 
-        internal static async Task VerifyAsync(
+        internal static async Task<string> VerifyAsync(
             (ServerApplication App, Uri Address)[] hosts,
             (Authority Source, Authority Target) pair,
             ServerApplication? stopped,
             string phase,
-            CancellationToken token)
+            RangeRoute range,
+            CancellationToken token, string? prior = null)
         {
             var source = pair.Source.App;
             var target = pair.Target.App;
@@ -46,25 +47,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await using var right = await RespSocketProbe.ConnectAsync(targetUri, token);
             if (string.Equals(phase, FrozenBefore, StringComparison.Ordinal) || string.Equals(phase, FrozenAfter, StringComparison.Ordinal))
             {
-                await VerifyFencedAsync(left, right, phase, token);
-                return;
+                await VerifyFencedAsync(left, right, phase, range, token);
+                return string.Empty;
             }
 
-            var active = string.Equals(phase, Active, StringComparison.Ordinal);
-            var key = phase + DefaultTag;
-            var owner = active ? right : left;
-            var other = active ? left : right;
-            var destination = active ? targetUri : sourceUri;
-            var moved = string.Create(CultureInfo.InvariantCulture, $"-MOVED {RedisHashSlot.GetSlot(key)} {destination.Host}:{destination.Port}");
-            await (Other: other, Key: key, Moved: moved).WaitUntilValueAsync(
-                static async (state, stopping) => string.Equals(await state.Other.SendAsync(stopping, "GET", state.Key), state.Moved, StringComparison.Ordinal),
-                token);
-            var (sourceReply, targetReply) = await RaceAsync(left, right, key, token);
-            _ = await Assert.That((sourceReply, targetReply)).IsEqualTo(active ? (moved, "+OK") : ("+OK", moved)).Because(phase);
-            _ = await Assert.That(await owner.SendAsync(token, "GET", key)).IsEqualTo(active ? "target" : "source");
-            _ = await Assert.That(await other.SendAsync(token, "GET", key)).IsEqualTo(moved);
-            if (active)
-                await VerifyTransferredAsync(owner, token);
+            var key = KeyInRange(range, phase);
+            await Task.WhenAll(ReadyAsync(left), ReadyAsync(right));
+            var replies = await RaceAsync(left, right, key, token);
+            _ = await Assert.That(replies is ("+OK", "$-1") or ("$-1", "+OK")).IsTrue().Because($"{phase}: {replies}");
+            var winner = replies.Source == "+OK" ? "source" : "target";
+            _ = await Assert.That(await left.SendAsync(token, "GET", key)).IsEqualTo(winner);
+            _ = await Assert.That(await right.SendAsync(token, "GET", key)).IsEqualTo(winner);
+            if (phase == Active)
+                await VerifyTransferredAsync(right, range, prior!, token);
+            return winner;
+
+            async Task ReadyAsync(RespSocketProbe client) =>
+                await client.WaitUntilValueAsync(async (connection, stopping) =>
+                    await connection.SendAsync(stopping, "GET", key) == "$-1", token);
         }
 
         internal static Task<RespSocketProbe> ConnectSurvivorAsync(
@@ -74,51 +74,40 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return RespSocketProbe.ConnectAsync(Endpoint(second ? Alternative(hosts, stopped, first) : first), token);
         }
 
-        internal static Task VerifyElectionAsync(RespSocketProbe source, RespSocketProbe target, CancellationToken token) =>
-            VerifyFencedAsync(source, target, Electing, token);
+        internal static Task VerifyElectionAsync(RespSocketProbe source, RespSocketProbe target, RangeRoute range, CancellationToken token) =>
+            VerifyFencedAsync(source, target, Electing, range, token);
 
-        private static async Task VerifyFencedAsync(RespSocketProbe source, RespSocketProbe target, string phase, CancellationToken token)
+        private static async Task VerifyFencedAsync(RespSocketProbe source, RespSocketProbe target, string phase, RangeRoute range, CancellationToken token)
         {
-            var key = phase + DefaultTag;
+            var key = KeyInRange(range, phase);
             var (left, right) = await RaceAsync(source, target, key, token);
-            var moved = string.Create(CultureInfo.InvariantCulture, $"-MOVED {RedisHashSlot.GetSlot(key)} ");
-            if (string.Equals(phase, Electing, StringComparison.Ordinal))
-                _ = await Assert.That(Refused(left, moved)).IsTrue().Because($"{phase} source returned {left}");
-            else
-                _ = await Assert.That(left).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
-
-            _ = await Assert.That(Refused(right, moved)).IsTrue().Because($"{phase} target returned {right}");
+            _ = await Assert.That(left).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
+            _ = await Assert.That(right).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
         }
-
-        private static bool Refused(string? reply, string moved) =>
-            reply?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true || reply?.StartsWith(moved, StringComparison.Ordinal) == true;
 
         private static async Task<(string? Source, string? Target)> RaceAsync(
             RespSocketProbe source, RespSocketProbe target, string key, CancellationToken token)
         {
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var left = SendAsync(source, false);
-            var right = SendAsync(target, true);
+            var left = SendAsync(source, "source");
+            var right = SendAsync(target, "target");
             gate.SetResult();
             var replies = await Task.WhenAll(left, right);
-            _ = await Assert.That(replies[1][0]).IsEqualTo("+OK");
-            return (replies[0][0], replies[1][1]);
+            return (replies[0], replies[1]);
 
-            async Task<string?[]> SendAsync(RespSocketProbe client, bool asking)
+            async Task<string?> SendAsync(RespSocketProbe client, string value)
             {
                 await gate.Task.WaitAsync(token);
-                return await client.SendPipelineAsync(
-                    asking ? [["ASKING"], ["SET", key, "target", "NX"]] : [["SET", key, "source", "NX"]],
-                    token);
+                return await client.SendAsync(token, "SET", key, value, "NX");
             }
         }
 
-        private static async Task VerifyTransferredAsync(RespSocketProbe owner, CancellationToken token)
+        private static async Task VerifyTransferredAsync(RespSocketProbe owner, RangeRoute range, string prior, CancellationToken token)
         {
             var values = await owner.SendPipelineAsync(
-                [["GET", Before + DefaultTag], ["GET", FrozenBefore + DefaultTag], ["GET", Electing + DefaultTag], ["GET", FrozenAfter + DefaultTag]],
+                [["GET", KeyInRange(range, Before)], ["GET", KeyInRange(range, FrozenBefore)], ["GET", KeyInRange(range, Electing)], ["GET", KeyInRange(range, FrozenAfter)]],
                 token);
-            _ = await Assert.That((values[0], values[1], values[2], values[3])).IsEqualTo(("source", "$-1", "$-1", "$-1"));
+            _ = await Assert.That((values[0], values[1], values[2], values[3])).IsEqualTo((prior, "$-1", "$-1", "$-1"));
         }
 
         private static ServerApplication Alternative(

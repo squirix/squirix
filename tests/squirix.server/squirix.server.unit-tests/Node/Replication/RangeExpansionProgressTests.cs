@@ -37,7 +37,17 @@ public sealed class RangeExpansionProgressTests
             _ = await Assert.That(Resolve(state, Target, out var next, out var actual)).IsEqualTo(Step.Transfer);
             _ = await Assert.That(next).IsEqualTo(move);
             _ = await Assert.That(actual).IsEqualTo(right);
-            state = Publish(state, (2 * i) + 1, [right with { Id = Id(300 + i), Epoch = 3, Owner = Target }]);
+            var before = state.Ranges!.Routes;
+            var selected = (2 * i) + 1;
+            state = Publish(state, selected, [right with { Id = Id(300 + i), Epoch = 3, Owner = Target }]);
+            var after = state.Ranges!.Routes;
+            _ = await Assert.That(after.Length).IsEqualTo(before.Length);
+            for (int j = 0; j < before.Length; j++)
+                if (j != selected)
+                    _ = await Assert.That(after[j]).IsEqualTo(before[j]);
+
+            _ = await Assert.That(Resolve(state, Target, out var following, out _)).IsNotEqualTo(Step.Transfer);
+            _ = await Assert.That(following.Parent.Id).IsNotEqualTo(move.Parent.Id);
         }
 
         _ = await Assert.That(Resolve(state, Target, out var done, out var child)).IsEqualTo(Step.Done);
