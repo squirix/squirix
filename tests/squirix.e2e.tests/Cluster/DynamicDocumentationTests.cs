@@ -49,6 +49,7 @@ public sealed class DynamicDocumentationTests
         _ = await Assert.That((await resp.StringGetAsync(RespKey).WaitAsync(token)).IsNull).IsTrue();
         await WriteAndReadAsync((native, binary, resp), ("native-pre-join", "resp-pre-join"), token);
         await VerifyScanPagesAsync(native, token);
+        await NativeOperationProbe.VerifyAsync(await sdk.GetCacheAsync<string>("operation-probe", token), true, token);
 
         using var candidate = new DynamicProcessNode("d");
         await File.WriteAllBytesAsync(Path.Join(directory, "d.pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
