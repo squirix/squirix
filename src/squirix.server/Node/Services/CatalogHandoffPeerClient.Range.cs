@@ -166,7 +166,7 @@ internal sealed partial class CatalogHandoffPeerClient
         throw ServerOpContract.SlotTransferInProgress();
     }
 
-    private async Task<RangePeerFrame?> ContactRangeAsync(string node, RangePeerFrame request, CancellationToken token)
+    internal async Task<RangePeerFrame?> ContactRangeAsync(string node, RangePeerFrame request, CancellationToken token)
     {
         using var budget = new CancellationTokenSource(request.Action == RangePeerAction.Export ? ImageBudget : ShortBudget, _clock);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token, budget.Token);
@@ -175,19 +175,25 @@ internal sealed partial class CatalogHandoffPeerClient
             RangePeerFrame? reply;
             if (node == _self)
             {
-                reply = _local is IRangeHandoffHandler ranges
-                    ? await ranges.ExecuteRangeAsync(node, request, attempt.Token).ConfigureAwait(false) : null;
+                reply = await _local.ExecuteRangeAsync(node, request, attempt.Token).ConfigureAwait(false);
             }
             else
             {
                 using var channel = _peers.LeaseChannel(node, attempt.Token);
-                reply = await channel.Client.SendAsync(PeerOperation.SlotHandoff, request, RangePeerFrame.Parser, channel.Token).ConfigureAwait(false);
+                reply = await channel.Client.SendAsync(PeerOperation.RangeHandoff, request, RangePeerFrame.Parser, channel.Token).ConfigureAwait(false);
             }
 
             return reply != null && Matches(request, reply) ? reply : null;
         }
         catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition or FrameStatus.DeadlineExceeded)
         {
+            return null;
+        }
+        catch (ServerCallException error) when (error.StatusCode == FrameStatus.ResourceExhausted &&
+            string.Equals(error.FindTrailer(StaleOwnerMarkers.ErrorCodeMetadataKey), SquirixErrorMapper.ToPublicCode(SquirixErrorCode.TooManyRequests), StringComparison.Ordinal))
+        {
+            // The participant is waiting for its local apply backlog. The worker retries the same durable attempt.
+            token.ThrowIfCancellationRequested();
             return null;
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested && !token.IsCancellationRequested)

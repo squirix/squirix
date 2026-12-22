@@ -1,4 +1,5 @@
 using System;
+using Squirix.Server.TestKit;
 using System.IO;
 using System.Text;
 using System.Threading;

@@ -121,14 +121,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
             RangePeerFrame? response;
             if (source.App == metadata.App)
             {
-                var handler = (IRangeHandoffHandler)services.Require<IHandoffPeerHandler>();
+                var handler = services.Require<IRangeHandoffHandler>();
                 response = await handler.ExecuteRangeAsync(services.Require<CatalogHostState>().LocalNodeId, RangePeerFrame.Parser.ParseFrom(bytes), token);
             }
             else
             {
                 var remote = source.App.Services.Require<CatalogHostState>().LocalNodeId;
                 using var channel = services.Require<IServerClientPool>().LeaseChannel(remote, token);
-                response = await channel.Client.SendAsync(PeerOperation.SlotHandoff, request, RangePeerFrame.Parser, channel.Token);
+                response = await channel.Client.SendAsync(PeerOperation.RangeHandoff, request, RangePeerFrame.Parser, channel.Token);
             }
 
             var captured = RangePeerFrame.Parser.ParseFrom(bytes);
@@ -189,12 +189,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var remote = receiver.LocalNodeId;
             var pool = former.Services.Require<IServerClientPool>();
             using var lease = pool.LeaseChannel(remote, token);
-            var pending = lease.Client.SendAsync(PeerOperation.SlotHandoff, request, RangePeerFrame.Parser, lease.Token);
+            var pending = lease.Client.SendAsync(PeerOperation.RangeHandoff, request, RangePeerFrame.Parser, lease.Token);
             var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(5), TimeProvider.System, token);
             var sender = former.Services.Require<CatalogHostState>().LocalNodeId;
             var expected = receiver.IsMetadataVoter(sender) ? FrameStatus.Unavailable : FrameStatus.PermissionDenied;
             _ = await Assert.That(error.StatusCode).IsEqualTo(expected);
-            var handler = (IRangeHandoffHandler)current.App.Services.Require<IHandoffPeerHandler>();
+            var handler = current.App.Services.Require<IRangeHandoffHandler>();
             var retargeted = new RangePeerFrame
             {
                 Action = request.Action, Group = request.Group, Identity = request.Identity, Term = current.Term, Record = request.Record,

@@ -151,13 +151,10 @@ internal static class CatalogHosting
     {
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined, proposedMetadataLearner));
         _ = services.Own(static sp => new CatalogHandoffEvents(sp.Require<IServerLoggerFactory>().CreateLogger(CatalogHandoffEvents.Category)));
-        _ = services.Own(static sp => new CatalogHandoffLoad(
-            sp.Require<TimeProvider>(), ReplicaLogCompactionPolicy.From(sp.Require<PersistenceOptions>())));
-        _ = services.Own<IHandoffPeerHandler>(static sp => new CatalogHandoffParticipant(
+        _ = services.Own(static sp => new CatalogHandoffLoad(sp.Require<TimeProvider>()));
+        _ = services.Own<IRangeHandoffHandler>(static sp => new CatalogHandoffParticipant(
             sp.Require<CatalogHostState>(),
-            sp.Require<ReplicaGroupCommitters>(),
-            sp.Require<CatalogHandoffEvents>(),
-            sp.Require<CatalogHandoffLoad>()));
+            sp.Require<ReplicaGroupCommitters>()));
         _ = services.Own(static sp => new CatalogJoinService(
             sp.Require<CatalogHostState>(), sp.Require<ReplicaGroupCommitters>(), sp.Require<VerifiedPeerCertificates>(), sp.Require<TimeProvider>()));
         _ = services.Own(static sp => new CatalogLearnerProofObserver(
@@ -209,7 +206,7 @@ internal static class CatalogHosting
             var committers = sp.Require<ReplicaGroupCommitters>();
             var clock = sp.Require<TimeProvider>();
             var peers = new CatalogHandoffPeerClient(
-                localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), clock);
+                localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IRangeHandoffHandler>(), clock);
             return new CatalogHandoffWorker(
                 catalog, committers, clock, sp.Require<CatalogHandoffEvents>(), sp.Require<CatalogHandoffLoad>(),
                 sp.Require<TopologyOptions>(), peers.RangePeers(catalog, committers, sp.Find<RangeObservationExchange>()?.Reservations));
@@ -219,7 +216,7 @@ internal static class CatalogHosting
         {
             _ = services.RunService(sp => new RangeRelocationWorker(sp.Require<ReplicaGroupCommitters>(),
                 new CatalogHandoffPeerClient(localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(),
-                    sp.Require<IHandoffPeerHandler>(), sp.Require<TimeProvider>()),
+                    sp.Require<IRangeHandoffHandler>(), sp.Require<TimeProvider>()),
                 sp.Require<CatalogLearnerProofObserver>(), sp.Require<TimeProvider>()));
         }
 

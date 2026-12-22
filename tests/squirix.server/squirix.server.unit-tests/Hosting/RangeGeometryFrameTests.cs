@@ -116,7 +116,7 @@ public sealed class RangeGeometryFrameTests
         using var root = new TempDirectory("geometry-rpc");
         var manifest = new GenesisManifest(GenesisManifest.RangeVersion, Cluster, [Node("a"), Node("b"), Node("c")]);
         var catalog = new CatalogHostState(root, manifest, "a", null);
-        using var participant = new CatalogHandoffParticipant(catalog, null!, null!, null!);
+        using var participant = new CatalogHandoffParticipant(catalog, null!);
         var exception = await Assert.That(async () => await participant.ExecuteGeometryAsync("other", Frame(Reserved), token))
             .Throws<ServerCallException>();
         _ = await Assert.That(exception!.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);

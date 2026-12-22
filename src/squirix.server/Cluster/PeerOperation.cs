@@ -76,7 +76,7 @@ internal enum PeerOperation : byte
     TransferPreVote = 23,
 
     /// <summary>Executes one authorized action of an immutable catalog handoff interval.</summary>
-    SlotHandoff = 24,
+    RangeHandoff = 24,
 
     /// <summary>Advances one catalog-authorized geometry step on the elected range owner.</summary>
     RangeGeometry = 25,

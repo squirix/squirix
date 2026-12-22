@@ -11,11 +11,10 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
-/// <summary>Exercises real Native SDK batches while a source quorum holds a slot freeze.</summary>
+/// <summary>Exercises real Native SDK batches while a source quorum holds a range freeze.</summary>
 public sealed class DynamicBatchFreezeTests
 {
-    private const string Moving = "existing{held-batch}";
-    private const string Missing = "missing{held-batch}";
+    private const string Moving = "existing-held-batch";
 
     /// <summary>Keeps healthy items in order and refuses both frozen mutations before applying either.</summary>
     /// <param name="token">The test cancellation token.</param>
@@ -61,7 +60,7 @@ public sealed class DynamicBatchFreezeTests
         await handoff.FreezeAsync(token);
 
         var writes = await cache.SetManyAsync(
-            [new(stable, "first"), new(Moving, "forbidden"), new(stable, "last"), new(Missing, "forbidden-create")],
+            [new(stable, "first"), new(Moving, "forbidden"), new(stable, "last"), new(handoff.Missing, "forbidden-create")],
             cancellationToken: token);
         await handoff.VerifyFrozenAsync(token);
         _ = await Assert.That(writes.Count).IsEqualTo(4);
@@ -79,7 +78,7 @@ public sealed class DynamicBatchFreezeTests
 
         await handoff.ActivateAsync(token);
         _ = await Assert.That((await cache.GetValueAsync(Moving, token)).Value).IsEqualTo("original");
-        _ = await Assert.That((await cache.GetValueAsync(Missing, token)).Found).IsFalse();
+        _ = await Assert.That((await cache.GetValueAsync(handoff.Missing, token)).Found).IsFalse();
         _ = await Assert.That((await cache.GetValueAsync(stable, token)).Value).IsEqualTo("last");
     }
 

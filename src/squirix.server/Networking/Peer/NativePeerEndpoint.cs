@@ -331,7 +331,7 @@ internal sealed class NativePeerEndpoint
 
         if (frame.Operation == PeerOperation.RangeRetirement)
         {
-            if (_services.Find<IHandoffPeerHandler>() is not IRangeRetirementHandler handler)
+            if (_services.Find<IRangeHandoffHandler>() is not IRangeRetirementHandler handler)
                 return new BinaryResponse(FrameStatus.Unimplemented);
 
             var input = RangeRetirementFrame.Parser.ParseFrom(body.Span);
@@ -341,7 +341,7 @@ internal sealed class NativePeerEndpoint
 
         if (frame.Operation == PeerOperation.RangeLeadership)
         {
-            if (_services.Find<IHandoffPeerHandler>() is not IRangeLeadershipHandler handler)
+            if (_services.Find<IRangeHandoffHandler>() is not IRangeLeadershipHandler handler)
                 return new BinaryResponse(FrameStatus.Unimplemented);
 
             var input = RangeLeadershipFrame.Parser.ParseFrom(body.Span);
@@ -363,7 +363,7 @@ internal sealed class NativePeerEndpoint
 
         if (frame.Operation == PeerOperation.RangeGrant)
         {
-            if (_services.Find<IHandoffPeerHandler>() is not IRangeGrantHandler handler)
+            if (_services.Find<IRangeHandoffHandler>() is not IRangeGrantHandler handler)
                 return new BinaryResponse(FrameStatus.Unimplemented);
 
             var input = RangeGrantFrame.Parser.ParseFrom(body.Span);
@@ -373,7 +373,7 @@ internal sealed class NativePeerEndpoint
 
         if (frame.Operation == PeerOperation.RangeGeometry)
         {
-            if (_services.Find<IHandoffPeerHandler>() is not IRangeGeometryHandler handler)
+            if (_services.Find<IRangeHandoffHandler>() is not IRangeGeometryHandler handler)
                 return new BinaryResponse(FrameStatus.Unimplemented);
 
             var input = RangeGeometryFrame.Parser.ParseFrom(body.Span);
@@ -381,7 +381,7 @@ internal sealed class NativePeerEndpoint
             return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
         }
 
-        if (frame.Operation == PeerOperation.SlotHandoff)
+        if (frame.Operation == PeerOperation.RangeHandoff)
             return await HandoffAsync(peer, body, cancellationToken).ConfigureAwait(false);
 
         var context = new PeerCallContext { ClientCertificate = certificate, InternalListener = true, LocalPort = _port, RequestAborted = cancellationToken };
@@ -394,23 +394,13 @@ internal sealed class NativePeerEndpoint
 
     private async Task<BinaryResponse> HandoffAsync(string peer, ReadOnlyMemory<byte> body, CancellationToken token)
     {
-        var handler = _services.Find<IHandoffPeerHandler>();
+        var handler = _services.Find<IRangeHandoffHandler>();
         if (handler == null)
             return new BinaryResponse(FrameStatus.Unimplemented);
 
-        if (RangePeerFrame.HasMarker(body.Span))
-        {
-            if (handler is not IRangeHandoffHandler ranges)
-                return new BinaryResponse(FrameStatus.Unimplemented);
-
-            var input = RangePeerFrame.Parser.ParseFrom(body.Span);
-            var output = await ranges.ExecuteRangeAsync(peer, input, token).ConfigureAwait(false);
-            return output == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, output);
-        }
-
-        var request = HandoffPeerRequest.Parser.ParseBorrowed(body);
-        var receipt = await handler.ExecuteAsync(peer, request, token).ConfigureAwait(false);
-        return receipt == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, receipt);
+        var request = RangePeerFrame.Parser.ParseFrom(body.Span);
+        var reply = await handler.ExecuteRangeAsync(peer, request, token).ConfigureAwait(false);
+        return reply == null ? new BinaryResponse(FrameStatus.Unavailable) : new BinaryResponse(FrameStatus.Ok, reply);
     }
 
     private sealed record Connection(SslStream Stream, X509Certificate2 Certificate, AsyncSemaphore Writer, CancellationTokenSource Stopped, CancellationToken Reading);

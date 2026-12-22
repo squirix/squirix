@@ -2,7 +2,7 @@ using System;
 using System.Collections.Immutable;
 using Squirix.Server.Cluster.Dynamic;
 
-namespace Squirix.Server.IntegrationTests.Cluster.Replication;
+namespace Squirix.Server.TestKit;
 
 /// <summary>Independent host envelopes for deterministic RF3 and RF5 integration fixtures.</summary>
 internal static class RangeHostingManifest

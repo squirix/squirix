@@ -11,6 +11,8 @@ internal sealed class CatalogHandoffThrottle
     internal const int MinimumBytes = HandoffFields.ImageChunkBytes;
     internal const int MaximumBytes = ReplicaTransferOptions.EntryBatchTargetBytes;
 
+    private const int MaximumReadAhead = 3;
+
     private readonly TimeProvider _clock;
     private LimitController _concurrency;
     private LimitController _keys;
@@ -24,7 +26,7 @@ internal sealed class CatalogHandoffThrottle
         _concurrency = new LimitController(Math.Min(1, maximum), Math.Min(1, maximum), maximum, 1, now);
         _keys = new LimitController(HandoffFields.MaximumPlannedKeys, MinimumKeys, HandoffFields.MaximumPlannedKeys, MinimumKeys, now);
         _bytes = new LimitController(MaximumBytes, MinimumBytes, MaximumBytes, 1024 * 1024, now);
-        _readAhead = new LimitController(CatalogHandoffChunkWindow.ReadAhead, 1, CatalogHandoffChunkWindow.ReadAhead, 1, now);
+        _readAhead = new LimitController(MaximumReadAhead, 1, MaximumReadAhead, 1, now);
     }
 
     internal int Limit => _concurrency.Value;

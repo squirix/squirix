@@ -113,7 +113,9 @@ public sealed class RangePeerFrameTests
         _ = await Assert.That(parsed.Record).IsEqualTo(command);
         _ = await Assert.That(Frame(0, command).IsRequest()).IsFalse();
         _ = await Assert.That(Frame(4, Freeze).IsRequest()).IsFalse();
-        _ = await Assert.That(() => HandoffPeerRequest.Parser.ParseFrom(bytes)).Throws<InvalidDataException>();
+        var foreign = bytes.AsSpan().ToArray();
+        foreign[0]++;
+        _ = await Assert.That(() => RangePeerFrame.Parser.ParseFrom(foreign)).Throws<InvalidDataException>();
         bytes[4]++;
         _ = await Assert.That(() => RangePeerFrame.Parser.ParseFrom(bytes)).Throws<InvalidDataException>();
 

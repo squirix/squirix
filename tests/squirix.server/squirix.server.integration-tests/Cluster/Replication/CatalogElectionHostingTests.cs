@@ -829,7 +829,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                 Record = new RangeTransferRecord(identity, default, RangeTransferStep.Freeze, default, 0, ReplicaTargetStageDigest.Empty),
             };
             _ = await Assert.That(request.IsRequest()).IsTrue();
-            var result = lease.Client.SendAsync(PeerOperation.SlotHandoff, request, RangePeerFrame.Parser, lease.Token);
+            var result = lease.Client.SendAsync(PeerOperation.RangeHandoff, request, RangePeerFrame.Parser, lease.Token);
             var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(result, TimeSpan.FromSeconds(5), TimeProvider.System, token);
             _ = await Assert.That(error.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
         }

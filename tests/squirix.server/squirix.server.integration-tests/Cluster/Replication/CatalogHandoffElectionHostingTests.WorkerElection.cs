@@ -63,12 +63,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         internal void Attach(TestServiceCollection services)
         {
-            var index = services.FindIndex(static entry => entry.ServiceType == typeof(IHandoffPeerHandler));
+            var index = services.FindIndex(static entry => entry.ServiceType == typeof(IRangeHandoffHandler));
             var registration = services[index];
             var factory = registration.ImplementationFactory!;
             services[index] = registration with
             {
-                ImplementationFactory = provider => factory(provider) is IHandoffPeerHandler inner
+                ImplementationFactory = provider => factory(provider) is IRangeHandoffHandler inner
                     ? new Buffer(this, inner)
                     : throw new InvalidOperationException("Missing handoff participant."),
             };
@@ -107,9 +107,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 Range = new NativeRangeStamp(id.Cluster, parent.Id, id.TargetConfiguration, id.Attempt, RangePartitioner.Hash(add)),
             };
             await RaceAsync(pending, null);
-            if (receiver.App.Services.Require<IHandoffPeerHandler>() is not Buffer handler)
+            if (receiver.App.Services.Require<IRangeHandoffHandler>() is not Buffer handler)
                 throw new InvalidOperationException("Missing activation buffer.");
-            await DeliverTogetherAsync(receiver, (IRangeHandoffHandler)handler.Inner, old, next, token);
+            await DeliverTogetherAsync(receiver, handler.Inner, old, next, token);
             Volatile.Write(ref _released, true);
             await current.WaitUntilAsync(state => RangeHandoffProof.Find(state.Current, id) is { Released: > 0 }, token);
             var final = current.Current!;
@@ -210,11 +210,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private sealed record Delivery(string Peer, RangePeerFrame Request);
 
-        private sealed record Buffer(WorkerElection Race, IHandoffPeerHandler Inner) : IHandoffPeerHandler, IRangeHandoffHandler
+        private sealed record Buffer(WorkerElection Race, IRangeHandoffHandler Inner) : IRangeHandoffHandler
         {
-            public Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken) =>
-                Inner.ExecuteAsync(peer, request, cancellationToken);
-
             public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken cancellationToken)
             {
                 // Keep the worker from publishing until both direct deliveries have returned.
@@ -224,7 +221,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     return null;
 
                 if (request.Action != RangePeerAction.Append || request.Record?.Step != RangeTransferStep.Activate || Volatile.Read(ref Race._released))
-                    return await ((IRangeHandoffHandler)Inner).ExecuteRangeAsync(peer, request, cancellationToken);
+                    return await Inner.ExecuteRangeAsync(peer, request, cancellationToken);
 
                 var delivery = new Delivery(peer, request);
                 if (!Race._first.TrySetResult(delivery) && !string.Equals((await Race._first.Task).Peer, peer, StringComparison.Ordinal))

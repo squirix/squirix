@@ -124,7 +124,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     Action = RangePeerAction.Append, Group = record.Group, Identity = record.Identity, Term = endpoint.Term, Record = record,
                 };
                 _ = await Assert.That(request.IsRequest()).IsTrue();
-                var handler = (IRangeHandoffHandler)endpoint.App.Services.Require<IHandoffPeerHandler>();
+                var handler = endpoint.App.Services.Require<IRangeHandoffHandler>();
                 var sender = metadata.App.Services.Require<CatalogHostState>().LocalNodeId;
                 _ = await Assert.That(await handler.ExecuteRangeAsync(sender, request, token)).IsNull();
             }

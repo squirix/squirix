@@ -2,8 +2,6 @@ using System;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Core;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -44,16 +42,6 @@ internal static class EmptyHandoffCertificate
             : new ReplicaTargetStageRecord(
                 1, freeze.ClusterId, default, ReplicaTargetStageAction.Seal, interval, freeze.Position, Digest: ReplicaTargetStageDigest.Empty);
     }
-
-    internal static bool Matches(HandoffPeerReceipt source, in HandoffLogPosition barrier) =>
-        source.Ready is { } ready && ready.Follows(in barrier) && source.Freeze == barrier && source.Chunks == 0 &&
-        HasEmptyDigest(source.Digest);
-
-    internal static CatalogTransferDecision? TargetDecision(HandoffPeerReceipt? target, in HandoffLogPosition barrier) =>
-        target?.Ready is { } ready && ready.IsValid() && target.Freeze == barrier && target.Chunks == 0 &&
-        HasEmptyDigest(target.Digest)
-            ? new CatalogTransferDecision(barrier, ready, ReplicaTargetStageDigest.Empty)
-            : null;
 
     internal static bool HasEmptyDigest(string? digest) => ReplicaTargetStageDigest.Empty.AsSpan().SequenceEqual(digest);
 

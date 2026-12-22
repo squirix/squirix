@@ -105,14 +105,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             private void Attach(TestServiceCollection services)
             {
-                var index = services.FindIndex(static entry => entry.ServiceType == typeof(IHandoffPeerHandler));
+                var index = services.FindIndex(static entry => entry.ServiceType == typeof(IRangeHandoffHandler));
                 var registration = services[index];
                 var factory = registration.ImplementationFactory!;
                 services[index] = registration with
                 {
                     ImplementationFactory = provider =>
                     {
-                        if (factory(provider) is not IHandoffPeerHandler inner)
+                        if (factory(provider) is not IRangeHandoffHandler inner)
                             throw new InvalidOperationException("Missing handoff participant.");
 
                         return new Barrier(this, inner);
@@ -120,14 +120,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 };
             }
 
-            private sealed record Barrier(WorkerRecovery Gate, IHandoffPeerHandler Inner) : IHandoffPeerHandler, IRangeHandoffHandler
+            private sealed record Barrier(WorkerRecovery Gate, IRangeHandoffHandler Inner) : IRangeHandoffHandler
             {
-                public Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken) =>
-                    Inner.ExecuteAsync(peer, request, cancellationToken);
-
                 public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken cancellationToken)
                 {
-                    var handler = (IRangeHandoffHandler)Inner;
+                    var handler = Inner;
                     if (request.Action != RangePeerAction.Append || request.Record?.Step != RangeTransferStep.Activate)
                         return await handler.ExecuteRangeAsync(peer, request, cancellationToken);
 

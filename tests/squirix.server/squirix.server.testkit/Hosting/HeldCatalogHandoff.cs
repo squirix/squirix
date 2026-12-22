@@ -31,22 +31,26 @@ internal sealed class HeldCatalogHandoff
     private readonly ReplicaGroupCommitter _metadata;
     private readonly ServerApplication[] _hosts;
     private readonly CatalogHostState _catalog;
-    private readonly CatalogHandoffPeerClient _peers;
-    private readonly HandoffInterval _slot;
+    private readonly RangeHandoffDriver.Peers _peers;
+    private readonly RangeRoute _parent;
+    private readonly Guid _target;
+    private RangeTransferIdentity? _attempt;
 
-    private HeldCatalogHandoff(ServerApplication[] hosts, ServerApplication metadataHost, ReplicaGroupCommitter metadata, HandoffInterval slot)
+    private HeldCatalogHandoff(ServerApplication[] hosts, ServerApplication metadataHost, ReplicaGroupCommitter metadata, RangeRoute parent, Guid target, string moving)
     {
         _hosts = hosts;
         _metadata = metadata;
-        _slot = slot;
+        _parent = parent;
+        _target = target;
+        Missing = FindKey(parent, moving);
         var services = metadataHost.Services;
         _catalog = services.Require<CatalogHostState>();
         _peers = new CatalogHandoffPeerClient(
             services.Require<CatalogHostState>().LocalNodeId,
             services.Require<IGroupLeaderTable>(),
             services.Require<IServerClientPool>(),
-            services.Require<IHandoffPeerHandler>(),
-            services.Require<TimeProvider>());
+            services.Require<IRangeHandoffHandler>(),
+            services.Require<TimeProvider>()).RangePeers(_catalog, services.Require<ReplicaGroupCommitters>(), null);
     }
 
     internal static async Task RunAsync(
@@ -58,7 +62,7 @@ internal sealed class HeldCatalogHandoff
         ClusterIdentity? identity = null;
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
-        var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], ports), Voter(peers[1], ports), Voter(peers[2], ports)]);
+        var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], ports), Voter(peers[1], ports), Voter(peers[2], ports)]);
         try
         {
             var path = Path.Join(directory, "genesis.json");
@@ -87,76 +91,132 @@ internal sealed class HeldCatalogHandoff
                 DevelopmentCertificate.Shared is { } expected && leaf.RawData.AsSpan().SequenceEqual(expected.RawData),
         };
 
+    internal string Missing { get; }
+
     internal async Task FreezeAsync(CancellationToken token)
     {
-        var start = new CatalogTransferCommand(CatalogTransferAction.Claim, _slot.Slot, 0, 0, _slot.Source, _slot.Target, _slot.Epoch);
-        var claim = (await WriteAsync(start, token)).Transfers[0];
-        var begin = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, claim.Slot, claim.ClaimIndex, 0);
-        var pending = await WriteAsync(begin, token);
-        var intent = _slot with { ClaimIndex = claim.ClaimIndex, AttemptIndex = pending.Transfers[0].Batch!.AttemptIndex };
-        var freeze = new HandoffPeerRequest { Step = HandoffPeerStep.Freeze, Cluster = pending.ClusterId, Intent = intent };
-        await (_peers, pending.Groups!, freeze).WaitUntilValueAsync(
-            static async (state, stopping) => (await state._peers.SendAsync(state.Item2, state.freeze, stopping))?.Position != null, token);
+        var view = _catalog.Current!;
+        var successor = _parent with { Owner = _target, Id = Guid.NewGuid(), Epoch = _parent.Epoch + 1 };
+        var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), RangeDecisionLedger.Configuration(view, _parent.Owner),
+            RangeDecisionLedger.Configuration(view, _target), [_parent], [successor]);
+        _attempt = RangeHandoffProof.Identity(view.ClusterId, change);
+        var pending = await _metadata.CommitCatalogAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion,
+            view.ClusterId, 0, 0, CatalogOperation.Range, null, null, null,
+            Range: new RangeCatalogCommand(RangeCatalogAction.Reserve, view.Revision, change)), token);
+        if (Decision(pending).Reservation <= view.Revision)
+            throw new InvalidOperationException("The catalog did not reserve the held range.");
+
         await WaitForViewsAsync(pending.Revision, token);
+        await AdvanceUntilAsync(async stopping =>
+            (await _peers.ReadAsync(_parent.Owner, Attempt, stopping))?.Step == RangeTransferStep.Freeze, token);
+        await VerifyFrozenAsync(token);
     }
 
     internal async Task VerifyFrozenAsync(CancellationToken token)
     {
-        var (_, source) = await FindLeaderAsync(_hosts, _slot.Source.ToString("N"), token);
-        var frozen = source.Applier.SourceAuthority?.Read(_slot.Slot)?.Frozen;
+        var frozen = await _peers.ReadAsync(_parent.Owner, Attempt, token);
         var view = _catalog.Current!;
-        var claim = CatalogTransferLedger.Find(view.Transfers, _slot.Slot);
-        if (frozen == null || claim?.Names(frozen.Intent) != true || claim.Batch?.DecisionIndex != 0)
-            throw new InvalidOperationException($"Held freeze changed: epoch={view.Slots!.Find(_slot.Slot).Epoch}, expected={_slot.Epoch}, frozen={frozen != null}, decision={claim?.Batch?.DecisionIndex}.");
+        var proof = Decision(view);
+        if (frozen?.Identity != Attempt || frozen.Step != RangeTransferStep.Freeze || frozen.Position != frozen.Freeze ||
+            proof.Aborted || proof.Decision != 0 || proof.Published != 0 || proof.Released != 0 ||
+            !view.Ranges!.Routes.AsSpan().Contains(_parent))
+            throw new InvalidOperationException($"Held freeze changed at revision {view.Revision}, attempt {Attempt.Attempt}.");
     }
 
     internal async Task ActivateAsync(CancellationToken token)
     {
-        await (Catalog: _catalog, Metadata: _metadata, Peers: _peers, _slot.Slot).WaitUntilValueAsync(
-            static async (state, stopping) =>
-            {
-                var current = state.Catalog.Current!;
-                var claim = CatalogTransferLedger.Find(current.Transfers, state.Slot);
-                if (claim == null)
-                    return true;
-
-                _ = await new CatalogHandoffBatch(current.ClusterId, state.Metadata, current.Groups!, claim, claim.Batch!, state.Peers).AdvanceAsync(stopping);
-                return false;
-            },
-            TimeSpan.FromSeconds(30),
-            token);
-        var completed = _catalog.Current!;
-        await WaitForViewsAsync(completed.Revision, token);
-        var owner = completed.Slots!.Find(_slot.Slot);
-        if (owner.GroupId != _slot.Target || owner.Epoch != _slot.Epoch + 1)
-            throw new InvalidOperationException("The held slot did not move to its intended target.");
+        await FinishAsync(false, token);
+        var next = Decision(_catalog.Current!).Change.Successors[0];
+        if (next.Owner != _target || next.Epoch != _parent.Epoch + 1 || !_catalog.Current!.Ranges!.Routes.AsSpan().Contains(next))
+            throw new InvalidOperationException("The held range did not move to its intended target.");
     }
 
     internal async Task<(ulong Interrupted, ulong Aborted, ulong Retried)> RecoverIncompleteSourceAsync(
         string cache, string key, CancellationToken token)
     {
         await FreezeAsync(token);
-        var retained = await PersistUnsealedSourceAsync(cache, key, token);
-        _ = await AdvanceBatchAsync(token);
-        var aborted = _catalog.Current!.Transfers[0].Batch!;
-        if (!aborted.IsAborted || aborted.AttemptIndex != retained.Intent.AttemptIndex)
-            throw new InvalidOperationException("The coordinator did not durably abort the interrupted source attempt.");
+        var original = Attempt;
+        var reservation = Decision(_catalog.Current!).Reservation;
+        var (host, source) = await FindLeaderAsync(_hosts, _parent.Owner.ToString("N"), token);
+        var entry = await host.Services.Require<OwnerCache>().Value.GetEntryAsync(new CacheKey(cache, key), token);
+        if (entry == null || entry.ReplicaOrigin.Group != _parent.Owner)
+            throw new InvalidOperationException("The frozen source lost the acknowledged value.");
 
-        await WaitForViewsAsync(aborted.DecisionIndex, token);
-        _ = await AdvanceBatchAsync(token);
-        var claim = _catalog.Current.Transfers[0];
-        if (claim.Batch != null || claim.Cursor != retained.Intent.Lower)
-            throw new InvalidOperationException("Aborting the incomplete image changed the committed interval or left the old batch active.");
+        var freeze = await RangeHandoffDriver.ReadLocalAsync(source, _parent.Owner, original, token)
+            ?? throw new InvalidOperationException("The frozen range has no applied barrier.");
+        // V2 stores the resumable prefix on the target. Interrupt the export one byte
+        // before the end of its first chunk, with a valid digest for the bytes delivered.
+        await using (var export = await _peers.ExportAsync(freeze, token))
+        {
+            int size = checked((int)Math.Min(export.Length, HandoffFields.ImageChunkBytes)) - 1;
+            if (size < 1)
+                throw new InvalidDataException("Expected a populated export.");
+            var bytes = new byte[size];
+            await export.ReadExactlyAsync(bytes, token);
+            var digest = ReplicaTargetStageDigest.Hash(bytes);
+            var committed = await _peers.AppendAsync(new RangeTransferRecord(original, default, RangeTransferStep.Chunk,
+                freeze.Position, 0, digest, bytes), false, token);
+            var copy = await _peers.ReadAsync(_target, original, token);
+            if (copy is not { Step: RangeTransferStep.Chunk, Sequence: 1, Seal: null } ||
+                copy.Identity != original || copy.Position != committed.Position || copy.Freeze != freeze.Position ||
+                copy.Digest != ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, digest))
+                throw new InvalidDataException("The target did not retain the exact interrupted prefix.");
+        }
 
-        var cleared = await ReadSourceStageAsync(token);
-        if (cleared?.AbortIndex != aborted.DecisionIndex || cleared.ChunkCount != 0 || !cleared.IsTerminal)
-            throw new InvalidOperationException("The unsealed source bytes remain visible after the observed abort.");
+        await FinishAsync(true, token);
+        var aborted = Decision(_catalog.Current!);
+        var target = await _peers.ReadAsync(_target, original, token);
+        var reopened = await _peers.ReadAsync(_parent.Owner, original, token);
+        if (aborted.Published != 0 || aborted.Decision <= reservation || aborted.Released <= aborted.Decision ||
+            target is not { Step: RangeTransferStep.Abort, Seal: null } || target.Decision?.Index != aborted.Decision ||
+            reopened?.Step != RangeTransferStep.ReleaseFence || reopened.Decision?.Index != aborted.Decision ||
+            !_catalog.Current!.Ranges!.Routes.AsSpan().Contains(_parent))
+            throw new InvalidOperationException("An aborted prefix must release both participants without changing ownership.");
 
-        var begin = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, claim.Slot, claim.ClaimIndex, 0, CursorIndex: claim.CursorIndex);
-        var retried = (await WriteAsync(begin, token)).Transfers[0].Batch!.AttemptIndex;
-        await WaitForViewsAsync(retried, token);
+        await FreezeAsync(token);
+        var retried = Decision(_catalog.Current!).Reservation;
+        if (Attempt.Attempt == original.Attempt || retried <= aborted.Released)
+            throw new InvalidOperationException("The retry did not start a new attempt after cleanup.");
         await ActivateAsync(token);
-        return (retained.Intent.AttemptIndex, aborted.DecisionIndex, retried);
+        return (reservation, aborted.Decision, retried);
+    }
+
+    private RangeTransferIdentity Attempt => _attempt ?? throw new InvalidOperationException("No range is reserved.");
+
+    private RangeDecision Decision(CatalogCheckpoint view) =>
+        RangeHandoffProof.Find(view, Attempt) ?? throw new InvalidOperationException("The catalog lost the exact attempt.");
+
+    private async Task FinishAsync(bool abort, CancellationToken token)
+    {
+        await AdvanceUntilAsync(_ =>
+        {
+            var proof = Decision(_catalog.Current!);
+            if (proof.Decision != 0 && proof.Aborted != abort)
+                throw new InvalidOperationException("Unexpected decision for the held transfer.");
+            return Task.FromResult(proof.Released > 0);
+        }, token);
+        await WaitForViewsAsync(_catalog.Current!.Revision, token);
+    }
+
+    private async Task AdvanceUntilAsync(Func<CancellationToken, Task<bool>> stop, CancellationToken token)
+    {
+        var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), _catalog.LocalNodeId, _peers);
+        await _catalog.WaitUntilValueAsync(async (state, stopping) =>
+        {
+            try
+            {
+                if (await stop(stopping))
+                    return true;
+                var view = state.Current!;
+                _ = await driver.AdvanceAsync(view, RangeHandoffWorker.Pending(view), stopping);
+            }
+            catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
+            {
+                // Recheck the committed proof after transport or leadership changes.
+            }
+
+            return false;
+        }, TimeSpan.FromSeconds(30), token);
     }
 
     private static async Task<(HeldCatalogHandoff Handoff, string Stable)> PrepareAsync(
@@ -166,21 +226,22 @@ internal sealed class HeldCatalogHandoff
         var state = metadataHost.Services.Require<CatalogHostState>();
         try
         {
-            await state.WaitUntilAsync(static catalog => catalog.Current?.Slots != null, token);
+            await state.WaitUntilAsync(static catalog => catalog.Current?.Ranges is { Revision: > 0 }, token);
         }
         catch (TimeoutException error)
         {
             var progress = await DescribeBootstrapAsync(hosts);
-            throw new TimeoutException($"{error.Message} Waiting for initial slots on {state.LocalNodeId}.{progress}", error);
+            throw new TimeoutException($"{error.Message} Waiting for initial ranges on {state.LocalNodeId}.{progress}", error);
         }
 
         var view = state.Current!;
-        var slot = RedisHashSlot.GetSlot(moving);
-        var owner = view.Slots!.Find(slot);
+        if (!NativeRangeAuthority.TryResolve(view, "held-batch", moving, out var route))
+            throw new InvalidOperationException("No range for the moving key.");
+        var owner = route.Parent;
         var target = Guid.Empty;
         foreach (var group in view.Groups!.Placements)
         {
-            if (group.Plan.GroupId != owner.GroupId && group.Proof != null)
+            if (group.Plan.GroupId != owner.Owner && group.Proof != null)
             {
                 target = group.Plan.GroupId;
                 break;
@@ -188,9 +249,14 @@ internal sealed class HeldCatalogHandoff
         }
 
         if (target == Guid.Empty)
-            throw new InvalidOperationException("The held slot has no distinct ready target.");
-        var stable = FindOtherKey(view.Slots, owner.GroupId);
-        return (new HeldCatalogHandoff(hosts, metadataHost, metadata, new HandoffInterval(slot, owner.GroupId, target, owner.Epoch, 0, 0, null, null)), stable);
+            throw new InvalidOperationException("The held range has no distinct ready target.");
+        foreach (var other in view.Ranges!.Routes)
+        {
+            if (other.Owner != owner.Owner)
+                return (new HeldCatalogHandoff(hosts, metadataHost, metadata, owner, target, moving), FindKey(other, moving));
+        }
+
+        throw new InvalidOperationException("The held batch needs a second data group.");
     }
 
     private static async Task<(ServerApplication Host, ReplicaGroupCommitter Leader)> FindLeaderAsync(
@@ -224,7 +290,7 @@ internal sealed class HeldCatalogHandoff
             var services = host.Services;
             var state = services.Require<CatalogHostState>();
             var view = state.Current;
-            _ = report.AppendLine().Append(CultureInfo.InvariantCulture, $"node={state.LocalNodeId} revision={view?.Revision} slots={view?.Slots != null} stopping={services.Require<INodeLifetime>().ApplicationStopping.IsCancellationRequested}");
+            _ = report.AppendLine().Append(CultureInfo.InvariantCulture, $"node={state.LocalNodeId} revision={view?.Revision} ranges={view?.Ranges != null} stopping={services.Require<INodeLifetime>().ApplicationStopping.IsCancellationRequested}");
             await DescribeGroupAsync(services, CatalogLogCommand.GroupId, report, budget.Token);
             if (view?.Groups is not { } groups)
                 continue;
@@ -261,16 +327,17 @@ internal sealed class HeldCatalogHandoff
         }
     }
 
-    private static string FindOtherKey(CatalogSlotMap slots, Guid moving)
+    private static string FindKey(RangeRoute range, string exclude)
     {
-        for (var index = 0; index < RedisHashSlot.Count; index++)
+        for (var index = 0; index < 4096; index++)
         {
-            var key = $"stable-batch-{index}";
-            if (slots.Find(RedisHashSlot.GetSlot(key)).GroupId != moving)
+            var key = $"batch-{index}";
+            var hash = RangePartitioner.Hash(key);
+            if (key != exclude && hash >= range.Start && hash < range.End)
                 return key;
         }
 
-        throw new InvalidOperationException("The held batch needs a second data group.");
+        throw new InvalidOperationException("No matching range key.");
     }
 
     private static CatalogNodeIdentity Voter(ServerPeer peer, ListenPortPool ports) =>
@@ -314,40 +381,6 @@ internal sealed class HeldCatalogHandoff
         return application;
     }
 
-    private async Task<ReplicaTargetStageState> PersistUnsealedSourceAsync(string cache, string key, CancellationToken token)
-    {
-        var (host, source) = await FindLeaderAsync(_hosts, _slot.Source.ToString("N"), token);
-        if (source.Applier.SourceAuthority?.Read(_slot.Slot)?.Frozen is not { } freeze)
-            throw new InvalidOperationException("The committed freeze did not reach the elected source.");
-
-        var entry = await host.Services.Require<OwnerCache>().Value.GetEntryAsync(new CacheKey(cache, key), token) ??
-            ThrowHelper.Throw<NodeCacheEntry<StoredValue>>(new InvalidOperationException("The frozen source does not contain the acknowledged value."));
-        var image = new ReplicaHandoffImageItem(new ReplicaStateEntry(cache, Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(entry), entry.ExpiresUtc?.Ticks ?? 0));
-        var chunk = new ReplicaTargetStageRecord(1, _catalog.Current!.ClusterId, default, ReplicaTargetStageAction.Chunk, freeze.Intent, freeze.Position, Payload: ReplicaHandoffImageCodec.Encode(in image));
-        var committed = await source.CommitSourceImageAsync(chunk, token);
-        var durable = await ReadSourceStageAsync(token);
-        var matches = committed is { ChunkCount: 1, Ready: null } && durable?.LastPosition == committed.LastPosition &&
-                      string.Equals(durable.Digest, committed.Digest, StringComparison.Ordinal);
-        return matches ? committed! : throw new InvalidOperationException($"Expected one unsealed source chunk. Committed={committed?.ChunkCount}, durable={durable?.ChunkCount}, ready={durable?.Ready}, abort={durable?.AbortIndex}.");
-    }
-
-    private async Task<ReplicaTargetStageState?> ReadSourceStageAsync(CancellationToken token)
-    {
-        var (_, source) = await FindLeaderAsync(_hosts, _slot.Source.ToString("N"), token);
-        if (!source.Registry.TryGetLog(source.GroupId, out var log))
-            throw new InvalidOperationException("The elected source does not hold a replica log.");
-
-        var status = await log.GetStatusAsync(token);
-        return await log.ReadTargetStageAsync(_slot.Slot, status.CommitIndex, token);
-    }
-
-    private Task<bool> AdvanceBatchAsync(CancellationToken token)
-    {
-        var current = _catalog.Current!;
-        var claim = current.Transfers[0];
-        return new CatalogHandoffBatch(current.ClusterId, _metadata, current.Groups!, claim, claim.Batch!, _peers).AdvanceAsync(token);
-    }
-
     private Task WaitForViewsAsync(ulong revision, CancellationToken token) =>
         (_hosts, Revision: revision).WaitUntilAsync(
             static state =>
@@ -361,7 +394,4 @@ internal sealed class HeldCatalogHandoff
                 return true;
             },
             token);
-
-    private Task<CatalogCheckpoint> WriteAsync(CatalogTransferCommand command, CancellationToken token) =>
-        _metadata.CommitCatalogAsync(new CatalogLogCommand(1, _catalog.Current!.ClusterId, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: command), token);
 }

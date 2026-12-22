@@ -443,7 +443,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             services.Require<CatalogHostState>().LocalNodeId,
             services.Require<IGroupLeaderTable>(),
             services.Require<IServerClientPool>(),
-            services.Require<IHandoffPeerHandler>(),
+            services.Require<IRangeHandoffHandler>(),
             services.Require<TimeProvider>());
 
     private static bool HasAppliedCatalog((ServerApplication App, Uri Address)[] hosts, ulong revision)

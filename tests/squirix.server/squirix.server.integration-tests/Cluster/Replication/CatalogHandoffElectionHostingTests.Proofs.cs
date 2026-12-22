@@ -100,7 +100,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(batch.Decision).IsGreaterThan(0UL);
                 _ = await Assert.That((batch.Barrier!.Value, batch.Ready!.Value, batch.Digest)).IsEqualTo((own.Freeze, own.Position, own.Digest));
                 await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
-                var handler = (IRangeHandoffHandler)pair.Target.App.Services.Require<IHandoffPeerHandler>();
+                var handler = pair.Target.App.Services.Require<IRangeHandoffHandler>();
                 RangeTransferRecord[] mixed =
                 [
                     own with { Freeze = other.Freeze },

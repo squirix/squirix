@@ -36,7 +36,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         internal static async Task RejectAsync(Authority metadata, Authority recipient, RangeTransferRecord proposal, CancellationToken token)
         {
             var sender = metadata.App.Services.Require<CatalogHostState>().LocalNodeId;
-            var handler = (IRangeHandoffHandler)recipient.App.Services.Require<IHandoffPeerHandler>();
+            var handler = recipient.App.Services.Require<IRangeHandoffHandler>();
             var frame = new RangePeerFrame
             {
                 Action = RangePeerAction.Append, Term = recipient.Term, Group = proposal.Group, Identity = proposal.Identity, Record = proposal,

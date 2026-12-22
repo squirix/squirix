@@ -139,7 +139,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 },
                 token).AsTask();
             var id = catalog.LocalNodeId;
-            var handler = (IRangeHandoffHandler)candidate.Services.Require<IHandoffPeerHandler>();
+            var handler = candidate.Services.Require<IRangeHandoffHandler>();
             try
             {
                 await entered.Task.WaitAsync(token);
@@ -202,7 +202,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 Action = RangePeerAction.Append, Group = intent.Parent.Owner, Identity = intent, Term = source.Term,
                 Record = RangeHandoffProgress.ParticipantStep(catalog.Current!, intent, null, null),
             };
-            var handler = (IRangeHandoffHandler)services.Require<IHandoffPeerHandler>();
+            var handler = services.Require<IRangeHandoffHandler>();
             return handler.ExecuteRangeAsync(catalog.LocalNodeId, request, token);
         }
 

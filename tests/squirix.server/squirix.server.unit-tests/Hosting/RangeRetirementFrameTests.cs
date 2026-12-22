@@ -91,7 +91,7 @@ public sealed class RangeRetirementFrameTests
     {
         using var root = new TempDirectory("retirement-rpc");
         var catalog = new CatalogHostState(root, Manifest(), "a", null);
-        using var participant = new CatalogHandoffParticipant(catalog, null!, null!, null!);
+        using var participant = new CatalogHandoffParticipant(catalog, null!);
         var exception = await Assert.That(async () => await participant.ExecuteRetirementAsync("other", Frame(Request), token))
             .Throws<ServerCallException>();
         _ = await Assert.That(exception!.StatusCode).IsEqualTo(FrameStatus.PermissionDenied);
