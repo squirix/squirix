@@ -484,7 +484,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
             throw new InvalidDataException($"Replica log entry {entry.LogIndex} carries an invalid control record.");
 
         var identity = new ReplicaOperationIdentity(
-            _groupId, "squirix:control", ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), SHA256.HashData(entry.PayloadSpan));
+            _groupId, GroupRecordKinds.ControlScope, ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), SHA256.HashData(entry.PayloadSpan));
         var payload = new ReplicaMutationPayload(entry.Payload, ReadOnlyMemory<byte>.Empty, Crc32C.Compute(entry.PayloadSpan));
         return new PreparedReplicaMutation(identity, entry.Term, entry.LogIndex, payload) { IsControlRecord = true };
     }

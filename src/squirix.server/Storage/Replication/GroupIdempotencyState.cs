@@ -429,7 +429,7 @@ internal sealed class GroupIdempotencyState
         if (record.IsUnresolved)
             throw new ArgumentException("A restored outcome must be resolved.", nameof(record));
 
-        // An expiration or a leader-term no-op answers no retry, so its outcome is never restored; the rebuild reads on past it.
+        // An expiration, control entry or leader-term no-op answers no client retry, so its outcome is never restored; the rebuild reads on past it.
         if (!GroupOutcomeTable.AnswersRetries(record.Kind))
             return GroupOutcomeRestoreResult.Expired;
 
@@ -526,15 +526,17 @@ internal sealed class GroupIdempotencyState
     /// <param name="operationId">Operation identifier.</param>
     /// <param name="logIndex">Expected log index.</param>
     /// <param name="term">Expected term.</param>
+    /// <param name="expectedKind">Optional kind required when a follower finishes an earlier leader's reservation.</param>
     /// <returns><see langword="true" /> when the unresolved reservation was removed.</returns>
-    internal bool TryReleaseUnresolved(string scope, string operationId, ulong logIndex, ulong term)
+    internal bool TryReleaseUnresolved(string scope, string operationId, ulong logIndex, ulong term, GroupRecordKind? expectedKind = null)
     {
         lock (_sync)
         {
             var key = new GroupOperationKey(scope, operationId);
             var known = _records.TryGetValue(key, out var stored);
             var record = stored.Record;
-            var releasable = known && !record.IsResolved && record.LogIndex == logIndex && record.Term == term;
+            var releasable = known && !record.IsResolved && record.LogIndex == logIndex && record.Term == term &&
+                (expectedKind == null || expectedKind == record.Kind);
             return releasable && _records.TryDrop(key, out _);
         }
     }

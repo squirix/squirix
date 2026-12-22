@@ -95,7 +95,7 @@ internal sealed class ReplicaCommitBatchFormer
     }
 
     private static long ChargeOf(PreparedReplicaMutation mutation) => GroupIdempotencyState.ReservationCharge(
-        GroupRecordKinds.FromScope(mutation.OperationScope),
+        GroupRecordKinds.Of(mutation),
         mutation.OperationScope,
         mutation.OperationId,
         mutation.OperationFingerprint.Length,

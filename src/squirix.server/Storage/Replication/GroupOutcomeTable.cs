@@ -40,7 +40,7 @@ internal sealed class GroupOutcomeTable
     /// <summary>Tells whether a record kind answers client retries: only those keep an outcome and count against the capacity and the byte bound.</summary>
     /// <param name="kind">The record kind.</param>
     /// <returns><see langword="false" /> for an expiration tombstone or a leader-term no-op; otherwise <see langword="true" />.</returns>
-    internal static bool AnswersRetries(GroupRecordKind kind) => kind is not (GroupRecordKind.Expiration or GroupRecordKind.LeaderTerm);
+    internal static bool AnswersRetries(GroupRecordKind kind) => kind is not (GroupRecordKind.Expiration or GroupRecordKind.LeaderTerm or GroupRecordKind.Control);
 
     /// <summary>Returns the snapshot bytes of a resolved record.</summary>
     /// <param name="record">The record.</param>

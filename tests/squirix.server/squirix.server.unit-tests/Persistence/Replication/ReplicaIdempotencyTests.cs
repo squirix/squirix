@@ -19,6 +19,23 @@ namespace Squirix.Server.UnitTests.Persistence.Replication;
 /// <summary>Idempotency reservation, retention, and truncation semantics.</summary>
 public sealed class ReplicaIdempotencyTests : ServerUnitTestBase
 {
+    /// <summary>Replay releases only the matching control pin, never another term or a client mutation.</summary>
+    [Test]
+    public async Task ControlReplayRequiresExactReservation()
+    {
+        var state = new GroupIdempotencyState(4, TimeSpan.FromHours(1), TimeProvider.System);
+        var fingerprint = new byte[] { 1, 2, 3 };
+        _ = state.Reserve("scope", "entry", fingerprint, GroupRecordKind.Control, 4, 2, GroupReserveKit.Unlogged);
+        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 3, GroupRecordKind.Control)).IsFalse();
+        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 5, 2, GroupRecordKind.Control)).IsFalse();
+        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsTrue();
+        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 2, GroupRecordKind.Control)).IsTrue();
+        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsFalse();
+        _ = state.Reserve("scope", "entry", fingerprint, GroupRecordKind.UserMutation, 4, 2, GroupReserveKit.Unlogged);
+        _ = await Assert.That(state.TryReleaseUnresolved("scope", "entry", 4, 2, GroupRecordKind.Control)).IsFalse();
+        _ = await Assert.That(state.HasUnresolvedThrough(4)).IsTrue();
+    }
+
     /// <summary>Reservation owns its fingerprint and resolution retains the supplied immutable outcome.</summary>
     [Test]
     public async Task CallerMutationDoesNotCorruptStoredRecord()

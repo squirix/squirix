@@ -618,6 +618,14 @@ internal sealed class ReplicaGroupApplier
                     break;
 
                 await ApplyCoreAsync(entry.LogIndex, entry.Term, entry.Payload, outcomes, log, true, CancellationToken.None).ConfigureAwait(false);
+
+                // A previous leader may have appended this control and lost authority before applying it.
+                // Only successful replay of that exact entry can discharge its outstanding pin.
+                if (ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan))
+                {
+                    _ = log.Idempotency.TryReleaseUnresolved(GroupRecordKinds.ControlScope,
+                        ReplicaLeaderOperationId.Create(entry.Term, entry.LogIndex), entry.LogIndex, entry.Term, GroupRecordKind.Control);
+                }
             }
         }
     }

@@ -412,6 +412,7 @@ internal sealed class ReplicationMetrics
             GroupRecordKind.Expiration => "expiration",
             GroupRecordKind.Metadata => "metadata",
             GroupRecordKind.LeaderTerm => "leader_term",
+            GroupRecordKind.Control => "control",
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unsupported record kind."),
         };
 

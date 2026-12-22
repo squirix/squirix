@@ -290,7 +290,7 @@ internal static class ReplicaGroupCommitterBatches
                 }
 
                 // A durable majority may hold the entry: the reservation stays, and a retry of the operation is told the same until a commit resolves it.
-                committer.Metrics?.ReportUnknownCommit(GroupRecordKinds.FromScope(mutation.OperationScope));
+                committer.Metrics?.ReportUnknownCommit(GroupRecordKinds.Of(mutation));
                 request.Fail(ServerOpContract.CommitOutcomeUnknown());
             }
         }

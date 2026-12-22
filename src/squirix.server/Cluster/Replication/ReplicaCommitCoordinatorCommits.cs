@@ -109,7 +109,7 @@ internal static class ReplicaCommitCoordinatorCommits
             TimeSpan timeout,
             CancellationToken cancellationToken)
         {
-            var recordKind = GroupRecordKinds.FromScope(mutation.OperationScope);
+            var recordKind = GroupRecordKinds.Of(mutation);
             var reserved = coordinator.Idempotency.Reserve(
                 mutation.OperationScope,
                 mutation.OperationId,
@@ -141,6 +141,9 @@ internal static class ReplicaCommitCoordinatorCommits
             try
             {
                 var outcome = await coordinator.ExecuteAsync([mutation], false, timeout, attempt, cancellationToken).ConfigureAwait(false);
+                if (mutation.IsControlRecord)
+                    return outcome; // PendingApply released the reservation and operation as soon as apply succeeded.
+
                 _ = coordinator.Idempotency.TryResolve(mutation.OperationScope, mutation.OperationId, outcome, mutation.LogIndex, mutation.Term);
                 lock (coordinator.OwnedSync)
                     _ = coordinator.Operations.Remove(key);
@@ -273,7 +276,7 @@ internal static class ReplicaCommitCoordinatorCommits
                     mutation.OperationScope,
                     mutation.OperationId,
                     mutation.OperationFingerprint.Span,
-                    GroupRecordKinds.FromScope(mutation.OperationScope),
+                    GroupRecordKinds.Of(mutation),
                     mutation.LogIndex,
                     mutation.Term,
                     new GroupReserveOptions(false, mutation.OutcomePayload.Length, mutation.RoutingKey));
