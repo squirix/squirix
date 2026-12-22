@@ -5,9 +5,11 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -47,7 +49,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             (ServerApplication App, Uri Address)[] hosts,
             (Authority Metadata, Authority Source, Authority Target) leaders,
             DecisionFault fault,
-            (CatalogCheckpoint Pending, CatalogTransferDecision Proof) sealedAttempt,
+            (CatalogCheckpoint Pending, RangeTransferRecord Proof) sealedAttempt,
             CancellationToken token)
         {
             var (pending, proof) = sealedAttempt;
@@ -66,47 +68,25 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, victim.App, token, TimeSpan.FromSeconds(25));
             await WaitForCatalogAsync(metadata, pending.Revision, token);
             var recovered = metadata.App.Services.Require<CatalogHostState>().Current!;
-            var claim = pending.Transfers[0];
-            _ = await Assert.That(CatalogTransferLedger.Find(recovered.Transfers, claim.Slot)).IsEqualTo(claim);
-            _ = await Assert.That(claim.Batch!.DecisionIndex).IsEqualTo(0UL);
-            _ = await Assert.That(recovered.Slots!.Find(claim.Slot)).IsEqualTo(pending.Slots!.Find(claim.Slot));
-            var pair = await CreateRace.FindAsync(hosts, (claim.Source.ToString("N"), claim.Target.ToString("N")), victim.App, token);
+            var id = proof.Identity;
+            var original = RangeHandoffProof.Find(pending, id)!;
+            await CompetingDecision.SameDecisionAsync(original, recovered, id);
+            _ = await Assert.That(original.Decision).IsEqualTo(0UL);
+            var pair = await CreateRace.FindAsync(hosts, (id.Parent.Owner.ToString("N"), id.Target.ToString("N")), victim.App, token);
             await CreateRace.WaitForViewsAsync(pair, pending.Revision, token);
-            await Task.WhenAll(pair.Source.Committer.ConfirmReadAsync(token), pair.Target.Committer.ConfirmReadAsync(token));
-            var frozen = pair.Source.Committer.Applier.SourceAuthority!.Read(claim.Slot)?.Frozen;
-            _ = await Assert.That(frozen).IsNotNull();
-            _ = await Assert.That(claim.Names(frozen!.Intent)).IsTrue();
-            _ = await Assert.That(frozen.Position).IsEqualTo(proof.Freeze);
+            var frozen = await RangeHandoffDriver.ReadLocalAsync(pair.Source.Committer, id.Parent.Owner, id, token);
+            _ = await Assert.That(frozen?.Identity).IsEqualTo(id);
+            _ = await Assert.That(frozen!.Position).IsEqualTo(proof.Freeze);
             _ = await Assert.That(pair.Target.Committer.Registry.TryGetLog(pair.Target.Committer.GroupId, out var log)).IsTrue();
-            var status = await log!.GetStatusAsync(token);
-            _ = await Assert.That(pair.Target.Committer.Applier.AppliedIndex).IsGreaterThanOrEqualTo(proof.Ready.Index);
-            var staged = await log.ReadTargetStageAsync(claim.Slot, status.CommitIndex, token);
-            _ = await Assert.That(staged).IsNotNull();
-            _ = await Assert.That(staged!.Intent).IsEqualTo(frozen.Intent);
-            _ = await Assert.That(staged.SourceFreeze).IsEqualTo(proof.Freeze);
-            _ = await Assert.That(staged.Ready).IsEqualTo(proof.Ready);
-            _ = await Assert.That(staged.Digest).IsEqualTo(proof.ManifestDigest);
-            await CompetingDecision.VerifyDefaultFenceAsync(pair, claim.Epoch, token);
-            await CreateRace.VerifyAsync(pair, ("stopped-while-sealed", claim.Epoch, claim.Epoch), (null, null), CompetingDecision.Tag, token);
-            await Console.Out.WriteLineAsync($"sealed {fault} group={group} victim={victim.Address} oldTerm={victim.Term} successor={next.Address} newTerm={next.Term} catalogTerm={metadata.Term} attempt={claim.Batch.AttemptIndex}".AsMemory(), token);
+            _ = await Assert.That((await log!.GetStatusAsync(token)).CommitIndex).IsGreaterThanOrEqualTo(proof.Position.Index);
+            _ = await Assert.That(pair.Target.Committer.Applier.AppliedIndex).IsGreaterThanOrEqualTo(proof.Position.Index);
+            var staged = await RangeHandoffDriver.ReadLocalAsync(pair.Target.Committer, id.Target, id, token);
+            _ = await Assert.That(staged).IsEqualTo(proof);
+            await CompetingDecision.VerifyDefaultFenceAsync(pair, id, token);
+            await CreateRace.VerifyAsync(pair, ("stopped-while-sealed", id.Parent.Epoch, id.Parent.Epoch),
+                (null, null), KeyInRange(id.Parent, "stopped-while-sealed"), null, token);
+            await Console.Out.WriteLineAsync($"sealed {fault} group={group} victim={victim.Address} oldTerm={victim.Term} successor={next.Term} attempt={id.Attempt}".AsMemory(), token);
             return metadata;
-        }
-
-        internal static async Task VerifyDecisionAsync(
-            CatalogCheckpoint accepted, CatalogCheckpoint replayed, CatalogTransferDecision proof, bool abortFirst, CancellationToken token)
-        {
-            var winner = accepted.Transfers[0];
-            var terminal = winner.Batch!;
-            _ = await Assert.That(terminal.DecisionIndex).IsGreaterThan(terminal.AttemptIndex);
-            _ = await Assert.That(terminal.DecisionIndex).IsEqualTo(accepted.Revision);
-            _ = await Assert.That(terminal.IsAborted).IsEqualTo(abortFirst);
-            if (abortFirst)
-                _ = await Assert.That(terminal.Decision).IsNull();
-            else
-                _ = await Assert.That(terminal.Decision).IsEqualTo(proof);
-            _ = await Assert.That(replayed.Revision).IsGreaterThan(accepted.Revision);
-            _ = await Assert.That(replayed.Transfers[0]).IsEqualTo(winner);
-            await Console.Out.WriteLineAsync($"attempt={terminal.AttemptIndex} abortFirst={abortFirst} winner={terminal.DecisionIndex} delayed={replayed.Revision}".AsMemory(), token);
         }
     }
 }

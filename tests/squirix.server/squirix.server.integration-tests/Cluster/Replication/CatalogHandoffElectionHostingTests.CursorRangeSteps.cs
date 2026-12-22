@@ -60,7 +60,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return id;
         }
 
-        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token)
+        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false)
         {
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
@@ -71,7 +71,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 {
                     var state = host.Current!;
                     var proof = Proof(state, id);
-                    if (proof.Aborted)
+                    if (proof.Aborted != expectAbort)
                         throw new InvalidDataException("Unexpected abort of the cursor handoff.");
                     if (stop == CursorCut.Released && proof.Released != 0)
                         return true;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -863,7 +864,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
             using var owned = identity!;
             using var directory = new TempDirectory("catalog-outage-frozen-range");
-            var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+            var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
             var path = Path.Join(directory, "genesis.json");
             var network = new ReplicaNetworkFaults();
             try
@@ -882,25 +883,26 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
         private static async Task VerifyElectionAsync((ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, CancellationToken token)
         {
-            const string tag = "{metadata-outage-frozen}";
-            const string key = "acknowledged" + tag;
-            var slot = RedisHashSlot.GetSlot(key);
+            const string key = "acknowledged{metadata-outage-frozen}";
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, token);
+            await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
             var topology = catalog.Current!;
-            var owner = topology.Slots!.Find(slot);
-            var target = Other(topology.Groups!, owner.GroupId);
-            var separate = FindUnrelatedRange(topology, owner.GroupId, target);
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(topology, "default", key, out var route)).IsTrue();
+            var owner = route.Parent;
+            var target = Other(topology.Groups!, owner.Owner);
+            var separate = topology.Ranges!.Routes.First(range => range.Owner != owner.Owner && range.Owner != target);
             var stationaryKey = KeyInRange(in separate, "unrelated");
-            var group = separate.GroupId.ToString("N");
-            var movers = (Source: owner.GroupId.ToString("N"), Target: target.ToString("N"));
+            var group = separate.Owner.ToString("N");
+            var movers = (Source: owner.Owner.ToString("N"), Target: target.ToString("N"));
             var original = await FindLeaderAsync(hosts, group, null, token);
             await VerifyWriteAtAsync(original.Address, stationaryKey, token);
             var source = await FindLeaderAsync(hosts, movers.Source, null, token);
             await VerifyWriteAtAsync(source.Address, key, token);
 
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var frozen = await StartAsync(metadata, (slot, owner, target), null, token);
+            var id = await CursorHandoff.ReserveRangeAsync(metadata, owner, target, Guid.NewGuid(), null, null, token);
+            await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Sealed, token);
+            var frozen = metadata.App.Services.Require<CatalogHostState>().Current!;
             await (Hosts: hosts, frozen.Revision).WaitUntilAsync(
                 static state => HasAppliedCatalog(state.Hosts, state.Revision),
                 token);
@@ -912,12 +914,12 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             await VerifyStationaryAsync(elected.Address, stationaryKey, token);
             var frozenPair = await CreateRace.FindAsync(hosts, movers, original.App, token);
             await CreateRace.WaitForViewsAsync(frozenPair, frozen.Revision, token);
-            await CreateRace.VerifyAsync(frozenPair, ("metadata-outage", owner.Epoch, owner.Epoch), (null, null), tag, token);
+            await CreateRace.VerifyAsync(frozenPair, ("metadata-outage", owner.Epoch, owner.Epoch), (null, null), KeyInRange(owner, "metadata-outage"), null, token);
             var stalled = elected.App.Services.Require<CatalogHostState>().Current!;
-            _ = await Assert.That(stalled.Transfers[0].Batch!.Decision).IsNull();
+            _ = await Assert.That(RangeHandoffProof.Find(stalled, id)?.Decision).IsEqualTo(0UL);
 
             network.Heal();
-            var receiver = await ResumeAsync(hosts, original.App, (slot, owner.Epoch, target, frozen.Revision), token);
+            var receiver = await ResumeAsync(hosts, original.App, id, frozen.Revision, key, token);
             await VerifyValueAsync(receiver.Address, key, "catalog-ready", token);
             await VerifyValueAsync(elected.Address, stationaryKey, "without-metadata", token);
         }
@@ -925,16 +927,15 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         private static async Task<Authority> ResumeAsync(
             (ServerApplication App, Uri Address)[] hosts,
             ServerApplication stopped,
-            (int Slot, ulong Epoch, Guid Target, ulong Revision) transfer,
-            CancellationToken token)
+            RangeTransferIdentity id, ulong revision, string key, CancellationToken token)
         {
             var restored = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, stopped, token);
-            await WaitForCatalogAsync(restored, transfer.Revision, token);
-            _ = await AdvanceAsync(restored, CatalogTransferAction.Decide, token);
-            var completed = await AdvanceAsync(restored, CatalogTransferAction.ObserveActivation, token);
-            var owner = completed.Slots!.Find(transfer.Slot);
-            _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((transfer.Target, transfer.Epoch + 1));
-            var receiver = await FindLeaderAsync(hosts, transfer.Target.ToString("N"), stopped, token);
+            await WaitForCatalogAsync(restored, revision, token);
+            await CursorHandoff.AdvanceToAsync(restored, id, CursorHandoff.CursorCut.Released, token);
+            var completed = restored.App.Services.Require<CatalogHostState>().Current!;
+            _ = await Assert.That(NativeRangeAuthority.TryResolve(completed, "default", key, out var route)).IsTrue();
+            _ = await Assert.That((route.Parent.Owner, route.Parent.Epoch)).IsEqualTo((id.Target, id.Parent.Epoch + 1));
+            var receiver = await FindLeaderAsync(hosts, id.Target.ToString("N"), stopped, token);
             await WaitForCatalogAsync(receiver, completed.Revision, token);
             return receiver;
         }

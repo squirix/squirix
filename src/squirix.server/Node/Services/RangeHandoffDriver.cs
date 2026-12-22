@@ -110,7 +110,7 @@ internal sealed class RangeHandoffDriver
                 {
                     export = await CopyAsync(source!, target, true, lease.ReadAhead, token).ConfigureAwait(false);
                 }
-                catch (RangeExportLimitException) when (decision.Decision == 0)
+                catch (Exception error) when (decision.Decision == 0 && error is RangeExportLimitException or RangePrefixMismatchException)
                 {
                     return await AbortExportAsync(catalog, decision, id, token).ConfigureAwait(false);
                 }
@@ -284,7 +284,7 @@ internal sealed class RangeHandoffDriver
             {
                 prefix = ReplicaTargetStageDigest.Extend(prefix, digest);
                 if (sequence + 1 == resume && previous!.Digest != prefix)
-                    throw new InvalidDataException("The resumed range prefix differs from the frozen source.");
+                    throw new RangePrefixMismatchException("The resumed range prefix differs from the frozen source.");
 
                 return;
             }
@@ -293,7 +293,7 @@ internal sealed class RangeHandoffDriver
             await AppendAsync(chunk, cancellation).ConfigureAwait(false);
         }, token, readAhead).ConfigureAwait(false);
 
-        return manifest.Count >= resume ? manifest : throw new InvalidDataException("The export is shorter than its committed prefix.");
+        return manifest.Count >= resume ? manifest : throw new RangePrefixMismatchException("The export is shorter than its committed prefix.");
     }
 
     private async Task AppendAsync(RangeTransferRecord proposal, CancellationToken token, bool precopy = false)
@@ -308,5 +308,12 @@ internal sealed class RangeHandoffDriver
         };
         if (!result.Position.IsValid() || result != expected || !proposal.Chunk.Span.SequenceEqual(result.Chunk.Span))
             throw ServerOpContract.CommitOutcomeUnknown();
+    }
+    private sealed class RangePrefixMismatchException : IOException
+    {
+        internal RangePrefixMismatchException(string message)
+            : base(message)
+        {
+        }
     }
 }
