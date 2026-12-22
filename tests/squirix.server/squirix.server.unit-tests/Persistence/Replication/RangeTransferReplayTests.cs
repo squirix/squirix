@@ -7,7 +7,9 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -44,6 +46,49 @@ public sealed class RangeTransferReplayTests
         var pending = ReplicaGroupCommitterCommits.PreviewRangeProposal(prefix, next.Encode(), next.Position);
         _ = await Assert.That(pending.Latest(Intent.Attempt)!.Sequence).IsEqualTo(2);
         _ = await Assert.That(prefix.ForkReplay().Latest(Intent.Attempt)!.Sequence).IsEqualTo(1);
+    }
+
+    /// <summary>A valid non-range generation cannot authorize rollback to a mirrored range checkpoint.</summary>
+    /// <param name="version">The foreign image format.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(6)]
+    [Arguments(12)]
+    public async Task IncompatibleGenerationCannotSelectOlderMirror(int version, CancellationToken token)
+    {
+        using var directory = new TempDirectory("range-incompatible-mirror");
+        var snapshot = Snapshot();
+        var store = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
+        await store.PublishAsync(snapshot, token);
+        var pointerPath = GroupSnapshotFile.PointerPath(directory, snapshot.GroupId);
+        var pointers = GroupSnapshotPointers.Read(pointerPath);
+        var path = GroupSnapshotFile.SlotPath(directory, snapshot.GroupId, pointers[0].Slot);
+        var mirror = GroupSnapshotFile.SlotPath(directory, snapshot.GroupId, pointers[1].Slot);
+        var previous = await File.ReadAllBytesAsync(mirror, token);
+        var metadata = await File.ReadAllBytesAsync(pointerPath, token);
+        const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
+        _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(previous, limit, Cluster, out _, out _)).IsTrue();
+
+        var foreign = new GroupSnapshot(snapshot.GroupId, ReadOnlyMemory<byte>.Empty, 0, 1, 1, 1, [], DateTime.UnixEpoch)
+        {
+            OperationFloorImage = version == 12 ? new byte[10] : default,
+        };
+        var bytes = new byte[GroupSnapshotStore.ComputePublishedLength(foreign, limit)];
+        GroupSnapshotStore.EncodePublished(bytes, foreign);
+        _ = await Assert.That((int)bytes[sizeof(uint)]).IsEqualTo(version);
+        await File.WriteAllBytesAsync(path, bytes, token);
+
+        var reopened = new GroupSnapshotStore(directory, snapshot.GroupId, rangeCluster: Cluster);
+        var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(
+            reopened.ReadPublishedAsync(token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(error.Message).Contains($"format version {version}", StringComparison.Ordinal);
+        _ = await Assert.That(error.Message).Contains("range", StringComparison.Ordinal);
+        var after = await File.ReadAllBytesAsync(path, token);
+        var mirrored = await File.ReadAllBytesAsync(mirror, token);
+        var pointersAfter = await File.ReadAllBytesAsync(pointerPath, token);
+        _ = await Assert.That(after.AsSpan().SequenceEqual(bytes)).IsTrue();
+        _ = await Assert.That(mirrored.AsSpan().SequenceEqual(previous)).IsTrue();
+        _ = await Assert.That(pointersAfter.AsSpan().SequenceEqual(metadata)).IsTrue();
     }
 
     /// <summary>A restored cursor cannot accept an old suffix, missing chunk or unconfirmed activation.</summary>

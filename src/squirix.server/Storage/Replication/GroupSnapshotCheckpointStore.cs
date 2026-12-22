@@ -222,6 +222,11 @@ internal sealed class GroupSnapshotCheckpointStore
             : GroupSnapshotStore.TryDecodePublished(bytes.Span, _maximum, out snapshot, out version, materialize);
         if (!decoded)
         {
+            // A framed, checksummed image that fails range validation is not a torn write.
+            // A mirror cannot establish that it belongs to this cluster and format.
+            if (_rangeCluster.HasValue && version != 0)
+                throw new InvalidDataException($"Replica group snapshot at '{path}' uses format version {version} and failed range checkpoint validation.");
+
             return version != 0 && version != GroupSnapshotStore.PublishedVersion
                 ? throw new InvalidDataException($"Replica group snapshot at '{path}' uses format version {version}; version {GroupSnapshotStore.PublishedVersion} is required. Start with an empty data directory.")
                 : null;
