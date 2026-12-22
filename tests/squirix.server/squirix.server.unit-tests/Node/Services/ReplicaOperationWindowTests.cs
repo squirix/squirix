@@ -14,6 +14,26 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Checks the admission boundary of a dynamic mutation with no retained outcome.</summary>
 public sealed class ReplicaOperationWindowTests : ServerUnitTestBase
 {
+    /// <summary>A checkpoint preserves independent inclusive rejection boundaries and rejects malformed images.</summary>
+    [Test]
+    public async Task IntervalFloorRoundTrips()
+    {
+        var epoch = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+        var item = new ReplicaHandoffImageItem(Floor: epoch.ToUnixTimeMilliseconds());
+        var bytes = ReplicaHandoffImageCodec.Encode(in item);
+        var decoded = ReplicaHandoffImageCodec.Decode(bytes.AsMemory(ReplicaHandoffImageCodec.PrefixLength));
+        RangeRejectionFloor[] floors = [new(0, 1, decoded.Floor!.Value), new(1, RangeBoundaryCodec.EndOfSpace, -1)];
+        var id = Guid.CreateVersion7(epoch).ToString("N");
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(id, epoch, floors[0].Issued)).IsFalse();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(id, epoch, floors[1].Issued)).IsTrue();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(Guid.CreateVersion7(epoch.AddMilliseconds(1)).ToString("N"), epoch, floors[0].Issued)).IsTrue();
+        var snapshot = RangeRetryCheckpoint.Pack(floors, []);
+        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(snapshot, out var restored, out _)).IsTrue();
+        _ = await Assert.That(restored.AsSpan().SequenceEqual(floors)).IsTrue();
+        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(snapshot.AsSpan(1), out _, out _)).IsFalse();
+        _ = await Assert.That(RangeRetryCheckpoint.TryUnpack([.. snapshot, .. snapshot], out _, out _)).IsFalse();
+    }
+
     /// <summary>Delayed handoff images cannot lower an imported rejection floor.</summary>
     [Test]
     public async Task IntervalFloorIsMonotonic()

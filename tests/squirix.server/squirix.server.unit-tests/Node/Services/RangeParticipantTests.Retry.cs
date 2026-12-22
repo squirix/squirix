@@ -58,6 +58,76 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash("gone"), receipt.OperationId)).IsFalse();
     }
 
+    /// <summary>The collected identity and its neighbors survive compaction, installation and restart.</summary>
+    [Test]
+    public async Task CollectedFloorSurvivesInstallation(CancellationToken token)
+    {
+        using var sender = new TempDirectory("floor-source");
+        using var receiver = new TempDirectory("floor-target");
+        var mutation = Removal(2);
+        var receipt = ReplicaOutcomeRecovery.OutcomeOf(in mutation, true);
+        var hash = RangePartitioner.Hash("gone");
+        using var data = new TempDirectory("floor-cache");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var harness = new FusedWriteHarness(data, journal);
+        var seed = Image(Source) with
+        {
+            Floors = [new(0, hash, 4), new(hash, (UInt128)hash + 1, 4), new(hash + 1, Parent.End, 4)],
+        };
+        var collect = new RangeRetryRecord(Cluster, Source.GroupId, 1, new(3, 2), receipt.ResolvedUtc!.Value.Ticks);
+        GroupSnapshot snapshot;
+        await using (var registry = Registry(sender))
+        {
+            var log = await OpenAsync(registry, Source, token);
+            _ = await log.AdvanceCommitAsync(1, token);
+            _ = await log.AdvanceAppliedAsync(1, token);
+            log.BindRangeCapture(Cluster, _ => seed.Pack());
+            _ = await Assert.That(await log.CompactThroughAsync(1, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            _ = await Assert.That(await TryAppendAsync(registry, new RangeMutationCodec(Cluster, Parent, 1), mutation, token)).IsTrue();
+            var entry = new FollowerLogEntry(3, 2, collect.Encode());
+            var request = new FollowerLogAppendRequest("b", 2, 2, 2, 2, new[] { entry });
+            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(3, token)).Success).IsTrue();
+            _ = await log.AdvanceAppliedAsync(3, token);
+            var current = await MutationParticipant(harness).RestoreAsync(log, 3, token);
+            log.BindRangeCapture(Cluster, _ => current!.Image.Pack());
+            _ = await Assert.That(await log.CompactThroughAsync(3, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
+            var capture = await log.CaptureSnapshotAsync(token);
+            _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
+            snapshot = await DecodeAsync(capture.Snapshot);
+            _ = await Assert.That(snapshot.OperationFloorImage.IsEmpty).IsTrue();
+            _ = await Assert.That(snapshot.CommittedOutcomes.Count).IsEqualTo(0);
+        }
+
+        await using (var registry = Registry(receiver))
+        {
+            var log = await OpenAsync(registry, Source, token);
+            await SeedAsync(log, Source, token);
+            var leader = new StateInstallLeader(3, "b", true) { EffectiveVoting = snapshot.VotingConfiguration };
+            _ = await Assert.That(await log.BeginStateInstallAsync(leader, 3, snapshot.TopologyFingerprint,
+                snapshot.ConfigurationGeneration, snapshot, token)).IsNull();
+            _ = await Assert.That((await log.CompleteStateInstallAsync(snapshot, leader, token)).Success).IsTrue();
+            await VerifyAsync(log);
+        }
+
+        await using var reopened = Registry(receiver);
+        await VerifyAsync(await OpenAsync(reopened, Source, token));
+
+        async Task VerifyAsync(IFollowerLog log)
+        {
+            var restored = (await log.ReadRangeImageAsync(token))!;
+            _ = await Assert.That(restored.Applied).IsEqualTo(collect.Position);
+            _ = await Assert.That(restored.Receipts.Length).IsEqualTo(0);
+            _ = await Assert.That(restored.Floors.Length).IsEqualTo(3);
+            _ = await Assert.That(restored.Floors[0]).IsEqualTo(seed.Floors[0]);
+            _ = await Assert.That(restored.Floors[2]).IsEqualTo(seed.Floors[2]);
+            _ = await Assert.That(restored.Floors[1].Issued).IsEqualTo(OperationFloors.Issued(receipt.OperationId));
+            _ = await Assert.That(RangeRejectionFloor.Allows(restored.Floors, hash, receipt.OperationId)).IsFalse();
+            _ = await Assert.That(RangeRejectionFloor.Allows(restored.Floors, hash - 1, receipt.OperationId)).IsTrue();
+            _ = await Assert.That(RangeRejectionFloor.Allows(restored.Floors, hash + 1, receipt.OperationId)).IsTrue();
+        }
+    }
+
     /// <summary>AR17. A canonical multi-key anchor retains its exact result until collection, even across a clock rollback.</summary>
     [Test]
     public async Task CollectedMultiKeyRetryDoesNotCrossMergedFloor()
