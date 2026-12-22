@@ -164,13 +164,17 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
             throw new SquirixTransportException(
                 new CallStatus(CacheTransportStatusCode.Unavailable, "Unable to establish the binary connection within the attempt budget.", error))
             {
+                FailedBeforeSubmission = true,
                 ConnectAttemptTimedOut = deadline?.IsCancellationRequested == true,
             };
         }
         catch (Exception error) when (error is IOException or SocketException or InvalidDataException)
         {
             connection?.Abort();
-            throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed.", error));
+            throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed.", error))
+            {
+                FailedBeforeSubmission = connection == null,
+            };
         }
     }
 

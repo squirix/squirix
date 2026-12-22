@@ -35,6 +35,9 @@ public sealed class SquirixTransportException : Exception
     /// <summary>Gets the classified transport failure.</summary>
     public CacheTransportStatusCode StatusCode => Status.Code;
 
+    // Set locally only when the connection failed before the request reached SubmitOperationAsync.
+    internal bool FailedBeforeSubmission { get; init; }
+
     internal bool ConnectAttemptTimedOut { get; init; }
 
     internal CallStatus Status { get; }

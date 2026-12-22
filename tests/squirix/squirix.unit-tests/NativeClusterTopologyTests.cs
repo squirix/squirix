@@ -189,6 +189,46 @@ public sealed partial class NativeClusterTopologyTests
         }
     }
 
+    /// <summary>A dead connection can trigger mutation rerouting only before the transport submits the request.</summary>
+    /// <param name="beforeSubmission">Whether the transport proved that nothing was sent.</param>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task WriteRequiresDefiniteNonSubmission(bool beforeSubmission, CancellationToken token)
+    {
+        await using var policy = new CallPolicy(TimeProvider.System, TimeSpan.FromSeconds(30), 1, peer: "discovery");
+        await using var pool = SingleNodeClientPool.Create(static (_, _, _, _) => Task.FromResult<WireMessage>(Describe(Source, 3, 4)), policy);
+        var fallback = new EndpointFailover(["node-0"], "node-0", TimeSpan.FromSeconds(30), TimeProvider.System);
+        var elected = Describe(Source, 3, 5);
+        elected.Groups[0].LeaderNodeId = "n2";
+        await using var client = ClientWithDiscovery(pool, fallback, () => elected);
+        int attempts = 0;
+        var operation = client.ExecuteAsync(
+            "moving",
+            (_, _, options) =>
+            {
+                attempts++;
+                if (options.Direct?.Term == 4)
+                {
+                    throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.Unavailable, "Binary connection closed."))
+                    {
+                        FailedBeforeSubmission = beforeSubmission,
+                    };
+                }
+
+                return ValueTask.FromResult(options.Direct!.Value.Term);
+            },
+            0,
+            token);
+
+        if (beforeSubmission)
+            _ = await Assert.That(await operation).IsEqualTo(5UL);
+        else
+            _ = await AsyncAssert.ThrowsAsync<SquirixTransportException, ulong>(operation, TimeSpan.FromSeconds(2), TimeProvider.System, token);
+        _ = await Assert.That(attempts).IsEqualTo(beforeSubmission ? 2 : 1);
+    }
+
     /// <summary>An uncertain write after ASK cannot be sent again even if the source route is still cached.</summary>
     /// <param name="unknown">Whether the transport classified a lost commit response.</param>
     /// <param name="token">The test cancellation token.</param>

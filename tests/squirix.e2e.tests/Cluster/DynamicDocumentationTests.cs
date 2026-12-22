@@ -1,9 +1,13 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Options;
 using Squirix.Client;
+using Squirix.Extensions.Caching;
 using Squirix.E2ETests.Fixtures;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
 using Squirix.Server.TestKit.Mtls;
@@ -51,6 +55,16 @@ public sealed class DynamicDocumentationTests
         await VerifyScanPagesAsync(native, token);
         await NativeOperationProbe.VerifyAsync(await sdk.GetCacheAsync<string>("operation-probe", token), true, token);
 
+        await using var distributed = OpenAdapter(nodes[0]);
+        var policy = new DistributedCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5),
+            SlidingExpiration = TimeSpan.FromMinutes(2),
+        };
+        byte[] payload = [0, 255, 128];
+        await distributed.SetAsync(NativeKey, payload, policy, token);
+        payload[0] = 1;
+
         using var candidate = new DynamicProcessNode("d");
         await File.WriteAllBytesAsync(Path.Join(directory, "d.pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[0], nodes.Length, token);
@@ -66,6 +80,10 @@ public sealed class DynamicDocumentationTests
         await ReadAsync((native, binary, resp), ("native-pre-join", "resp-pre-join"), token);
         await WriteAndReadAsync((native, binary, resp), ("native-before-stop", "resp-before-stop"), token);
 
+        await distributed.RefreshAsync(NativeKey, token);
+        using (var observer = OpenAdapter(candidate))
+            await VerifyTransferredAdapterAsync(observer, policy, token);
+
         var (primary, term) = await DynamicTopologyProbe.FindLeaderAsync(nodes[0].Uri, NativeKey, targetEpoch, null, token);
         DynamicProcessNode[] members = [.. nodes, candidate];
         var owner = FindMember(members, primary);
@@ -79,6 +97,42 @@ public sealed class DynamicDocumentationTests
         await VerifyLeaderReadAsync(replacement, targetVoters, token);
         await ReadAsync((native, binary, resp), ("native-before-stop", "resp-before-stop"), token);
         await WriteAndReadAsync((native, binary, resp), ("native-after-failover", "resp-after-failover"), token);
+        await using var witness = OpenAdapter(replacement);
+        var recovered = await witness.GetAsync(NativeKey, token);
+        _ = await Assert.That(recovered.AsSpan().SequenceEqual(new byte[] { 3, 2, 1 })).IsTrue();
+        await distributed.RemoveAsync(NativeKey, token);
+        await witness.RefreshAsync(NativeKey, token);
+        _ = await Assert.That(await witness.GetAsync(NativeKey, token)).IsNull();
+        await witness.SetAsync(NativeKey, [42], policy, token);
+        await VerifyRecreatedAdapterAsync(distributed);
+        _ = await Assert.That(await witness.GetAsync(NativeKey, token)).IsNull();
+    }
+
+    private static SquirixDistributedCache OpenAdapter(DynamicProcessNode seed)
+    {
+        var options = new SquirixCacheOptions { CacheName = "docs-distributed" };
+        options.ClientOptions.ClusterRoutingEnabled = true;
+        options.ClientOptions.Endpoints.Add(seed.Uri);
+        return new SquirixDistributedCache(Options.Create(options), DynamicProcessTls.CreateClientOptions());
+    }
+
+    [SuppressMessage("Usage", "MA0045", Justification = "Exercise the public synchronous adapter after a range moves.")]
+    private static async Task VerifyTransferredAdapterAsync(IDistributedCache observer, DistributedCacheEntryOptions policy, CancellationToken token)
+    {
+        observer.Refresh(NativeKey);
+        var transferred = observer.Get(NativeKey);
+        _ = await Assert.That(transferred.AsSpan().SequenceEqual(new byte[] { 0, 255, 128 })).IsTrue();
+        observer.Set(NativeKey, [3, 2, 1], policy);
+        var updated = await observer.GetAsync(NativeKey, token);
+        _ = await Assert.That(updated.AsSpan().SequenceEqual(new byte[] { 3, 2, 1 })).IsTrue();
+    }
+
+    [SuppressMessage("Usage", "MA0045", Justification = "Exercise synchronous removal after a leader change.")]
+    private static async Task VerifyRecreatedAdapterAsync(IDistributedCache original)
+    {
+        var recreated = original.Get(NativeKey);
+        _ = await Assert.That(recreated.AsSpan().SequenceEqual(new byte[] { 42 })).IsTrue();
+        original.Remove(NativeKey);
     }
 
     private static async Task<(string GroupId, ulong Epoch, string[] Voters)> WaitForTransferAsync(

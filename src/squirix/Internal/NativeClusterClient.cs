@@ -150,7 +150,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
             }
             catch (SquirixTransportException ex) when (ex.Status.IsUnavailableOrRedirect)
             {
-                // Retry a mutation only on definite refusal, including a refusal after ASK. Reads always recheck authority.
+                // Retry a mutation only before submission or on definite refusal, including after ASK. Reads always recheck authority.
                 var frozen = string.Equals(ex.Status.Detail, ClusterNativeRedirect.Retry, StringComparison.Ordinal);
                 var delay = CallPolicyDefaults.RetryDelay(backoffAttempt++);
                 if (!CanRetry(ex, frozen, delay) || budget.Remaining <= delay)
@@ -176,7 +176,7 @@ internal sealed partial class NativeClusterClient : IAsyncDisposable
                 return routingAttempt++ < maxRoutingAttempts;
 
             Volatile.Write(ref _invalidated, view);
-            return routingAttempt++ < maxRoutingAttempts && (readOnly || error.Status.IsRouteRefusal);
+            return routingAttempt++ < maxRoutingAttempts && (readOnly || error.FailedBeforeSubmission || error.Status.IsRouteRefusal);
         }
     }
 
