@@ -6,6 +6,7 @@ using Squirix.Server.Attributes;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Testing;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -50,20 +51,22 @@ public sealed class DynamicTopologyProbeTests
         }
     }
 
-    /// <summary>A one-slot difference in allocation of remainder slots still requires movement.</summary>
+    /// <summary>A single misplaced hash in the remainder allocation still requires movement.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     public async Task BalancedMapMustMatchPlannedCounts(CancellationToken token)
     {
         var clock = new FakeTimeProvider();
         var view = Balanced(6);
-        view.Ranges[3].EndSlot--;
-        view.Ranges[4].FirstSlot--;
+        var cut = view.Ranges[3].End;
+        var wrong = Boundary(((RangeBoundaryCodec.EndOfSpace / 6U) * 4U) + 3U);
+        view.Ranges[3].End = wrong;
+        view.Ranges[4].Start = wrong;
         var waiting = DynamicTopologyProbe.Balance.WaitAsync(
             (Endpoint, 5, 17), Bound, clock, (_, _, _) => Task.FromResult<ClusterTopologyResponse?>(view), token);
         _ = await Assert.That(waiting.IsCompleted).IsFalse();
-        view.Ranges[3].EndSlot++;
-        view.Ranges[4].FirstSlot++;
+        view.Ranges[3].End = cut;
+        view.Ranges[4].Start = cut;
         clock.Advance(TimeSpan.FromSeconds(1));
         var ready = await waiting.WaitAsync(TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(ready.Revision).IsEqualTo(17UL);
@@ -122,7 +125,7 @@ public sealed class DynamicTopologyProbeTests
         clock.Advance(Bound);
         var error = await NodeAsyncAssert.ThrowsAsync<TimeoutException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
         _ = await Assert.That(error.Message).Contains("revision 17", StringComparison.Ordinal);
-        _ = await Assert.That(error.Message).Contains("leader of g4", StringComparison.Ordinal);
+        _ = await Assert.That(error.Message).Contains("leader of " + Id(4), StringComparison.Ordinal);
     }
 
     /// <summary>Cancellation requested by the caller stays cancellation.</summary>
@@ -137,27 +140,57 @@ public sealed class DynamicTopologyProbeTests
         _ = await NodeAsyncAssert.ThrowsAnyAsync<OperationCanceledException>(waiting, TimeSpan.FromSeconds(5), TimeProvider.System, token);
     }
 
+    /// <summary>A split raises both epochs but only ownership changes count as movement.</summary>
+    [Test]
+    public async Task CountsOwnerChangesAcrossUnequalBoundaries()
+    {
+        var view = Balanced();
+        var end = RangeBoundaryCodec.EndOfSpace;
+        var initial = new DynamicTopologyProbe.InitialMap(view.ClusterId, 10,
+        [
+            new(0, end / 3U, Id(1), Id(51), 1),
+            new(end / 3U, end, Id(3), Id(52), 1),
+        ]);
+        // Unchanged intersections are [0, 1/4) and [1/2, 3/4).
+        var moved = DynamicTopologyProbe.MovedHashes(initial, view, false);
+        _ = await Assert.That(moved).IsEqualTo(end / 2U);
+    }
+
+    private static string Id(int value) => new Guid(value, 0, 0, new byte[8]).ToString("N");
+
+    private static byte[] Boundary(UInt128 value)
+    {
+        bool final = value == RangeBoundaryCodec.EndOfSpace;
+        var result = new byte[final ? RangeBoundaryCodec.EndSize : RangeBoundaryCodec.FiniteSize];
+        if (!RangeBoundaryCodec.TryWrite(result, value, final, out var length) || length != result.Length)
+            throw new InvalidOperationException("Invalid test boundary.");
+
+        return result;
+    }
+
     private static ClusterTopologyResponse Balanced(int groupCount = 4)
     {
-        var view = new ClusterTopologyResponse { Revision = 17 };
-        var (share, extra) = Math.DivRem(16384, groupCount);
-        uint first = 0;
+        var view = new ClusterTopologyResponse { Version = 2, ClusterId = Id(101), Revision = 17, MapRevision = 12 };
+        var share = RangeBoundaryCodec.EndOfSpace / (uint)groupCount;
+        int extra = (int)(RangeBoundaryCodec.EndOfSpace % (uint)groupCount);
+        UInt128 first = 0;
         for (var i = 0; i < groupCount; i++)
         {
             var node = "n" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
             view.Nodes.Add(new ClusterTopologyNode { NodeId = node, NativeAddress = Endpoint.AbsoluteUri });
-            var group = new ClusterTopologyGroup { GroupId = "g" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), LeaderNodeId = node, LeaderTerm = 3 };
+            var group = new ClusterTopologyGroup { GroupId = Id(i + 1), Configuration = 1, LeaderNodeId = node, LeaderTerm = 3 };
             for (var j = 0; j < groupCount - 1; j++)
                 group.Voters.Add(new ClusterTopologyVoter { NodeId = "n" + (((i + j) % groupCount) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) });
 
-            var end = first + uint.CreateChecked(share + (i < extra ? 1 : 0));
+            var end = first + share + (i < extra ? 1U : 0U);
 
             view.Groups.Add(group);
             view.Ranges.Add(new ClusterTopologyRange
             {
                 GroupId = group.GroupId,
-                FirstSlot = first,
-                EndSlot = end,
+                RangeId = Id(i + 11),
+                Start = Boundary(first),
+                End = Boundary(end),
                 Epoch = i == groupCount - 1 ? 2UL : 1UL,
             });
             first = end;

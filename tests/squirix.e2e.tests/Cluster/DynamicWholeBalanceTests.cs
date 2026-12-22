@@ -24,34 +24,35 @@ public sealed class DynamicWholeBalanceTests
     [Test]
     [Explicit]
     [Timeout(9_600_000)]
-    public Task EmptyRfThreeExpansionBalancesAllSlots(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(3, false, token);
+    public Task EmptyRfThreeExpansionBalancesAllRanges(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(3, false, token);
 
     /// <summary>Balances an empty RF5 cluster before exercising every group and cold recovery.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(9_600_000)]
-    public Task EmptyRfFiveExpansionBalancesAllSlots(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(5, false, token);
+    public Task EmptyRfFiveExpansionBalancesAllRanges(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(5, false, token);
 
-    /// <summary>Transfers confirmed data in every RF3 slot and reads it again after a cold restart.</summary>
+    /// <summary>Transfers confirmed data across the entire RF3 hash space and reads it again after a cold restart.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(9_600_000)]
-    public Task PopulatedRfThreeBalancesAllSlots(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(3, true, token);
+    public Task PopulatedRfThreeBalancesAllRanges(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(3, true, token);
 
-    /// <summary>Transfers confirmed data in every RF5 slot and reads it again after a cold restart.</summary>
+    /// <summary>Transfers confirmed data across the entire RF5 hash space and reads it again after a cold restart.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
     [Timeout(9_600_000)]
-    public Task PopulatedRfFiveBalancesAllSlots(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(5, true, token);
+    public Task PopulatedRfFiveBalancesAllRanges(CancellationToken token) => DynamicProcessTests.RunWholeBalanceAsync(5, true, token);
 
     internal static async Task VerifyAsync(
         string directory, Guid clusterId, (DynamicProcessNode[] Nodes, ServerProcess[] Processes) cluster, bool populated, CancellationToken token)
     {
         var replicas = cluster.Nodes.Length;
-        var keys = CreateSlotKeys();
+        var initial = await DynamicTopologyProbe.ReadInitialMapAsync(cluster.Nodes[0].Uri, replicas, token);
+        var keys = CreateSampleKeys();
         if (populated)
         {
             await using var writer = await ConnectAsync(cluster.Nodes[0].Uri, token);
@@ -64,18 +65,20 @@ public sealed class DynamicWholeBalanceTests
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var started = Stopwatch.GetTimestamp();
         await using var joined = await candidate.JoinAsync(directory, clusterId, cluster.Nodes[^1], replicas, token);
-        var (revision, smallest, moved, ranges, voters) = await DynamicTopologyProbe.WaitForBalancedSlotCountsAsync(joined.Uri, replicas, TimeSpan.FromMinutes(150), token);
-        var (minimum, remainder) = Math.DivRem(RedisHashSlot.Count, replicas + 1);
+        var (revision, smallest, moved, ranges, voters) = await DynamicTopologyProbe.WaitForBalancedRangesAsync(joined.Uri, initial, TimeSpan.FromMinutes(150), token);
+        var space = UInt128.One << 64;
+        var minimum = checked((ulong)(space / (uint)(replicas + 1)));
+        var remainder = space % (uint)(replicas + 1);
         _ = await Assert.That(smallest).IsEqualTo(minimum);
         _ = await Assert.That(moved).IsGreaterThanOrEqualTo(minimum);
-        _ = await Assert.That(moved).IsLessThanOrEqualTo(minimum + Math.Sign(remainder));
+        _ = await Assert.That(moved).IsLessThanOrEqualTo(minimum + (remainder == 0 ? 0UL : 1UL));
         _ = await Assert.That(ranges).IsLessThanOrEqualTo(2 * replicas);
         DynamicProcessNode[] nodes = [.. cluster.Nodes, candidate];
         ServerProcess[] processes = [.. cluster.Processes, joined];
-        var authority = await VerifyLiveAuthorityAsync(nodes, processes, revision, token);
+        var authority = await VerifyLiveAuthorityAsync(nodes, processes, initial, revision, token);
         await VerifyDataAsync(joined.Uri, keys, populated, token);
         await VerifyFreshOperationsAsync(joined.Uri, replicas + 1, "before-restart", token);
-        var recovered = await VerifyColdRestartAsync((directory, clusterId, nodes, processes), authority, keys, populated, token);
+        var recovered = await VerifyColdRestartAsync((directory, clusterId, nodes, processes), initial, authority, keys, populated, token);
         var summary = new JsonObject
         {
             ["replicas"] = replicas,
@@ -84,8 +87,8 @@ public sealed class DynamicWholeBalanceTests
             ["groups"] = replicas + 1,
             ["voters"] = voters,
             ["revision"] = revision,
-            ["slotsPerGroup"] = smallest,
-            ["movedSlots"] = moved,
+            ["hashesPerGroup"] = smallest.ToString(CultureInfo.InvariantCulture),
+            ["movedHashes"] = moved.ToString(CultureInfo.InvariantCulture),
             ["ranges"] = ranges,
             ["authority"] = authority,
             ["restart"] = recovered,
@@ -98,11 +101,11 @@ public sealed class DynamicWholeBalanceTests
     }
 
     private static async Task<JsonObject> VerifyLiveAuthorityAsync(
-        DynamicProcessNode[] nodes, ServerProcess[] processes, ulong minimumRevision, CancellationToken token)
+        DynamicProcessNode[] nodes, ServerProcess[] processes, DynamicTopologyProbe.InitialMap initial, ulong minimumRevision, CancellationToken token)
     {
         try
         {
-            return await VerifyAuthorityAsync(nodes, nodes.Length - 1, minimumRevision, token);
+            return await VerifyAuthorityAsync(nodes, initial, minimumRevision, token);
         }
         catch (TimeoutException failure)
         {
@@ -131,7 +134,7 @@ public sealed class DynamicWholeBalanceTests
         }
     }
 
-    private static async Task<JsonObject> VerifyAuthorityAsync(DynamicProcessNode[] nodes, int replicas, ulong minimumRevision, CancellationToken token)
+    private static async Task<JsonObject> VerifyAuthorityAsync(DynamicProcessNode[] nodes, DynamicTopologyProbe.InitialMap initial, ulong minimumRevision, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(50));
@@ -141,9 +144,9 @@ public sealed class DynamicWholeBalanceTests
             while (true)
             {
                 var reference = nodes[^1];
-                var expected = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(reference.Uri, replicas, revision, limit.Token);
+                var expected = await DynamicTopologyProbe.ReadBalancedAuthorityAsync(reference.Uri, initial, revision, limit.Token);
                 revision = expected["revision"]!.GetValue<ulong>();
-                var newer = await FindNewerAuthorityAsync(nodes, replicas, (expected, reference.Uri, revision), limit.Token);
+                var newer = await FindNewerAuthorityAsync(nodes, initial, (expected, reference.Uri, revision), limit.Token);
                 if (newer == revision)
                     return expected;
 
@@ -152,16 +155,16 @@ public sealed class DynamicWholeBalanceTests
         }
         catch (OperationCanceledException error) when (limit.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            throw new TimeoutException($"RF{replicas} did not expose a settled authority map at a common revision (last observed {revision}).", error);
+            throw new TimeoutException($"RF{initial.Ownership.Length} did not expose a settled authority map at a common revision (last observed {revision}).", error);
         }
     }
 
     private static async Task<ulong> FindNewerAuthorityAsync(
-        DynamicProcessNode[] nodes, int replicas, (JsonObject Snapshot, Uri Endpoint, ulong Revision) reference, CancellationToken token)
+        DynamicProcessNode[] nodes, DynamicTopologyProbe.InitialMap initial, (JsonObject Snapshot, Uri Endpoint, ulong Revision) reference, CancellationToken token)
     {
         var reads = new Task<JsonObject>[nodes.Length - 1];
         for (var index = 0; index < reads.Length; index++)
-            reads[index] = DynamicTopologyProbe.ReadBalancedAuthorityAsync(nodes[index].Uri, replicas, reference.Revision, token);
+            reads[index] = DynamicTopologyProbe.ReadBalancedAuthorityAsync(nodes[index].Uri, initial, reference.Revision, token);
 
         var snapshots = await Task.WhenAll(reads);
         var newest = reference.Revision;
@@ -175,6 +178,8 @@ public sealed class DynamicWholeBalanceTests
         {
             var actual = snapshots[index];
             var context = $"{nodes[index].Uri} and {reference.Endpoint} at revision {reference.Revision}";
+            _ = await Assert.That(JsonNode.DeepEquals(actual["mapRevision"], reference.Snapshot["mapRevision"])).IsTrue();
+            _ = await Assert.That(JsonNode.DeepEquals(actual["configurations"], reference.Snapshot["configurations"])).IsTrue();
             _ = await Assert.That(JsonNode.DeepEquals(actual["ownership"], reference.Snapshot["ownership"])).IsTrue()
                 .Because($"{context}. Ownership maps: {actual["ownership"]} and {reference.Snapshot["ownership"]}");
             _ = await Assert.That(JsonNode.DeepEquals(actual["voters"], reference.Snapshot["voters"])).IsTrue()
@@ -186,6 +191,7 @@ public sealed class DynamicWholeBalanceTests
 
     private static async Task<JsonObject> VerifyColdRestartAsync(
         (string Directory, Guid Cluster, DynamicProcessNode[] Nodes, ServerProcess[] Processes) cluster,
+        DynamicTopologyProbe.InitialMap initial,
         JsonObject authority,
         string[] keys,
         bool populated,
@@ -204,7 +210,8 @@ public sealed class DynamicWholeBalanceTests
         try
         {
             _ = await Task.WhenAll(starts);
-            var restored = await VerifyAuthorityAsync(cluster.Nodes, starts.Length - 1, authority["revision"]!.GetValue<ulong>(), token);
+            var restored = await VerifyAuthorityAsync(cluster.Nodes, initial, authority["revision"]!.GetValue<ulong>(), token);
+            _ = await Assert.That(JsonNode.DeepEquals(restored["configurations"], authority["configurations"])).IsTrue();
             _ = await Assert.That(JsonNode.DeepEquals(restored["ownership"], authority["ownership"])).IsTrue();
             _ = await Assert.That(JsonNode.DeepEquals(restored["voters"], authority["voters"])).IsTrue();
             restoredAuthority = true;
@@ -214,7 +221,7 @@ public sealed class DynamicWholeBalanceTests
             {
                 ["seedless"] = true,
                 ["startedNodes"] = starts.Length,
-                ["readbackSlots"] = keys.Length,
+                ["readbackKeys"] = keys.Length,
                 ["authority"] = restored,
                 ["freshOperationsGroups"] = starts.Length,
             };
@@ -270,20 +277,20 @@ public sealed class DynamicWholeBalanceTests
     private static ValueTask<ISquirixClient> ConnectAsync(Uri endpoint, CancellationToken token) => SquirixClient.ConnectAsync(
         new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { endpoint } }, DynamicProcessTls.CreateClientOptions(), token);
 
-    private static string[] CreateSlotKeys()
+    private static string[] CreateSampleKeys()
     {
-        var keys = new string[RedisHashSlot.Count];
+        var keys = new string[16_384];
         var remaining = keys.Length;
         var attempt = 0;
         while (remaining > 0)
         {
             var key = string.Create(CultureInfo.InvariantCulture, $"balance{attempt}");
             attempt++;
-            var slot = RedisHashSlot.GetSlot(key);
-            if (keys[slot] != null)
+            var bucket = (int)(RangePartitioner.Hash(key) >> 50);
+            if (keys[bucket] != null)
                 continue;
 
-            keys[slot] = key;
+            keys[bucket] = key;
             remaining--;
         }
 

@@ -503,16 +503,16 @@ jobs:
                 include:
                     - replicas: 3
                       workload: empty
-                      filter: EmptyRfThreeExpansionBalancesAllSlots
+                      filter: EmptyRfThreeExpansionBalancesAllRanges
                     - replicas: 5
                       workload: empty
-                      filter: EmptyRfFiveExpansionBalancesAllSlots
+                      filter: EmptyRfFiveExpansionBalancesAllRanges
                     - replicas: 3
                       workload: populated
-                      filter: PopulatedRfThreeBalancesAllSlots
+                      filter: PopulatedRfThreeBalancesAllRanges
                     - replicas: 5
                       workload: populated
-                      filter: PopulatedRfFiveBalancesAllSlots
+                      filter: PopulatedRfFiveBalancesAllRanges
         env:
             SQUIRIX_DYNAMIC_TEST_RESULTS: ${{ github.workspace }}/TestResults/dynamic-balance
         steps:
@@ -531,7 +531,7 @@ jobs:
               shell: bash
               run: bash "${{ github.workspace }}/tools/ci/ensure-dev-https-cert.sh"
 
-            - name: Check slot balance
+            - name: Check range balance
               shell: pwsh
               run: |
                   New-Item -ItemType Directory -Force TestResults | Out-Null

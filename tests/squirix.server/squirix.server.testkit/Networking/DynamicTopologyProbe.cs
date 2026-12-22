@@ -17,14 +17,14 @@ internal static class DynamicTopologyProbe
     internal static async Task<string> DescribeAsync(Uri endpoint, string key, CancellationToken token)
     {
         using var channel = new PublicBinaryChannel(endpoint);
-        var view = await new CacheWireClient(channel).ReadTopologyAsync(1, token).ConfigureAwait(false);
-        var slot = RedisHashSlot.GetSlot(key);
-        var placement = FindOwnership(view, slot, 0);
+        var view = await new CacheWireClient(channel).ReadTopologyAsync(2, token).ConfigureAwait(false);
+        var hash = RangePartitioner.Hash(key);
+        var placement = FindOwnership(view, hash, 0);
         var leader = placement is { } owner ? FindLeader(view, owner.GroupId) : null;
         var report = new StringBuilder();
         _ = report.AppendLine(
             CultureInfo.InvariantCulture,
-            $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}. Slot {slot}, owner {placement?.GroupId}, epoch {placement?.Epoch}, leader {leader?.Endpoint}, term {leader?.Term}.");
+            $"Topology revision {view.Revision}, nodes {view.Nodes.Count}, ranges {view.Ranges.Count}. Hash {hash}, owner {placement?.GroupId}, epoch {placement?.Epoch}, leader {leader?.Endpoint}, term {leader?.Term}.");
         foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
         {
             _ = report.Append(CultureInfo.InvariantCulture, $"Group {group.GroupId}, leader {group.LeaderNodeId}, term {group.LeaderTerm}, voters:");
@@ -83,13 +83,13 @@ internal static class DynamicTopologyProbe
     {
         using var channel = new PublicBinaryChannel(endpoint);
         var client = new CacheWireClient(channel);
-        var slot = RedisHashSlot.GetSlot(key);
+        var hash = RangePartitioner.Hash(key);
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(50), TimeProvider.System, token);
         while (true)
         {
             deadline.Token.ThrowIfCancellationRequested();
             var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
-            if (view != null && FindOwnership(view, slot, minimumEpoch) is { } owned)
+            if (view != null && FindOwnership(view, hash, minimumEpoch) is { } owned)
                 return owned;
 
             await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
@@ -103,7 +103,7 @@ internal static class DynamicTopologyProbe
         using var seedChannel = new PublicBinaryChannel(seed);
         var joinedClient = new CacheWireClient(joinedChannel);
         var seedClient = new CacheWireClient(seedChannel);
-        var slot = RedisHashSlot.GetSlot(key);
+        var hash = RangePartitioner.Hash(key);
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(50), TimeProvider.System, token);
         ulong joinedRevision = 0;
         ulong seedRevision = 0;
@@ -122,9 +122,9 @@ internal static class DynamicTopologyProbe
                 if (views[0] == null && views[1] == null)
                     unavailableRounds++;
 
-                if (views[0] is { } joinedView && FindOwnership(joinedView, slot, minimumEpoch) is { } joinedOwnership)
+                if (views[0] is { } joinedView && FindOwnership(joinedView, hash, minimumEpoch) is { } joinedOwnership)
                     return (joined, joinedOwnership);
-                if (views[1] is { } seedView && FindOwnership(seedView, slot, minimumEpoch) is { } seedOwnership)
+                if (views[1] is { } seedView && FindOwnership(seedView, hash, minimumEpoch) is { } seedOwnership)
                     return (seed, seedOwnership);
 
                 await Task.Delay(TimeSpan.FromMilliseconds(100), TimeProvider.System, deadline.Token).ConfigureAwait(false);
@@ -133,7 +133,7 @@ internal static class DynamicTopologyProbe
         catch (OperationCanceledException error) when (deadline.IsCancellationRequested && !token.IsCancellationRequested)
         {
             throw new TimeoutException(
-                $"Slot {slot} did not reach ownership epoch {minimumEpoch}. Last catalog revisions: joined {joinedRevision}, seed {seedRevision}. Polls without topology from either node: {unavailableRounds}.", error);
+                $"Hash {hash} did not reach ownership epoch {minimumEpoch}. Last catalog revisions: joined {joinedRevision}, seed {seedRevision}. Polls without topology from either node: {unavailableRounds}.", error);
         }
     }
 
@@ -161,13 +161,13 @@ internal static class DynamicTopologyProbe
     {
         using var channel = new PublicBinaryChannel(endpoint);
         var client = new CacheWireClient(channel);
-        var slot = RedisHashSlot.GetSlot(key);
+        var hash = RangePartitioner.Hash(key);
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(30), TimeProvider.System, token);
         while (true)
         {
             deadline.Token.ThrowIfCancellationRequested();
             var view = await ReadViewAsync(client, deadline.Token).ConfigureAwait(false);
-            if (view != null && FindOwnership(view, slot, minimumEpoch) is { } owned &&
+            if (view != null && FindOwnership(view, hash, minimumEpoch) is { } owned &&
                 FindLeader(view, owned.GroupId) is { } leader && leader.Endpoint != excluded && leader.Term > afterTerm)
                 return leader;
 
@@ -175,22 +175,52 @@ internal static class DynamicTopologyProbe
         }
     }
 
-    internal static async Task<(ulong Revision, int SlotsPerGroup, int MovedSlots, int RangeCount, JsonObject Voters)> WaitForBalancedSlotCountsAsync(
-        Uri endpoint, int replicas, TimeSpan bound, CancellationToken token)
+    internal sealed record InitialMap(string Cluster, ulong Revision, Interval[] Ownership);
+
+    internal readonly record struct Interval(UInt128 Start, UInt128 End, string Group, string Id, ulong Epoch);
+
+    internal static async Task<InitialMap> ReadInitialMapAsync(Uri endpoint, int replicas, CancellationToken token)
     {
-        var view = await Balance.WaitAsync((endpoint, replicas, 0), bound, TimeProvider.System, Balance.ReadSettledAsync, token).ConfigureAwait(false);
-        var (smallest, _, moved) = CountSlots(view);
-        return (view.Revision, smallest, moved, view.Ranges.Count, VerifyVoters(view, replicas));
+        await WaitForServingGroupsAsync(endpoint, replicas, token).ConfigureAwait(false);
+        using var channel = new PublicBinaryChannel(endpoint);
+        var view = await new CacheWireClient(channel).ReadTopologyAsync(2, token).ConfigureAwait(false);
+        var ownership = ReadCoverage(view);
+        _ = CountHashes(view);
+        if (view.Groups.Count != replicas || ownership.Length != replicas || view.Overlays.Count != 0 ||
+            view.Nodes.Count != replicas || !AllGroupsServe(view, replicas))
+            throw new InvalidOperationException("The initial map is not a settled founder deployment.");
+
+        _ = VerifyVoters(view, replicas);
+        var founders = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var range in ownership)
+            if (range.Epoch != 1 || !founders.Add(range.Group))
+                throw new InvalidOperationException("Expected one founding range per group.");
+
+        return new InitialMap(view.ClusterId, view.Revision, ownership);
     }
 
-    internal static async Task<JsonObject> ReadBalancedAuthorityAsync(Uri endpoint, int replicas, ulong minimumRevision, CancellationToken token)
+    internal static async Task<(ulong Revision, ulong HashesPerGroup, ulong MovedHashes, int RangeCount, JsonObject Voters)> WaitForBalancedRangesAsync(
+        Uri endpoint, InitialMap initial, TimeSpan bound, CancellationToken token)
     {
-        var view = await Balance.WaitAsync((endpoint, replicas, minimumRevision), TimeSpan.FromSeconds(50), TimeProvider.System, Balance.ReadSettledAsync, token).ConfigureAwait(false);
-        VerifyBalancedPlacement(view, replicas);
+        var replicas = initial.Ownership.Length;
+        var view = await Balance.WaitAsync((endpoint, replicas, initial.Revision + 1), bound, TimeProvider.System, Balance.ReadSettledAsync, token, initial).ConfigureAwait(false);
+        var totals = CountHashes(view);
+        var moved = MovedHashes(initial, view, true);
+        return (view.Revision, checked((ulong)totals.Smallest), checked((ulong)moved), view.Ranges.Count, VerifyVoters(view, replicas));
+    }
+
+    internal static async Task<JsonObject> ReadBalancedAuthorityAsync(Uri endpoint, InitialMap initial, ulong minimumRevision, CancellationToken token)
+    {
+        var replicas = initial.Ownership.Length;
+        var view = await Balance.WaitAsync((endpoint, replicas, minimumRevision), TimeSpan.FromSeconds(50), TimeProvider.System, Balance.ReadSettledAsync, token, initial).ConfigureAwait(false);
+        if (view.Nodes.Count != replicas + 1)
+            throw new InvalidOperationException("Unexpected number of members after expansion.");
+        var moved = MovedHashes(initial, view, true);
 
         var voters = VerifyVoters(view, replicas);
         var ownership = new JsonArray();
         var groups = new JsonObject();
+        var configurations = new JsonObject();
         var servingVoters = new HashSet<string>(StringComparer.Ordinal);
         foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
         {
@@ -204,16 +234,18 @@ internal static class DynamicTopologyProbe
             if (!leaderIsVoter)
                 throw new InvalidOperationException($"Group {group.GroupId} advertises a leader outside its voters.");
 
-            var count = 0;
+            UInt128 count = 0;
             foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
             {
                 if (string.Equals(range.GroupId, group.GroupId, StringComparison.Ordinal))
-                    count += int.CreateChecked(range.EndSlot - range.FirstSlot);
+                    count += Upper(view, range) - Boundary(range.Start);
             }
 
+            configurations.Add(group.GroupId, JsonValue.Create(group.Configuration));
             groups.Add(group.GroupId, new JsonObject
             {
-                ["slots"] = count,
+                ["hashes"] = count.ToString(CultureInfo.InvariantCulture),
+                ["configuration"] = group.Configuration,
                 ["leader"] = group.LeaderNodeId,
                 ["term"] = group.LeaderTerm,
             });
@@ -226,8 +258,9 @@ internal static class DynamicTopologyProbe
         {
             JsonNode entry = new JsonObject
             {
-                ["first"] = range.FirstSlot,
-                ["end"] = range.EndSlot,
+                ["first"] = Boundary(range.Start).ToString(CultureInfo.InvariantCulture),
+                ["end"] = Upper(view, range).ToString(CultureInfo.InvariantCulture),
+                ["id"] = range.RangeId,
                 ["group"] = range.GroupId,
                 ["epoch"] = range.Epoch,
             };
@@ -237,19 +270,16 @@ internal static class DynamicTopologyProbe
         return new JsonObject
         {
             ["revision"] = view.Revision,
+            ["clusterId"] = view.ClusterId,
+            ["mapRevision"] = view.MapRevision,
+            ["movedHashes"] = moved.ToString(CultureInfo.InvariantCulture),
             ["ownership"] = ownership,
             ["groups"] = groups,
+            ["configurations"] = configurations,
             ["voters"] = voters,
         };
     }
 
-    private static void VerifyBalancedPlacement(ClusterTopologyResponse view, int replicas)
-    {
-        var (smallest, largest, moved) = CountSlots(view);
-        var expected = RedisHashSlot.Count / (replicas + 1);
-        if (view.Nodes.Count != replicas + 1 || !AllGroupsServe(view, replicas + 1) || smallest != expected || largest - smallest > 1 || moved < expected || moved > expected + 1)
-            throw new InvalidOperationException("The complete slot map is not balanced with serving authority in every group.");
-    }
 
     private static JsonObject VerifyVoters(ClusterTopologyResponse view, int replicas)
     {
@@ -276,37 +306,99 @@ internal static class DynamicTopologyProbe
         return membership;
     }
 
-    private static (int Smallest, int Largest, int Moved) CountSlots(ClusterTopologyResponse view)
+    private static UInt128 Boundary(ReadOnlyMemory<byte> bytes, bool final = false) =>
+        RangeBoundaryCodec.TryRead(bytes.Span, final, out var value) ? value : throw new InvalidOperationException("Malformed range boundary.");
+
+    private static UInt128 Upper(ClusterTopologyResponse view, ClusterTopologyRange range) =>
+        Boundary(range.End, ReferenceEquals(range, view.Ranges[^1]));
+
+    private static Interval[] ReadCoverage(ClusterTopologyResponse view)
     {
-        var totals = new Dictionary<string, int>(view.Groups.Count, StringComparer.Ordinal);
+        if (view.Version != 2 || view.Revision == 0 || view.MapRevision == 0 || view.MapRevision > view.Revision ||
+            !Guid.TryParseExact(view.ClusterId, "N", out var cluster) || cluster == Guid.Empty)
+            throw new InvalidOperationException("Missing v2 cluster identity or revision.");
+
+        var ids = new HashSet<Guid>();
+        var ownership = new Interval[view.Ranges.Count];
+        UInt128 covered = 0;
+        for (var index = 0; index < ownership.Length; index++)
+        {
+            var range = view.Ranges[index];
+            var end = Upper(view, range);
+            if (range.FirstSlot != 0 || range.EndSlot != 0 || Boundary(range.Start) != covered || end <= covered || range.Epoch == 0 ||
+                !Guid.TryParseExact(range.RangeId, "N", out var id) || id == Guid.Empty || !ids.Add(id))
+                throw new InvalidOperationException("Invalid range identity, epoch, gap or overlap in the published map.");
+
+            ownership[index] = new(covered, end, range.GroupId, range.RangeId, range.Epoch);
+            covered = end;
+        }
+
+        if (covered != RangeBoundaryCodec.EndOfSpace)
+            throw new InvalidOperationException("Expected full coverage of the hash space.");
+
+        return ownership;
+    }
+
+    internal static UInt128 MovedHashes(InitialMap initial, ClusterTopologyResponse view, bool final)
+    {
+        if (initial.Cluster != view.ClusterId)
+            throw new InvalidOperationException("Expansion changed the cluster identity.");
+
+        var founders = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var range in initial.Ownership)
+            _ = founders.Add(range.Group);
+
+        UInt128 moved = 0;
+        foreach (var current in ReadCoverage(view))
+        {
+            foreach (var old in initial.Ownership)
+            {
+                var start = UInt128.Max(current.Start, old.Start);
+                var end = UInt128.Min(current.End, old.End);
+                if (start >= end)
+                    continue;
+
+                var changed = old.Group != current.Group;
+                if (changed)
+                    moved += end - start;
+
+                // One split per founder, followed by a single transfer of one child to the new group.
+                if (final && (current.Start < old.Start || current.End > old.End || old.Id == current.Id ||
+                    current.Epoch != old.Epoch + (changed ? 2UL : 1UL) || changed == founders.Contains(current.Group)))
+                    throw new InvalidOperationException("Unexpected range lineage, epoch or destination during first expansion.");
+            }
+        }
+
+        return moved;
+    }
+
+    private static (UInt128 Smallest, UInt128 Largest, bool Planned) CountHashes(ClusterTopologyResponse view)
+    {
+        var totals = new SortedDictionary<string, UInt128>(StringComparer.Ordinal);
         foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
+        {
+            if (!Guid.TryParseExact(group.GroupId, "N", out var id) || id == Guid.Empty || group.Configuration == 0)
+                throw new InvalidOperationException("Invalid group identity or voting configuration.");
+
             totals.Add(group.GroupId, 0);
-
-        var covered = 0;
-        var moved = 0;
-        foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
-        {
-            if (range.FirstSlot != covered || range.EndSlot <= range.FirstSlot || range.EndSlot > RedisHashSlot.Count || range.Epoch is 0 or > 2)
-                throw new InvalidOperationException("The first expansion requires complete contiguous slots and at most one move per slot.");
-
-            var count = int.CreateChecked(range.EndSlot - range.FirstSlot);
-            totals[range.GroupId] += count;
-            moved += range.Epoch == 2 ? count : 0;
-            covered = int.CreateChecked(range.EndSlot);
         }
 
-        if (covered != RedisHashSlot.Count)
-            throw new InvalidOperationException("The published topology did not cover every slot.");
+        foreach (var range in ReadCoverage(view))
+            totals[range.Group] += range.End - range.Start;
 
-        var smallest = int.MaxValue;
-        var largest = 0;
-        foreach (var slots in totals.Values)
+        var smallest = UInt128.MaxValue;
+        UInt128 largest = 0;
+        var planned = true;
+        var share = RangeBoundaryCodec.EndOfSpace / (uint)totals.Count;
+        var remainder = (int)(RangeBoundaryCodec.EndOfSpace % (uint)totals.Count);
+        foreach (var hashes in totals.Values)
         {
-            smallest = Math.Min(smallest, slots);
-            largest = Math.Max(largest, slots);
+            smallest = UInt128.Min(smallest, hashes);
+            largest = UInt128.Max(largest, hashes);
+            planned &= hashes == share + (remainder-- > 0 ? 1U : 0U);
         }
 
-        return (smallest, largest, moved);
+        return (smallest, largest, planned);
     }
 
     private static bool AllGroupsServe(ClusterTopologyResponse view, int expectedGroups)
@@ -334,11 +426,11 @@ internal static class DynamicTopologyProbe
         return null;
     }
 
-    private static (string GroupId, ulong Epoch, string[] Voters)? FindOwnership(ClusterTopologyResponse view, int slot, ulong minimumEpoch)
+    private static (string GroupId, ulong Epoch, string[] Voters)? FindOwnership(ClusterTopologyResponse view, ulong hash, ulong minimumEpoch)
     {
         foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
         {
-            if (slot < range.FirstSlot || slot >= range.EndSlot || range.Epoch < minimumEpoch)
+            if (hash < Boundary(range.Start) || hash >= Upper(view, range) || range.Epoch < minimumEpoch)
                 continue;
 
             foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
@@ -361,7 +453,7 @@ internal static class DynamicTopologyProbe
     {
         try
         {
-            return await client.ReadTopologyAsync(1, token, deadline).ConfigureAwait(false);
+            return await client.ReadTopologyAsync(2, token, deadline).ConfigureAwait(false);
         }
         catch (ServerCallException error) when (error.StatusCode == FrameStatus.Cancelled && token.IsCancellationRequested)
         {
@@ -408,11 +500,11 @@ internal static class DynamicTopologyProbe
             if (!string.Equals(range.GroupId, groupId, StringComparison.Ordinal))
                 continue;
 
-            for (var index = 0; index < RedisHashSlot.Count; index++)
+            for (var index = 0; index < 16_384; index++)
             {
                 var key = string.Create(CultureInfo.InvariantCulture, $"process{index}");
-                var slot = RedisHashSlot.GetSlot(key);
-                if (slot >= range.FirstSlot && slot < range.EndSlot)
+                var hash = RangePartitioner.Hash(key);
+                if (hash >= Boundary(range.Start) && hash < Upper(view, range))
                     return key;
             }
         }
@@ -440,7 +532,7 @@ internal static class DynamicTopologyProbe
         internal static async Task<ClusterTopologyResponse?> ReadSettledAsync(Uri endpoint, DateTime end, CancellationToken token)
         {
             var view = await ReadAsync(endpoint, end, token).ConfigureAwait(false);
-            if (view == null || !Balanced(view, view.Nodes.Count, out _))
+            if (view == null || !Balanced(view, view.Nodes.Count))
                 return view;
 
             // The metadata leader fences this exact revision with a quorum and refuses it while transfer claims remain.
@@ -459,7 +551,7 @@ internal static class DynamicTopologyProbe
         {
             // Dispose even a timed-out session before opening another connection to this same process.
             using var channel = new PublicBinaryChannel(endpoint);
-            return await new CacheWireClient(channel).ReadTopologyAsync(1, token, end).ConfigureAwait(false);
+            return await new CacheWireClient(channel).ReadTopologyAsync(2, token, end).ConfigureAwait(false);
         }
 
         internal static async Task<ClusterTopologyResponse> WaitAsync(
@@ -467,12 +559,12 @@ internal static class DynamicTopologyProbe
             TimeSpan bound,
             TimeProvider clock,
             Func<Uri, DateTime, CancellationToken, Task<ClusterTopologyResponse?>> read,
-            CancellationToken token)
+            CancellationToken token, InitialMap? initial = null)
         {
             using var deadline = new TimedCancellation(bound, clock, token);
             var lastReport = clock.GetTimestamp();
             var lastMove = lastReport;
-            var completed = 0;
+            UInt128 completed = 0;
             var attempts = 0;
             ClusterTopologyResponse? last = null;
             ServerCallException? lastFailure = null;
@@ -489,9 +581,10 @@ internal static class DynamicTopologyProbe
                     lastFailure = failure;
                     deadline.Token.ThrowIfCancellationRequested();
                     last = view ?? last;
-                    if (Balanced(view, target.Replicas + 1, out var moved) && view is { } balanced && balanced.Revision >= target.MinimumRevision)
+                    if (Balanced(view, target.Replicas + 1) && view is { } balanced && balanced.Revision >= target.MinimumRevision)
                         return balanced;
 
+                    var moved = initial != null && view != null ? MovedHashes(initial, view, false) : 0;
                     if (moved > completed)
                     {
                         completed = moved;
@@ -505,7 +598,7 @@ internal static class DynamicTopologyProbe
                     }
 
                     if (clock.GetElapsedTime(lastMove) >= TimeSpan.FromMinutes(5))
-                        throw new TimeoutException($"RF{target.Replicas} expansion stopped advancing after {completed} slot moves.");
+                        throw new TimeoutException($"RF{target.Replicas} expansion stopped advancing after {completed} hash moves.");
 
                     await Task.Delay(TimeSpan.FromSeconds(1), clock, deadline.Token).ConfigureAwait(false);
                 }
@@ -547,43 +640,13 @@ internal static class DynamicTopologyProbe
             }
         }
 
-        private static bool Balanced(ClusterTopologyResponse? view, int groups, out int moved)
+        private static bool Balanced(ClusterTopologyResponse? view, int groups)
         {
-            moved = 0;
-            if (view?.Groups.Count != groups)
+            if (view == null || groups == 0 || view.Groups.Count != groups || view.Overlays.Count != 0)
                 return false;
 
-            var (smallest, largest, transferred) = CountSlots(view);
-            moved = transferred;
-            return largest - smallest <= 1 && moved > 0 && AllGroupsServe(view, groups) && MatchesPlannedCounts(view, groups);
-        }
-
-        private static bool MatchesPlannedCounts(ClusterTopologyResponse view, int groups)
-        {
-            // Group ids are canonical N-format GUIDs. Ordinal order matches the planner's Guid order.
-            var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
-            foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
-            {
-                if (!counts.TryAdd(group.GroupId, 0))
-                    return false;
-            }
-
-            foreach (var range in CollectionsMarshal.AsSpan(view.Ranges))
-            {
-                if (!counts.TryGetValue(range.GroupId, out var count))
-                    return false;
-
-                counts[range.GroupId] = count + int.CreateChecked(range.EndSlot - range.FirstSlot);
-            }
-
-            var (share, remainder) = Math.DivRem(RedisHashSlot.Count, groups);
-            foreach (var count in counts.Values)
-            {
-                if (count != share + (remainder-- > 0 ? 1 : 0))
-                    return false;
-            }
-
-            return true;
+            var totals = CountHashes(view);
+            return totals.Planned && AllGroupsServe(view, groups);
         }
 
         private static string Describe((Uri Endpoint, int Replicas, ulong MinimumRevision) target, int attempts, ClusterTopologyResponse? view, ServerCallException? failure)
@@ -596,8 +659,8 @@ internal static class DynamicTopologyProbe
 
             if (view.Groups.Count == target.Replicas + 1)
             {
-                var (smallest, largest, moved) = CountSlots(view);
-                _ = report.Append(CultureInfo.InvariantCulture, $"Slot balance progress: revision {view.Revision}, smallest {smallest}, largest {largest}, moved {moved}. ");
+                var (smallest, largest, _) = CountHashes(view);
+                _ = report.Append(CultureInfo.InvariantCulture, $"Range balance progress: revision {view.Revision}, smallest {smallest}, largest {largest}. ");
                 foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
                 {
                     if (group.LeaderTerm < 2 || FindNode(view, group.LeaderNodeId) == null)

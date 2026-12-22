@@ -189,18 +189,57 @@ public sealed class DynamicProcessTests
         throw new InvalidOperationException("The catalog advertised a leader outside this cluster.");
     }
 
+    private static JsonObject Resources(long memory, long disk, long cpu, long network, long flush) => new()
+    {
+        ["Memory"] = memory,
+        ["Disk"] = disk,
+        ["Cpu"] = cpu,
+        ["Network"] = network,
+        ["Flush"] = flush,
+    };
+
     internal static async Task WriteGenesisAsync(
         (string Directory, string Path, Guid Cluster) deployment, DynamicProcessNode[] nodes, CancellationToken token)
     {
         var voters = new JsonArray();
         var replicas = new JsonArray();
+        var hosts = new JsonArray();
         for (var i = 0; i < nodes.Length; i++)
         {
             JsonNode member = nodes[i].Describe();
+            // The process fixture models separate domains and deterministic resource envelopes.
+            hosts.Add(new JsonObject
+            {
+                ["NodeId"] = nodes[i].NodeId,
+                ["Incarnation"] = member["Incarnation"]!.DeepClone(),
+                ["Host"] = nodes[i].NodeId,
+                ["Domain"] = nodes[i].NodeId,
+                ["Eligible"] = true,
+                ["ReplicaLimit"] = 64,
+                ["LeaderLimit"] = 32,
+                ["Capacity"] = Resources(8L << 30, 64L << 30, 8 * TimeSpan.TicksPerSecond, 1L << 30, 100000),
+                ["Reserved"] = Resources(0, 0, 0, 0, 0),
+                ["PerReplica"] = Resources(64L << 20, 512L << 20, 1000000, 8L << 20, 1000),
+            });
             (i < 3 ? voters : replicas).Add(member);
         }
 
-        var genesis = new JsonObject { ["Version"] = 1, ["ClusterId"] = deployment.Cluster, ["Voters"] = voters };
+        var genesis = new JsonObject
+        {
+            ["Version"] = 2,
+            ["ClusterId"] = deployment.Cluster,
+            ["Voters"] = voters,
+            ["InitialGroups"] = nodes.Length,
+            ["PlacementBudget"] = new JsonObject
+            {
+                ["Version"] = 1,
+                ["ReplicaCount"] = nodes.Length,
+                ["GroupLimit"] = 256,
+                ["MinimumDomains"] = nodes.Length,
+                ["MinimumSurvivors"] = (nodes.Length / 2) + 1,
+                ["Hosts"] = hosts,
+            },
+        };
         if (replicas.Count > 0)
             genesis["DataMembers"] = replicas;
 
