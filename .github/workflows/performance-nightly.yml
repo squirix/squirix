@@ -437,7 +437,7 @@ jobs:
                     workflow = $env:GITHUB_WORKFLOW_SHA
                   } | ConvertTo-Json | Set-Content (Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS 'revision.json')
                   dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj -c Release `
-                    --treenode-filter '/*/*/DynamicProcessTests/RespClientRecoversAfterSlotMove' `
+                    --treenode-filter '/*/*/DynamicProcessTests/RespClientRecoversAfterRangeMoveRf*' `
                     --maximum-parallel-tests 1 --minimum-expected-tests 2 --zero-tests-policy strict `
                     --results-directory $env:SQUIRIX_DYNAMIC_TEST_RESULTS --report-trx --report-trx-filename resp-handoff.trx
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -456,6 +456,7 @@ jobs:
                       $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
                       foreach ($route in $sample.groups) {
                         if ([string]::IsNullOrWhiteSpace($route.group) -or !$ids.Add($route.group) -or
+                            $route.wrongIngressReadForwards -ne 1 -or $route.wrongIngressWriteForwards -ne 1 -or
                             $route.nativeRequests -ne 2 -or $route.respRequests -ne 2 -or $route.forwards -ne 0 -or $route.redirects -ne 0) {
                           throw "Invalid direct GET/SET evidence for RF$replicas $phase group $($route.group)."
                         }

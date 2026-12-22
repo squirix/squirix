@@ -123,14 +123,15 @@ public sealed class DynamicProcessTests
     [Timeout(210_000)]
     public Task RegisterHandoffKeepsLegalHistory(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.RegisterHandoff, token);
 
-    /// <summary>Checks TLS Redis clients during a live join and the abrupt exit of a moved slot's leader.</summary>
-    /// <param name="replicaCount">The number of data members per group.</param>
-    /// <param name="token">The test cancellation token.</param>
+    /// <summary>Checks RF3 RESP reads and writes across range publication and leader loss.</summary>
     [Test]
-    [Arguments(3)]
-    [Arguments(5)]
     [Timeout(180_000)]
-    public Task RespClientRecoversAfterSlotMove(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.RespHandoff, token);
+    public Task RespClientRecoversAfterRangeMoveRf3(CancellationToken token) => RunAsync(3, Scenario.RespHandoff, token);
+
+    /// <summary>Checks RF5 RESP reads and writes across range publication and leader loss.</summary>
+    [Test]
+    [Timeout(180_000)]
+    public Task RespClientRecoversAfterRangeMoveRf5(CancellationToken token) => RunAsync(5, Scenario.RespHandoff, token);
 
     internal static Task RunWholeBalanceAsync(int replicas, bool populated, CancellationToken token) =>
         RunAsync(replicas, populated ? Scenario.PopulatedWholeBalance : Scenario.WholeBalance, token);
@@ -144,7 +145,7 @@ public sealed class DynamicProcessTests
         var nodes = new DynamicProcessNode[replicaCount];
         try
         {
-            int? diagnosticSlot = scenario is Scenario.RegisterHandoff or Scenario.RespHandoff or Scenario.Documentation or Scenario.JoinAndTargetLoss
+            int? diagnosticSlot = scenario is Scenario.RegisterHandoff or Scenario.JoinAndTargetLoss
                 ? DynamicRegisterHandoff.MovingSlot
                 : null;
             for (var index = 0; index < nodes.Length; index++)
@@ -152,7 +153,7 @@ public sealed class DynamicProcessTests
                 var node = new DynamicProcessNode(
                     string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario == Scenario.RegisterHandoff)
                 {
-                    AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion or Scenario.ActiveDiskLoss,
+                    AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion or Scenario.ActiveDiskLoss or Scenario.RespHandoff or Scenario.Documentation or Scenario.LargeTransfer,
                     RebalanceDiagnosticSlot = diagnosticSlot,
                 };
                 nodes[index] = node;

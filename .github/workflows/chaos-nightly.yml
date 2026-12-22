@@ -138,7 +138,7 @@ jobs:
                       'CandidateRestoresMovedSlot(3)', 'CandidateRestoresMovedSlot(5)', 'CatalogQuorumLossFencesAdmission',
                       'DataQuorumLossKeepsCatalogAdmission', 'ReplacedMetadataVoterKeepsAdmission',
                       'RegisterHandoffKeepsLegalHistory(3)', 'RegisterHandoffKeepsLegalHistory(5)',
-                      'RespClientRecoversAfterSlotMove(3)', 'RespClientRecoversAfterSlotMove(5)'
+                      'RespClientRecoversAfterRangeMoveRf3', 'RespClientRecoversAfterRangeMoveRf5'
                     )
                   }
                   foreach ($suite in $expected.Keys) {

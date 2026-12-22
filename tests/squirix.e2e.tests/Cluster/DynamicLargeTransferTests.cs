@@ -18,13 +18,13 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
-/// <summary>Transfers and reads one populated slot whose acknowledged data exceed a closed group snapshot.</summary>
+/// <summary>Transfers and reads a populated range whose acknowledged data exceed a closed group snapshot.</summary>
 public sealed class DynamicLargeTransferTests
 {
     private const string Markers = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.-";
     private const int ValueBytes = 1024 * 1024;
 
-    /// <summary>Every large value and deadline survives bounded slot movement and physical target-leader loss.</summary>
+    /// <summary>Every large value and deadline survives bounded range movement and physical target-leader loss.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
@@ -52,9 +52,11 @@ public sealed class DynamicLargeTransferTests
             [],
             token);
         _ = await Assert.That(beforeSeed.Found).IsFalse();
+        var deadlines = new DateTime[Markers.Length];
         try
         {
             await SeedAsync(cache, token);
+            await VerifyValuesAsync(cache, deadlines, token);
         }
         catch (Exception error) when (error is SquirixTransportException or CommitOutcomeUnknownException)
         {
@@ -67,10 +69,19 @@ public sealed class DynamicLargeTransferTests
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var started = Stopwatch.GetTimestamp();
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
-        var (target, epoch, _) = await ReadCompletedOwnershipAsync(joined.Uri, oldEpoch + 1, token);
+        await DynamicWholeBalanceTests.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
+        var (target, epoch, voters) = await ReadCompletedOwnershipAsync(joined.Uri, oldEpoch + 2, token);
         var movedAfter = Stopwatch.GetElapsedTime(started);
+        _ = await Assert.That(epoch).IsEqualTo(oldEpoch + 2);
         _ = await Assert.That(target).IsNotEqualTo(source);
-        await VerifyValuesAsync(cache, token);
+        _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        for (var index = 1; index < Markers.Length; index++)
+        {
+            var owner = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, Key(index), 1, token);
+            _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((target, epoch)).Because(Key(index));
+        }
+
+        await VerifyValuesAsync(cache, deadlines, token);
 
         var (victim, term) = await DynamicTopologyProbe.FindLeaderAsync(joined.Uri, Key(0), epoch, null, token);
         var failed = victim == joined.Uri ? joined : Array.Find(processes, process => process.Uri == victim);
@@ -90,11 +101,11 @@ public sealed class DynamicLargeTransferTests
             token);
         var recoveredAfter = Stopwatch.GetElapsedTime(faultAt);
         _ = await Assert.That(recovered.Found).IsTrue();
-        await VerifyValuesAsync(cache, token);
+        await VerifyValuesAsync(cache, deadlines, token);
         await SaveAsync(directory, (source, target, epoch, movedAfter), (victim, term, replacement, replacementTerm, recoveredAfter), token);
     }
 
-    private static string Key(int index) => string.Create(CultureInfo.InvariantCulture, $"item-{index:D2}{{process4193}}");
+    private static string Key(int index) => RangeProcessKeys.Moving(string.Create(CultureInfo.InvariantCulture, $"item-{index:D2}"));
 
     private static async Task ReportClockRefusalsAsync(ServerProcess[] processes)
     {
@@ -128,8 +139,6 @@ public sealed class DynamicLargeTransferTests
             var payload = new string(Markers[index], ValueBytes);
             await SetSeedEntryAsync(cache, Key(index), payload, expiration, token);
         }
-
-        await VerifyValuesAsync(cache, token);
     }
 
     private static async Task SetSeedEntryAsync(ICache<string> cache, string key, string value, CacheEntryOptions expiration, CancellationToken token)
@@ -159,7 +168,7 @@ public sealed class DynamicLargeTransferTests
         }
     }
 
-    private static async Task VerifyValuesAsync(ICache<string> cache, CancellationToken token)
+    private static async Task VerifyValuesAsync(ICache<string> cache, DateTime[] deadlines, CancellationToken token)
     {
         var expected = new char[ValueBytes];
         for (var index = 0; index < Markers.Length; index++)
@@ -168,7 +177,12 @@ public sealed class DynamicLargeTransferTests
             _ = await Assert.That(result.Found).IsTrue();
             var entry = result.Entry!;
             _ = await Assert.That(entry.ExpiresUtc).IsNotNull();
-            _ = await Assert.That(entry.ExpiresUtc!.Value).IsGreaterThan(DateTime.UtcNow);
+            var deadline = entry.ExpiresUtc!.Value;
+            _ = await Assert.That(deadline).IsGreaterThan(DateTime.UtcNow);
+            if (deadlines[index] == default)
+                deadlines[index] = deadline;
+            else
+                _ = await Assert.That(deadline).IsEqualTo(deadlines[index]).Because(Key(index));
             Array.Fill(expected, Markers[index]);
             _ = await Assert.That(expected.AsSpan().SequenceEqual(entry.Value)).IsTrue().Because(Key(index));
         }

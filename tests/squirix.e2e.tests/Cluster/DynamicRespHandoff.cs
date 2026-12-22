@@ -20,53 +20,53 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Measures one moving and one stationary key through a real Redis client's recovery.</summary>
 internal static class DynamicRespHandoff
 {
-    private const string Moving = "process4193";
-    private const string Stationary = "{dynamic-join-stationary}resp";
+    private static readonly string Moving = RangeProcessKeys.Moving("resp-moving");
+    private static readonly string Stationary = RangeProcessKeys.Retained("resp-stationary");
     private const int Pairs = 32;
 
     internal static async Task RunAsync(string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, RespHandoffTiming timing, CancellationToken token)
     {
         timing.Begin("connect and warm");
-        await using var redis = await ConnectAsync(nodes, false, token);
+        await using var redis = await ConnectAsync([nodes[0]], false, token);
         var cache = redis.GetDatabase();
         await WarmAsync(cache, "confirmed", token);
         var (sourceGroup, sourceEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Moving, 1, token);
         var (stationaryGroup, stationaryEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Stationary, 1, token);
         timing.Begin("before join samples");
-        var before = await MeasureAsync(cache, processes, null, token);
+        var before = await MeasureAsync(nodes, processes, null, token);
 
         timing.Begin("native connect");
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { nodes[0].Uri } };
         await using var sdk = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var native = await sdk.GetCacheAsync<string>("route-probes", token);
-        before["groups"] = await VerifyGroupRoutesAsync((native, cache), processes, null, (timing, "before join"), token);
+        before["groups"] = await VerifyGroupRoutesAsync((native, nodes), processes, null, (timing, "before join"), token);
         timing.Begin("prepare candidate");
-        using var candidate = new DynamicProcessNode("resp-candidate")
-        {
-            RebalanceDiagnosticSlot = nodes[0].RebalanceDiagnosticSlot,
-        };
+        using var candidate = new DynamicProcessNode("resp-candidate");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var joinTraffic = await DynamicRouteMetrics.ReadRespTrafficAsync(processes, null, token);
         timing.Begin("join candidate");
         var joinAt = Stopwatch.GetTimestamp();
         var observing = ObserveJoinAsync(cache, processes[0], sourceEpoch, token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
+        await DynamicWholeBalanceTests.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
+        DynamicProcessNode[] expanded = [.. nodes, candidate];
         ServerProcess[] members = [.. processes, joined];
         timing.Begin("wait for ownership change");
         var ((targetGroup, targetEpoch, targetVoters), observedAt, during) = await AwaitJoinAsync(observing, members);
+        _ = await Assert.That(targetEpoch).IsEqualTo(sourceEpoch + 2);
         _ = await Assert.That(targetGroup).IsNotEqualTo(sourceGroup);
         _ = await Assert.That(Array.IndexOf(targetVoters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
         timing.Begin("validate cutover");
-        var (retainedGroup, retainedEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, Stationary, stationaryEpoch, token);
-        _ = await Assert.That((retainedGroup, retainedEpoch)).IsEqualTo((stationaryGroup, stationaryEpoch));
+        var (retainedGroup, retainedEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, Stationary, stationaryEpoch + 1, token);
+        _ = await Assert.That((retainedGroup, retainedEpoch)).IsEqualTo((stationaryGroup, stationaryEpoch + 1));
         await AddJoinTrafficAsync(during, members, joinTraffic, token);
         timing.Begin("after move samples");
-        var cutover = await MeasureAsync(cache, members, null, token);
-        cutover["groups"] = await VerifyGroupRoutesAsync((native, cache), members, null, (timing, "after move"), token);
-        var (offline, recovery) = await RecoverAsync(cache, members, (joined.Uri, targetEpoch), timing, token);
+        var cutover = await MeasureAsync(expanded, members, null, token);
+        cutover["groups"] = await VerifyGroupRoutesAsync((native, expanded), members, null, (timing, "after move"), token);
+        var (offline, recovery) = await RecoverAsync((cache, expanded), members, (joined.Uri, targetEpoch), timing, token);
         timing.Begin("after exit samples");
-        var after = await MeasureAsync(cache, members, offline, token);
-        after["groups"] = await VerifyGroupRoutesAsync((native, cache), members, offline, (timing, "after exit"), token);
+        var after = await MeasureAsync(expanded, members, offline, token);
+        after["groups"] = await VerifyGroupRoutesAsync((native, expanded), members, offline, (timing, "after exit"), token);
         var result = new JsonObject
         {
             ["phases"] = timing.Snapshot(),
@@ -144,22 +144,24 @@ internal static class DynamicRespHandoff
     }
 
     private static async Task<JsonArray> VerifyGroupRoutesAsync(
-        (ICache<string> Native, IDatabase Resp) clients, ServerProcess[] members, ServerProcess? offline, (RespHandoffTiming Timing, string Phase) stage, CancellationToken token)
+        (ICache<string> Native, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, ServerProcess? offline, (RespHandoffTiming Timing, string Phase) stage, CancellationToken token)
     {
         var seed = ReferenceEquals(members[0], offline) ? members[1] : members[0];
         stage.Timing.Begin($"{stage.Phase} discover routes");
         var keys = await DynamicTopologyProbe.ReadGroupKeysAsync(seed.Uri, members.Length, token);
         var evidence = new JsonArray();
-        foreach (var (group, tag) in keys)
+        foreach (var (group, key) in keys)
         {
             stage.Timing.Begin($"{stage.Phase} group {group} Native");
-            var key = "route:{" + tag + "}";
+            var target = await LeaderNodeAsync(clients.Nodes, seed.Uri, key, token);
+            await using var directClient = await ConnectAsync([target], false, token);
+            var resp = directClient.GetDatabase();
             var value = Guid.NewGuid().ToString("N");
             _ = await Eventually.SucceedsAsync(
                 (clients.Native, Key: key), static (state, stopping) => state.Native.GetValueAsync(state.Key, stopping), TimeSpan.FromSeconds(20), [], token);
             var convergence = new JsonArray();
             if (offline == null)
-                _ = await ReadWhenAvailableAsync(clients.Resp, key, token);
+                _ = await ReadWhenAvailableAsync(resp, key, token);
 
             var (nativeDirect, nativeForwards) = await DynamicRouteMetrics.SumAsync(members, offline, token);
             await clients.Native.SetAsync(key, value, cancellationToken: token);
@@ -173,8 +175,8 @@ internal static class DynamicRespHandoff
             stage.Timing.Begin($"{stage.Phase} group {group} RESP write route");
             var before = offline == null
                 ? await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)
-                : await RouteConvergence.WaitAsync(clients.Resp, members, offline, key, null, convergence, token);
-            await ConfirmSetAsync(clients.Resp, key, value, token);
+                : await RouteConvergence.WaitAsync(resp, members, offline, key, null, convergence, token);
+            await ConfirmSetAsync(resp, key, value, token);
             var set = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
             var direct = new DynamicRouteMetrics.RespTraffic(1, 0, 0, 0, 0);
             var writeTraffic = set.Since(in before);
@@ -182,14 +184,28 @@ internal static class DynamicRespHandoff
 
             // A successful SET can precede RESP route convergence after either handoff or election.
             stage.Timing.Begin($"{stage.Phase} group {group} RESP read route");
-            var ready = await RouteConvergence.WaitAsync(clients.Resp, members, offline, key, value, convergence, token);
-            await ConfirmGetAsync(clients.Resp, key, value, token);
+            var ready = await RouteConvergence.WaitAsync(resp, members, offline, key, value, convergence, token);
+            await ConfirmGetAsync(resp, key, value, token);
             var readTraffic = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in ready);
             _ = await Assert.That(readTraffic).IsEqualTo(direct);
+            var other = Array.Find(clients.Nodes, node => node != target && node.Uri != offline?.Uri)!;
+            await using var ingress = await ConnectAsync([other], false, token);
+            var ingressBefore = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
+            await ConfirmGetAsync(ingress.GetDatabase(), key, value, token);
+            var forwarded = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in ingressBefore);
+            _ = await Assert.That(forwarded).IsEqualTo(new DynamicRouteMetrics.RespTraffic(1, 0, 1, 0, 0));
+            var forwardedValue = Guid.NewGuid().ToString("N");
+            var beforeSet = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
+            await ConfirmSetAsync(ingress.GetDatabase(), key, forwardedValue, token);
+            var forwardedSet = (await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token)).Since(in beforeSet);
+            _ = await Assert.That(forwardedSet).IsEqualTo(new DynamicRouteMetrics.RespTraffic(1, 0, 1, 0, 0));
+            await ConfirmGetAsync(resp, key, forwardedValue, token);
             JsonNode observation = new JsonObject
             {
                 ["group"] = group,
                 ["key"] = key,
+                ["wrongIngressReadForwards"] = forwarded.Forwards,
+                ["wrongIngressWriteForwards"] = forwardedSet.Forwards,
                 ["nativeRequests"] = servedDirect - nativeDirect,
                 ["respRequests"] = writeTraffic.Requests + readTraffic.Requests,
                 ["forwards"] = writeTraffic.Forwards + readTraffic.Forwards + servedForwards - nativeForwards,
@@ -250,12 +266,13 @@ internal static class DynamicRespHandoff
         IDatabase cache, ServerProcess inspection, ulong epoch, CancellationToken token)
     {
         var pace = ReadJoinPace();
-        var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection.Uri, Moving, epoch + 1, token);
+        var placement = DynamicTopologyProbe.ReadOwnershipAsync(inspection.Uri, Moving, epoch + 2, token);
         var reads = new List<double>();
         var writes = new List<double>();
         var stationaryPairs = 0;
         var stationaryRefusals = 0;
-        var unavailable = 0;
+        var readRefusals = 0;
+        var writeRefusals = 0;
         var start = Stopwatch.GetTimestamp();
         do
         {
@@ -265,18 +282,23 @@ internal static class DynamicRespHandoff
                 cache, static (client, ct) => ConfirmGetAsync(client, Stationary, "confirmed", ct), token);
             stationaryRefusals += refusedSet + refusedGet;
             stationaryPairs++;
+            bool writing = false;
             try
             {
                 var read = Stopwatch.GetTimestamp();
                 _ = await Assert.That(await cache.StringGetAsync(Moving).WaitAsync(token)).IsEqualTo((RedisValue)"confirmed");
                 reads.Add(Stopwatch.GetElapsedTime(read).TotalMilliseconds);
+                writing = true;
                 var write = Stopwatch.GetTimestamp();
                 _ = await Assert.That(await cache.StringSetAsync(Moving, "confirmed").WaitAsync(token)).IsTrue();
                 writes.Add(Stopwatch.GetElapsedTime(write).TotalMilliseconds);
             }
-            catch (Exception error) when (IsTransition(error))
+            catch (RedisServerException refusal) when (IsSlotRefusal(refusal))
             {
-                unavailable++;
+                if (writing)
+                    writeRefusals++;
+                else
+                    readRefusals++;
             }
 
             await Task.Delay(pace, TimeProvider.System, token);
@@ -297,7 +319,10 @@ internal static class DynamicRespHandoff
             ["paceMs"] = pace.TotalMilliseconds,
             ["movingReads"] = reads.Count,
             ["movingWrites"] = writes.Count,
-            ["movingRetries"] = unavailable,
+            ["movingRetries"] = readRefusals + writeRefusals,
+            ["movingReadRefusals"] = readRefusals,
+            ["movingWriteRefusals"] = writeRefusals,
+            ["latencyScope"] = "successful-attempt",
             ["movingReadsP99Ms"] = reads[(((reads.Count * 99) + 99) / 100) - 1],
             ["movingWritesP99Ms"] = writes[(((writes.Count * 99) + 99) / 100) - 1],
             ["movingWritesPerSecond"] = writes.Count / Stopwatch.GetElapsedTime(start, observedAt).TotalSeconds,
@@ -334,17 +359,28 @@ internal static class DynamicRespHandoff
         samples["forwards"] = traffic.Forwards;
         samples["askReplies"] = traffic.AskReplies;
         samples["askingRequests"] = traffic.AskingRequests;
-        _ = await Assert.That(traffic.Forwards).IsEqualTo(0L);
+        _ = await Assert.That(traffic.Forwards).IsLessThanOrEqualTo(traffic.Requests);
+        _ = await Assert.That((traffic.Redirects, traffic.AskReplies, traffic.AskingRequests)).IsEqualTo((0L, 0L, 0L));
     }
 
-    private static async Task<JsonObject> MeasureAsync(IDatabase cache, ServerProcess[] members, ServerProcess? offline, CancellationToken token)
+    private static async Task<DynamicProcessNode> LeaderNodeAsync(DynamicProcessNode[] nodes, Uri observer, string key, CancellationToken token)
     {
-        // Confirm the paths with reads so warm-up cannot repeat a mutation with an unknown outcome.
-        var (moving, _) = await ReadWhenAvailableAsync(cache, Moving, token);
-        var (stationary, _) = await ReadWhenAvailableAsync(cache, Stationary, token);
+        var (leader, _) = await DynamicTopologyProbe.FindLeaderAsync(observer, key, 1, null, token);
+        return Array.Find(nodes, node => node.Uri == leader) ?? ThrowUnknownNode();
+    }
+
+    private static DynamicProcessNode ThrowUnknownNode() => throw new InvalidOperationException("The range leader is outside the deployment.");
+
+    private static async Task<JsonObject> MeasureAsync(DynamicProcessNode[] nodes, ServerProcess[] members, ServerProcess? offline, CancellationToken token)
+    {
+        var observer = E2EThrowHelper.Required(Array.Find(members, process => process != offline), "No topology observer survived.");
+        await using var movingClient = await ConnectAsync([await LeaderNodeAsync(nodes, observer.Uri, Moving, token)], false, token);
+        await using var stationaryClient = await ConnectAsync([await LeaderNodeAsync(nodes, observer.Uri, Stationary, token)], false, token);
+        // Keep discovery and connection establishment outside the direct samples.
+        var (moving, _) = await ReadWhenAvailableAsync(movingClient.GetDatabase(), Moving, token);
+        var (stationary, _) = await ReadWhenAvailableAsync(stationaryClient.GetDatabase(), Stationary, token);
         _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
         _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
-        var observer = E2EThrowHelper.Required(Array.Find(members, process => process != offline), "No topology observer survived.");
         var routesBefore = await DescribeMeasuredRoutesAsync(observer.Uri, token);
         var before = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, token);
         var reads = new double[Pairs];
@@ -356,6 +392,7 @@ internal static class DynamicRespHandoff
         var start = Stopwatch.GetTimestamp();
         for (var i = 0; i < Pairs; i++)
         {
+            var cache = ((i & 1) == 0 ? movingClient : stationaryClient).GetDatabase();
             var key = (i & 1) == 0 ? Moving : Stationary;
             var (write, refusedWrite) = await MeasureCommandAsync(
                 (Cache: cache, Key: key), static (state, ct) => ConfirmSetAsync(state.Cache, state.Key, "confirmed", ct), window.Token);
@@ -375,6 +412,7 @@ internal static class DynamicRespHandoff
         Array.Sort(writes);
         return new JsonObject
         {
+            ["latencyScope"] = "successful-attempt",
             ["reads"] = Pairs,
             ["writes"] = Pairs,
             ["readRefusals"] = readRefusals,
@@ -435,8 +473,9 @@ internal static class DynamicRespHandoff
         string.Equals(error.Message, "TRYAGAIN Slot transfer or election in progress", StringComparison.Ordinal);
 
     private static async Task<(ServerProcess Offline, JsonObject Evidence)> RecoverAsync(
-        IDatabase cache, ServerProcess[] members, (Uri Inspection, ulong Epoch) placement, RespHandoffTiming timing, CancellationToken token)
+        (IDatabase Cache, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, (Uri Inspection, ulong Epoch) placement, RespHandoffTiming timing, CancellationToken token)
     {
+        var cache = clients.Cache;
         timing.Begin("locate leader");
         var (victim, term) = await DynamicTopologyProbe.FindLeaderAsync(placement.Inspection, Moving, placement.Epoch, null, token);
         var offline = Array.Find(members, process => process.Uri == victim) ?? ThrowUnknownLeader();
@@ -455,7 +494,9 @@ internal static class DynamicRespHandoff
         _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
         _ = await Assert.That(newTerm).IsGreaterThan(term);
         timing.Begin("restore direct routes");
-        var redirects = await ConfirmDirectRoutesAsync(cache, members, offline, token);
+        await using var movingClient = await ConnectAsync([await LeaderNodeAsync(clients.Nodes, survivor, Moving, token)], false, token);
+        await using var stationaryClient = await ConnectAsync([await LeaderNodeAsync(clients.Nodes, survivor, Stationary, token)], false, token);
+        var redirects = await ConfirmDirectRoutesAsync((movingClient.GetDatabase(), stationaryClient.GetDatabase()), members, offline, token);
         return (offline, new JsonObject
         {
             ["directRoutesMs"] = Stopwatch.GetElapsedTime(start).TotalMilliseconds,
@@ -469,7 +510,7 @@ internal static class DynamicRespHandoff
         });
     }
 
-    private static async Task<long> ConfirmDirectRoutesAsync(IDatabase cache, ServerProcess[] members, ServerProcess offline, CancellationToken token)
+    private static async Task<long> ConfirmDirectRoutesAsync((IDatabase Moving, IDatabase Stationary) clients, ServerProcess[] members, ServerProcess offline, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(10));
@@ -478,8 +519,8 @@ internal static class DynamicRespHandoff
         var consecutive = 0;
         while (consecutive < 2)
         {
-            var (moving, _) = await ReadWhenAvailableAsync(cache, Moving, limit.Token);
-            var (stationary, _) = await ReadWhenAvailableAsync(cache, Stationary, limit.Token);
+            var (moving, _) = await ReadWhenAvailableAsync(clients.Moving, Moving, limit.Token);
+            var (stationary, _) = await ReadWhenAvailableAsync(clients.Stationary, Stationary, limit.Token);
             _ = await Assert.That(moving).IsEqualTo((RedisValue)"confirmed");
             _ = await Assert.That(stationary).IsEqualTo((RedisValue)"confirmed");
             var current = await DynamicRouteMetrics.ReadRespTrafficAsync(members, offline, limit.Token);
@@ -502,13 +543,10 @@ internal static class DynamicRespHandoff
 
     private static bool IsTransition(Exception error) =>
         error is RedisConnectionException or RedisTimeoutException ||
-        (error is RedisServerException &&
-         (error.Message.StartsWith("TRYAGAIN", StringComparison.Ordinal) ||
-          (error.Message.StartsWith("Key has MOVED to Endpoint ", StringComparison.Ordinal) &&
-           error.Message.Contains("CommandFlags.NoRedirect", StringComparison.Ordinal))));
+        (error is RedisServerException refusal && IsSlotRefusal(refusal));
 
     private static ServerProcess ThrowUnknownLeader() =>
-        throw new InvalidOperationException("The moved slot leader was not provisioned.");
+        throw new InvalidOperationException("The moved range leader was not provisioned.");
 
     private static Task SaveAsync(string directory, int replicas, JsonObject evidence, CancellationToken token)
     {
