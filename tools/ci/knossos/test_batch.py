@@ -18,7 +18,7 @@ def save(path, content):
         records = []
         for key, value, start, end, _, (client, operation, _, _, _) in content["writes"]:
             call = dict(Number=1, Cache=content["namespace"], Key=key, Operation=operation, Endpoint="localhost:1",
-                        Asking=False, Start=start, End=end, Outcome="ok", Error=None)
+                        Asking=False, Group="group", Term=1, Start=start, End=end, Outcome="ok", Error=None)
             records.append(dict(Client=str(UUID(client)), Operation=operation, Key=key, Value=value, Count=1, Attempts=[call]))
         save(path.with_name(path.name + ".attempts.json"), records)
 
@@ -82,6 +82,10 @@ def fixture(root, replicas):
                 add(history, key, rf, 1, write=True, value=2)
                 add(history, key, rf, 2, value=2)
             save(folder / (name + ".history.json"), history)
+            save(folder / (name + ".effects.json"), [
+                dict(Group="group", Index=i, Term=1, Operation=row[-1][1], Key=row[0], Value=row[1], Receipt="0100000000")
+                for i, row in enumerate(history["writes"], 1)
+            ])
 
 
 class BatchTests(unittest.TestCase):
@@ -138,6 +142,20 @@ class BatchTests(unittest.TestCase):
                 data = json.loads(path.read_bytes())
                 change(data)
                 save(path, data)
+                with self.assertRaises(ValueError):
+                    collect(root, 3, SHA, new_report())
+
+    def test_effect_corruption_blocks_batch(self):
+        for change in (lambda rows: rows.pop(), lambda rows: rows.append(dict(rows[0], Index=100)),
+                       lambda rows: rows[0].update(Term=2), lambda rows: rows[0].update(Value=99),
+                       lambda rows: rows[0].update(Receipt="0000000000")):
+            with TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, 3)
+                path = root / "dynamic-handoff/3-replicas-handoff.effects.json"
+                rows = json.loads(path.read_bytes())
+                change(rows)
+                save(path, rows)
                 with self.assertRaises(ValueError):
                     collect(root, 3, SHA, new_report())
 

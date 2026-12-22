@@ -319,6 +319,9 @@ internal static class DynamicRegisterHandoff
         {
             await DynamicProcessNode.DisposeStartedAsync(starting);
         }
+
+        var volumes = Array.ConvertAll(cluster.Nodes, node => Path.Join(cluster.Directory, node.NodeId));
+        await RegisterEffects.VerifyAsync(prefix + ".effects.json", volumes, registers.History, token);
     }
 
     private static async Task VerifyRestartedKeyAsync(

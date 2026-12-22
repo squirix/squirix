@@ -82,6 +82,26 @@ def attempts(path, history):
     return rows
 
 
+def check_effects(history, records, effects):
+    pending = {row[-1][1]: (row, record["Attempts"]) for row, record in zip(history["writes"], records)}
+    require(len(pending) == len(history["writes"]), "duplicate register mutation identity")
+    positions = set()
+    for effect in effects:
+        position = effect["Group"], effect["Index"]
+        require(position not in positions and type(position[1]) is int and position[1] > 0 and
+                type(effect["Term"]) is int and effect["Term"] > 0, "invalid committed position")
+        positions.add(position)
+        operation = effect["Operation"]
+        require(operation in pending, "unknown or repeated committed SET")
+        row, calls = pending.pop(operation)
+        # ReplicaOutcomeCodec.Applied contains the success flag and zero bytes of previous value.
+        require(row[-1][4] != "fail" and (effect["Key"], effect["Value"]) == (row[0], row[1]) and
+                type(effect["Value"]) is int and effect["Receipt"] == "0100000000", "wrong committed SET or receipt")
+        require(any(call["Outcome"] in ("ok", "info") and call["Group"] == effect["Group"] and
+                    call["Term"] == effect["Term"] for call in calls), "no matching SET attempt on committed leader")
+    require(all(not row[4] for row, _ in pending.values()), "missing acknowledged SET")
+
+
 def handoff(folder, replicas):
     prefix = folder / f"{replicas}-replicas-handoff"
     path = prefix.with_suffix(".history.json")
@@ -89,7 +109,9 @@ def handoff(folder, replicas):
     history = parse(raw)
     before_path = prefix.with_suffix(".before-restart.history.json")
     before = parse(before_path.read_bytes())
-    require(attempts(before_path, before) == attempts(path, history)[:len(before["writes"])],
+    records = attempts(path, history)
+    check_effects(history, records, parse(prefix.with_suffix(".effects.json").read_bytes()))
+    require(attempts(before_path, before) == records[:len(before["writes"])],
             "pre-restart SET attempts diverged")
     restart = parse(prefix.with_suffix(".restart.json").read_bytes())
     fault = parse(prefix.with_suffix(".fault.json").read_bytes())
