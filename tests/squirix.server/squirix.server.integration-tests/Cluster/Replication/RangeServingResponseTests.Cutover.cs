@@ -43,6 +43,8 @@ public sealed partial class RangeServingResponseTests
         var left = Parent with { End = split };
         var right = Parent with { Id = Guid.NewGuid(), Start = split };
         var moving = first < second ? left : right;
+        // Both routes start on the same group, but an atomic operation needs one range.
+        var companion = FindCompanion(moving);
         var successor = moving with { Id = Guid.NewGuid(), Owner = Target, Epoch = 2 };
         var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [moving], [successor]);
         var identity = RangeHandoffProof.Identity(Cluster, change);
@@ -54,21 +56,25 @@ public sealed partial class RangeServingResponseTests
         await target.OpenAsync([], token);
         _ = await Assert.That(trace.Serve(Cache, Key, Source, 1)).IsTrue();
         _ = await Assert.That(trace.Serve(Cache, stationary, Source, 1)).IsTrue();
+        _ = await Assert.That(trace.Serve(Cache, companion, Source, 1)).IsTrue();
         await source.ApplySetAsync(source.Set(stationary, 9), 1, 0, token);
+        await source.ApplySetAsync(source.Set(companion, 10), 2, 0, token);
         if (hit)
-            await source.ApplySetAsync(source.Set(Key, 11), 2, 0, token);
+            await source.ApplySetAsync(source.Set(Key, 11), 3, 0, token);
         Decide(new(RangeCatalogAction.Reserve, state.Revision, change));
         var stale = state;
-        var atomic = source.Atomic(stationary, hit ? 2 : 1);
+        var crossRange = source.Atomic(stationary, hit ? 2 : 1);
+        _ = await Assert.That(() => source.Participant.PrepareMutation(crossRange)).Throws<ServerCallException>();
+        var atomic = source.Atomic(companion, hit ? 2 : 1);
         _ = source.Participant.PrepareMutation(atomic);
-        _ = await Assert.That(trace.InvokeRead(Cache, Key, "held", 3)).IsTrue();
-        _ = await Assert.That(trace.InvokeRead(Cache, Key, "delayed", 3)).IsTrue();
+        _ = await Assert.That(trace.InvokeRead(Cache, Key, "held", 4)).IsTrue();
+        _ = await Assert.That(trace.InvokeRead(Cache, Key, "delayed", 4)).IsTrue();
         var rounds = new ReplicaReadIndexRound(source.Term, 3, 0);
         var confirmed = rounds.ConfirmAsync(source.Index, static i => i, static _ => { }, token);
         var reply = await source.HeartbeatAsync(token);
         rounds.Observe(rounds.Ticket(), 1, reply);
         var index = await confirmed;
-        var held = Write(Source, source.Term, 1, 4, index, "held", null);
+        var held = Write(Source, source.Term, 1, 5, index, "held", null);
         var delayed = held with { Operation = "delayed" };
         var prior = source.Lookup(Key, token);
         _ = await Assert.That(prior).IsEqualTo(hit ? "11" : null);
@@ -86,18 +92,19 @@ public sealed partial class RangeServingResponseTests
         _ = await Assert.That(trace.Fence(Cache, Key, Source, 1)).IsTrue();
         await source.ElectAsync(2, token);
         _ = await Assert.That(trace.Acknowledge(pending)).IsFalse();
-        _ = await Assert.That(source.Prefix.Image.Receipts.Length).IsEqualTo(hit ? 2 : 1);
+        _ = await Assert.That(source.Prefix.Image.Receipts.Length).IsEqualTo(hit ? 3 : 2);
         _ = await Assert.That(source.Lookup(Key, token)).IsEqualTo(prior);
         var start = source.Index;
         var retry = atomic with { Term = source.Term, LogIndex = start + 1 };
         _ = await Assert.That(() => source.Participant.PrepareMutation(retry)).Throws<ServerCallException>();
+        _ = await Assert.That(source.Lookup(companion, token)).IsEqualTo("10");
         _ = await Assert.That(source.Lookup(stationary, token)).IsEqualTo("9");
         _ = await Assert.That(source.Lookup(Key, token)).IsEqualTo(prior);
         var blocked = source.Set(Key, 14);
         _ = await Assert.That(() => source.Participant.PrepareMutation(blocked)).Throws<ServerCallException>();
-        var denied = Write(Source, source.Term, 1, 5, blocked.LogIndex, blocked.OperationId, "14");
+        var denied = Write(Source, source.Term, 1, 6, blocked.LogIndex, blocked.OperationId, "14");
         _ = await Assert.That(trace.Apply(denied, Voters[2], Votes(denied))).IsFalse();
-        var allowed = await source.ApplySetAsync(source.Set(stationary, 15), 6, 1, token);
+        var allowed = await source.ApplySetAsync(source.Set(stationary, 15), 7, 1, token);
         _ = await Assert.That(source.Index).IsEqualTo(start + 1);
         _ = await Assert.That(source.Lookup(stationary, token)).IsEqualTo("15");
         _ = await Assert.That(trace.Acknowledge(allowed with { Ordinal = 0 })).IsFalse();
@@ -117,7 +124,7 @@ public sealed partial class RangeServingResponseTests
         var publication = await target.TransferAsync(RangeHandoffProgress.ParticipantStep(state, identity, freeze, activation), token);
         _ = await Assert.That(Covers(target.Prefix, Key)).IsTrue();
         _ = await Assert.That(trace.Serve(Cache, Key, Target, successor.Epoch)).IsTrue();
-        var overwrite = await target.ApplySetAsync(target.Set(Key, 17), 7, 0, token);
+        var overwrite = await target.ApplySetAsync(target.Set(Key, 17), 8, 0, token);
         _ = await Assert.That(trace.InvokeRead(Cache, Key, "fresh", overwrite.Sequence + 1)).IsTrue();
         var fresh = rounds.ConfirmAsync(source.Index, static i => i, static _ => { }, token);
         var retire = await source.TransferAsync(RangeHandoffProgress.ParticipantStep(state, identity, freeze, publication), token);
@@ -127,6 +134,8 @@ public sealed partial class RangeServingResponseTests
         mirror = stale;
         _ = await Assert.That(mirror.Revision).IsLessThan(state.Revision);
         _ = await Assert.That(mirror.Ranges!.Routes.AsSpan().Contains(moving)).IsTrue();
+        _ = await Assert.That(target.Lookup(companion, token)).IsEqualTo("10");
+        _ = await Assert.That(source.Lookup(companion, token)).IsNull();
         _ = await Assert.That(source.Lookup(Key, token)).IsNull();
         _ = await Assert.That(source.Prefix.Covers(Cluster, index, 1, held.Term, Cache, Key)).IsFalse();
         _ = await Assert.That(Covers(source.Prefix, Key)).IsFalse();
@@ -153,6 +162,19 @@ public sealed partial class RangeServingResponseTests
                 throw new InvalidDataException("Rejected catalog transition.");
             state = mirror = next;
         }
+    }
+
+    private static string FindCompanion(RangeRoute route)
+    {
+        for (var i = 0; i < 1024; i++)
+        {
+            var key = "companion-" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var hash = RangePartitioner.Hash(key);
+            if (route.Start <= hash && hash < route.End)
+                return key;
+        }
+
+        throw new InvalidOperationException("Expected a second key in the moving range.");
     }
 
     private static CatalogCheckpoint ResponseCatalog(RangeRoute left, RangeRoute right)
@@ -297,10 +319,10 @@ public sealed partial class RangeServingResponseTests
                 ReplicaCacheApplier.EncodeEntry(value), ReplicaOutcomeCodec.Applied, 0, time.UtcTicks, 0);
         }
 
-        internal ReplicaLogRecord Atomic(string stationary, int count)
+        internal ReplicaLogRecord Atomic(string member, int count)
         {
-            var record = Set(stationary, 0);
-            var keys = ReplicaAtomicRemove.ValidateKeys([stationary, Key]);
+            var record = Set(member, 0);
+            var keys = ReplicaAtomicRemove.ValidateKeys([member, Key]);
             var payload = ReplicaAtomicRemove.EncodeKeys(keys);
             return record with
             {
