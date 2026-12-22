@@ -181,7 +181,8 @@ internal sealed partial class ReplicaNetworkFaults
 
             foreach (var entry in batch.Entries)
             {
-                if (Same(ReplicaLogCodec.DecodeBorrowed(entry.Payload)?.OperationId, _operation))
+                if (!ReplicaEntryPolicy.IsControlRecord(entry.PayloadSpan) &&
+                    Same(RangeMutationCodec.ReadData(in entry)?.OperationId, _operation))
                 {
                     return _intercepted.TrySetResult(entry) && _learner != null
                         ? Task.FromException<FollowerLogAppendResult?>(new IOException("The learner suffix was interrupted before the first append."))

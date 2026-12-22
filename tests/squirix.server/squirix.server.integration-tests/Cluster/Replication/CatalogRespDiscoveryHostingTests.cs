@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -10,6 +11,7 @@ using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
@@ -21,9 +23,12 @@ using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElection
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
-/// <summary>Exercises the published topology through a real Redis cluster client.</summary>
+/// <summary>Verifies native range discovery and single-ingress RESP routing across a data election.</summary>
+[NotInParallel]
 public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
 {
+    private const string Refusal = "ERR Redis Cluster discovery is unavailable for range routing";
+
     /// <summary>A warmed TLS Redis client keeps two co-located groups routed independently when only one copy fails.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
@@ -34,7 +39,7 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var ownedIdentity = identity!;
         var cluster = new Guid(237, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        var manifest = new GenesisManifest(1, cluster, [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+        var manifest = RangeHostingManifest.Create(cluster, [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
         using var firstDirectory = new TempDirectory("resp-catalog-first");
         using var secondDirectory = new TempDirectory("resp-catalog-second");
         using var thirdDirectory = new TempDirectory("resp-catalog-third");
@@ -48,11 +53,13 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
             await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, token, configuration: (firstResp, null, null, null));
             await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, token, configuration: (secondResp, null, null, null));
             var view = first.Services.Require<CatalogHostState>();
-            await view.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
-            await DynamicTopologyProbe.WaitForServingGroupsAsync(nodes[0].Uri, 3, token);
-            await using var client = await ConnectRedisAsync(firstResp, token);
-            await VerifyRedisAsync(client, firstResp, token);
+            await view.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+            await VerifyNativeAsync(manifest, token);
             var (moving, stationary) = await CoLocatedGroupsAsync(nodes[0].Uri, token);
+            var ingress = moving.Leader == nodes[0].Uri ? secondResp : firstResp;
+            await VerifyPipelineAsync(ingress, null, token);
+            await using var client = await ConnectRedisAsync(ingress, token);
+            await VerifyRedisAsync(client, ingress, token);
             var database = client.GetDatabase();
             _ = await Assert.That(await database.StringSetAsync(moving.Key, "moving-group").WaitAsync(token)).IsTrue();
             _ = await Assert.That(await database.StringSetAsync(stationary.Key, "stationary-group").WaitAsync(token)).IsTrue();
@@ -65,6 +72,7 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
             stationary = await ConfirmOwnerAsync(nodes[0].Uri, stationary, token);
             await FailOneReplicaAsync(owner, moving, token);
             await VerifyIndependentRoutesAsync(database, nodes[2].Uri, (moving, stationary), token);
+            await VerifyPipelineAsync(thirdResp, null, token);
         }
         finally
         {
@@ -72,23 +80,108 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
         }
     }
 
-    internal static async Task<(GroupRoute Moving, GroupRoute Stationary)> CoLocatedGroupsAsync(Uri seed, CancellationToken token)
+    /// <summary>Routing metadata remains private both before and after a real TLS connection authenticates.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task AuthenticatedIngressRejectsDiscovery(CancellationToken token)
     {
-        string[] keys = ["redis-group-1", "redis-group-3", "redis-group-2"];
-        var routes = new GroupRoute[keys.Length];
-        for (var index = 0; index < keys.Length; index++)
+        var ports = new HeldPort[6];
+        try
         {
-            var key = keys[index];
-            var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, key, 1, token);
-            var (leader, term) = await DynamicTopologyProbe.FindLeaderAsync(seed, key, epoch, null, token);
-            var route = new GroupRoute(key, group, epoch, leader, term);
-            for (var prior = 0; prior < index; prior++)
+            for (var i = 0; i < ports.Length; i++)
+                ports[i] = ListenPortPool.IntegrationTests.HoldPort();
+            Squirix.Server.TestKit.ClusterNode[] nodes = [new("n1", ports[0].HttpUri), new("n2", ports[1].HttpUri), new("n3", ports[2].HttpUri)];
+            var addresses = new Uri[3];
+            for (var i = 0; i < addresses.Length; i++)
             {
-                if (routes[prior].Leader == leader && !string.Equals(routes[prior].Group, group, StringComparison.Ordinal))
-                    return (routes[prior], route);
+                addresses[i] = new UriBuilder(ports[i + 3].HttpUri) { Scheme = "rediss" }.Uri;
+                ports[i + 3].Dispose();
             }
 
-            routes[index] = route;
+            var credentials = TestJwtHelper.CreateRandomCredentials();
+            var password = TestJwtHelper.CreateBearerToken(credentials);
+            using var directory = new TempDirectory("resp-auth-discovery");
+            await using var cluster = TestCluster<ClusterStartOptions>.CreateDynamic(nodes, addresses);
+            _ = await cluster.StartAllAsync(node => new ClusterStartOptions
+            {
+                ReplicaCount = 3,
+                AutomaticFailoverEnabled = true,
+                QuorumReadsEnabled = true,
+                Security = TestNodeSecurityOptions.FromJwtCredentials(credentials),
+                DataDir = Path.Join(directory, node),
+            }, cancellationToken: token);
+            _ = await DynamicTopologyProbe.ReadInitialMapAsync(nodes[0].Uri, 3, token, password);
+            await VerifyPipelineAsync(addresses[0], password, token);
+        }
+        finally
+        {
+            foreach (var port in ports)
+                port?.Return();
+        }
+    }
+
+    private static async Task VerifyPipelineAsync(Uri endpoint, string? password, CancellationToken token)
+    {
+        await using var socket = await RespSocketProbe.ConnectAsync(endpoint, token);
+        string[][] commands =
+        [
+            ["CLUSTER", "SLOTS"], ["CLUSTER", "SHARDS"], ["CLUSTER", "NODES"], ["CLUSTER", "INFO"],
+            ["CLUSTER", "KEYSLOT", "private{key}"], ["CLUSTER", "MYID"], ["aSkInG"], ["PING"],
+        ];
+        if (password != null)
+        {
+            var unauthenticated = await socket.SendPipelineAsync(commands, token);
+            foreach (var response in unauthenticated)
+                _ = await Assert.That(response).IsEqualTo("-NOAUTH Authentication required.");
+
+            _ = await Assert.That(await socket.SendAsync(token, "AUTH", "default", password)).IsEqualTo("+OK");
+        }
+
+        var replies = await socket.SendPipelineAsync(commands, token);
+        for (var i = 0; i < commands.Length - 1; i++)
+            _ = await Assert.That(replies[i]).IsEqualTo("-" + Refusal);
+        _ = await Assert.That(replies[^1]).IsEqualTo("+PONG");
+    }
+
+    private static async Task VerifyNativeAsync(GenesisManifest manifest, CancellationToken token)
+    {
+        var seed = manifest.Voters[0].NativeAddress;
+        var map = await DynamicTopologyProbe.ReadInitialMapAsync(seed, 3, token);
+        _ = await Assert.That(map.Cluster).IsEqualTo(manifest.ClusterId.ToString("N"));
+        using var channel = new PublicBinaryChannel(seed);
+        var topology = await new CacheWireClient(channel).ReadTopologyAsync(2, token);
+        _ = await Assert.That(topology.Version).IsEqualTo(2U);
+        _ = await Assert.That(topology.Nodes.Count).IsEqualTo(3);
+        foreach (var voter in manifest.Voters)
+        {
+            var node = topology.Nodes.Find(item => item.NodeId == voter.NodeId);
+            _ = await Assert.That(node).IsNotNull();
+            _ = await Assert.That(node!.NativeAddress).IsEqualTo(voter.NativeAddress.AbsoluteUri);
+            _ = await Assert.That(node.RespAddress).IsEqualTo(voter.RespAddress.AbsoluteUri);
+        }
+
+        foreach (var range in map.Ownership)
+        {
+            var group = topology.Groups.Find(item => item.GroupId == range.Group);
+            _ = await Assert.That(group).IsNotNull();
+            _ = await Assert.That(group!.LeaderTerm).IsGreaterThanOrEqualTo(2UL);
+            _ = await Assert.That(group.LeaderNodeId == manifest.Voters[0].NodeId || group.LeaderNodeId == manifest.Voters[1].NodeId).IsTrue();
+        }
+    }
+
+    internal static async Task<(GroupRoute Moving, GroupRoute Stationary)> CoLocatedGroupsAsync(Uri seed, CancellationToken token)
+    {
+        var keys = await DynamicTopologyProbe.ReadGroupKeysAsync(seed, 3, token);
+        var routes = new Dictionary<Uri, GroupRoute>();
+        foreach (var (expected, key) in keys)
+        {
+            var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, key, 1, token);
+            _ = await Assert.That(group).IsEqualTo(expected);
+            var (leader, term) = await DynamicTopologyProbe.FindLeaderAsync(seed, key, epoch, null, token);
+            var route = new GroupRoute(key, group, epoch, leader, term);
+            if (routes.TryGetValue(leader, out var prior))
+                return (prior, route);
+            routes.Add(leader, route);
         }
 
         throw new InvalidOperationException("Three data groups on two live nodes must share a physical primary.");
@@ -129,11 +222,13 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
     private static async Task VerifyRedisAsync(ConnectionMultiplexer client, Uri seed, CancellationToken token)
     {
         var server = client.GetServer(seed.Host, seed.Port);
-        _ = await Assert.That(server.ServerType).IsEqualTo(ServerType.Cluster);
-        var slots = (RedisResult[]?)await server.ExecuteAsync("CLUSTER", "SLOTS").WaitAsync(token) ?? [];
-        _ = await Assert.That(slots.Length).IsEqualTo(3);
-        var shards = (RedisResult[]?)await server.ExecuteAsync("CLUSTER", "SHARDS").WaitAsync(token) ?? [];
-        _ = await Assert.That(shards.Length).IsBetween(1, 2);
+        _ = await Assert.That(server.ServerType).IsEqualTo(ServerType.Standalone);
+        foreach (var command in new[] { "SLOTS", "SHARDS", "NODES", "INFO" })
+        {
+            var failure = await NodeAsyncAssert.ThrowsAsync<RedisServerException>(
+                server.ExecuteAsync("CLUSTER", command), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(failure.Message).IsEqualTo(Refusal);
+        }
         var database = client.GetDatabase();
         _ = await Assert.That(await database.StringSetAsync("redis{catalog}", "discovered").WaitAsync(token)).IsTrue();
         _ = await Assert.That((await database.StringGetAsync("redis{catalog}").WaitAsync(token)).ToString()).IsEqualTo("discovered");

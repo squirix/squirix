@@ -17,6 +17,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -37,7 +38,7 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
         using var volumes = new TempDirectory("catalog-interrupted-learner");
-        var genesis = new GenesisManifest(1, Guid.NewGuid(), [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
+        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
         var applicant = CatalogElectionHostingTests.Voter(peers[3], 4);
         var path = Path.Join(volumes, "genesis.json");
         var network = new ReplicaNetworkFaults();
@@ -50,9 +51,9 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
             var originals = (First: a, Second: b);
             var endpoints = (First: nodes[0].Uri, Second: nodes[1].Uri);
             var catalog = a.Services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
-            var firstRange = catalog.Current!.Slots!.Ranges[0];
-            install.Arm(firstRange.GroupId);
+            await catalog.WaitUntilAsync(static state => state.Current?.Ranges?.Revision > 0, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+            var firstRange = catalog.Current!.Ranges!.Routes[0];
+            install.Arm(firstRange.Owner);
             var snapshotKey = CatalogElectionHostingTests.KeyInRange(in firstRange, "interrupted-image");
             await CatalogElectionHostingTests.WriteToLeaderAsync(originals, endpoints, snapshotKey, token);
 
@@ -64,6 +65,8 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
                 Seeds = [CatalogElectionHostingTests.JoinSeed(peers[0]), CatalogElectionHostingTests.JoinSeed(peers[1])],
             };
             await using var learner = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(volumes, "d"), token, (settings, genesis.ClusterId));
+            await CatalogElectionHostingTests.EnrollHostAsync(originals, applicant.NodeId, token);
+            await CatalogElectionHostingTests.AssignLearnerAsync(originals, firstRange.Owner, applicant.NodeId, nodes[2].NodeId, token);
             await VerifyInterruptedLearnerAsync(originals, learner, (endpoints, firstRange, snapshotKey), (network, install), token);
         }
         finally
@@ -75,11 +78,11 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
     private static async Task VerifyInterruptedLearnerAsync(
         (ServerApplication First, ServerApplication Second) originals,
         ServerApplication candidate,
-        ((Uri First, Uri Second) Endpoints, CatalogSlotRange Range, string SnapshotKey) data,
+        ((Uri First, Uri Second) Endpoints, RangeRoute Range, string SnapshotKey) data,
         (ReplicaNetworkFaults Network, InterruptedInstall Install) faults,
         CancellationToken token)
     {
-        var group = data.Range.GroupId.ToString("N");
+        var group = data.Range.Owner.ToString("N");
         var (first, retry) = await faults.Install.WaitForRetryAsync(token);
         _ = await Assert.That(first).IsNotEqualTo(retry);
         _ = await Assert.That(faults.Install.AcceptedChunks).IsGreaterThanOrEqualTo(2);
@@ -119,7 +122,7 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
             static async (state, stopping) =>
                 string.Equals(StoredValueProbe.Text((await state.local.GetEntryAsync(new CacheKey("default", state.suffixKey), stopping))?.Value), "catalog-ready", StringComparison.Ordinal),
             token);
-        await CatalogElectionHostingTests.VerifyCatchUpBarrierAsync((originals.First, candidate), data.Range.GroupId, learner, token);
+        await CatalogElectionHostingTests.VerifyCatchUpBarrierAsync((originals.First, candidate), data.Range.Owner, learner, token);
     }
 
     private static async Task VerifyLearnerIsNonvoterAsync(ServerApplication candidate, IFollowerLog log, string group, CancellationToken token)
@@ -134,10 +137,16 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
     private static async Task VerifyLearnerCannotReplaceQuorumAsync(
         (ServerApplication First, ServerApplication Second) originals,
         ServerApplication candidate,
-        ((Uri First, Uri Second) Endpoints, CatalogSlotRange Range, string SnapshotKey) data,
+        ((Uri First, Uri Second) Endpoints, RangeRoute Range, string SnapshotKey) data,
         (string Group, ulong Term, ReplicaNetworkFaults Network) partition,
         CancellationToken token)
     {
+        var absent = CatalogElectionHostingTests.KeyInRange(in data.Range, "interrupted-absent");
+        var leader = await DynamicTopologyProbe.FindLeaderAsync(data.Endpoints.First, data.SnapshotKey, data.Range.Epoch, null, token);
+        _ = await Assert.That(leader.Term).IsEqualTo(partition.Term);
+        var verified = await DynamicMinorityNativeProbe.VerifiedRoute.CaptureAsync(
+            leader.Endpoint, (partition.Group, data.Range.Epoch, leader.Term), "default",
+            [(data.SnapshotKey, "catalog-ready"), (absent, null)], token);
         partition.Network.CutDataVoters(partition.Group, "n1", "n2");
         try
         {
@@ -149,8 +158,8 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
                 TimeSpan.FromSeconds(12),
                 TimeProvider.System,
                 token);
-            var absent = CatalogElectionHostingTests.KeyInRange(in data.Range, "interrupted-absent");
-            await DynamicMinorityNativeProbe.VerifyAsync(data.Endpoints.First, (partition.Group, data.Range.Epoch, partition.Term), "default", [data.SnapshotKey, absent], token);
+            await verified.VerifyRefusalAsync(data.Endpoints.First, token);
+            await verified.VerifyRefusalAsync(data.Endpoints.Second, token);
         }
         finally
         {

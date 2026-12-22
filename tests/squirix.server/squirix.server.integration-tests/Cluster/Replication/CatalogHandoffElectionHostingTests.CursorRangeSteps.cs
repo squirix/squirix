@@ -18,9 +18,18 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
+    internal static async Task<RangeTransferIdentity> MoveRangeAsync(
+        ServerApplication app, Uri address, ReplicaGroupCommitter committer, RangeRoute parent, Guid target, CancellationToken token)
+    {
+        var leader = new Authority(app, address, committer, committer.Tenure!.Term);
+        var id = await CursorHandoff.ReserveRangeAsync(leader, parent, target, Guid.NewGuid(), null, null, token);
+        await CursorHandoff.AdvanceToAsync(leader, id, CursorHandoff.CursorCut.Released, token);
+        return id;
+    }
+
     private static partial class CursorHandoff
     {
-        private enum CursorCut
+        internal enum CursorCut
         {
             Frozen,
             Sealed,
@@ -34,7 +43,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static RangeDecision Proof(CatalogCheckpoint state, RangeTransferIdentity id) =>
             RangeHandoffProof.Find(state, id) ?? throw new InvalidDataException("The exact range attempt is absent.");
 
-        private static async Task<RangeTransferIdentity> ReserveRangeAsync(
+        internal static async Task<RangeTransferIdentity> ReserveRangeAsync(
             Authority metadata, RangeRoute parent, Guid target, Guid plan, HandoffBoundary? after, HandoffBoundary? through, CancellationToken token)
         {
             var state = State(metadata);
@@ -49,7 +58,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return id;
         }
 
-        private static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token)
+        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token)
         {
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();

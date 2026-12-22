@@ -35,7 +35,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         Promote = 2,
     }
 
-    /// <summary>Replaces an uncommitted source index in a new term, then moves the slot without acknowledging the displaced operation.</summary>
+    /// <summary>Replaces an uncommitted source index in a new term, then moves the range without acknowledging the displaced operation.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(170_000)]
@@ -55,9 +55,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
     private static class QueuedWrite
     {
-        private const string Tag = "{queued-source-write}";
-        private const string Original = "original" + Tag;
-        private const string Displaced = "displaced" + Tag;
+        private const string Displaced = "queued-source-write";
         private const string Cache = "default";
 
         internal static async Task VerifyAsync(Scenario scenario, CancellationToken token)
@@ -67,7 +65,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
             using var owned = identity!;
             using var directory = new TempDirectory("catalog-queued-source");
-            var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+            var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
             var path = Path.Join(directory, "genesis.json");
             var network = new ReplicaNetworkFaults();
             try
@@ -91,28 +89,26 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static async Task ExerciseApplyAsync((ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults? network, CancellationToken token)
         {
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, token);
+            await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
             var view = catalog.Current!;
-            var slot = RedisHashSlot.GetSlot(Displaced);
-            var owner = view.Slots!.Find(slot);
-            var target = Other(view.Groups!, owner.GroupId);
-            var groups = (Source: owner.GroupId.ToString("N"), Target: target.ToString("N"));
+            var owner = Resolve(view).Parent;
+            var target = Other(view.Groups!, owner.Owner);
+            var groups = (Source: owner.Owner.ToString("N"), Target: target.ToString("N"));
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, target, owner.Epoch);
-            var planned = (await metadata.Committer.CommitCatalogAsync(Command(view.ClusterId, claim), token)).Transfers[0];
-            var begin = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, slot, planned.ClaimIndex, 0);
-            var pending = await metadata.Committer.CommitCatalogAsync(Command(view.ClusterId, begin), token);
-            var intent = new HandoffInterval(slot, owner.GroupId, target, owner.Epoch, planned.ClaimIndex, pending.Transfers[0].Batch!.AttemptIndex, null, null);
+            await WaitForCatalogAsync(metadata, view.Revision, token);
+            var intent = await CursorHandoff.ReserveRangeAsync(metadata, owner, target, Guid.NewGuid(), null, null, token);
+            var pending = metadata.App.Services.Require<CatalogHostState>().Current!;
             var source = await FindLeaderAsync(hosts, groups.Source, null, token);
             await WaitForCatalogAsync(source, pending.Revision, token);
             if (network == null)
-                await VerifyApplyBarrierAsync(source, (view.ClusterId, intent, owner.Epoch), token);
+                await VerifyApplyBarrierAsync(source, intent, token);
             else
-                await VerifyLaggingPromotionAsync(hosts, network, source, (view.ClusterId, intent, pending.Revision), token);
+                await VerifyLaggingPromotionAsync(hosts, network, source, (intent, pending.Revision), token);
 
-            var finished = await AdvanceAsync(metadata, CatalogTransferAction.ObserveActivation, token);
-            var moved = finished.Slots!.Find(slot);
-            _ = await Assert.That((moved.GroupId, moved.Epoch)).IsEqualTo((target, owner.Epoch + 1));
+            await CursorHandoff.AdvanceToAsync(metadata, intent, CursorHandoff.CursorCut.Released, token);
+            var finished = metadata.App.Services.Require<CatalogHostState>().Current!;
+            var moved = Resolve(finished).Parent;
+            _ = await Assert.That((moved.Owner, moved.Epoch)).IsEqualTo((target, owner.Epoch + 1));
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await CreateRace.WaitForViewsAsync(pair, finished.Revision, token);
             await VerifyValueAsync(pair.Target.Address, Displaced, "committed-before-freeze", token);
@@ -122,7 +118,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             (ServerApplication App, Uri Address)[] hosts,
             ReplicaNetworkFaults network,
             Authority source,
-            (Guid Cluster, HandoffInterval Intent, ulong Revision) move,
+            (RangeTransferIdentity Intent, ulong Revision) move,
             CancellationToken token)
         {
             var group = source.Committer.GroupId;
@@ -143,30 +139,39 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 },
                 token).AsTask();
             var id = catalog.LocalNodeId;
-            var handler = candidate.Services.Require<IHandoffPeerHandler>();
+            var handler = (IRangeHandoffHandler)candidate.Services.Require<IHandoffPeerHandler>();
             try
             {
                 await entered.Task.WaitAsync(token);
-                var (operation, fence) = await WriteAndFreezeAsync(source, move.Cluster, move.Intent, token);
-                var capture = new HandoffPeerRequest { Cluster = move.Cluster, Intent = move.Intent, Step = HandoffPeerStep.Capture, Freeze = fence };
+                var (operation, freeze) = await WriteAndFreezeAsync(source, move.Intent, token);
+                var fence = freeze.Position;
                 await (Log: first!, fence.Index).WaitUntilValueAsync(
                     static async (state, stopping) => (await state.Log.GetStatusAsync(stopping)).EffectiveCommitIndex >= state.Index,
                     token);
                 var entries = (await first!.ReadEntriesAsync(fence.Index - 1, 1, token)).Entries;
                 _ = await Assert.That(entries.Count).IsEqualTo(1);
-                _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(entries[0].Payload)?.OperationId).IsEqualTo(operation);
+                _ = await Assert.That(RangeMutationCodec.ReadData(entries[0])?.OperationId).IsEqualTo(operation);
                 network.AdmitOnlyCandidate(group, id);
                 using var partition = network.HoldAppend(source.App.Services.Require<CatalogHostState>().LocalNodeId, group, RpcOperationIdentity.New());
                 partition.Isolate();
                 await WaitForVotesAsync(first, second!, id, source.Term, token);
                 _ = await Assert.That((await first.GetStatusAsync(token)).LastAppliedIndex).IsLessThan(entries[0].LogIndex);
-                _ = await Assert.That(await handler.ExecuteAsync(id, capture, token)).IsNull();
+                var capture = new RangePeerFrame
+                {
+                    Action = RangePeerAction.Export, Group = move.Intent.Parent.Owner, Identity = move.Intent, Record = freeze,
+                    Term = (await first.GetStatusAsync(token)).CurrentTerm, Session = Guid.NewGuid(),
+                };
+                _ = await Assert.That(capture.IsRequest()).IsTrue();
+                _ = await Assert.That(await handler.ExecuteRangeAsync(id, capture, token)).IsNull();
                 _ = release.TrySetResult();
                 var promoted = await FindLeaderAsync(hosts, group, source.App, token);
                 _ = await Assert.That(promoted.Address).IsEqualTo(replicas[0].Address);
                 _ = await Assert.That(promoted.Committer.Applier.AppliedIndex).IsGreaterThanOrEqualTo(fence.Index);
-                var exported = await handler.ExecuteAsync(id, capture, token);
-                _ = await Assert.That(exported?.Ready).IsNotNull();
+                _ = await Assert.That(promoted.Term).IsEqualTo(capture.Term);
+                var exported = await handler.ExecuteRangeAsync(id, capture, token);
+                _ = await Assert.That(exported?.Action).IsEqualTo(RangePeerAction.Export);
+                _ = await Assert.That(exported!.Record!.Encode().AsSpan().SequenceEqual(freeze.Encode())).IsTrue();
+                _ = await Assert.That(exported.Bytes.IsEmpty).IsFalse();
             }
             finally
             {
@@ -176,19 +181,29 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
         }
 
-        private static async Task<(string Operation, HandoffLogPosition Fence)> WriteAndFreezeAsync(
-            Authority source, Guid cluster, HandoffInterval intent, CancellationToken token)
+        private static async Task<(string Operation, RangeTransferRecord Freeze)> WriteAndFreezeAsync(
+            Authority source, RangeTransferIdentity intent, CancellationToken token)
         {
-            var id = source.App.Services.Require<CatalogHostState>().LocalNodeId;
             var operation = RpcOperationIdentity.New();
-            var added = await SendCreateAsync(source, intent.Epoch, operation, "committed-before-freeze", token);
+            var added = await SendCreateAsync(source, Hint(source), operation, "committed-before-freeze", token);
             _ = await Assert.That(added.Added).IsTrue();
             await VerifyValueAsync(source.Address, Displaced, "committed-before-freeze", token);
-            var request = new HandoffPeerRequest { Cluster = cluster, Intent = intent, Step = HandoffPeerStep.Freeze };
-            var receipt = await source.App.Services.Require<IHandoffPeerHandler>().ExecuteAsync(id, request, token);
-            _ = await Assert.That(receipt?.Position).IsNotNull();
-            var fence = receipt!.Position.GetValueOrDefault();
-            return (operation, fence);
+            var frozen = await FreezeAsync(source, intent, token);
+            _ = await Assert.That(frozen?.Record?.Step).IsEqualTo(RangeTransferStep.Freeze);
+            return (operation, frozen!.Record!);
+        }
+
+        private static Task<RangePeerFrame?> FreezeAsync(Authority source, RangeTransferIdentity intent, CancellationToken token)
+        {
+            var services = source.App.Services;
+            var catalog = services.Require<CatalogHostState>();
+            var request = new RangePeerFrame
+            {
+                Action = RangePeerAction.Append, Group = intent.Parent.Owner, Identity = intent, Term = source.Term,
+                Record = RangeHandoffProgress.ParticipantStep(catalog.Current!, intent, null, null),
+            };
+            var handler = (IRangeHandoffHandler)services.Require<IHandoffPeerHandler>();
+            return handler.ExecuteRangeAsync(catalog.LocalNodeId, request, token);
         }
 
         private static Task WaitForVotesAsync(IFollowerLog first, IFollowerLog second, string id, ulong term, CancellationToken token) =>
@@ -203,7 +218,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token);
 
         private static async Task VerifyApplyBarrierAsync(
-            Authority source, (Guid Cluster, HandoffInterval Intent, ulong Epoch) move, CancellationToken token)
+            Authority source, RangeTransferIdentity intent, CancellationToken token)
         {
             _ = await Assert.That(source.Committer.Registry.TryGetLog(source.Committer.GroupId, out var found)).IsTrue();
             var log = found!;
@@ -221,12 +236,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token).AsTask();
             var operation = RpcOperationIdentity.New();
             Task<TryAddAsyncResponse>? write = null;
-            Task<HandoffPeerReceipt?>? freeze = null;
+            Task<RangePeerFrame?>? freeze = null;
             ulong index;
             try
             {
                 await entered.Task.WaitAsync(token);
-                write = SendCreateAsync(source, move.Epoch, operation, "committed-before-freeze", token);
+                var applier = source.Committer.Applier;
+                _ = await Assert.That(applier.RangePrefix!.ForkReplay().Latest(intent.Attempt)).IsNull();
+                write = SendCreateAsync(source, Hint(source), operation, "committed-before-freeze", token);
                 await (Log: log, Through: through).WaitUntilValueAsync(
                     static async (state, stopping) => (await state.Log.GetStatusAsync(stopping)).CommitIndex > state.Through,
                     token);
@@ -234,16 +251,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(committed.Count).IsEqualTo(1);
                 var entry = committed[0];
                 index = entry.LogIndex;
-                _ = await Assert.That(ReplicaLogCodec.DecodeBorrowed(entry.Payload)?.OperationId).IsEqualTo(operation);
-                _ = await Assert.That(source.Committer.Applier.AppliedIndex).IsLessThan(index);
+                _ = await Assert.That(RangeMutationCodec.ReadData(entry)?.OperationId).IsEqualTo(operation);
+                // ApplyRangeAsync withdraws the serving prefix before waiting on the journal barrier.
+                await applier.WaitUntilAsync(static current => current.RangePrefix == null, token);
+                _ = await Assert.That(applier.AppliedIndex).IsLessThan(index);
                 _ = await Assert.That(write.IsCompleted).IsFalse();
 
-                var handler = source.App.Services.Require<IHandoffPeerHandler>();
-                var peer = source.App.Services.Require<CatalogHostState>().LocalNodeId;
-                var request = new HandoffPeerRequest { Cluster = move.Cluster, Intent = move.Intent, Step = HandoffPeerStep.Freeze };
-                freeze = handler.ExecuteAsync(peer, request, token);
+                freeze = FreezeAsync(source, intent, token);
                 _ = await Assert.That(freeze.IsCompleted).IsFalse();
-                _ = await Assert.That(source.Committer.Applier.SourceAuthority!.Read(move.Intent.Slot)?.Frozen).IsNull();
+                _ = await Assert.That((await log.GetStatusAsync(token)).LastLogIndex).IsEqualTo(index);
+                _ = await Assert.That(applier.RangePrefix).IsNull();
             }
             finally
             {
@@ -252,28 +269,33 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
 
             _ = await Assert.That((await write).Added).IsTrue();
-            var frozen = (await freeze)?.Position;
-            _ = await Assert.That(frozen).IsNotNull();
-            _ = await Assert.That(frozen.GetValueOrDefault().Index).IsGreaterThan(index);
+            var frozen = (await freeze)?.Record;
+            _ = await Assert.That(frozen?.Step).IsEqualTo(RangeTransferStep.Freeze);
+            _ = await Assert.That(frozen!.Position.Index).IsGreaterThan(index);
+            var applied = source.Committer.Applier.RangePrefix!.ForkReplay().Latest(intent.Attempt);
+            _ = await Assert.That(applied?.Position).IsEqualTo(frozen.Position);
+            _ = await Assert.That(applied?.Identity).IsEqualTo(intent);
         }
 
         private static async Task ExerciseQueueAsync((ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, CancellationToken token)
         {
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
-            await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, token);
+            await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);
             var view = catalog.Current!;
-            var slot = RedisHashSlot.GetSlot(Original);
-            var owner = view.Slots!.Find(slot);
-            var target = Other(view.Groups!, owner.GroupId);
-            var sourceGroup = owner.GroupId.ToString("N");
+            var owner = Resolve(view).Parent;
+            var original = KeyInRange(in owner, "original");
+            var target = Other(view.Groups!, owner.Owner);
+            var sourceGroup = owner.Owner.ToString("N");
             var source = await FindLeaderAsync(hosts, sourceGroup, null, token);
+            await WaitForCatalogAsync(source, view.Revision, token);
             using (var baseline = CreateBinaryChannel(source.Address))
-                await VerifyWriteAsync(new CacheWireClient(baseline), Original, token);
+                await VerifyWriteAsync(new CacheWireClient(baseline), original, token);
+            var priorRoute = Hint(source);
 
             var operation = RpcOperationIdentity.New();
             var nodeId = source.App.Services.Require<CatalogHostState>().LocalNodeId;
             using var held = network.HoldAppend(nodeId, sourceGroup, operation);
-            var request = SendCreateAsync(source, owner.Epoch, operation, "forbidden-old-write", token);
+            var request = SendCreateAsync(source, priorRoute, operation, "forbidden-old-write", token);
             try
             {
                 var abandoned = await held.WaitForEntryAsync(token);
@@ -286,19 +308,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await VerifyReplacementAsync(elected, abandoned, operation, token);
 
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-                var frozen = await StartAsync(metadata, (slot, owner, target), null, token);
+                await WaitForCatalogAsync(metadata, view.Revision, token);
+                var intent = await CursorHandoff.ReserveRangeAsync(metadata, owner, target, Guid.NewGuid(), null, null, token);
+                await CursorHandoff.AdvanceToAsync(metadata, intent, CursorHandoff.CursorCut.Frozen, token);
                 var groups = (sourceGroup, target.ToString("N"));
                 var pending = await CreateRace.FindAsync(hosts, groups, null, token);
-                await CreateRace.WaitForViewsAsync(pending, frozen.Revision, token);
-                await CreateRace.VerifyAsync(pending, ("after-reused-index-freeze", owner.Epoch, owner.Epoch), (null, null), Tag, token);
+                await CreateRace.WaitForViewsAsync(pending, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, token);
+                await VerifyFrozenRaceAsync(pending, intent, token);
+
 
                 // An uncommitted position cannot be replaced behind a committed freeze in the same Raft log.
                 // Change terms again with the fence committed while the displaced append is still in flight.
-                await ElectAfterFreezeAsync(hosts, network, source, elected, slot, token);
+                await ElectAfterFreezeAsync(hosts, network, source, elected, intent, token);
                 await DeliverReplacementAsync(held, replacement, (elected.Term, abandoned.LogIndex), request, token);
                 var activeSource = await FindLeaderAsync(hosts, sourceGroup, source.App, token);
-                await VerifyEffectCountAsync(activeSource, operation, token);
-                await VerifyActivationAsync((metadata, hosts), (slot, groups, owner.Epoch, source), token);
+                await VerifyEffectCountAsync(activeSource, operation, original, token);
+                await VerifyActivationAsync((metadata, hosts), (intent, groups, source.Address, priorRoute, original), token);
             }
             finally
             {
@@ -330,21 +355,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private static async Task ElectAfterFreezeAsync(
-            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, Authority isolated, Authority incumbent, int slot, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, Authority isolated, Authority incumbent, RangeTransferIdentity intent, CancellationToken token)
         {
             var survivor = Array.Find(hosts, host => host.App != isolated.App && host.App != incumbent.App);
             var group = incumbent.Committer.GroupId;
-            var previous = incumbent.Committer.Applier.SourceAuthority!.Read(slot)?.Frozen;
-            _ = await Assert.That(previous).IsNotNull();
+            var previous = incumbent.Committer.Applier.RangePrefix!.ForkReplay().Latest(intent.Attempt);
+            _ = await Assert.That(previous?.Step).IsEqualTo(RangeTransferStep.Freeze);
             network.AdmitOnlyCandidate(group, survivor.App.Services.Require<CatalogHostState>().LocalNodeId);
             try
             {
                 incumbent.Committer.Election!.Voting.YieldLeadership(incumbent.Term);
                 var next = await FindLeaderAsync([survivor], group, null, token, TimeSpan.FromSeconds(25));
                 _ = await Assert.That(next.Term).IsGreaterThan(incumbent.Term);
-                var frozen = next.Committer.Applier.SourceAuthority!.Read(slot)?.Frozen;
+                var frozen = next.Committer.Applier.RangePrefix!.ForkReplay().Latest(intent.Attempt);
+                _ = await Assert.That(frozen?.Step).IsEqualTo(RangeTransferStep.Freeze);
                 _ = await Assert.That(frozen?.Position).IsEqualTo(previous!.Position);
-                _ = await Assert.That(frozen?.Intent).IsEqualTo(previous.Intent);
+                _ = await Assert.That(frozen?.Identity).IsEqualTo(previous.Identity);
             }
             finally
             {
@@ -352,7 +378,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
         }
 
-        private static async Task VerifyEffectCountAsync(Authority owner, string abandoned, CancellationToken token)
+        private static async Task VerifyEffectCountAsync(Authority owner, string abandoned, string original, CancellationToken token)
         {
             _ = await Assert.That(owner.Committer.Registry.TryGetLog(owner.Committer.GroupId, out var log)).IsTrue();
             var commit = (await log!.GetStatusAsync(token)).CommitIndex;
@@ -361,7 +387,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var applied = 0;
             foreach (var entry in entries)
             {
-                if (ReplicaLogCodec.DecodeBorrowed(entry.Payload) is not { } record)
+                if (RangeMutationCodec.ReadData(entry) is not { } record)
                     continue;
 
                 _ = await Assert.That(record.OperationId).IsNotEqualTo(abandoned);
@@ -370,7 +396,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
                 var key = Encoding.UTF8.GetString(record.KeyPayload.Span);
                 _ = await Assert.That(key).IsNotEqualTo(Displaced);
-                if (string.Equals(key, Original, StringComparison.Ordinal))
+                if (string.Equals(key, original, StringComparison.Ordinal))
                     applied++;
             }
 
@@ -394,7 +420,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(committed.Count).IsEqualTo(1);
             var recovered = committed[0];
             _ = await Assert.That((recovered.LogIndex, recovered.Term)).IsEqualTo((abandoned.LogIndex, elected.Term));
-            var canonical = ReplicaLogCodec.DecodeBorrowed(recovered.Payload);
+            var canonical = RangeMutationCodec.ReadData(recovered);
             _ = await Assert.That(canonical?.OperationId).IsNotEqualTo(operation);
             _ = await Assert.That(canonical?.MutationKind).IsEqualTo(ReplicaMutationKinds.LeaderNoop);
             await Console.Out.WriteLineAsync($"Source {elected.Committer.GroupId} replaced index {abandoned.LogIndex} from term {abandoned.Term} with term {recovered.Term}.".AsMemory(), token);
@@ -402,28 +428,62 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private static async Task VerifyActivationAsync(
             (Authority Metadata, (ServerApplication App, Uri Address)[] Hosts) state,
-            (int Slot, (string Source, string Target) Groups, ulong Epoch, Authority Former) placement,
+            (RangeTransferIdentity Intent, (string Source, string Target) Groups, Uri Former, ClusterDirectHint Prior, string Original) placement,
             CancellationToken token)
         {
-            var active = await AdvanceAsync(state.Metadata, CatalogTransferAction.ObserveActivation, token);
-            var owner = active.Slots!.Find(placement.Slot);
-            _ = await Assert.That((owner.GroupId.ToString("N"), owner.Epoch)).IsEqualTo((placement.Groups.Target, placement.Epoch + 1));
+            await CursorHandoff.AdvanceToAsync(state.Metadata, placement.Intent, CursorHandoff.CursorCut.Released, token);
+            var active = state.Metadata.App.Services.Require<CatalogHostState>().Current!;
+            var owner = Resolve(active).Parent;
+            _ = await Assert.That((owner.Owner.ToString("N"), owner.Epoch)).IsEqualTo((placement.Groups.Target, placement.Prior.Epoch + 1));
             var pair = await CreateRace.FindAsync(state.Hosts, placement.Groups, null, token);
             await CreateRace.WaitForViewsAsync(pair, active.Revision, token);
-            await VerifyValueAsync(pair.Target.Address, Original, "catalog-ready", token);
+            await VerifyValueAsync(pair.Target.Address, placement.Original, "catalog-ready", token);
             using var channel = CreateBinaryChannel(pair.Target.Address);
             var cache = new CacheWireClient(channel);
             var read = await cache.GetValueAsync(new GetValueAsyncRequest { CacheName = Cache, Key = Displaced }, cancellationToken: token);
             _ = await Assert.That(read.Found).IsFalse();
             await DynamicMinorityNativeProbe.VerifyAsync(
-                placement.Former.Address, (placement.Groups.Source, placement.Epoch, placement.Former.Term), Cache, [Displaced], token);
-            var created = await SendCreateAsync(pair.Target, owner.Epoch, RpcOperationIdentity.New(), "new-owner-write", token);
+                placement.Former, placement.Prior, Cache, [Displaced], token);
+            var created = await SendCreateAsync(pair.Target, Hint(pair.Target), RpcOperationIdentity.New(), "new-owner-write", token);
             _ = await Assert.That(created.Added).IsTrue();
             await VerifyValueAsync(pair.Target.Address, Displaced, "new-owner-write", token);
         }
 
+        private static NativeRangeAuthority Resolve(CatalogCheckpoint state) =>
+            NativeRangeAuthority.TryResolve(state, Cache, Displaced, out var owner) && owner.Attempt == Guid.Empty
+                ? owner : throw new InvalidOperationException("No stable range owner for the queued write.");
+
+        private static ClusterDirectHint Hint(Authority leader)
+        {
+            var state = leader.App.Services.Require<CatalogHostState>().Current!;
+            var route = Resolve(state);
+            if (route.Placement.StorageId != leader.Committer.GroupId)
+                throw new InvalidOperationException("The queued write must address the current group.");
+            return route.Hint(state.ClusterId, leader.Term);
+        }
+
+        private static async Task VerifyFrozenRaceAsync((Authority Source, Authority Target) pair, RangeTransferIdentity intent, CancellationToken token)
+        {
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var source = AttemptAsync(pair.Source, Hint(pair.Source), "source");
+            var target = AttemptAsync(pair.Target, new ClusterDirectHint(pair.Target.Committer.GroupId, intent.Parent.Epoch, pair.Target.Term, true)
+            {
+                Range = new NativeRangeStamp(intent.Cluster, intent.Parent.Id, intent.TargetConfiguration, intent.Attempt, RangePartitioner.Hash(Displaced)),
+            }, "target");
+            gate.SetResult();
+            await Task.WhenAll(source, target);
+
+            async Task AttemptAsync(Authority leader, ClusterDirectHint hint, string value)
+            {
+                await gate.Task.WaitAsync(token);
+                var call = SendCreateAsync(leader, hint, RpcOperationIdentity.New(), value, token);
+                var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(call, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+                _ = await Assert.That(error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue().Because(error.Message);
+            }
+        }
+
         private static async Task<TryAddAsyncResponse> SendCreateAsync(
-            Authority leader, ulong epoch, string operation, string value, CancellationToken token)
+            Authority leader, ClusterDirectHint hint, string operation, string value, CancellationToken token)
         {
             using var channel = CreateBinaryChannel(leader.Address);
             var add = new TryAddEntryAsyncRequest
@@ -436,7 +496,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var direct = new ClusterDirectCall
             {
                 Operation = BinaryOperation.TryAddEntry,
-                Hint = new ClusterDirectHint(leader.Committer.GroupId, epoch, leader.Term),
+                Hint = hint,
                 PayloadMessage = add,
             };
             return await channel.ExchangeAsync(BinaryOperation.ClusterCall, direct, TryAddAsyncResponse.Parser, null, token);

@@ -35,7 +35,7 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var ownedIdentity = identity!;
         var admissions = new[] { Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3), Voter(peers[3], 4), Voter(peers[4], 5) };
-        var genesis = new GenesisManifest(1, Guid.NewGuid(), [admissions[0], admissions[1], admissions[2]]);
+        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [admissions[0], admissions[1], admissions[2]]);
         using var directory = new TempDirectory("catalog-snapshot-host");
         var manifest = Path.Join(directory, "genesis.json");
         try
@@ -44,9 +44,8 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
             await using var first = await StartVoterAsync(ownedIdentity, (nodes[0], peers), manifest, Path.Join(directory, "a"), token);
             await using var second = await StartVoterAsync(ownedIdentity, (nodes[1], peers), manifest, Path.Join(directory, "b"), token);
             var view = first.Services.Require<CatalogHostState>();
-            await view.WaitUntilAsync(static catalog => catalog.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
-            using var channel = CreateBinaryChannel(nodes[0].Uri);
-            await VerifyWriteAsync(new CacheWireClient(channel), "data-outside-metadata", token);
+            await view.WaitUntilAsync(static catalog => catalog.Current?.Ranges?.Revision > 0, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+            await WriteToLeaderAsync((first, second), (nodes[0].Uri, nodes[1].Uri), "data-outside-metadata", token);
             var leader = await LeaderAsync((first, second), token);
             var metadata = leader.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId)!;
             var admitted = await AdmitAsync(metadata, genesis.ClusterId, admissions[3], token);
@@ -73,8 +72,8 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
 
     private static async Task<ulong> AdmitAsync(ReplicaGroupCommitter metadata, Guid cluster, CatalogNodeIdentity node, CancellationToken token)
     {
-        var request = new CatalogJoinRequest(cluster, Guid.NewGuid(), CatalogMembership.AdmissionVersion, node);
-        var command = new CatalogLogCommand(1, cluster, 0, 0, CatalogOperation.Admit, null, request, node.NodeId);
+        var request = CatalogJoinRequest.ForRange(cluster, Guid.NewGuid(), node, 3);
+        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, cluster, 0, 0, CatalogOperation.Admit, null, request, node.NodeId);
         var result = await metadata.CommitCatalogAsync(command, token);
         _ = await Assert.That(result.Membership!.FindNode(node.NodeId)).IsEqualTo(node);
         return result.Revision;
@@ -105,7 +104,8 @@ public sealed class CatalogSnapshotHostingTests : NodeIntegrationTestBase
             TimeSpan.FromSeconds(45),
             token);
         await (catalogue, expected).WaitUntilAsync(static state => state.catalogue.Current?.Membership?.FindNode(state.expected.NodeId) == state.expected, token);
-        _ = await Assert.That(catalogue.Current!.Slots).IsNotNull();
+        _ = await Assert.That(catalogue.Current!.Ranges!.Routes.Length).IsEqualTo(3);
+        _ = await Assert.That(catalogue.Current.Ranges.Revision).IsGreaterThan(0UL);
     }
 
     private static async Task VerifySuffixAsync(ServerApplication voter, ulong through, CatalogNodeIdentity expected, Uri endpoint, CancellationToken token)

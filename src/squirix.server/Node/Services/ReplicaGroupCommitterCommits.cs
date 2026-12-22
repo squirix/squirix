@@ -446,6 +446,20 @@ internal static class ReplicaGroupCommitterCommits
                 !prefix.Matches(cluster, command.Group, configuration, new HandoffLogPosition(stamp.Index - 1, stamp.Term)))
                 throw ServerOpContract.SlotTransferInProgress();
 
+            // Two catalog leaders can deliver the same decision across an election.
+            // Reuse only the exact applied receipt while the reservation is still live.
+            if (command.Step == RangeTransferStep.Activate && command.Position == default &&
+                prefix.ForkReplay().Latest(command.Identity.Attempt) is { Step: RangeTransferStep.Activate } prior)
+            {
+                if (!command.Chunk.IsEmpty || !prior.Chunk.IsEmpty ||
+                    (command with { Position = prior.Position, Chunk = prior.Chunk }) != prior ||
+                    !participant.Authorizes(prior) ||
+                    committer.Election.ReadRoute() is not { HasAuthority: true } route || route.Term != stamp.Term)
+                    throw ServerOpContract.SlotTransferInProgress();
+
+                return prior;
+            }
+
             var stamped = command with
             {
                 Position = stamp,
