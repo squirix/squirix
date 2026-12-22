@@ -198,12 +198,12 @@ public sealed partial class RangeParticipantTests
         var next = change with { Attempt = Guid.NewGuid(), After = change.Through, Through = null };
         catalog = catalog with
         {
-            Revision = 12,
+            Revision = laterFreeze ? 12UL : 10UL,
             Ranges = ranges with
             {
                 Metadata = ranges.Metadata with
                 {
-                    Decisions = laterFreeze ? [decision, new(next, 12)] : [decision],
+                    Decisions = laterFreeze ? [decision, new(next, 12)] : [decision with { Cleanup = null, Released = 0 }],
                     Overlays = [RangeBatchLedger.Overlay(decision)],
                 },
             },
@@ -212,6 +212,21 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);
         await VerifyAsync(storage.Physical, false);
         await AppendAsync(log, freeze, token);
+        if (!laterFreeze)
+        {
+            // The target has deleted the second key, but the source retirement is not committed yet.
+            // Recover at the freeze itself so a subsequent cleanup cannot hide a resurrected value.
+            await applier.CatchUpAsync(log, 1, 5, token);
+            _ = await Assert.That(applier.AppliedIndex).IsEqualTo(5UL);
+            await VerifyAsync(storage.Physical, true);
+            var pending = catalog.Ranges!;
+            catalog = catalog with
+            {
+                Revision = 11,
+                Ranges = pending with { Metadata = pending.Metadata with { Decisions = [decision] } },
+            };
+        }
+
         await AppendAsync(log, retirement, token);
         if (laterFreeze)
             await AppendAsync(log, freeze with { Identity = RangeHandoffProof.Identity(Cluster, next), Position = new(7, 2), Freeze = new(7, 2) }, token);

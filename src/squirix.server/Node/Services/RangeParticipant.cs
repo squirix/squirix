@@ -452,12 +452,17 @@ internal sealed partial class RangeParticipant : IRangeParticipant
                 if (!new RangeBatchFrontier.Bounds(id).Contains(RangeKeyInventory.Position.For(new(key.Namespace, key.Key))))
                     continue;
 
-                // A colocated target may already have acknowledged a write between publication
-                // and source cleanup. Require both its physical generation and our committed fence.
-                if (decision.Cleanup == null &&
-                    (decision.Applied is not { } applied || _payload.CurrentOrigin(key) is not { } target ||
-                     target.Group != id.Target || target.Index < applied.Index))
-                    continue;
+                // A published target can already have acknowledged a deletion. There is no
+                // physical origin for that key. The catalog activation and the exact committed
+                // source fence still exclude the old effect, even before retirement.
+                if (decision.Cleanup == null)
+                {
+                    if (decision.Applied is not { } applied || !applied.IsValid())
+                        throw new ReplicaUnseededException("Waiting for the published range activation.");
+
+                    if (_payload.CurrentOrigin(key) is { } target && (target.Group != id.Target || target.Index < applied.Index))
+                        continue;
+                }
 
                 var required = decision.Cleanup ?? freeze;
                 var step = decision.Cleanup == null ? RangeTransferStep.Freeze : RangeTransferStep.Retire;
