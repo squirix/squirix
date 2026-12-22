@@ -29,8 +29,6 @@ internal static class FollowerLogSnapshot
         {
             VotingConfiguration = journal.Voting.At(lastIncludedIndex),
             OperationFloorImage = owner.Idempotency.Floors.Capture(),
-            SourceFenceImage = CaptureSourceFences(journal, lastIncludedIndex),
-            TargetStageImage = CaptureTargetStages(journal, lastIncludedIndex),
         };
     }
 
@@ -43,7 +41,7 @@ internal static class FollowerLogSnapshot
     {
         var eligible = index != 0UL && index == owner.Meta.LastAppliedIndex && index <= owner.Meta.CommitIndex && index <= owner.LastLogIndex &&
                        index >= journal.SnapshotBaseline.LastIncludedIndex;
-        if (!eligible || journal.TargetStages.Pins(index))
+        if (!eligible)
             return (GroupCompactionOutcome.NotReady, null);
 
         if (owner.Idempotency.HasUnresolvedThrough(index))
@@ -260,18 +258,6 @@ internal static class FollowerLogSnapshot
             : null;
     }
 
-    private static ReadOnlyMemory<byte> CaptureTargetStages(FollowerLogJournal journal, ulong through)
-    {
-        var stages = journal.TargetStages.At(through);
-        return stages.IsEmpty ? default : ReplicaTargetStageCheckpoint.Pack(stages);
-    }
-
-    private static ReadOnlyMemory<byte> CaptureSourceFences(FollowerLogJournal journal, ulong through)
-    {
-        var fences = journal.SourceHandoff.At(through);
-        return fences.IsEmpty ? default : ReplicaSourceHandoffCodec.Pack(fences);
-    }
-
     private static GroupSnapshot BuildSnapshotFromBaseline(FollowerLogJournal journal, IFollowerLogContext owner, ulong lastIncludedIndex)
     {
         // The covered index may be the snapshot base itself, whose frame was already compacted away.
@@ -291,8 +277,6 @@ internal static class FollowerLogSnapshot
         {
             VotingConfiguration = journal.Voting.At(lastIncludedIndex),
             OperationFloorImage = owner.Idempotency.Floors.Capture(),
-            SourceFenceImage = CaptureSourceFences(journal, lastIncludedIndex),
-            TargetStageImage = CaptureTargetStages(journal, lastIncludedIndex),
         };
     }
 

@@ -5,7 +5,6 @@ internal static class HandoffPrecopy
 {
     internal const int MaximumEntries = 128;
     internal const int MaximumBytes = 1024 * 1024;
-    internal const int MaximumChunks = 96;
 
     internal static bool WithinRetention(ulong first, ulong current) =>
         first <= current && current - first < MaximumEntries;

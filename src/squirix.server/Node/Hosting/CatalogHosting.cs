@@ -150,7 +150,7 @@ internal static class CatalogHosting
         NodeServices services, string directory, GenesisManifest manifest, string localNodeId, CatalogJoinReceipt? joined, CatalogLearnerPlan? proposedMetadataLearner)
     {
         _ = services.Use(new CatalogHostState(directory, manifest, localNodeId, joined, proposedMetadataLearner));
-        _ = services.Own(static sp => new CatalogHandoffEvents(sp.Require<IServerLoggerFactory>().CreateLogger(CatalogHandoffEvents.Category)));
+        _ = services.Own(static sp => new RangeHandoffEvents(sp.Require<IServerLoggerFactory>().CreateLogger(RangeHandoffEvents.Category)));
         _ = services.Own(static sp => new CatalogHandoffLoad(sp.Require<TimeProvider>()));
         _ = services.Own<IRangeHandoffHandler>(static sp => new CatalogHandoffParticipant(
             sp.Require<CatalogHostState>(),
@@ -208,7 +208,7 @@ internal static class CatalogHosting
             var peers = new CatalogHandoffPeerClient(
                 localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IRangeHandoffHandler>(), clock);
             return new CatalogHandoffWorker(
-                catalog, committers, clock, sp.Require<CatalogHandoffEvents>(), sp.Require<CatalogHandoffLoad>(),
+                catalog, committers, clock, sp.Require<RangeHandoffEvents>(), sp.Require<CatalogHandoffLoad>(),
                 sp.Require<TopologyOptions>(), peers.RangePeers(catalog, committers, sp.Find<RangeObservationExchange>()?.Reservations));
         });
 

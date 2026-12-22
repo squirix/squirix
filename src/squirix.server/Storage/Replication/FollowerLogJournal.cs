@@ -67,10 +67,6 @@ internal sealed class FollowerLogJournal : IDisposable
 
     internal ReplicaVotingHistory Voting { get; }
 
-    internal ReplicaSourceHandoffHistory SourceHandoff { get; } = new();
-
-    internal ReplicaTargetStageHistory TargetStages { get; } = new();
-
     public void Dispose() => WalShutdown.Dispose();
 
     /// <summary>Enumerates retained committed frame locations newest first without preparing unvisited locations.</summary>
@@ -101,8 +97,6 @@ internal sealed class FollowerLogJournal : IDisposable
     internal void AddEntryOffset(ulong index, long offset, ulong term, ReadOnlySpan<byte> payload = default)
     {
         Voting.Record(index, term, payload);
-        SourceHandoff.Record(index, term, payload);
-        TargetStages.Record(index, term, payload);
         _entryOffsets[index] = (offset, term);
     }
 
@@ -130,8 +124,6 @@ internal sealed class FollowerLogJournal : IDisposable
         _entries.Clear();
         _entryOffsets.Clear();
         Voting.ClearSuffix();
-        SourceHandoff.ClearSuffix();
-        TargetStages.ClearSuffix();
     }
 
     /// <summary>Collects the committed entries in the exclusive <paramref name="appliedIndex" /> to inclusive <paramref name="commitIndex" /> range.</summary>
@@ -240,8 +232,6 @@ internal sealed class FollowerLogJournal : IDisposable
     {
         RemoveEntriesAboveCore(index);
         Voting.RemoveAbove(index);
-        SourceHandoff.RemoveAbove(index);
-        TargetStages.RemoveAbove(index);
     }
 
     /// <summary>
@@ -253,8 +243,6 @@ internal sealed class FollowerLogJournal : IDisposable
     internal void RestoreBaseline(SnapshotBaseline baseline)
     {
         Voting.RestoreBaseline(baseline);
-        SourceHandoff.RestoreBaseline(baseline);
-        TargetStages.RestoreBaseline(baseline);
     }
 
     /// <summary>Finds the start of a retained consecutive term run, without crossing the snapshot boundary.</summary>

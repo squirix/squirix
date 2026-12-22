@@ -93,7 +93,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 catalog,
                 committers,
                 services.Require<TimeProvider>(),
-                services.Require<CatalogHandoffEvents>(),
+                services.Require<RangeHandoffEvents>(),
                 services.Require<CatalogHandoffLoad>(),
                 services.Require<TopologyOptions>(),
                 ConnectParticipants(services).RangePeers(catalog, committers, null));

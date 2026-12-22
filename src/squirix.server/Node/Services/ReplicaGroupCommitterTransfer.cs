@@ -65,11 +65,6 @@ internal static class ReplicaGroupCommitterTransfer
 
             var snapshot = capture.Snapshot;
 
-            // A closed WAL prefix can already include Activate while the catalog still routes the interval to the source.
-            // The snapshot walk would omit its keys and the follower could never replay that activation.
-            if (!CanTransfer(in snapshot, committer.Applier.Owners as ISlotEpochAuthority))
-                return (ReplicaTransferOutcome.NotReady, default);
-
             if (committer.Applier.Catalog is { } catalog)
             {
                 if (catalog.AttachImage(in snapshot) is not { } image)
@@ -142,23 +137,6 @@ internal static class ReplicaGroupCommitterTransfer
             var leads = (view.HasAuthority || view.LedWithoutAuthority) && view.Term == term && view.HighestObservedTerm <= term;
             return leads && status.CurrentTerm == term && committer.Tenure is { } tenure && tenure.Term == term ? null : ReplicaTransferOutcome.NotLeading;
         }
-    }
-
-    internal static bool CanTransfer(in GroupSnapshot snapshot, ISlotEpochAuthority? authority)
-    {
-        if (snapshot.TargetStageImage.IsEmpty)
-            return true;
-
-        if (!ReplicaTargetStageCheckpoint.TryUnpack(snapshot.TargetStageImage.Span, snapshot.GroupId, snapshot.LastIncludedIndex, snapshot.LastIncludedTerm, out var stages))
-            return false;
-
-        foreach (var stage in stages.Values)
-        {
-            if (!stage.IsAborted && authority?.HasPublishedActivation(stage.Intent, stage.ActivationDecisionIndex) != true)
-                return false;
-        }
-
-        return true;
     }
 
     private static ReplicaTransferOutcome CaptureOutcome(GroupSnapshotCaptureOutcome outcome) => outcome switch

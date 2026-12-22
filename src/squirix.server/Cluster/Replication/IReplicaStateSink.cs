@@ -53,10 +53,10 @@ internal interface IReplicaStateSink
     /// <param name="index">The applied index.</param>
     void ResetAppliedTo(string groupId, ulong index);
 
-    /// <summary>Checks whether the local ownership map covers all activated intervals in a data snapshot.</summary>
+    /// <summary>Checks a data snapshot without range or catalog state.</summary>
     /// <param name="snapshot">The incoming data snapshot.</param>
     /// <returns>Whether the snapshot may replace local state, including keys absent from its image.</returns>
-    bool ValidatesData(in GroupSnapshot snapshot) => snapshot.TargetStageImage.IsEmpty;
+    bool ValidatesData(in GroupSnapshot snapshot) => snapshot.RangeImage.IsEmpty && snapshot.CatalogImage.IsEmpty;
 
     /// <summary>Checks a terminal range image against the held physical install and the current catalog proofs.</summary>
     /// <param name="snapshot">The complete range snapshot at the sender's applied boundary.</param>

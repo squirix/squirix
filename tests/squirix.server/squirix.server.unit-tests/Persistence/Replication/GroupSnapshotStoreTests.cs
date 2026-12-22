@@ -44,10 +44,14 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
         _ = await Assert.That(await ReadCommitAsync(store, cancellationToken)).IsEqualTo(5UL);
     }
 
-    /// <summary>A valid image from the previous build is refused even when a valid current generation could be used as a fallback.</summary>
+    /// <summary>A snapshot with an unsupported format version is refused even when a valid current generation could be used as a fallback.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
+    /// <param name="version">The prior release or retired slot snapshot format.</param>
     [Test]
-    public async Task PreviousSnapshotVersionStopsRecovery(CancellationToken cancellationToken)
+    [Arguments(5)]
+    [Arguments(8)]
+    [Arguments(9)]
+    public async Task PreviousSnapshotVersionStopsRecovery(int version, CancellationToken cancellationToken)
     {
         using var dir = NewDirectory("squirix-snapshot-store-previous");
         var store = NewStore(dir, new StateInstallFaultHooks());
@@ -55,13 +59,13 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
         var newest = GroupSnapshotPointers.Read(GroupSnapshotFile.PointerPath(dir, GroupId))[0];
         var path = GroupSnapshotFile.SlotPath(dir, GroupId, newest.Slot);
         var previous = await File.ReadAllBytesAsync(path, cancellationToken);
-        previous[sizeof(uint)] = 5;
+        previous[sizeof(uint)] = byte.CreateChecked(version);
         await File.WriteAllBytesAsync(path, previous, cancellationToken);
 
         var reopened = NewStore(dir, new StateInstallFaultHooks());
         var error = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(reopened.ReadPublishedAsync(cancellationToken), TimeSpan.FromSeconds(30), TimeProvider.System, cancellationToken);
 
-        _ = await Assert.That(error.Message).Contains("format version 5", StringComparison.Ordinal);
+        _ = await Assert.That(error.Message).Contains($"format version {version}", StringComparison.Ordinal);
         var after = await File.ReadAllBytesAsync(path, cancellationToken);
         await SequenceAssert.EqualAsync(previous, after);
     }

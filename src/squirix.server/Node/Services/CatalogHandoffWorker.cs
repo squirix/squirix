@@ -21,7 +21,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
     private readonly ReplicaGroupCommitters _committers;
     private readonly RangeHandoffDriver.Peers _rangePeers;
     private readonly TimeProvider _clock;
-    private readonly CatalogHandoffEvents _events;
+    private readonly RangeHandoffEvents _events;
     private readonly CatalogHandoffLoad _load;
     private readonly int _concurrency;
 
@@ -29,7 +29,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
         CatalogHostState catalog,
         ReplicaGroupCommitters committers,
         TimeProvider clock,
-        CatalogHandoffEvents events,
+        RangeHandoffEvents events,
         CatalogHandoffLoad load,
         TopologyOptions options,
         RangeHandoffDriver.Peers rangePeers)
@@ -52,7 +52,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
                 if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } metadata)
                 {
                     using var term = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, tenure.Token);
-                    var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, _rangePeers, _events.Ranges);
+                    var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, _rangePeers, _events);
                     await worker.RunAsync(
                         () => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized ? metadata.Applier.Catalog?.Current : null,
                         () => CatalogHandoffLoad.ObserveGroup(metadata) | _load.ObserveProcess(),

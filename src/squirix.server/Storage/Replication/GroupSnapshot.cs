@@ -34,10 +34,6 @@ internal readonly record struct GroupSnapshot(
 
     internal ReadOnlyMemory<byte> OperationFloorImage { get; init; }
 
-    internal ReadOnlyMemory<byte> SourceFenceImage { get; init; }
-
-    internal ReadOnlyMemory<byte> TargetStageImage { get; init; }
-
     internal ReadOnlyMemory<byte> CatalogImage { get; init; }
 
     /// <summary>Gets or initializes local WAL positions stored in the snapshot pointer, outside the transferable image.</summary>

@@ -8,6 +8,8 @@ namespace Squirix.Server.Node.Services;
 /// <summary>Reports confirmed range transitions without exposing keys or namespace names.</summary>
 internal sealed class RangeHandoffEvents
 {
+    internal const string Category = "Squirix.Server.Cluster.Handoff";
+
     private static readonly LogEvent Sample = new(
         4102, "RangeHandoffSample", "RangeHandoffSample {Phase} {Source} {Target} {Attempt} {Timestamp} {Keys} {Bytes}");
 

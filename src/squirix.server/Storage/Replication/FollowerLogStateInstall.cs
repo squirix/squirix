@@ -59,7 +59,6 @@ internal static class FollowerLogStateInstall
             (false, _, _) => GroupSnapshotCaptureOutcome.NotReady,
             (true, false, _) => GroupSnapshotCaptureOutcome.NotComplete,
             (true, true, true) => GroupSnapshotCaptureOutcome.NothingApplied,
-            _ when journal.TargetStages.Pins(index) => GroupSnapshotCaptureOutcome.NotReady,
             _ when owner.Idempotency.HasUnresolvedThrough(index) => GroupSnapshotCaptureOutcome.UnresolvedOutcome,
             _ => GroupSnapshotCaptureOutcome.Captured,
         };
@@ -208,8 +207,7 @@ internal static class FollowerLogStateInstall
 
         if (snapshot.RangeImage.IsEmpty || snapshot.VotingConfiguration is not { IsJoint: false } voting ||
             snapshot.CommitIndex != snapshot.LastIncludedIndex || snapshot.CommittedOutcomes is not { Count: 0 } ||
-            !snapshot.CatalogImage.IsEmpty || !snapshot.SourceFenceImage.IsEmpty ||
-            !snapshot.TargetStageImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty)
+            !snapshot.CatalogImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty)
             return false;
 
         // An uncommitted suffix may be replaced. A committed entry at this same index must agree with the baseline.

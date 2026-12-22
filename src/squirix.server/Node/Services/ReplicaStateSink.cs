@@ -148,7 +148,7 @@ internal sealed class ReplicaStateSink : IReplicaStateSink
 
     /// <inheritdoc />
     public bool ValidatesData(in GroupSnapshot snapshot) =>
-        ReplicaGroupCommitterTransfer.CanTransfer(in snapshot, _appliers.For(snapshot.GroupId).Owners as ISlotEpochAuthority);
+        snapshot.CatalogImage.IsEmpty && snapshot.RangeImage.IsEmpty && !_appliers.For(snapshot.GroupId).RangeCluster.HasValue;
 
     /// <inheritdoc />
     public bool ValidatesCatalog(in GroupSnapshot snapshot) => _appliers.For(snapshot.GroupId).Catalog?.ValidatesImage(in snapshot) == true;

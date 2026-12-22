@@ -415,12 +415,6 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Snapshot version with a durable voting configuration following committed outcomes.</summary>
         internal const byte VotingVersion = 7;
 
-        /// <summary>Format including the source's interval and old epoch fences.</summary>
-        internal const byte SourceFenceVersion = 8;
-
-        /// <summary>Format including retired staging attempts on the target.</summary>
-        internal const byte TargetStageVersion = 9;
-
         /// <summary>Format binding retained outcomes to their routing keys.</summary>
         internal const byte RoutingKeyVersion = 10;
 
@@ -452,8 +446,6 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             { CatalogImage.IsEmpty: false } => CatalogVersion,
             { OperationFloorImage.IsEmpty: false } => FloorVersion,
             _ when GroupSnapshotRoutingKeys.Measure(snapshot.CommittedOutcomes) != 0 => RoutingKeyVersion,
-            { TargetStageImage.IsEmpty: false } => TargetStageVersion,
-            { SourceFenceImage.IsEmpty: false } => SourceFenceVersion,
             { VotingConfiguration: not null } => VotingVersion,
             _ => SnapshotVersion,
         };
@@ -510,7 +502,6 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             if (!snapshot.RangeImage.IsEmpty)
             {
                 if (outcomes.Count != 0 || !snapshot.CatalogImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty ||
-                    !snapshot.SourceFenceImage.IsEmpty || !snapshot.TargetStageImage.IsEmpty ||
                     snapshot.VotingConfiguration is not { } rangeVoting ||
                     !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, rangeVoting.Index,
                         snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
@@ -520,18 +511,14 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             }
             else if (!snapshot.CatalogImage.IsEmpty)
             {
-                if (routingLength != 0 || !snapshot.SourceFenceImage.IsEmpty || !snapshot.TargetStageImage.IsEmpty)
-                    throw new InvalidDataException("A metadata snapshot cannot carry slot routing keys or handoff data.");
+                if (routingLength != 0)
+                    throw new InvalidDataException("A metadata snapshot cannot carry routing keys.");
 
                 length += sizeof(int) + snapshot.CatalogImage.Length;
             }
-            else if (routingLength != 0 || !snapshot.TargetStageImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty)
+            else if (routingLength != 0 || !snapshot.OperationFloorImage.IsEmpty)
             {
-                length += (2 * sizeof(int)) + snapshot.SourceFenceImage.Length + snapshot.TargetStageImage.Length;
-            }
-            else if (!snapshot.SourceFenceImage.IsEmpty)
-            {
-                length += sizeof(int) + snapshot.SourceFenceImage.Length;
+                length += (2 * sizeof(int));
             }
 
             return length > int.MaxValue
@@ -591,7 +578,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             failure = "snapshot-version-unsupported";
             if ((observedVersion == RangeVersion) != rangeCluster.HasValue)
                 return false;
-            if (observedVersion is not (SnapshotVersion or VotingVersion or SourceFenceVersion or TargetStageVersion or RoutingKeyVersion or CatalogVersion or FloorVersion or RangeVersion))
+            if (observedVersion is not (SnapshotVersion or VotingVersion or RoutingKeyVersion or CatalogVersion or FloorVersion or RangeVersion))
                 return false;
 
             failure = "snapshot-payload-undecodable";
@@ -695,8 +682,6 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             {
                 OperationFloorImage = materialize ? BufferEx.CopyToOwned(floors) : default,
                 VotingConfiguration = tail.Voting,
-                SourceFenceImage = materialize ? BufferEx.CopyToOwned(tail.SourceFences) : default,
-                TargetStageImage = materialize ? BufferEx.CopyToOwned(tail.TargetStages) : default,
                 CatalogImage = materialize && version == GroupSnapshotCodec.CatalogVersion ? BufferEx.CopyToOwned(tail.Catalog) : default,
                 RangeImage = materialize && version == GroupSnapshotCodec.RangeVersion ? BufferEx.CopyToOwned(tail.Catalog) : default,
             };
@@ -729,8 +714,6 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         private static bool TryDecodeTail(ReadOnlySpan<byte> tail, byte version, in SnapshotHeader header, string group, out SnapshotTail decoded)
         {
             decoded = default;
-            ReadOnlySpan<byte> fences = default;
-            ReadOnlySpan<byte> stages = default;
             ReadOnlySpan<byte> catalog = default;
             if (version is GroupSnapshotCodec.CatalogVersion or GroupSnapshotCodec.RangeVersion)
             {
@@ -741,19 +724,12 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
                 tail = tail[..^(catalog.Length + sizeof(int))];
             }
-            else if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
+            else if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
             {
-                if (!TryReadStageImages(tail, in header, group, version, out fences, out stages))
+                if (tail.Length < sizeof(long) || BinaryPrimitives.ReadInt64LittleEndian(tail[^sizeof(long)..]) != 0)
                     return false;
 
-                tail = tail[..^(fences.Length + stages.Length + (2 * sizeof(int)))];
-            }
-            else if (version == GroupSnapshotCodec.SourceFenceVersion)
-            {
-                if (!TryReadSourceFences(tail, in header, group, out fences))
-                    return false;
-
-                tail = tail[..^(fences.Length + sizeof(int))];
+                tail = tail[..^sizeof(long)];
             }
 
             if (!TryReadVoting(tail, version, in header, out var voting))
@@ -763,7 +739,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 !RangeGroupImage.Matches(catalog, group, voting.Index, header.LastIncludedIndex, header.LastIncludedTerm)))
                 return false;
 
-            decoded = new SnapshotTail(voting, fences, stages, catalog);
+            decoded = new SnapshotTail(voting, catalog);
             return true;
         }
 
@@ -795,46 +771,6 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         private static bool HasCurrentVoting(ReadOnlySpan<byte> bytes, in SnapshotHeader header, out ReplicaVotingRecord? voting) =>
             ReplicaVotingRecordCodec.TryDecode(bytes, out voting) && voting.IsAtOrBefore(header.LastIncludedIndex, header.LastIncludedTerm);
-
-        private static bool TryReadStageImages(
-            ReadOnlySpan<byte> tail, scoped in SnapshotHeader header, string group, byte version, out ReadOnlySpan<byte> source, out ReadOnlySpan<byte> target)
-        {
-            source = default;
-            target = default;
-            var end = tail.Length - (2 * sizeof(int));
-            if (end < 0)
-                return false;
-
-            var sourceLength = BinaryPrimitives.ReadInt32LittleEndian(tail[end..]);
-            var targetLength = BinaryPrimitives.ReadInt32LittleEndian(tail[^sizeof(int)..]);
-            if (sourceLength < 0 || targetLength < 0 || targetLength > end || sourceLength > end - targetLength ||
-                (targetLength == 0 && version == GroupSnapshotCodec.TargetStageVersion))
-                return false;
-
-            target = tail.Slice(end - targetLength, targetLength);
-            if (!target.IsEmpty &&
-                (!ReplicaTargetStageCheckpoint.TryUnpack(target, group, header.LastIncludedIndex, header.LastIncludedTerm, out var stages) || stages.IsEmpty))
-                return false;
-
-            source = tail.Slice(end - targetLength - sourceLength, sourceLength);
-            return source.IsEmpty ||
-                   (ReplicaSourceHandoffCodec.TryUnpack(source, group, header.LastIncludedIndex, header.LastIncludedTerm, out var fences) && !fences.IsEmpty);
-        }
-
-        private static bool TryReadSourceFences(ReadOnlySpan<byte> tail, scoped in SnapshotHeader header, string group, out ReadOnlySpan<byte> fences)
-        {
-            fences = default;
-            if (tail.Length < sizeof(int))
-                return false;
-
-            var count = BinaryPrimitives.ReadInt32LittleEndian(tail[^sizeof(int)..]);
-            var end = tail.Length - sizeof(int);
-            if (count <= 0 || count > end)
-                return false;
-
-            fences = tail.Slice(end - count, count);
-            return ReplicaSourceHandoffCodec.TryUnpack(fences, group, header.LastIncludedIndex, header.LastIncludedTerm, out var slots) && !slots.IsEmpty;
-        }
 
         /// <summary>Reads and validates one committed idempotency outcome from a snapshot payload.</summary>
         /// <param name="buffer">The snapshot payload bytes.</param>
@@ -942,19 +878,14 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         private readonly ref struct SnapshotTail
         {
-            internal SnapshotTail(ReplicaVotingRecord? voting, ReadOnlySpan<byte> sourceFences, ReadOnlySpan<byte> targetStages, ReadOnlySpan<byte> catalog)
+            internal SnapshotTail(ReplicaVotingRecord? voting, ReadOnlySpan<byte> catalog)
             {
                 Voting = voting;
-                SourceFences = sourceFences;
-                TargetStages = targetStages;
                 Catalog = catalog;
             }
 
             internal ReplicaVotingRecord? Voting { get; }
 
-            internal ReadOnlySpan<byte> SourceFences { get; }
-
-            internal ReadOnlySpan<byte> TargetStages { get; }
             internal ReadOnlySpan<byte> Catalog { get; }
         }
     }
@@ -1022,9 +953,10 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 image.Span.CopyTo(buffer[offset..]);
                 BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], image.Length);
             }
-            else
+            else if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
             {
-                WriteHandoffImages(buffer[offset..], snapshot.SourceFenceImage.Span, snapshot.TargetStageImage.Span, version);
+                // These formats reserve two zero length fields. Nonzero values are unsupported.
+                buffer[offset..].Clear();
             }
         }
 
@@ -1041,21 +973,6 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             BinaryPrimitives.WriteUInt32LittleEndian(destination, GroupSnapshotCodec.SnapshotMagic);
             destination[GroupSnapshotCodec.SnapshotMagicByteCount] = version;
             BinaryPrimitives.WriteUInt32LittleEndian(destination[GroupSnapshotCodec.SnapshotPayloadLengthOffset..], uint.CreateTruncating(payloadLength));
-        }
-
-        private static void WriteHandoffImages(Span<byte> buffer, ReadOnlySpan<byte> source, ReadOnlySpan<byte> target, byte version)
-        {
-            source.CopyTo(buffer);
-            if (version is GroupSnapshotCodec.TargetStageVersion or GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
-            {
-                target.CopyTo(buffer[source.Length..]);
-                BinaryPrimitives.WriteInt32LittleEndian(buffer[^(2 * sizeof(int))..], source.Length);
-                BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], target.Length);
-            }
-            else if (!source.IsEmpty)
-            {
-                BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], source.Length);
-            }
         }
 
         private static long UnixMs(DateTime utc)
