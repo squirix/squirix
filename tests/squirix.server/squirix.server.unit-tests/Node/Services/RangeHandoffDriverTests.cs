@@ -95,15 +95,13 @@ public sealed class RangeHandoffDriverTests
         _ = await Assert.That(await run.StepAsync(token)).IsTrue();
         run.Drop = seal ? RangeTransferStep.Seal : RangeTransferStep.Chunk;
         _ = await Assert.That(async () => await run.StepAsync(token)).Throws<IOException>();
-        run.Bytes[0] = 15;
-        if (seal)
-            _ = await Assert.That(await run.StepAsync(token)).IsFalse();
-        else
-            _ = await Assert.That(async () => await run.StepAsync(token)).Throws<InvalidDataException>();
+        run.DivergentExports = 1;
+        _ = await Assert.That(await run.StepAsync(token)).IsFalse();
+        _ = await Assert.That(run.DivergentExports).IsEqualTo(0);
+        _ = await Assert.That(run.Chunks).IsEqualTo(seal ? 2 : 1);
 
         _ = await Assert.That(run.Decision.Decision).IsEqualTo(0UL);
         _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
-        run.Bytes[0] = 0;
         for (int step = 0; step < 8 && run.Decision.Released == 0; step++)
             _ = await Assert.That(await run.StepAsync(token)).IsTrue();
 
@@ -155,6 +153,27 @@ public sealed class RangeHandoffDriverTests
     private static CatalogNodeIdentity Node(string name) =>
         new(name, Id(name[0]), new Uri($"https://{name}.example:5100"), new Uri($"https://{name}.example:6100"), new Uri($"rediss://{name}.example:7100"));
 
+    /// <summary>A second divergent export must abort without appending a suffix or publishing the target.</summary>
+    [Test]
+    public async Task RepeatedMismatchReleasesOnlyAfterAbort(CancellationToken token)
+    {
+        var run = new Run { Drop = RangeTransferStep.Chunk };
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(async () => await run.StepAsync(token)).Throws<IOException>();
+        run.DivergentExports = 2;
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(run.DivergentExports).IsEqualTo(0);
+        _ = await Assert.That(run.Decision.Aborted).IsTrue();
+        _ = await Assert.That(run.Decision.Released).IsEqualTo(0UL);
+        for (int step = 0; step < 4 && run.Decision.Released == 0; step++)
+            _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+
+        _ = await Assert.That(run.Decision.Released).IsGreaterThan(run.Decision.Decision);
+        _ = await Assert.That(run.Decision.Published).IsEqualTo(0UL);
+        _ = await Assert.That(run.Chunks).IsEqualTo(1);
+        _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
+    }
+
     private sealed class Run
     {
         private readonly RangeTransferReplay _source = new(Cluster, Source, 1);
@@ -178,12 +197,27 @@ public sealed class RangeHandoffDriverTests
 
         internal HandoffPressure Pressure { get; init; }
 
+        internal int DivergentExports { get; set; }
+
         internal byte[] Bytes { get; } = new byte[HandoffFields.ImageChunkBytes + 1];
 
         internal Task<bool> StepAsync(CancellationToken token)
         {
             var peers = new RangeHandoffDriver.Peers(ReadAsync, AppendAsync, DecideAsync,
-                (_, _) => OverLimit ? throw new RangeExportLimitException() : Task.FromResult<Stream>(new MemoryStream(Bytes, writable: false)));
+                (_, _) =>
+                {
+                    if (OverLimit)
+                        throw new RangeExportLimitException();
+                    var bytes = Bytes;
+                    if (DivergentExports > 0)
+                    {
+                        DivergentExports--;
+                        bytes = (byte[])Bytes.Clone();
+                        bytes[0] = 15;
+                    }
+
+                    return Task.FromResult<Stream>(new MemoryStream(bytes, writable: false));
+                });
             var scheduler = new RangeBatchScheduler(TimeProvider.System);
             scheduler.Observe(false, Pressure);
             var driver = new RangeHandoffDriver(scheduler, "a", peers);

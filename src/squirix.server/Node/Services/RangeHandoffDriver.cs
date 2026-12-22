@@ -110,7 +110,20 @@ internal sealed class RangeHandoffDriver
                 {
                     export = await CopyAsync(source!, target, true, lease.ReadAhead, token).ConfigureAwait(false);
                 }
-                catch (Exception error) when (decision.Decision == 0 && error is RangeExportLimitException or RangePrefixMismatchException)
+                catch (RangePrefixMismatchException) when (decision.Decision == 0)
+                {
+                    // Confirm against an independent export of the same fence before discarding durable progress.
+                    try
+                    {
+                        _ = await CopyAsync(source!, target, false, 1, token).ConfigureAwait(false);
+                        return false;
+                    }
+                    catch (RangePrefixMismatchException)
+                    {
+                        return await AbortExportAsync(catalog, decision, id, token).ConfigureAwait(false);
+                    }
+                }
+                catch (RangeExportLimitException) when (decision.Decision == 0)
                 {
                     return await AbortExportAsync(catalog, decision, id, token).ConfigureAwait(false);
                 }
@@ -278,8 +291,6 @@ internal sealed class RangeHandoffDriver
 
         var manifest = await RangeTransferChunks.SendAsync(source, stream, stream.Length, async (sequence, bytes, digest, cancellation) =>
         {
-            if (!send)
-                return;
             if (sequence < resume)
             {
                 prefix = ReplicaTargetStageDigest.Extend(prefix, digest);
@@ -288,6 +299,9 @@ internal sealed class RangeHandoffDriver
 
                 return;
             }
+
+            if (!send)
+                return;
 
             var chunk = new RangeTransferRecord(source.Identity, default, RangeTransferStep.Chunk, source.Position, sequence, digest, bytes);
             await AppendAsync(chunk, cancellation).ConfigureAwait(false);
@@ -309,6 +323,7 @@ internal sealed class RangeHandoffDriver
         if (!result.Position.IsValid() || result != expected || !proposal.Chunk.Span.SequenceEqual(result.Chunk.Span))
             throw ServerOpContract.CommitOutcomeUnknown();
     }
+
     private sealed class RangePrefixMismatchException : IOException
     {
         internal RangePrefixMismatchException(string message)
