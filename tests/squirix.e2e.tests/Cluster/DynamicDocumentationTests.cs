@@ -10,8 +10,10 @@ using Squirix.Client;
 using Squirix.Extensions.Caching;
 using Squirix.E2ETests.Fixtures;
 using Squirix.E2ETests.Fixtures.ProcessHosting;
+using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport;
 using StackExchange.Redis;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -106,6 +108,49 @@ public sealed class DynamicDocumentationTests
         await witness.SetAsync(NativeKey, [42], policy, token);
         await VerifyRecreatedAdapterAsync(distributed);
         _ = await Assert.That(await witness.GetAsync(NativeKey, token)).IsNull();
+        await VerifyMixedSeedsAsync(replacement.Uri, native, token);
+    }
+
+    private static async Task VerifyMixedSeedsAsync(Uri dynamicSeed, ICache<string> native, CancellationToken token)
+    {
+        await using var standalone = await ServerProcess.StartAsync(false, token, static async (start, stopping) =>
+        {
+            var certificate = Path.Join(start.WorkingDirectory, "localhost.pfx");
+            await DynamicProcessTls.WriteCertificateAsync(certificate, stopping);
+            start.Environment["SQUIRIX_TLS_CERTIFICATE_PATH"] = certificate;
+            _ = start.Environment.Remove("SQUIRIX_TLS_CERTIFICATE_PASSWORD");
+        }, tls: DynamicProcessTls.CreateClientOptions());
+        var localOptions = new SquirixClientOptions { Endpoints = { standalone.Uri } };
+        await using var local = await SquirixClient.ConnectAsync(localOptions, DynamicProcessTls.CreateClientOptions(), token);
+        var isolated = await local.GetCacheAsync<string>("docs", token);
+        await isolated.SetAsync(NativeKey, "local-only", cancellationToken: token);
+
+        var wrongFirst = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { standalone.Uri, dynamicSeed } };
+        await using (var client = await SquirixClient.ConnectAsync(wrongFirst, DynamicProcessTls.CreateClientOptions(), token))
+        {
+            var cache = await client.GetCacheAsync<string>("docs", token);
+            var refusal = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException>(
+                cache.SetAsync(NativeKey, "must-not-commit", cancellationToken: token), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+            _ = await Assert.That(refusal.StatusCode).IsEqualTo(CacheTransportStatusCode.Unimplemented);
+        }
+
+        _ = await Assert.That((await isolated.GetValueAsync(NativeKey, token)).Value).IsEqualTo("local-only");
+        _ = await Assert.That((await native.GetValueAsync(NativeKey, token)).Value).IsEqualTo("native-after-failover");
+        var clusterFirst = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { dynamicSeed, standalone.Uri } };
+        ICache<string> route;
+        await using (var routed = await SquirixClient.ConnectAsync(clusterFirst, DynamicProcessTls.CreateClientOptions(), token))
+        {
+            route = await routed.GetCacheAsync<string>("docs", token);
+            await route.SetAsync(NativeKey, "cluster-only", cancellationToken: token);
+        }
+
+        _ = await NodeAsyncAssert.ThrowsAsync<ObjectDisposedException>(
+            WriteAfterDisposalAsync(), TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That((await native.GetValueAsync(NativeKey, token)).Value).IsEqualTo("cluster-only");
+        _ = await Assert.That((await isolated.GetValueAsync(NativeKey, token)).Value).IsEqualTo("local-only");
+
+        // Capture synchronous validation failures as well as faulted tasks.
+        async Task WriteAfterDisposalAsync() => await route.SetAsync(NativeKey, "disposed", cancellationToken: token);
     }
 
     private static SquirixDistributedCache OpenAdapter(DynamicProcessNode seed)
