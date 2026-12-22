@@ -67,9 +67,11 @@ public sealed class ComposeConfigurationTests
             _ = await Assert.That(node.Uri).IsEqualTo(voter.NativeAddress);
             _ = await Assert.That(node.Join).IsNull();
             using var volume = new TempDirectory("compose-bootstrap");
-            var store = new CatalogGenesisStore(volume);
-            var initial = await store.AuthorizeAsync(node.NodeId, manifest, cancellationToken);
-            var recovered = await store.AuthorizeAsync(node.NodeId, null, cancellationToken);
+            CatalogGenesisFile initial;
+            using (var opened = await RangeVolume.OpenAsync(volume, manifest.ClusterId, cancellationToken))
+                initial = await new CatalogGenesisStore(opened.DataDirectory).AuthorizeAsync(node.NodeId, manifest, cancellationToken);
+            using var reopened = await RangeVolume.OpenAsync(volume, manifest.ClusterId, cancellationToken);
+            var recovered = await new CatalogGenesisStore(reopened.DataDirectory).AuthorizeAsync(node.NodeId, null, cancellationToken);
             _ = await Assert.That(recovered.Digest).IsEqualTo(initial.Digest);
             _ = await Assert.That(recovered.LocalIncarnation).IsEqualTo(voter.Incarnation);
             _ = await Assert.That(recovered.Manifest.PlacementBudget!.SameAs(manifest.PlacementBudget)).IsTrue();

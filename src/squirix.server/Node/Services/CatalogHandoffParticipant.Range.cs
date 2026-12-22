@@ -96,6 +96,18 @@ internal sealed partial class CatalogHandoffParticipant
 
             try
             {
+                // A committed freeze may still be ahead of the durable cache journal, especially
+                // on an idle group or after election. Re-establish the barrier on the serving leader.
+                if (request.Part == 0)
+                {
+                    if (leader.HandoffDurability is not { } durability || leader.Applier.AppliedIndex < record.Position.Index)
+                        return null;
+
+                    await leader.Applier.FlushAsync(sourceLog, durability, token).ConfigureAwait(false);
+                    if (!Current())
+                        return null;
+                }
+
                 var part = await _sessions.ReadPartAsync(peer, request, pipeline.Term, participant.ExportAsync, token).ConfigureAwait(false);
                 if (part == null || !sourceLog.Idempotency.OutcomesRebuilt)
                     return null;

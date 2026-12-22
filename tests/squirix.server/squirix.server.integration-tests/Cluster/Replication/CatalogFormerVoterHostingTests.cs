@@ -47,10 +47,8 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         var voters = new CatalogNodeIdentity[replicas];
         for (var index = 0; index < replicas; index++)
             voters[index] = Voter(peers[index], index + 1);
-        var genesis = new GenesisManifest(1, Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)])
-        {
-            DataMembers = [.. voters.AsSpan(GenesisManifest.MetadataVoters)],
-        };
+        var genesis = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
+            dataMembers: [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
         var applicant = Voter(peers[^1], nodes.Length);
         var path = Path.Join(root, "genesis.json");
         var hosts = new (ServerApplication App, Uri Address)[replicas - 1];
@@ -96,11 +94,12 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
     {
         var first = hosts[0].App;
         var catalog = first.Services.Require<CatalogHostState>();
-        await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(15), TimeProvider.System, token);
-        var range = catalog.Current!.Slots!.Ranges[0];
+        await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(15), TimeProvider.System, token);
+        var range = catalog.Current!.Ranges!.Routes[0];
         var key = KeyInRange(in range, "former");
-        var group = range.GroupId.ToString("N");
-        var route = await CatalogHandoffElectionHostingTests.RecycledSlot.LeaderAsync(hosts, group, token);
+        _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog.Current, "default", key, out var owner)).IsTrue();
+        var group = range.Owner.ToString("N");
+        var route = await CatalogHandoffElectionHostingTests.RecycledRange.LeaderAsync(hosts, group, token);
         using (var channel = CreateBinaryChannel(route))
             await VerifyWriteAsync(new CacheWireClient(channel), key, token);
 
@@ -109,7 +108,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
             delayed = await CaptureAsync(victim, group, key, token);
 
         await CheckDeletionAsync(hosts, group, key, true, token);
-        var stale = await CatalogHandoffElectionHostingTests.RecycledSlot.ReturnAsync(hosts, range, key, token);
+        var stale = await CatalogHandoffElectionHostingTests.RecycledRange.ReturnAsync(hosts, range, key, token);
 
         // Force the receivers to rebuild their fences from disk before the duplicate is delivered.
         foreach (var (app, _) in hosts)
@@ -127,25 +126,29 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
             Seeds = [JoinSeed(peers[0]), JoinSeed(peers[1])],
         };
         await using var replacement = await start(hosts.Length + 1, settings);
-        await (catalog, range.GroupId).WaitUntilAsync(
+        var seeds = await CatalogHandoffElectionHostingTests.RecycledRange.MetadataPairAsync(hosts, token);
+        await EnrollHostAsync(seeds, change.Applicant.NodeId, token);
+        await AssignLearnerAsync(seeds, range.Owner, change.Applicant.NodeId, change.Victim.NodeId, token);
+        await (catalog, GroupId: range.Owner).WaitUntilAsync(
             static state => state.catalog.Current?.Groups?.FindPlacement(state.GroupId)?.Learner?.Promotion != null,
             TimeSpan.FromSeconds(18),
             TimeProvider.System,
             token);
-        var placement = catalog.Current!.Groups!.FindPlacement(range.GroupId)!;
+        var placement = catalog.Current!.Groups!.FindPlacement(range.Owner)!;
         _ = await Assert.That(placement.IsAssigned(change.Victim.NodeId)).IsFalse();
         _ = await Assert.That(placement.IsAssigned(change.Applicant.NodeId)).IsTrue();
         await using var former = await start(hosts.Length, null);
-        await VerifyFencedAsync((former, first), delayed, (change.Victim.Uri, range.Epoch, key), token);
+        var staleHint = owner.Hint(catalog.Manifest.ClusterId, delayed.Header.Term - 1);
+        await VerifyFencedAsync((former, first), delayed, (change.Victim.Uri, staleHint, key), token);
         (ServerApplication App, Uri Address)[] current = [.. hosts, (replacement, change.Applicant.NativeAddress)];
         await CheckDeletionAsync(current, group, key, false, token);
-        await CatalogHandoffElectionHostingTests.RecycledSlot.ReplayAsync(current, former, stale, key, token);
+        await CatalogHandoffElectionHostingTests.RecycledRange.ReplayAsync(current, former, stale, key, token);
     }
 
     private static async Task CheckDeletionAsync(
         (ServerApplication App, Uri Address)[] hosts, string group, string key, bool remove, CancellationToken token)
     {
-        var route = await CatalogHandoffElectionHostingTests.RecycledSlot.LeaderAsync(hosts, group, token);
+        var route = await CatalogHandoffElectionHostingTests.RecycledRange.LeaderAsync(hosts, group, token);
         using var channel = CreateBinaryChannel(route);
         var client = new CacheWireClient(channel);
         if (remove)
@@ -180,7 +183,7 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
     private static async Task VerifyFencedAsync(
         (ServerApplication Former, ServerApplication Current) hosts,
         (ReplicaRpcHeader Header, ulong Index, ulong Term) delayed,
-        (Uri Endpoint, ulong Epoch, string Key) data,
+        (Uri Endpoint, ClusterDirectHint Hint, string Key) data,
         CancellationToken token)
     {
         var group = delayed.Header.GroupId;
@@ -192,6 +195,6 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         _ = await Assert.That((vote.Granted, vote.RefusalCode)).IsEqualTo((false, RefusalCodes.NotMember));
         _ = await Assert.That((await log.GetStatusAsync(token)).CurrentTerm).IsEqualTo(before.CurrentTerm);
         _ = await Assert.That(hosts.Former.Services.Require<ReplicaGroupCommitters>().FindAuthorized(group)).IsNull();
-        await DynamicMinorityNativeProbe.VerifyAsync(data.Endpoint, (group, data.Epoch, delayed.Header.Term - 1), "default", [data.Key], token);
+        await DynamicMinorityNativeProbe.VerifyAsync(data.Endpoint, data.Hint, "default", [data.Key], token);
     }
 }

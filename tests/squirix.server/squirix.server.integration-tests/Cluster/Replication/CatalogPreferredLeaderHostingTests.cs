@@ -13,7 +13,7 @@ using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
-using Squirix.Server.Storage;
+using Squirix.Server.Node.Services;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
@@ -40,7 +40,8 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
         using var volumes = new TempDirectory("catalog-preferred-late");
-        var genesis = new GenesisManifest(1, Guid.NewGuid(), [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
+        var genesis = RangeHostingManifest.Create(Guid.NewGuid(),
+            [CatalogElectionHostingTests.Voter(peers[0], 1), CatalogElectionHostingTests.Voter(peers[1], 2), CatalogElectionHostingTests.Voter(peers[2], 3)]);
         var applicant = CatalogElectionHostingTests.Voter(peers[3], 4);
         var path = Path.Join(volumes, "genesis.json");
         var disk = Path.Join(volumes, "preferred");
@@ -63,16 +64,19 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private static async Task<(CatalogGroupPlan Group, CatalogSlotRange Unmoved, ulong Term, string Key)> PrepareFirstTenureAsync(
+    private static async Task<(CatalogGroupPlan Group, RangeRoute Unmoved, ulong Term, string Key)> PrepareFirstTenureAsync(
         (ServerApplication First, ServerApplication Second) hosts,
         (ClusterIdentity Identity, ClusterNode Node, ServerPeer[] Peers) network,
         (Guid Cluster, string Disk, CatalogNodeIdentity Node) joining,
         CancellationToken token)
     {
         var catalog = hosts.First.Services.Require<CatalogHostState>();
-        await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(35), TimeProvider.System, token);
+        await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
+        var initial = catalog.Current!.Ranges!;
+        var unmoved = initial.Routes[^1];
         await AdmitWithoutStartingAsync(network, joining, token);
-        var target = CatalogInitialPlacement.GroupIdFor(joining.Cluster, joining.Node.NodeId);
+        await CatalogElectionHostingTests.EnrollHostAsync(hosts, joining.Node.NodeId, token);
+        var target = await CatalogElectionHostingTests.VerifyExpansionAsync(hosts, initial.Revision, token);
         var group = target.ToString("N");
         var a = hosts.First.Services.Require<IGroupLeaderTable>();
         var b = hosts.Second.Services.Require<IGroupLeaderTable>();
@@ -82,8 +86,6 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
             TimeProvider.System,
             token);
         _ = await Assert.That(a.HasLocalAuthority(group, out var term) || b.HasLocalAuthority(group, out term)).IsTrue();
-        var last = catalog.Current!.Slots!.Ranges[^1];
-        var unmoved = last with { Start = last.End - 1 };
         var key = CatalogElectionHostingTests.KeyInRange(in unmoved, "preferred-value");
         await CatalogElectionHostingTests.WriteToLeaderAsync(hosts, (network.Peers[0].Uri, network.Peers[1].Uri), key, token);
         return (catalog.Current.Groups!.FindPlan(target)!, unmoved, term, key);
@@ -97,10 +99,9 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         var (identity, node, peers) = network;
         var (_, _, certificate) = await ClusterIdentity.ResolveForNodeAsync(identity, new TopologyOptions(peers) { NodeId = node.NodeId, Uri = node.Uri }, token);
         using var material = certificate!;
-        _ = Directory.CreateDirectory(joining.Disk);
-        using var directoryLock = DataDirectoryLock.Acquire(joining.Disk);
-        var store = new CatalogJoinStore(joining.Disk);
-        var request = await store.PrepareAsync(joining.Cluster, joining.Node with { Incarnation = Guid.Empty }, token);
+        using var volume = await RangeVolume.OpenAsync(joining.Disk, joining.Cluster, token);
+        var store = new CatalogJoinStore(volume.DataDirectory, rangeFormat: true);
+        var request = await store.PrepareAsync(joining.Cluster, joining.Node with { Incarnation = Guid.Empty }, token, 3);
         var client = new CatalogSeedClient(material, TimeProvider.System);
         var reply = await client.JoinForAdmissionAsync([(peers[0].NodeId, peers[0].InterNodeUri!), (peers[1].NodeId, peers[1].InterNodeUri!)], request, token);
         _ = await Assert.That(reply.Status).IsEqualTo(CatalogJoinStatus.Accepted);
@@ -109,7 +110,7 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
 
     private static async Task VerifyStartupTransferAsync(
         (ServerApplication First, ServerApplication Second, ServerApplication Preferred) hosts,
-        (Uri Endpoint, CatalogGroupPlan Group, CatalogSlotRange Unmoved, ulong PriorTerm, string Key) confirmed,
+        (Uri Endpoint, CatalogGroupPlan Group, RangeRoute Unmoved, ulong PriorTerm, string Key) confirmed,
         CancellationToken token)
     {
         var d = hosts.Preferred.Services.Require<IGroupLeaderTable>();
@@ -131,9 +132,9 @@ public sealed class CatalogPreferredLeaderHostingTests : NodeIntegrationTestBase
         _ = await Assert.That((status.CurrentTerm, votes.Index, votes.Term, votes.IsJoint)).IsEqualTo((elected, 1UL, 1UL, false));
         _ = await Assert.That(votes.Members.AsSpan().SequenceEqual(confirmed.Group.Voters.AsSpan())).IsTrue();
         var catalog = hosts.Preferred.Services.Require<CatalogHostState>();
-        var slot = RedisHashSlot.GetSlot(confirmed.Key);
-        var owned = catalog.Current!.Slots!.Find(slot);
-        _ = await Assert.That((owned.GroupId, owned.Epoch)).IsEqualTo((confirmed.Unmoved.GroupId, confirmed.Unmoved.Epoch));
+        _ = await Assert.That(NativeRangeAuthority.TryResolve(catalog.Current!, "default", confirmed.Key, out var owned)).IsTrue();
+        _ = await Assert.That(owned.Parent).IsEqualTo(confirmed.Unmoved);
+        _ = await Assert.That(owned.Placement.Plan.GroupId).IsEqualTo(confirmed.Unmoved.Owner);
         using var channel = CreateBinaryChannel(confirmed.Endpoint);
         var value = await new CacheWireClient(channel).GetValueAsync(new GetValueAsyncRequest { CacheName = "default", Key = confirmed.Key }, cancellationToken: token);
         _ = await Assert.That(value.Found).IsTrue();
