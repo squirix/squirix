@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.IntegrationTests.Support;
 using Squirix.Server.Node.Hosting;
@@ -68,7 +69,7 @@ public sealed class RangeClusterHostingTests : NodeIntegrationTestBase
             await using var c = await StartAsync(2);
             var catalog = a.Services.Require<CatalogHostState>();
             await catalog.WaitUntilAsync(static view => view.Current?.Ranges is { Revision: > 0 }, stopping);
-            _ = await Assert.That(catalog.Current!.Slots).IsNull();
+            _ = await Assert.That(a.Services.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster).IsEqualTo((Guid?)manifest.ClusterId);
             _ = await Assert.That(catalog.Current!.Ranges!.Routes.Length).IsEqualTo(1);
             if (!cold)
                 await VerifyAsync(voters[0].NativeAddress, manifest.ClusterId, write: true, stopping);

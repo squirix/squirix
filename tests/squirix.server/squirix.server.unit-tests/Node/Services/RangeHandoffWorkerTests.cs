@@ -34,6 +34,7 @@ public sealed class RangeHandoffWorkerTests
         var catalog = Reserve();
         using var term = CancellationTokenSource.CreateLinkedTokenSource(token);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int targetReads = 0;
         int reads = 0;
         bool stopped = false;
         var peers = new RangeHandoffDriver.Peers(ReadAsync, (_, _, _) => throw new InvalidOperationException(),
@@ -45,12 +46,19 @@ public sealed class RangeHandoffWorkerTests
         await Task.WhenAny(entered.Task, running).WaitAsync(token);
         await term.CancelAsync();
         await running;
+        _ = await Assert.That(targetReads).IsEqualTo(2);
         _ = await Assert.That(reads).IsEqualTo(2);
         _ = await Assert.That(stopped).IsTrue();
 
         async Task<RangeTransferRecord?> ReadAsync(Guid group, RangeTransferIdentity id, CancellationToken cancellation)
         {
-            if (group != Source || id != Identity)
+            if (group == Target && id == Identity)
+            {
+                targetReads++;
+                return null;
+            }
+
+            if (group != Source || id != Identity || targetReads != reads + 1)
                 throw new InvalidOperationException();
 
             if (++reads == 1)

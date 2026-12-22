@@ -132,19 +132,21 @@ public sealed partial class CatalogGroupBootstrapTests
             await AppendCatalogAsync(catalog, Initial(4), token);
             await AppendCatalogAsync(catalog, Command(5, CatalogOperation.AssignLearner) with { Learner = learner }, token);
             await AppendCatalogAsync(catalog, Command(6, CatalogOperation.Admit) with { Join = admission, AuthenticatedNode = "n4" }, token);
-            var host = Manifest.PlacementBudget!.Hosts[0] with { NodeId = "n4", Incarnation = Id(4), Host = "n4", Domain = "n4" };
+            var host = Manifest.PlacementBudget!.Hosts[0] with { NodeId = "n4", Incarnation = Id(4), Host = "n4", Domain = "n4", Foreground = new(100, 0, 100, 10) };
             await AppendRangeAsync(catalog, 7, new(RangeCatalogAction.EnrollHost, 6, Host: host), token);
             await AppendCatalogAsync(catalog, Command(8, CatalogOperation.AssignLearner) with { Learner = learner }, token);
             _ = await catalog.AdvanceCommitAsync(7, token);
             var beforeCommit = await store.ReplayCommittedAsync(catalog, genesis, token);
-            _ = await Assert.That(beforeCommit!.Groups!.Placements[0].Learner).IsNull();
+            _ = await Assert.That(beforeCommit!.Ranges!.Metadata.Budget!.Hosts.Length).IsEqualTo(4);
+        _ = await Assert.That(beforeCommit.Groups!.Placements[0].Learner).IsNull();
 
             await AppendCatalogAsync(catalog, Command(9, CatalogOperation.AssignLearner) with { Learner = learner with { ReplacedNodeId = "n2" } }, token);
             await AppendCatalogAsync(catalog, Command(10, CatalogOperation.LearnerReady) with { LearnerProof = verified with { OperationId = Id(67) } }, token);
             await AppendCatalogAsync(catalog, Command(11, CatalogOperation.LearnerReady) with { LearnerProof = verified }, token);
             _ = await catalog.AdvanceCommitAsync(10, token);
             var pending = await store.ReplayCommittedAsync(catalog, genesis, token);
-            _ = await Assert.That(pending!.Groups!.Placements[0].Learner!.Proof).IsNull();
+            _ = await Assert.That(pending!.Groups!.Placements[0].Learner?.Plan).IsEqualTo(learner);
+        _ = await Assert.That(pending.Groups.Placements[0].Learner!.Proof).IsNull();
             await CommitPromotionAsync(catalog, store, genesis, promoted, token);
         }
 
@@ -325,13 +327,15 @@ public sealed partial class CatalogGroupBootstrapTests
         ReplicaVotingRecordCodec.Write(config, bytes);
         var seed = new FollowerLogAppendRequest("n1", 1, 0, 0, 0, new[] { new FollowerLogEntry(1, 1, bytes) });
         _ = await Assert.That((await log.AppendAsync(seed, cancellationToken)).Success).IsTrue();
-        _ = await log.AdvanceCommitAsync(2, cancellationToken);
+        _ = await Assert.That((await log.AdvanceCommitAsync(1, cancellationToken)).Success).IsTrue();
         var noOp = new ReplicaMutationFactory(new StubCache(), Group.StorageId, 2, TimeProvider.System, NullLogger.Instance).PrepareLeaderTerm(2);
         var append = new FollowerLogAppendRequest("n1", 2, 1, 1, 1, new[] { new FollowerLogEntry(2, 2, noOp.CanonicalPayload) });
         _ = await Assert.That((await log.AppendAsync(append, cancellationToken)).Success).IsTrue();
         _ = await Assert.That(await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken)).IsNull();
-        _ = await log.AdvanceCommitAsync(3, cancellationToken);
-        return (await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken))!;
+        _ = await Assert.That((await log.AdvanceCommitAsync(2, cancellationToken)).Success).IsTrue();
+        var proof = await store.ObserveReadyGroupAsync(Group.GroupId, log, 2, cancellationToken);
+        _ = await Assert.That(proof).IsNotNull();
+        return proof!;
     }
 
     private static Task<CatalogGenesisFile> CreateGenesisAsync(string directory, CancellationToken cancellationToken)

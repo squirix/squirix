@@ -189,7 +189,7 @@ public sealed partial class RangeParticipantTests
             var request = new FollowerLogAppendRequest("b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1, new[] { entry });
             _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
             _ = await Assert.That((await log.AdvanceCommitAsync(index, token)).Success).IsTrue();
-            _ = await writer.ApplyMutationAsync(entry, null, null, token);
+            _ = await writer.RestoreAsync(log, index, token);
         }
 
         var fresh = new ReplicaEntryOrigin(Target.GroupId, 13);

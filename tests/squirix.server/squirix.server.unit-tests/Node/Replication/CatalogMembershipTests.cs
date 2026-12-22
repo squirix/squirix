@@ -164,7 +164,7 @@ public sealed class CatalogMembershipTests
         RangeHostingManifest.Create(Cluster, [Node("a", 1), Node("b", 2), Node("c", 3)]);
 
     private static CatalogCheckpoint Pending(ulong revision, CatalogMembership membership) =>
-        new(Cluster, revision, null, membership)
+        new(Cluster, revision, membership)
         {
             Ranges = new RangeCatalogState(0, [], new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])
             {

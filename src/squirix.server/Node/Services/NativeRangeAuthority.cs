@@ -22,7 +22,7 @@ internal readonly record struct NativeRangeAuthority(
     internal static bool HasPendingChanges(CatalogCheckpoint state)
     {
         if (state.Ranges == null)
-            return !state.Transfers.IsEmpty;
+            return false;
         // A released split or batch can leave no active decision while the expansion still owns the map.
         if (state.Ranges.Metadata.Expansion is { Completed: 0 } || !state.Ranges.Metadata.Overlays.IsEmpty)
             return true;
