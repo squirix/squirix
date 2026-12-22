@@ -561,7 +561,10 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
                 var read = await log.ReadEntriesAsync(prior + 1, 1, token);
                 _ = await Assert.That(read.CommitIndex).IsGreaterThan(prior);
                 _ = await Assert.That(read.Entries.Count).IsEqualTo(1);
-                var record = ReplicaLogCodec.DecodeBorrowed(read.Entries[0].Payload);
+                var frame = read.Entries[0];
+                var record = source.Applier.RangeCluster.HasValue
+                    ? RangeMutationCodec.Read(frame.Payload, new(frame.LogIndex, frame.Term), out _)
+                    : ReplicaLogCodec.DecodeBorrowed(frame.Payload);
                 _ = await Assert.That((record?.OperationId, record?.OperationScope, record?.CacheName))
                     .IsEqualTo((tombstone, ReplicaExpirationOperationId.OperationScope, Cache));
                 _ = await Assert.That(record?.MutationKind).IsEqualTo(ReplicaMutationKinds.Expire);

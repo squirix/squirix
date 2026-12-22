@@ -492,7 +492,7 @@ internal sealed class ReplicaGroupApplier
         {
             if (RangeParticipant is not RangeParticipant participant || _pendingRangeBase == null)
                 throw new InvalidDataException("A range mutation needs a recovered participant.");
-            next = await participant.ApplyMutationAsync(new FollowerLogEntry(index, term, payload), _local, outcomes, token).ConfigureAwait(false);
+            next = await participant.ApplyMutationAsync(new FollowerLogEntry(index, term, payload), _local, outcomes, token, replayThrough).ConfigureAwait(false);
         }
         else if (RangeGrantRecord.HasMarker(payload.Span))
         {

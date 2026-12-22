@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Server.Acorin.Index;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Core;
@@ -307,7 +309,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
     }
 
     internal async ValueTask<RangeServingPrefix> ApplyMutationAsync(
-        FollowerLogEntry entry, IRequestCache<StoredValue>? cache, GroupIdempotencyState? outcomes, CancellationToken token)
+        FollowerLogEntry entry, IRequestCache<StoredValue>? cache, GroupIdempotencyState? outcomes, CancellationToken token, ulong replayThrough = 0)
     {
         Volatile.Write(ref _applying, true);
         long started = Telemetry == null || cache == null ? 0 : Stopwatch.GetTimestamp();
@@ -350,7 +352,10 @@ internal sealed partial class RangeParticipant : IRangeParticipant
                 encodedLength = null;
             }
 
-            await ReplicaCacheApplier.ExecuteAsync(cache, record, effect, value, encodedLength, true, token).ConfigureAwait(false);
+            if (replayThrough != 0 && effect is ReplicaEffectKind.Upsert or ReplicaEffectKind.Delete or ReplicaEffectKind.DeleteMany)
+                await ReplayMutationAsync(cache, record, effect, value, encodedLength, replayThrough, token).ConfigureAwait(false);
+            else
+                await ReplicaCacheApplier.ExecuteAsync(cache, record, effect, value, encodedLength, true, token).ConfigureAwait(false);
             outcomes?.RecordCommittedOutcome(in receipt);
             if (Telemetry is { } meter)
             {
@@ -366,6 +371,72 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         if (cache != null)
             Volatile.Write(ref _applying, false);
         return next;
+    }
+
+    // Rebuild charges and receipts for the original log prefix, but never replay a retired
+    // physical effect into the shared cache. A batch may cover only some of the keys.
+    private async Task ReplayMutationAsync(IRequestCache<StoredValue> cache, ReplicaLogRecord record, ReplicaEffectKind effect,
+        NodeCacheEntry<StoredValue>? value, int? encodedLength, ulong through, CancellationToken token)
+    {
+        if (effect == ReplicaEffectKind.DeleteMany)
+        {
+            var keys = ReplicaAtomicRemove.ReadKeys(in record);
+            var retained = new bool[keys.Length];
+            for (int i = 0; i < keys.Length; i++)
+                retained[i] = await RetainedAsync(keys[i]).ConfigureAwait(false);
+
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (retained[i])
+                    _ = await ReplicaCacheApplier.RemoveReplicaAsync(cache, record.OperationId, new CacheKey(record.CacheName, keys[i]), token).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        var victim = record.EvictedKey;
+        if (victim != null && !await RetainedAsync(victim).ConfigureAwait(false))
+            victim = null;
+        if (await RetainedAsync(Encoding.UTF8.GetString(record.KeyPayload.Span)).ConfigureAwait(false))
+            await ReplicaCacheApplier.ExecuteAsync(cache, record with { EvictedKey = victim }, effect, value, encodedLength, true, token).ConfigureAwait(false);
+        else if (victim != null)
+            _ = await ReplicaCacheApplier.RemoveReplicaAsync(cache, record.OperationId, new CacheKey(record.CacheName, victim), token).ConfigureAwait(false);
+
+        async ValueTask<bool> RetainedAsync(string name)
+        {
+            var key = new CacheKey(record.CacheName, name);
+            if (_catalog() is { Ranges: { } ranges } catalog && catalog.ClusterId == _cluster)
+            {
+                foreach (var decision in ranges.Metadata.Decisions)
+                {
+                    if (!decision.Change.IsTransfer || decision.Aborted || decision.Published == 0 ||
+                        decision.Change.Parents[0].Owner != _group || decision.Barrier is not { } freeze || freeze.Index <= record.LogIndex)
+                        continue;
+
+                    var id = RangeHandoffProof.Identity(_cluster, decision.Change);
+                    if (!new RangeBatchFrontier.Bounds(id).Contains(RangeKeyInventory.Position.For(new(key.Namespace, key.Key))))
+                        continue;
+
+                    if (decision.Cleanup is not { } cleanup)
+                        continue;
+                    if (cleanup.Index > through || _log == null)
+                        throw new ReplicaUnseededException("Range replay needs the committed source retirement.");
+
+                    var entries = await _log.GetCommittedEntriesAsync(cleanup.Index - 1, 1, token).ConfigureAwait(false);
+                    if (entries.Count != 1 || entries[0].LogIndex != cleanup.Index || entries[0].Term != cleanup.Term)
+                        throw new ReplicaUnseededException("Range retirement is missing from the committed prefix.");
+
+                    var retirement = RangeTransferRecord.Decode(entries[0].PayloadSpan);
+                    if (retirement.Step != RangeTransferStep.Retire || !RangeHandoffProof.Matches(decision, retirement, false))
+                        throw new InvalidDataException("Source retirement contradicts the published range.");
+                    return false;
+                }
+            }
+
+            if (_payload.CurrentOrigin(key) is { } origin && origin.Group != _group)
+                throw new ReplicaUnseededException("Range replay cannot replace another group's entry.");
+            return true;
+        }
     }
 
     private void Advance(HandoffLogPosition position, ReplicaVotingRecord? voting)

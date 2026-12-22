@@ -1,8 +1,10 @@
 using System;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
@@ -32,7 +34,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
     private static class DataJoint
     {
-        private const string Probe = "bar";
         private const string Value = "acknowledged-during-joint";
 
         internal static async Task RunAsync(CancellationToken token)
@@ -43,7 +44,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             using var owned = identity!;
             using var directory = new TempDirectory("data-joint-restart");
             CatalogNodeIdentity[] voters = [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3), Voter(peers[3], 4)];
-            var manifest = new GenesisManifest(1, Guid.NewGuid(), [.. voters.AsSpan(0, 3)]);
+            var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, 3)]);
             var path = Path.Join(directory, "genesis.json");
             var hosts = new (ServerApplication App, Uri Address)[nodes.Length];
             try
@@ -89,7 +90,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 if (index == 3 && initial)
                 {
                     var catalog = hosts[0].App.Services.Require<CatalogHostState>();
-                    await catalog.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(35), TimeProvider.System, token);
+                    await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
                     settings = new SquirixServerJoinOptions
                     {
                         PeerAddress = voter.PeerAddress,
@@ -120,10 +121,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static async Task<DurableJoint> CommitJointAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
         {
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
-            var owner = catalog.Current!.Slots!.Find(RedisHashSlot.GetSlot(Probe));
-            _ = await Assert.That(owner.GroupId).IsEqualTo(catalog.Current.Slots.Ranges[0].GroupId);
-            var group = owner.GroupId.ToString("N");
-            await (hosts, group, owner.GroupId).WaitUntilValueAsync(
+            var owner = catalog.Current!.Ranges!.Routes[0];
+            var probe = KeyInRange(in owner, "joint");
+            var metadata = await RecycledRange.MetadataPairAsync(hosts, token);
+            await EnrollHostAsync(metadata, "n4", token);
+            await AssignLearnerAsync(metadata, owner.Owner, "n4", "n3", token);
+            var group = owner.Owner.ToString("N");
+            await (hosts, group, GroupId: owner.Owner).WaitUntilValueAsync(
                 static async (state, stopping) =>
                 {
                     foreach (var (app, _) in state.hosts)
@@ -147,15 +151,41 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token);
             var leader = await FindLeaderAsync(hosts, group, null, token);
             var prior = leader.App.Services.Require<CatalogHostState>().Current!;
-            var learner = prior.Groups!.FindPlacement(owner.GroupId)!.Learner!;
+            var learner = prior.Groups!.FindPlacement(owner.Owner)!.Learner!;
             _ = await Assert.That(learner.Promotion).IsNull();
             _ = await Assert.That(learner.Proof).IsNotNull();
             var joint = await ConfirmJointAsync(hosts, group, token);
             _ = await Assert.That(joint.CanVoteInNewConfiguration(learner.Plan.CandidateNodeId)).IsTrue();
             _ = await Assert.That(joint.CanVote(learner.Plan.ReplacedNodeId)).IsTrue();
             _ = await Assert.That(joint.CanVoteInNewConfiguration(learner.Plan.ReplacedNodeId)).IsFalse();
-            await CursorWire.WriteNativeAsync(leader, owner.Epoch, Probe, Value, token);
-            return new DurableJoint(prior.ClusterId, owner, learner, joint, leader.Term);
+            var oldHint = Hint(prior, leader, probe);
+            _ = await Assert.That(oldHint.Range!.Configuration).IsLessThan(joint.Index);
+            await DynamicMinorityNativeProbe.VerifyAsync(leader.Address, oldHint, CursorWire.Cache, [probe], token);
+
+            // The catalog still advertises the pre-joint configuration. Use the Native leader endpoint
+            // without a stale direct stamp and prove the write committed under the joint configuration.
+            using var channel = CreateBinaryChannel(leader.Address);
+            var request = CreateWrite(probe);
+            request.CacheName = CursorWire.Cache;
+            request.Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = Encoding.UTF8.GetBytes(Value) } };
+            _ = await new CacheWireClient(channel).SetEntryAsync(request, cancellationToken: token);
+            _ = await Assert.That(leader.Committer.Registry.TryGetLog(group, out var log)).IsTrue();
+            var status = await log!.GetStatusAsync(token);
+            _ = await Assert.That(ReplicaVotingRecord.Matches(joint, status.VotingConfiguration!)).IsTrue();
+            _ = await Assert.That(status.CommitIndex).IsGreaterThan(joint.Index);
+            var entries = await log.GetCommittedEntriesAsync(joint.Index, int.CreateChecked(status.CommitIndex - joint.Index), token);
+            var effects = 0;
+            foreach (var entry in entries)
+            {
+                if (RangeMutationCodec.ReadData(entry)?.OperationId == request.OperationId)
+                {
+                    _ = await Assert.That(entry.Term).IsEqualTo(leader.Term);
+                    effects++;
+                }
+            }
+
+            _ = await Assert.That(effects).IsEqualTo(1);
+            return new DurableJoint(prior.ClusterId, owner, probe, learner, joint, leader.Term);
         }
 
         private static async Task<ReplicaVotingRecord> ConfirmJointAsync((ServerApplication App, Uri Address)[] hosts, string group, CancellationToken token)
@@ -186,7 +216,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static async Task VerifyFinalAsync((ServerApplication App, Uri Address)[] hosts, DurableJoint prior, CancellationToken token)
         {
             var catalog = hosts[0].App.Services.Require<CatalogHostState>();
-            var id = prior.Owner.GroupId;
+            var id = prior.Owner.Owner;
             await (catalog, id).WaitUntilAsync(
                 static state => state.catalog.Current?.Groups?.FindPlacement(state.id)?.Learner?.Promotion != null,
                 TimeSpan.FromSeconds(45),
@@ -194,7 +224,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token);
             var final = catalog.Current!;
             _ = await Assert.That(final.ClusterId).IsEqualTo(prior.Cluster);
-            _ = await Assert.That(final.Slots!.Find(RedisHashSlot.GetSlot(Probe))).IsEqualTo(prior.Owner);
+            _ = await Assert.That(final.Ranges!.Routes[0]).IsEqualTo(prior.Owner);
             var placement = final.Groups!.FindPlacement(id)!;
             var learner = placement.Learner!;
             _ = await Assert.That((learner.Plan, learner.Revision, learner.Proof)).IsEqualTo((prior.Learner.Plan, prior.Learner.Revision, prior.Learner.Proof));
@@ -207,9 +237,25 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(voting.Follows(prior.Joint, status.CommitIndex)).IsTrue();
             _ = await Assert.That(status.CommitIndex).IsGreaterThanOrEqualTo(voting.Index);
             _ = await Assert.That((voting.Index, voting.Term)).IsEqualTo((learner.Promotion!.ConfigurationIndex, learner.Promotion.ConfigurationTerm));
-            await CursorWire.ReadPrefixAsync(elected, prior.Owner.Epoch, Probe, Value, false, token);
+            var hint = Hint(final, elected, prior.Probe);
+            _ = await Assert.That(hint.Range!.Configuration).IsEqualTo(voting.Index);
+            using var channel = CreateBinaryChannel(elected.Address);
+            var get = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = prior.Probe };
+            var result = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
+            _ = await Assert.That(result.Found).IsTrue();
+            _ = await Assert.That(Encoding.UTF8.GetString(result.Value!.BinaryValue.Span)).IsEqualTo(Value);
+            await using var redis = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(elected.App), token);
+            _ = await Assert.That(await redis.SendAsync(token, "GET", prior.Probe)).IsEqualTo(Value);
         }
 
-        private sealed record DurableJoint(Guid Cluster, CatalogSlotRange Owner, CatalogLearnerAssignment Learner, ReplicaVotingRecord Joint, ulong Term);
+        private static ClusterDirectHint Hint(CatalogCheckpoint state, Authority leader, string probe)
+        {
+            if (!NativeRangeAuthority.TryResolve(state, CursorWire.Cache, probe, out var route) ||
+                route.Parent != state.Ranges!.Routes[0] || route.Placement.StorageId != leader.Committer.GroupId)
+                throw new InvalidOperationException("The joint probe must resolve to the first data range.");
+            return route.Hint(state.ClusterId, leader.Term);
+        }
+
+        private sealed record DurableJoint(Guid Cluster, RangeRoute Owner, string Probe, CatalogLearnerAssignment Learner, ReplicaVotingRecord Joint, ulong Term);
     }
 }
