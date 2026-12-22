@@ -560,9 +560,6 @@ internal static class ServerHostingComposition
             {
                 ReadCatalog = catalog == null ? null : () => catalog.Current,
                 HandoffDurability = catalog == null ? null : sp.Require<IJournalCoordinator>(),
-                SourceImageCopy = catalog == null
-                    ? null
-                    : new ReplicaSourceImageCopy(physical, sp.Require<CatalogHandoffEvents>()),
                 TrackMemberPressure = sp.Require<PressureOptions>().MemoryAccountingEnabled,
                 InspectGrant = physical.HasCapacity ? physical.InspectGrant : null,
                 SelectCapacityVictim = physical.HasCapacity ? physical.SelectCapacityVictim : null,

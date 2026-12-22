@@ -96,8 +96,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
 
     internal IJournalDurabilityCoordinator? HandoffDurability { get; init; }
 
-    internal ReplicaSourceImageCopy? SourceImageCopy { get; init; }
-
     /// <summary>Gets or initializes the applier of the led group, which this committer drives for as long as it leads the group.</summary>
     /// <remarks>
     /// The applier lives as long as the node, so its applied index survives a replaced coordinator; while this committer leads the group
@@ -178,10 +176,6 @@ internal sealed class ReplicaGroupCommitter : IAsyncDisposable
     internal ReplicaCommitQueue Combiner { get; } = new();
 
     internal HandoffCommitQueue<RangeControlRun.Request, RangeTransferRecord?> RangeControls { get; } = new();
-
-    internal HandoffCommitQueue<ReplicaTargetStageRecord, ReplicaTargetStageState?> HandoffStages { get; } = new();
-
-    internal HandoffCommitQueue<ReplicaSourceHandoffRecord, HandoffLogPosition?> SourceHandoffs { get; } = new();
 
     /// <summary>Gets the gate serializing write batches with entry catch-up and transfer capture; snapshot streams run outside it.</summary>
     /// <remarks>Writers and catch-up sessions take this gate before <see cref="Gate" />; admission, retirement and shutdown take only <see cref="Gate" />.</remarks>
