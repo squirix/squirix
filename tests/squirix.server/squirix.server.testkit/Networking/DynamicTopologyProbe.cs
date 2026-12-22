@@ -175,7 +175,28 @@ internal static class DynamicTopologyProbe
         }
     }
 
-    internal sealed record InitialMap(string Cluster, ulong Revision, Interval[] Ownership);
+    internal sealed record InitialMap(string Cluster, ulong Revision, Interval[] Ownership)
+    {
+        internal string Companion(string key)
+        {
+            var hash = RangePartitioner.Hash(key);
+            foreach (var range in Ownership)
+            {
+                if (hash < range.Start || hash >= range.End)
+                    continue;
+
+                for (int i = 0; i < 65536; i++)
+                {
+                    var candidate = string.Create(CultureInfo.InvariantCulture, $"{key}-companion-{i}");
+                    var other = RangePartitioner.Hash(candidate);
+                    if (other >= range.Start && other < range.End && other != hash)
+                        return candidate;
+                }
+            }
+
+            throw new InvalidOperationException("No distinct companion hash was found in the initial range.");
+        }
+    }
 
     internal readonly record struct Interval(UInt128 Start, UInt128 End, string Group, string Id, ulong Epoch);
 

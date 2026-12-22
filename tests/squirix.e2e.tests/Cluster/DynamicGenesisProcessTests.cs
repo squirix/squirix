@@ -29,7 +29,7 @@ public sealed class DynamicGenesisProcessTests
     public Task ChangedManifestCannotRebootstrap(CancellationToken token) =>
         DynamicProcessTests.RunAsync(3, DynamicProcessTests.Scenario.ConflictingGenesis, token);
 
-    /// <summary>Restarts after local identity publication and after metadata commit while data slots remain unpublished.</summary>
+    /// <summary>Restarts after local identity publication and after metadata commit while the range map remains unpublished.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Explicit]
@@ -41,8 +41,8 @@ public sealed class DynamicGenesisProcessTests
         (string Directory, Guid ClusterId, string Manifest) deployment, DynamicProcessNode[] nodes, CancellationToken token)
     {
         const string identityFile = "cluster-genesis";
-        var disk = Path.Join(deployment.Directory, nodes[0].NodeId);
-        _ = Directory.CreateDirectory(disk);
+        var root = Path.Join(deployment.Directory, nodes[0].NodeId);
+        var disk = await GenesisPublicationProbe.PrepareVolumeAsync(root, deployment.ClusterId, token);
         var unpublished = Path.Join(disk, "cluster-genesis.tmp");
         await File.WriteAllBytesAsync(unpublished, [0x7b, 0x22], token);
         byte[] identity;
@@ -52,12 +52,14 @@ public sealed class DynamicGenesisProcessTests
             _ = await Assert.That(identity.Length).IsGreaterThan(2);
             _ = await Assert.That(File.Exists(unpublished)).IsFalse();
             var uncommitted = await GenesisPublicationProbe.InspectAsync(disk, token);
-            _ = await Assert.That((uncommitted.Membership, uncommitted.Slots)).IsEqualTo((false, false));
+            _ = await Assert.That((uncommitted.Membership, uncommitted.Published)).IsEqualTo((false, false));
             await sole.StopAsync(token);
         }
 
-        await HoldBeforeSlotPublicationAsync(deployment, nodes, disk, token);
+        await HoldBeforeRangePublicationAsync(deployment, nodes, disk, token);
         await FinishPublicationAsync(deployment, nodes, token);
+        var published = await GenesisPublicationProbe.InspectAsync(disk, token);
+        _ = await Assert.That((published.Cluster, published.Membership, published.Published)).IsEqualTo((deployment.ClusterId, true, true));
         var recovered = await File.ReadAllBytesAsync(Path.Join(disk, identityFile), token);
         _ = await Assert.That(recovered.AsSpan().SequenceEqual(identity)).IsTrue();
     }
@@ -74,7 +76,7 @@ public sealed class DynamicGenesisProcessTests
         await cache.SetAsync(Key, "original-cluster-value", cancellationToken: token);
 
         await running[^1].StopAsync(token);
-        var durable = Path.Join(deployment.Directory, nodes[^1].NodeId, "cluster-genesis");
+        var durable = Path.Join(deployment.Directory, nodes[^1].NodeId, "range-data", "cluster-genesis");
         var identity = await File.ReadAllBytesAsync(durable, token);
         var conflicting = await WriteChangedManifestAsync(deployment.Directory, token);
         await VerifyRejectionAsync(deployment, nodes[^1], conflicting, token);
@@ -108,8 +110,8 @@ public sealed class DynamicGenesisProcessTests
         var (group, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(a.Uri, Key, ownership.Epoch, token);
         _ = await Assert.That((group, epoch)).IsEqualTo((ownership.Group, ownership.Epoch));
         _ = await Assert.That(voters.AsSpan().SequenceEqual(ownership.Voters)).IsTrue();
-        var checkpoint = await GenesisPublicationProbe.InspectAsync(Path.Join(directory, nodes[1].NodeId), token);
-        _ = await Assert.That(checkpoint.Cluster).IsEqualTo(cluster);
+        var checkpoint = await GenesisPublicationProbe.InspectAsync(Path.Join(directory, nodes[1].NodeId, "range-data"), token);
+        _ = await Assert.That((checkpoint.Cluster, checkpoint.Membership, checkpoint.Published)).IsEqualTo((cluster, true, true));
 
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true, Endpoints = { a.Uri } };
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
@@ -139,7 +141,7 @@ public sealed class DynamicGenesisProcessTests
         }
     }
 
-    private static async Task HoldBeforeSlotPublicationAsync(
+    private static async Task HoldBeforeRangePublicationAsync(
         (string Directory, Guid ClusterId, string Manifest) deployment, DynamicProcessNode[] nodes, string disk, CancellationToken token)
     {
         await using var recovered = await nodes[0].StartBeforeReadyAsync(deployment.Directory, deployment.ClusterId, null, nodes.Length, token);
@@ -149,13 +151,13 @@ public sealed class DynamicGenesisProcessTests
             TimeSpan.FromSeconds(30),
             token);
         var committed = await GenesisPublicationProbe.InspectAsync(disk, token);
-        _ = await Assert.That((committed.Cluster, committed.Membership, committed.Slots)).IsEqualTo((deployment.ClusterId, true, false));
+        _ = await Assert.That((committed.Cluster, committed.Membership, committed.Published)).IsEqualTo((deployment.ClusterId, true, false));
         _ = await Assert.That(committed.Revision).IsGreaterThan(0UL);
         await Task.WhenAll(recovered.StopAsync(token), second.StopAsync(token));
         var persisted = await GenesisPublicationProbe.InspectAsync(disk, token);
         _ = await Assert.That(persisted.Cluster).IsEqualTo(deployment.ClusterId);
         _ = await Assert.That(persisted.Revision).IsGreaterThanOrEqualTo(committed.Revision);
-        _ = await Assert.That((persisted.Membership, persisted.Slots)).IsEqualTo((true, false));
+        _ = await Assert.That((persisted.Membership, persisted.Published)).IsEqualTo((true, false));
     }
 
     private static async Task FinishPublicationAsync(
@@ -177,8 +179,8 @@ public sealed class DynamicGenesisProcessTests
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("genesis-publication", token);
         _ = await Assert.That((await cache.GetValueAsync(Key, token)).Found).IsFalse();
-        await cache.SetAsync(Key, "after-first-slot-publication", cancellationToken: token);
-        _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo("after-first-slot-publication");
+        await cache.SetAsync(Key, "after-first-range-publication", cancellationToken: token);
+        _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo("after-first-range-publication");
     }
 
     private static async Task<string> WriteChangedManifestAsync(string directory, CancellationToken token)

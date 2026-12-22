@@ -45,6 +45,7 @@ public sealed class DynamicMetadataReplacementTests
         using var candidate = new DynamicProcessNode(Candidate);
         await WriteCertificateAsync(directory, candidate, token);
         await using var joined = await JoinAfterSeedReconnectAsync((directory, cluster), candidate, original[0], token);
+        await DynamicAdmissionProbe.VerifyReceiptAsync(directory, cluster, candidate.NodeId, Replicas, token);
         await (Candidate: joined, Replaced: processes[2]).WaitUntilValueAsync(
             static async (live, stopping) =>
                 await DynamicProcessTests.HasLocalGroupAsync(live.Candidate, CatalogGroup, stopping) &&
@@ -59,6 +60,7 @@ public sealed class DynamicMetadataReplacementTests
 
         await using var originalRestored = await original[0].StartAsync(directory, cluster, null, Replicas, token);
         await using var candidateRestored = await candidate.StartAsync(directory, cluster, null, Replicas, token);
+        await DynamicAdmissionProbe.VerifyReceiptAsync(directory, cluster, candidate.NodeId, Replicas, token);
         var after = await VerifyAdmissionAsync((directory, cluster), voters, [originalRestored, candidateRestored], "metadata-restored-admission", token);
         await WriteEvidenceAsync((cluster, operation), (before, after), token);
     }

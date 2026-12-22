@@ -5,14 +5,20 @@ using Squirix.Server.Node.Replication;
 
 namespace Squirix.Server.TestKit.Replication;
 
-/// <summary>Observes the durable genesis state of a child process without modifying its volume.</summary>
+/// <summary>Prepares a range volume before startup and observes the child process's durable genesis state.</summary>
 internal static class GenesisPublicationProbe
 {
-    internal static async Task<(Guid Cluster, ulong Revision, bool Membership, bool Slots)> InspectAsync(string directory, CancellationToken token)
+    internal static async Task<string> PrepareVolumeAsync(string root, Guid clusterId, CancellationToken token)
     {
-        var checkpoint = await new CatalogCheckpointStore(directory).ReadAsync(token).ConfigureAwait(false);
+        using var volume = await RangeVolume.OpenAsync(root, clusterId, token).ConfigureAwait(false);
+        return volume.DataDirectory;
+    }
+
+    internal static async Task<(Guid Cluster, ulong Revision, bool Membership, bool Published)> InspectAsync(string directory, CancellationToken token)
+    {
+        var checkpoint = await new CatalogCheckpointStore(directory, rangeFormat: true).ReadAsync(token).ConfigureAwait(false);
         return checkpoint == null
             ? default
-            : (checkpoint.ClusterId, checkpoint.Revision, checkpoint.Membership != null, checkpoint.Slots != null);
+            : (checkpoint.ClusterId, checkpoint.Revision, checkpoint.Membership != null, checkpoint.Ranges is { Revision: > 0 });
     }
 }

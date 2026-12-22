@@ -451,7 +451,9 @@ public sealed class DynamicProcessTests
         await File.WriteAllBytesAsync(Path.Join(directory, waiting.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(waiting.NodeId), token);
         var refused = await NodeAsyncAssert.ThrowsAsync<InvalidOperationException>(AttemptJoinAsync(), TimeSpan.FromSeconds(25), TimeProvider.System, token);
         _ = await Assert.That(refused.Message).Contains("No configured seed could reach the metadata leader", StringComparison.Ordinal);
-        _ = await Assert.That(File.Exists(Path.Join(directory, waiting.NodeId, "cluster-join-receipt"))).IsFalse();
+        var disk = Path.Join(directory, waiting.NodeId, "range-data");
+        _ = await Assert.That(File.Exists(Path.Join(disk, "cluster-join-request"))).IsTrue();
+        _ = await Assert.That(File.Exists(Path.Join(disk, "cluster-join-receipt"))).IsFalse();
 
         async Task AttemptJoinAsync()
         {
@@ -466,8 +468,11 @@ public sealed class DynamicProcessTests
         var leader = await DynamicRouteMetrics.FindMetadataLeaderAsync(processes, token);
         var seed = cluster.Nodes[leader];
         var (key, _) = await DynamicTopologyProbe.FindRouteAsync(seed.Uri, processes.Length, token);
-        var absent = "{" + key + "}-absent";
-        var (dataGroup, _, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, key, 1, token);
+        var initial = await DynamicTopologyProbe.ReadInitialMapAsync(seed.Uri, processes.Length, token);
+        var absent = initial.Companion(key);
+        var (dataGroup, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, key, 1, token);
+        var companion = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, absent, 1, token);
+        _ = await Assert.That((companion.GroupId, companion.Epoch)).IsEqualTo((dataGroup, epoch));
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(seed.Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
