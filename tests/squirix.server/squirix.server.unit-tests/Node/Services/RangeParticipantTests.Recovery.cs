@@ -331,4 +331,91 @@ public sealed partial class RangeParticipantTests
             throw new IOException("Interrupted after the requested install boundary.");
         }
     }
+
+    /// <summary>Replay must split the physical effects of a single WAL entry at the committed cursor.</summary>
+    [Test]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    public async Task ReplaySeparatesRetiredAndRetainedKeys(bool atomic, bool moveVictim, CancellationToken token)
+    {
+        using var root = new TempDirectory("range-split-replay");
+        using var data = new TempDirectory("range-split-data");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var harness = new FusedWriteHarness(data, journal);
+        var fixture = new QuotaFixture(harness);
+        await using var registry = Registry(root);
+        var log = await fixture.OpenAsync(registry, token);
+        var victim = new CacheKey("cache", "held");
+        var incoming = new CacheKey("cache", "gone");
+        var factory = fixture.Factory(fixture.Owner.InspectGrant);
+        var image = await fixture.CommitAsync(log, fixture.Set(factory, victim, 2), token);
+        var change = fixture.Move;
+        if (!moveVictim)
+            change = change with { After = change.Through, Through = change.After };
+
+        var id = RangeHandoffProof.Identity(Cluster, change);
+        var mutation = fixture.Set(factory, incoming, 3).CanonicalPayload;
+        if (atomic)
+        {
+            var keys = ReplicaAtomicRemove.ValidateKeys(["gone", "held"]);
+            var encoded = ReplicaAtomicRemove.EncodeKeys(keys);
+            var remove = Removal(3);
+            mutation = fixture.Participant.PrepareMutation(remove with
+            {
+                OperationFingerprint = ReplicaOperationFingerprints.RemoveMany(remove.OperationId, "cache", keys, encoded),
+                MutationKind = ReplicaAtomicRemove.Kind,
+                MutationPayload = encoded,
+                OutcomePayload = ReplicaAtomicRemove.EncodeRemoved(1),
+                RangeFramed = true,
+            });
+        }
+
+        var entry = new FollowerLogEntry(3, 2, mutation);
+        _ = await Assert.That((await log.AppendAsync(new FollowerLogAppendRequest("b", 2, 2, 2, 2, new[] { entry }), token)).Success).IsTrue();
+        _ = await log.AdvanceCommitAsync(3, token);
+        var freeze = Freeze with { Identity = id, Position = new(4, 2), Freeze = new(4, 2) };
+        await AppendAsync(log, freeze, token);
+        var retirement = freeze with
+        {
+            Step = RangeTransferStep.Retire, Position = new(5, 2), Seal = new(2, 2),
+            Decision = new(8, 3), Publication = new(10, 3),
+        };
+        await AppendAsync(log, retirement, token);
+        var decision = new RangeDecision(change, 6, freeze.Position, retirement.Seal, retirement.Digest, 8,
+            Applied: new(3, 2), Published: 10, Cleanup: retirement.Position, DecisionTerm: 3, PublicationTerm: 3);
+        var state = Catalog(decision);
+        var ranges = state.Ranges!;
+        state = state with { Ranges = ranges with { Routes = [.. image.Owned], Metadata = ranges.Metadata with { NamespaceQuota = new(1, 1) } } };
+        var payload = new RangeTransferPayload(new NodeCache<SlotValue>(harness.Clock, null, (null, true)).Inventory,
+            harness.Physical.RawReader, harness.Cache);
+        var replay = new RangeParticipant(Cluster, fixture.Plan.GroupId, () => state, payload,
+            static (_, _) => throw new InvalidOperationException("Unexpected source activation."));
+        _ = await replay.RestoreAsync(log, 2, token);
+        var moved = moveVictim ? victim : incoming;
+        var retained = moveVictim ? incoming : victim;
+        await SeedKeyAsync(moved, Target.GroupId, 99);
+        if (!moveVictim || atomic)
+            await SeedKeyAsync(retained, fixture.Plan.GroupId, 2);
+
+        _ = await Assert.That(async () => await replay.ApplyMutationAsync(entry, harness.Cache, null, token, 4))
+            .Throws<ReplicaUnseededException>();
+        _ = await Assert.That(Read(moved)?.Value.Integer).IsEqualTo(99L);
+        _ = await Assert.That(Read(retained)?.Value.Integer).IsEqualTo(moveVictim && !atomic ? (long?)null : 2L);
+        var next = await replay.ApplyMutationAsync(entry, harness.Cache, null, token, 5);
+        _ = await Assert.That(next.Image.Receipts.Length).IsEqualTo(2);
+        _ = await Assert.That(Read(moved)?.Value.Integer).IsEqualTo(99L);
+        _ = await Assert.That(Read(moved)?.ReplicaOrigin.Group).IsEqualTo(Target.GroupId);
+        _ = await Assert.That(Read(retained)?.Value.Integer).IsEqualTo(moveVictim && !atomic ? 3L : (long?)null);
+
+        NodeCacheEntry<StoredValue>? Read(CacheKey key) => harness.Physical.RawReader.GetEntryRaw(key, token);
+
+        async Task SeedKeyAsync(CacheKey key, Guid group, long number)
+        {
+            var value = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(number), 1, null)
+                .WithReplicaOrigin(new ReplicaEntryOrigin(group, (ulong)number));
+            await ReplicaCacheApplier.SetReplicaEntryAsync(harness.Cache, Guid.NewGuid().ToString("N"), key, value, null, token);
+        }
+    }
 }
