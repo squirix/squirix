@@ -9,7 +9,7 @@ using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Node.Hosting;
 
-/// <summary>Resolves a key against the committed slot map and any completed intervals of its current move.</summary>
+/// <summary>Resolves a key against the committed range map and any completed intervals of its current move.</summary>
 internal sealed class CatalogOwnerLocator : INodeLocator, ISlotEpochAuthority
 {
     private readonly CatalogHostState _catalog;
@@ -58,19 +58,10 @@ internal sealed class CatalogOwnerLocator : INodeLocator, ISlotEpochAuthority
         return owner == intent.Target && epoch >= intent.Epoch ? true : null;
     }
 
-    internal static string ResolveOwner(CatalogCheckpoint? current, string cacheName, string key)
-    {
-        if (current?.Ranges != null)
-            return NativeRangeAuthority.TryResolve(current, cacheName, key, out var owner)
-                ? owner.Placement.StorageId
-                : throw ServerOpContract.NoLeaderAuthority();
-
-        if (current is not { Slots: not null, Groups: { } groups } catalog)
-            throw ServerOpContract.NoLeaderAuthority();
-
-        var (group, _) = Resolve(catalog, cacheName, key, RedisHashSlot.GetSlot(key));
-        return groups.StorageIdFor(group);
-    }
+    internal static string ResolveOwner(CatalogCheckpoint? current, string cacheName, string key) =>
+        current?.Ranges != null && NativeRangeAuthority.TryResolve(current, cacheName, key, out var owner)
+            ? owner.Placement.StorageId
+            : throw ServerOpContract.NoLeaderAuthority();
 
     internal static bool CoversSourceEffect(CatalogCheckpoint catalog, Guid source, ulong index, string cache, string key)
     {

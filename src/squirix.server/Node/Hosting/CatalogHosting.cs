@@ -170,7 +170,7 @@ internal static class CatalogHosting
         _ = services.Own<IClusterDirectAuthority>(static sp =>
         {
             var catalog = sp.Require<CatalogHostState>();
-            return new CatalogNativeSlotAuthority(() => catalog.Current, sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>().ObserveLeaderAsync);
+            return new CatalogNativeRangeAuthority(() => catalog.Current, sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>().ObserveLeaderAsync);
         });
         _ = services.Own<IRespSlotAuthority>(static sp => new CatalogRespSlotAuthority(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>(),

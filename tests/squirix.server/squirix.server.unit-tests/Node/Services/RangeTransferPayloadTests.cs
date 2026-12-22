@@ -145,6 +145,17 @@ public sealed class RangeTransferPayloadTests
         await payload.RetireAsync(retire, current => current == retire, token);
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.ReplicaOrigin).IsEqualTo(newer);
 
+        // A source effect at the freeze index is outside the frozen prefix, just like a later write.
+        foreach (var index in new[] { position.Index, position.Index + 1 })
+        {
+            await PutAsync(key, new ReplicaEntryOrigin(source, index));
+            using var invalid = new MemoryStream();
+            _ = await Assert.That(async () =>
+            {
+                _ = await payload.ExportAsync(freeze, () => pin, invalid, token);
+            }).Throws<InvalidDataException>();
+        }
+
         async Task PutAsync(CacheKey item, ReplicaEntryOrigin origin)
         {
             inventory.Set(new SlotKey(item.Namespace, item.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);

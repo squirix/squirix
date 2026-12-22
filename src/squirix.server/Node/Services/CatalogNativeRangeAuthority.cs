@@ -11,13 +11,13 @@ using Squirix.Transport.Wire;
 namespace Squirix.Server.Node.Services;
 
 /// <summary>Checks native direct calls against committed catalog coordinates and elected data group authority.</summary>
-internal sealed class CatalogNativeSlotAuthority : IClusterDirectAuthority
+internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
 {
     private readonly Func<CatalogCheckpoint?> _catalog;
     private readonly Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> _observeLeader;
     private readonly IGroupLeaderTable _leaders;
 
-    internal CatalogNativeSlotAuthority(
+    internal CatalogNativeRangeAuthority(
         Func<CatalogCheckpoint?> catalog, IGroupLeaderTable leaders, Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observeLeader)
     {
         _catalog = catalog;
@@ -31,35 +31,17 @@ internal sealed class CatalogNativeSlotAuthority : IClusterDirectAuthority
         if (view?.Groups == null || view.Membership == null)
             throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
 
-        int slot = 0;
-        CatalogGroupPlacement group;
-        ClusterDirectHint expected;
-        if (view.Ranges != null)
-        {
-            if (hint.Range is not { } stamp || stamp.Cluster != view.ClusterId ||
-                !NativeRangeAuthority.TryResolve(view, cache, key, out var owner) || stamp.Hash != owner.Hash)
-                throw ServerOpContract.SlotTransferInProgress();
+        if (hint.Range is not { } stamp || stamp.Cluster != view.ClusterId ||
+            !NativeRangeAuthority.TryResolve(view, cache, key, out var owner) || stamp.Hash != owner.Hash)
+            throw ServerOpContract.SlotTransferInProgress();
 
-            group = owner.Placement;
-            expected = owner.Hint(view.ClusterId, hint.Term);
-            if (stamp.ClearRevision != 0)
-            {
-                if (!NativeRangeAuthority.Matches(view, cache, key, hint))
-                    throw new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail);
-                expected = hint;
-            }
-        }
-        else
+        var group = owner.Placement;
+        var expected = owner.Hint(view.ClusterId, hint.Term);
+        if (stamp.ClearRevision != 0)
         {
-            if (hint.Range != null || view.Slots == null)
-                throw ServerOpContract.SlotTransferInProgress();
-
-            slot = RedisHashSlot.GetSlot(key);
-            var stable = view.Slots.Find(slot);
-            var transfer = CatalogTransferLedger.Find(view.Transfers, slot);
-            var asking = transfer?.RoutesToTarget(cache, key) == true;
-            group = view.Groups.FindPlacement(asking ? transfer!.Target : stable.GroupId)!;
-            expected = new ClusterDirectHint(group.StorageId, stable.Epoch, hint.Term, asking);
+            if (!NativeRangeAuthority.Matches(view, cache, key, hint))
+                throw new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail);
+            expected = hint;
         }
 
         if (!string.Equals(routedGroup, group.StorageId, StringComparison.Ordinal) || hint.Epoch > expected.Epoch)
@@ -73,7 +55,7 @@ internal sealed class CatalogNativeSlotAuthority : IClusterDirectAuthority
             var observed = await _observeLeader(group, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (observed is not { Term: >= 2 } remote || !group.EffectiveVoters.AsSpan().Contains(remote.NodeId) ||
-                !StillCurrent(view, slot, group, cache, key, expected))
+                !StillCurrent(group, cache, key, expected))
                 throw new ServerCallException(FrameStatus.Unavailable, ClusterNativeRedirect.RouteUnavailable);
 
             leader = remote;
@@ -87,7 +69,7 @@ internal sealed class CatalogNativeSlotAuthority : IClusterDirectAuthority
 
         var redirect = new ClusterNativeRedirect
         {
-            Slot = uint.CreateChecked(slot),
+            Slot = 0,
             Hint = expected with { Term = leader.Term },
             Address = address.AbsoluteUri,
         };
@@ -96,23 +78,10 @@ internal sealed class CatalogNativeSlotAuthority : IClusterDirectAuthority
         throw new ServerCallException(FrameStatus.FailedPrecondition, error);
     }
 
-    private bool StillCurrent(CatalogCheckpoint view, int slot, CatalogGroupPlacement group,
-        string cache, string key, ClusterDirectHint expected)
+    private bool StillCurrent(CatalogGroupPlacement group, string cache, string key, ClusterDirectHint expected)
     {
-        if (view.Ranges != null)
-        {
-            var next = _catalog();
-            return NativeRangeAuthority.Matches(next, cache, key, expected) &&
-                next?.Groups?.FindPlacement(group.Plan.GroupId) == group;
-        }
-
-        if (_catalog() is not { Slots: { } slots, Groups: { } groups } current)
-            return false;
-
-        var before = view.Slots!.Find(slot);
-        var after = slots.Find(slot);
-        return current.Revision == view.Revision ||
-               (before.Epoch == after.Epoch && before.GroupId == after.GroupId && groups.FindPlacement(group.Plan.GroupId) == group &&
-                CatalogTransferLedger.Find(current.Transfers, slot) == CatalogTransferLedger.Find(view.Transfers, slot));
+        var next = _catalog();
+        return NativeRangeAuthority.Matches(next, cache, key, expected) &&
+            next?.Groups?.FindPlacement(group.Plan.GroupId) == group;
     }
 }

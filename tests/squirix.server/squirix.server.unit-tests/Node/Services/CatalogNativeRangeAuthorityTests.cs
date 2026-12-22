@@ -2,6 +2,8 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Acorin.Index;
+using Squirix.Server.Acorin.Primitives;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Hosting;
@@ -17,7 +19,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Node.Services;
 
 /// <summary>Direct routing when the source does not participate in the destination group.</summary>
-public sealed class CatalogNativeSlotAuthorityTests
+public sealed class CatalogNativeRangeAuthorityTests
 {
     private const string Key = "a{moving}";
     private static readonly CatalogGroupPlan Source = new(Id(10), Id(11), "n1", ["n1", "n2", "n3"]);
@@ -29,17 +31,17 @@ public sealed class CatalogNativeSlotAuthorityTests
     {
         var view = CreateView();
         _ = NodeExceptionAssert.For<ServerCallException>().Throws(Key, static key => _ = CatalogOwnerLocator.ResolveOwner(null, "default", key));
-        _ = NodeExceptionAssert.For<ServerCallException>().Throws(view with { Slots = null }, static state => _ = CatalogOwnerLocator.ResolveOwner(state, "default", Key));
+        _ = NodeExceptionAssert.For<ServerCallException>().Throws(view with { Ranges = null }, static state => _ = CatalogOwnerLocator.ResolveOwner(state, "default", Key));
         _ = NodeExceptionAssert.For<ServerCallException>().Throws(view with { Groups = null }, static state => _ = CatalogOwnerLocator.ResolveOwner(state, "default", Key));
     }
 
-    /// <summary>Keys in one slot can have different owners only according to the committed handoff cursor.</summary>
+    /// <summary>Tuples in one range can have different owners only according to the committed handoff cursor.</summary>
     [Test]
-    public async Task CommittedIntervalOverridesSlotOwner()
+    public async Task CommittedIntervalOverridesRangeOwner()
     {
         var view = CreateView();
         _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "default", Key)).IsEqualTo(Target.StorageId);
-        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "default", "z{moving}")).IsEqualTo(Source.StorageId);
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "z", Key)).IsEqualTo(Source.StorageId);
     }
 
     /// <summary>Discovery returns an ASK with the target term while the stable map still names the source.</summary>
@@ -48,18 +50,18 @@ public sealed class CatalogNativeSlotAuthorityTests
     public async Task RedirectsCompletedIntervalToRemoteLeader(CancellationToken token)
     {
         var view = CreateView();
-        var authority = new CatalogNativeSlotAuthority(
+        var authority = new CatalogNativeRangeAuthority(
             () => view,
             new FakeLeaderTable("n1", default) { Served = false },
             static (placement, _) => Task.FromResult<LeaderRoute?>(placement.Plan == Target ? new LeaderRoute("n4", 7) : null));
-        var error = await RefusalAsync(authority, new ClusterDirectHint(Source.StorageId, 1, 9), token);
+        var error = await RefusalAsync(authority, Hint(view, false, 9), token);
         _ = await Assert.That((error.StatusCode, error.Message)).IsEqualTo((FrameStatus.FailedPrecondition, ClusterNativeRedirect.Detail));
         var trailer = error.Error.Trailers[0];
         _ = await Assert.That(trailer.Key).IsEqualTo(ClusterNativeRedirect.Trailer);
         var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
-        _ = await Assert.That(redirect.Hint).IsEqualTo(new ClusterDirectHint(Target.StorageId, 1, 7, true));
+        _ = await Assert.That(redirect.Hint).IsEqualTo(Hint(view, true, 7));
         _ = await Assert.That(redirect.Address).IsEqualTo("https://n4.example:6000/");
-        _ = await Assert.That(redirect.Slot).IsEqualTo(uint.CreateChecked(RedisHashSlot.GetSlot(Key)));
+        _ = await Assert.That(redirect.Slot).IsEqualTo(0U);
     }
 
     /// <summary>Remote hints never override newer client terms, voter membership or a concurrent cutover.</summary>
@@ -69,9 +71,9 @@ public sealed class CatalogNativeSlotAuthorityTests
     {
         var view = CreateView();
         LeaderRoute? observed = null;
-        var authority = new CatalogNativeSlotAuthority(
+        var authority = new CatalogNativeRangeAuthority(
             () => view, new FakeLeaderTable("n1", default) { Served = false }, (_, _) => Task.FromResult(observed));
-        var hint = new ClusterDirectHint(Target.StorageId, 1, 7, true);
+        var hint = Hint(view, true, 7);
         _ = await Assert.That((await RefusalAsync(authority, in hint, token)).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
         observed = new LeaderRoute("n1", 8);
         _ = await Assert.That((await RefusalAsync(authority, in hint, token)).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
@@ -79,41 +81,73 @@ public sealed class CatalogNativeSlotAuthorityTests
         _ = await Assert.That((await RefusalAsync(authority, in hint, token)).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
 
         var pending = new TaskCompletionSource<LeaderRoute?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var resolving = new CatalogNativeSlotAuthority(
+        var resolving = new CatalogNativeRangeAuthority(
             () => view, new FakeLeaderTable("n1", default) { Served = false }, (_, _) => pending.Task);
         var refusal = RefusalAsync(resolving, in hint, token);
-        var slot = RedisHashSlot.GetSlot(Key);
-        var slots = view.Slots!;
-        view = view with { Revision = 10, Slots = slots.Move(slot, slots.Find(slot), Target.GroupId, 10), Transfers = [] };
+        view = PublishSuccessor(view);
         pending.SetResult(new LeaderRoute("n4", 8));
         _ = await Assert.That((await refusal).Message).IsEqualTo(ClusterNativeRedirect.RouteUnavailable);
     }
 
     /// <summary>Publication extends only the served prefix and preserves the identity of the pending cleanup.</summary>
     [Test]
-    public async Task PublicationStopsAtExclusiveBoundary()
+    public async Task PublicationStopsAtInclusiveTuple()
     {
-        var prior = CreateView().Transfers[0];
-        var upper = HandoffBoundary.FromKey("default", "d{moving}"u8);
-        var decision = new CatalogTransferDecision(new(5, 2), new(7, 3), new string('a', 64));
-        var batch = new CatalogTransferBatch(10, upper, decision, 11);
-        var decided = prior with { Batch = batch };
-        var pending = decided with { Batch = batch with { PublishedActivation = new HandoffLogPosition(8, 3), PublicationIndex = 12 } };
-        _ = await Assert.That(decided.RoutesToTarget("default", "c{moving}")).IsFalse();
-        _ = await Assert.That(pending.RoutesToTarget("default", Key)).IsTrue();
-        _ = await Assert.That(pending.RoutesToTarget("default", "b{moving}")).IsTrue();
-        _ = await Assert.That(pending.RoutesToTarget("default", "c{moving}")).IsTrue();
-        _ = await Assert.That(pending.RoutesToTarget("default", "d{moving}")).IsFalse();
-        _ = await Assert.That(pending.RoutesToTarget("default", "e{moving}")).IsFalse();
-        _ = await Assert.That(pending.Cursor).IsEqualTo(prior.Cursor);
-        var view = CreateView() with { Revision = 12, Transfers = [pending] };
-        _ = await Assert.That(CatalogOwnerLocator.CoversSourceEffect(view, prior.Source, 4, "default", Key)).IsFalse();
-        _ = await Assert.That(CatalogOwnerLocator.CoversSourceEffect(view, prior.Source, 4, "default", "b{moving}")).IsTrue();
-        var final = pending with { Batch = pending.Batch with { Upper = null } };
-        _ = await Assert.That(final.RoutesToTarget("default", "e{moving}")).IsTrue();
+        var prior = CreateView();
+        var ranges = prior.Ranges!;
+        var parent = ranges.Routes[0];
+        var first = ranges.Metadata.Overlays[0];
+        var change = new RangeChange(first.Plan, Id(34), 1, 1, [parent],
+            [parent with { Id = Id(35), Owner = Target.GroupId, Epoch = 2 }])
+        {
+            After = HandoffBoundary.FromKey("default", "a{moving}"u8),
+            Through = HandoffBoundary.FromKey("p", "a{moving}"u8),
+        };
+        var decided = new RangeDecision(change, 10)
+        {
+            Decision = 11, DecisionTerm = 3, Barrier = new HandoffLogPosition(6, 3),
+            Ready = new HandoffLogPosition(7, 3), Digest = new string('b', 64),
+        };
+        var before = prior with { Revision = 11, Ranges = ranges with { Metadata = ranges.Metadata with { Decisions = [decided] } } };
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(before, "m", Key)).IsEqualTo(Source.StorageId);
+        var pending = decided with { Applied = new HandoffLogPosition(8, 3), Published = 12, PublicationTerm = 3 };
+        var metadata = ranges.Metadata with { Decisions = [pending], Overlays = [first, RangeBatchLedger.Overlay(pending)] };
+        var view = before with { Revision = 12, Ranges = new RangeCatalogState(12, [parent], metadata) };
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "default", Key)).IsEqualTo(Target.StorageId);
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "m", Key)).IsEqualTo(Target.StorageId);
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "p", Key)).IsEqualTo(Target.StorageId);
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "q", Key)).IsEqualTo(Source.StorageId);
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "z", Key)).IsEqualTo(Source.StorageId);
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "default", Key, Hint(prior, true, 7))).IsTrue();
+        _ = await Assert.That(NativeRangeAuthority.Matches(view, "m", Key, Hint(prior, true, 7))).IsFalse();
+        var bounds = new RangeBatchFrontier.Bounds(RangeHandoffProof.Identity(view.ClusterId, pending.Change));
+        _ = await Assert.That(bounds.Contains(RangeKeyInventory.Position.For(new SlotKey("default", Key)))).IsFalse();
+        _ = await Assert.That(bounds.Contains(RangeKeyInventory.Position.For(new SlotKey("m", Key)))).IsTrue();
+        _ = await Assert.That(bounds.Contains(RangeKeyInventory.Position.For(new SlotKey("p", Key)))).IsTrue();
+        _ = await Assert.That(bounds.Contains(RangeKeyInventory.Position.For(new SlotKey("q", Key)))).IsFalse();
+        var final = PublishSuccessor(view);
+        _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(final, "z", Key)).IsEqualTo(Target.StorageId);
+        _ = await Assert.That(NativeRangeAuthority.Matches(final, "default", Key, Hint(prior, true, 7))).IsFalse();
     }
 
-    private static Task<ServerCallException> RefusalAsync(CatalogNativeSlotAuthority authority, in ClusterDirectHint hint, CancellationToken token) =>
+    private static CatalogCheckpoint PublishSuccessor(CatalogCheckpoint view)
+    {
+        var ranges = view.Ranges!;
+        var successor = ranges.Routes[0] with { Id = Id(36), Owner = Target.GroupId, Epoch = 2 };
+        return view with
+        {
+            Revision = view.Revision + 1,
+            Ranges = new RangeCatalogState(view.Revision + 1, [successor], ranges.Metadata with { Overlays = [], Decisions = [] }),
+        };
+    }
+
+    private static ClusterDirectHint Hint(CatalogCheckpoint state, bool moved, ulong term) =>
+        new(moved ? Target.StorageId : Source.StorageId, 1, term, moved)
+        {
+            Range = new(state.ClusterId, Id(31), 1, moved ? Id(33) : Guid.Empty, RangePartitioner.Hash(Key)),
+        };
+
+    private static Task<ServerCallException> RefusalAsync(CatalogNativeRangeAuthority authority, in ClusterDirectHint hint, CancellationToken token) =>
         NodeAsyncAssert.ThrowsAsync<ServerCallException>(
             authority.EnsureLocalAsync("default", Key, Target.StorageId, hint, token), TimeSpan.FromSeconds(2), TimeProvider.System, token);
 
@@ -125,7 +159,7 @@ public sealed class CatalogNativeSlotAuthorityTests
         var overlay = new RangeCatalogOverlay(route.Id, route.Epoch, Source.GroupId, Target.GroupId, Id(42), Id(43),
             1, 1, 8, 3, 4, 5, new string('a', 64), "default", Key);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [overlay], []);
-        var view = CreateView() with { Slots = null, Transfers = [], Ranges = new RangeCatalogState(7, [route], metadata) };
+        var view = CreateView() with { Ranges = new RangeCatalogState(7, [route], metadata) };
         _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "default", Key)).IsEqualTo(Target.StorageId);
         _ = await Assert.That(CatalogOwnerLocator.ResolveOwner(view, "z", Key)).IsEqualTo(Source.StorageId);
 
@@ -134,7 +168,7 @@ public sealed class CatalogNativeSlotAuthorityTests
             Range = new(view.ClusterId, route.Id, 1, Guid.Empty, RangePartitioner.Hash(Key)),
         };
         bool change = false;
-        var authority = new CatalogNativeSlotAuthority(
+        var authority = new CatalogNativeRangeAuthority(
             () => view,
             new FakeLeaderTable("n1", default) { Served = false },
             (_, _) =>
@@ -168,7 +202,7 @@ public sealed class CatalogNativeSlotAuthorityTests
     {
         var parent = new RangeRoute(Id(51), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
-        var view = CreateView() with { Slots = null, Transfers = [], Ranges = new RangeCatalogState(7, [parent], metadata) };
+        var view = CreateView() with { Ranges = new RangeCatalogState(7, [parent], metadata) };
         var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha"], range: true);
         var hash = RangePartitioner.Hash("omega");
         var stamp = new NativeRangeStamp(view.ClusterId, parent.Id, 1, Guid.Empty, hash);
@@ -203,7 +237,7 @@ public sealed class CatalogNativeSlotAuthorityTests
         };
         var reservation = new RangeDecision(change, 8);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
-        var view = CreateView() with { Revision = 12, Slots = null, Transfers = [], Ranges = new RangeCatalogState(7, [sibling, parent], metadata) };
+        var view = CreateView() with { Revision = 12, Ranges = new RangeCatalogState(7, [sibling, parent], metadata) };
         var hint = new ClusterDirectHint(Source.StorageId, 5, 6)
         {
             Range = new(view.ClusterId, parent.Id, 1, Guid.Empty, hash),
@@ -243,7 +277,7 @@ public sealed class CatalogNativeSlotAuthorityTests
         var overlay = new RangeCatalogOverlay(parent.Id, parent.Epoch, Source.GroupId, Target.GroupId, Id(82), Id(83),
             1, 1, 8, 3, 4, 5, new string('a', 64), "resp", Key);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
-        var state = CreateView() with { Slots = null, Transfers = [], Ranges = new RangeCatalogState(7, [parent], metadata) };
+        var state = CreateView() with { Ranges = new RangeCatalogState(7, [parent], metadata) };
         var leaders = new FakeLeaderTable("n1", default) { Served = false };
         ulong term = 6;
         bool switchOwner = false;
@@ -283,7 +317,7 @@ public sealed class CatalogNativeSlotAuthorityTests
         var left = new RangeRoute(Id(91), 0, cut, Source.GroupId, 6);
         var right = new RangeRoute(Id(92), cut, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 6);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
-        var state = CreateView() with { Slots = null, Transfers = [], Ranges = new RangeCatalogState(8, [left, right], metadata) };
+        var state = CreateView() with { Ranges = new RangeCatalogState(8, [left, right], metadata) };
         var leaders = new FakeLeaderTable("n1", new LeaderRoute("n2", 7));
         int probes = 0;
         ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespSlotAuthority.ResolveRangeAsync(
@@ -311,12 +345,14 @@ public sealed class CatalogNativeSlotAuthorityTests
     private static CatalogCheckpoint CreateView()
     {
         var members = new CatalogMembership(Id(20), 2, [Member("n1", 1), Member("n2", 2), Member("n3", 3), Member("n4", 4)]);
-        var slots = new CatalogSlotMap(7, [new CatalogSlotRange(0, RedisHashSlot.Count, Source.GroupId, 1)]);
-        var cursor = HandoffBoundary.FromKey("default", "b{moving}"u8);
-        return new CatalogCheckpoint(members.ClusterId, 9, slots, members)
+        var parent = new RangeRoute(Id(31), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 1);
+        var overlay = new RangeCatalogOverlay(parent.Id, parent.Epoch, Source.GroupId, Target.GroupId, Id(32), Id(33),
+            1, 1, 8, 3, 4, 5, new string('a', 64), "default", Key);
+        var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [overlay], []);
+        return new CatalogCheckpoint(members.ClusterId, 9, null, members)
         {
             Groups = new CatalogGroupDirectory([Ready(Source, 3), Ready(Target, 5)], members, 6),
-            Transfers = [new CatalogTransferClaim(RedisHashSlot.GetSlot(Key), Source.GroupId, Target.GroupId, 1, 8, cursor, 9)],
+            Ranges = new RangeCatalogState(9, [parent], metadata),
         };
     }
 
