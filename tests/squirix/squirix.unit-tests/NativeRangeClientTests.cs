@@ -168,7 +168,7 @@ public sealed class NativeRangeClientTests
                     return ValueTask.FromResult(true);
 
                 clock.Advance(TimeSpan.FromMilliseconds(125));
-                var redirect = new ClusterNativeRedirect { Address = NextLeader, Slot = 0, Hint = hint with { Term = 4 } };
+                var redirect = new ClusterNativeRedirect { Address = NextLeader, Hint = hint with { Term = 4 } };
                 throw new SquirixTransportException(new CallStatus(CacheTransportStatusCode.FailedPrecondition, ClusterNativeRedirect.Detail, Redirect: redirect));
             },
             Write(Key), token);

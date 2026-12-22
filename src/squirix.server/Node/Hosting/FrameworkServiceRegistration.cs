@@ -38,7 +38,7 @@ internal static class FrameworkServiceRegistration
             sp.Require<TimeProvider>(),
             sp.Require<FeatureState>().NetworkReplicationEnabled,
             sp.Require<IServerLoggerFactory>().CreateLogger(TcpListenerHost.LogCategory),
-            sp.Find<IRespSlotAuthority>(),
+            sp.Find<IRespRangeAuthority>(),
             sp.Find<OwnerRouteMetrics>()));
 
         _ = services.Own(static sp => new ReadinessMonitor(

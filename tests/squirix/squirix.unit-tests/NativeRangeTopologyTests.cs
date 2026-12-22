@@ -194,7 +194,7 @@ public sealed class NativeRangeTopologyTests
 
     private static ClusterNativeRedirect Redirect(string address, ClusterDirectHint hint)
     {
-        var redirect = new ClusterNativeRedirect { Slot = 0, Address = address, Hint = hint };
+        var redirect = new ClusterNativeRedirect { Address = address, Hint = hint };
         return ClusterNativeRedirect.Parser.ParseFrom(redirect.ToByteArray());
     }
 

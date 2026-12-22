@@ -19,13 +19,15 @@ internal sealed class ClusterDirectCall : WireMessage
 
     internal override void Encode(ref WireWriter writer)
     {
-        writer.Byte(Hint.Range == null ? (byte)1 : (byte)2);
+        if (Hint.Range is not { } range)
+            throw new InvalidDataException("A native route requires range coordinates.");
+        writer.Byte(2);
         writer.UInt32(uint.CreateChecked(Unsafe.BitCast<BinaryOperation, int>(Operation)));
         writer.Text(Hint.GroupId);
         writer.Unsigned(Hint.Epoch);
         writer.Unsigned(Hint.Term);
         writer.Boolean(Hint.Asking);
-        Hint.Range?.Encode(ref writer);
+        range.Encode(ref writer);
         if (PayloadMessage is { } payload)
             payload.Encode(ref writer);
         else
@@ -34,14 +36,12 @@ internal sealed class ClusterDirectCall : WireMessage
 
     private static ClusterDirectCall Read(ref WireReader reader)
     {
-        var version = reader.Byte();
-        if (version is not (1 or 2))
+        if (reader.Byte() != 2)
             throw new InvalidDataException("Unsupported native cluster call version.");
 
         var operation = Unsafe.BitCast<uint, BinaryOperation>(reader.UInt32());
         var hint = new ClusterDirectHint(reader.Text(), reader.Unsigned(), reader.Unsigned(), reader.Boolean());
-        if (version == 2)
-            hint = hint with { Range = NativeRangeStamp.Read(ref reader, hint.Asking) };
+        hint = hint with { Range = NativeRangeStamp.Read(ref reader, hint.Asking) };
         var supported = operation is (>= BinaryOperation.SetEntry and <= BinaryOperation.RefreshDistributed) or BinaryOperation.AtomicRemove;
         var valid = supported &&
             hint.Epoch != 0 && hint.Term >= 2 && Guid.TryParseExact(hint.GroupId, "N", out var group) && group != Guid.Empty;

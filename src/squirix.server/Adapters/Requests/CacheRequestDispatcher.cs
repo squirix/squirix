@@ -151,13 +151,13 @@ internal sealed class CacheRequestDispatcher
             return new BinaryResponse(FrameStatus.Unimplemented);
 
         var version = ClusterTopologyRequest.Parser.ParseBorrowed(body).Version;
-        if (version is not (1 or 2) || (version == 1 && _topology.UsesRangeMap))
+        if (version != 2)
             return new BinaryResponse(FrameStatus.FailedPrecondition);
 
         var snapshot = await _topology.ReadAsync(token).ConfigureAwait(false);
         if (snapshot == null)
             return new BinaryResponse(FrameStatus.Unavailable);
-        return snapshot.Version is 1 or 2 && snapshot.Version <= version
+        return snapshot.Version == version
             ? new BinaryResponse(FrameStatus.Ok, snapshot)
             : new BinaryResponse(FrameStatus.FailedPrecondition);
     }

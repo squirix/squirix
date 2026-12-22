@@ -726,7 +726,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
                     options.MetadataReplacement = configuration.Replacement;
                     options.ClusterId = joining?.Cluster.ToString("D") ?? "cluster";
                     options.ReplicaCount = members.Replicas;
-                    options.RebalanceDiagnosticSlot = configuration.DiagnosticSlot;
                     options.ReplicationEnabled = true;
                     options.AutomaticFailoverEnabled = true;
                     options.QuorumReadsEnabled = true;

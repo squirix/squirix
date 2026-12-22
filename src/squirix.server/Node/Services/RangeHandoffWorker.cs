@@ -24,8 +24,9 @@ internal sealed class RangeHandoffWorker
     {
         _peers = peers;
         _clock = clock;
-        _maximum = concurrency >= 4 ? 4 : concurrency >= 2 ? 2 : 1;
-        _scheduler = new RangeBatchScheduler(clock, _maximum);
+        var limit = concurrency >= 4 ? 4 : concurrency >= 2 ? 2 : concurrency;
+        _maximum = Math.Max(1, limit);
+        _scheduler = new RangeBatchScheduler(clock, limit);
         _driver = new RangeHandoffDriver(_scheduler, localNode, peers, events);
     }
 
@@ -41,7 +42,7 @@ internal sealed class RangeHandoffWorker
                 continue;
 
             var id = RangeHandoffProof.Identity(catalog.ClusterId, decision.Change);
-            var phase = decision.Decision == 0 ? RangeBatchScheduler.Phase.Frozen : RangeBatchScheduler.Phase.Decided;
+            var phase = RangeBatchScheduler.Classify(decision.Decision, id.After != null);
             work.Add(new(id, phase));
         }
 
@@ -50,10 +51,10 @@ internal sealed class RangeHandoffWorker
         if (catalog.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false })
         {
             if (catalog.Ranges.Metadata.Expansion?.Transfer(catalog) is { } transfer && RangeParticipant.CanPlan(catalog, transfer))
-                work.Add(new(transfer, RangeBatchScheduler.Phase.Fresh));
+                work.Add(new(transfer, RangeBatchScheduler.Classify(null, transfer.After != null)));
 
             if (RangePlacementRangeDriver.Fresh(catalog) is { } first)
-                work.Add(new(first, RangeBatchScheduler.Phase.Fresh));
+                work.Add(new(first, RangeBatchScheduler.Classify(null, first.After != null)));
 
             var latest = new Dictionary<Guid, RangeDecision>();
             foreach (var item in catalog.Ranges.Metadata.Decisions)
@@ -74,7 +75,7 @@ internal sealed class RangeHandoffWorker
                     Attempt = Guid.NewGuid(), After = item.Change.Through, Through = null,
                 };
                 if (RangeParticipant.CanPlan(catalog, id))
-                    work.Add(new(id, RangeBatchScheduler.Phase.Continuation));
+                    work.Add(new(id, RangeBatchScheduler.Classify(null, id.After != null)));
             }
         }
 
@@ -109,7 +110,7 @@ internal sealed class RangeHandoffWorker
 
                 var load = pressure() | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
                 _scheduler.Observe(progress, load);
-                if (active.Count == 0 && load == HandoffPressure.None &&
+                if (active.Count == 0 && _scheduler.CanStart && load == HandoffPressure.None &&
                     catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split)
                     active.Add(TryAdvanceAsync(catalog, [], token, split: split));
                 var work = Pending(catalog);

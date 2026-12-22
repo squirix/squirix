@@ -119,7 +119,7 @@ public sealed partial class RangeParticipantTests
     public async Task RevalidateEveryMemberAtSerialization()
     {
         var anchor = Removal(3) with { KeyPayload = "alpha"u8.ToArray(), RangeFramed = true };
-        var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha"], range: true);
+        var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha"]);
         var atomic = anchor with
         {
             MutationKind = ReplicaAtomicRemove.Kind,
@@ -131,6 +131,22 @@ public sealed partial class RangeParticipantTests
         var decoded = RangeMutationCodec.Read(bytes, new(3, 2), out var authority);
         _ = await Assert.That(authority.Route).IsEqualTo(Parent);
         _ = await Assert.That(ReplicaAtomicRemove.ReadKeys(in decoded)).IsEquivalentTo(keys);
+
+        var policy = new ReplicaEntryPolicy(Cluster, rangeFormat: true);
+        var owner = Parent.Owner.ToString("N");
+        _ = await Assert.That(policy.IsWellFormed(owner, new FollowerLogEntry(3, 2, bytes))).IsTrue();
+        _ = await Assert.That(policy.IsWellFormed(owner, new FollowerLogEntry(3, 2, ReplicaLogCodec.Encode(atomic)))).IsFalse();
+        _ = await Assert.That(RangeMutationAuthority.Resolve(new RangeServingPrefix(initial), null, atomic with { RangeFramed = false })).IsNull();
+
+        // A group can own both children. A single authority frame may still cover only one child.
+        var boundary = Math.Max(RangePartitioner.Hash("alpha"), RangePartitioner.Hash("omega"));
+        var left = new RangeRoute(Guid.NewGuid(), 0, boundary, Parent.Owner, 2);
+        var right = new RangeRoute(Guid.NewGuid(), boundary, Parent.End, Parent.Owner, 2);
+        var split = new RangeServingPrefix(initial with { Owned = [left, right] });
+        _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, anchor)).IsNotNull();
+        _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, anchor with { KeyPayload = "omega"u8.ToArray() })).IsNotNull();
+        _ = await Assert.That(RangeMutationAuthority.Resolve(split, null, decoded)).IsNull();
+        _ = await Assert.That(() => RangeMutationAuthority.Prepare(split, null, atomic)).Throws<ServerCallException>();
 
         var interval = RangePartitioner.Hash("alpha") < RangePartitioner.Hash("omega")
             ? Identity with { After = HandoffBoundary.FromKey("cache", "alpha"u8) }

@@ -33,21 +33,19 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         _clock = clock;
     }
 
-    public bool UsesRangeMap => _catalog.Manifest.Version == GenesisManifest.RangeVersion;
-
     public void Dispose() => _gate.Dispose();
 
     public async Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken)
     {
         using var lease = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        if (_catalog.Current is not { } view)
+        if (_catalog.Manifest.Version != GenesisManifest.RangeVersion || _catalog.Current is not { } view)
             return null;
 
         if (_cached != null && view.Revision == _revision && _clock.GetElapsedTime(_readAt) < RefreshWindow)
             return _cached;
 
         var topology = await ProjectAsync(view, ObserveAsync, cancellationToken).ConfigureAwait(false);
-        if (topology == null || UsesRangeMap != (topology.Version == 2))
+        if (topology == null)
             return null;
 
         _revision = view.Revision;
@@ -60,12 +58,12 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe, CancellationToken cancellationToken)
     {
         if (view.Membership is not { } members || view.Groups is not { } groups ||
-            (view.Ranges == null) == (view.Slots == null) || view.Ranges is { Revision: 0 })
+            view.Slots != null || view.Ranges is not { Revision: > 0 } ranges)
             return null;
 
         var topology = new ClusterTopologyResponse
         {
-            Version = view.Ranges == null ? 1U : 2U,
+            Version = 2,
             ClusterId = view.ClusterId.ToString("N"),
             Revision = view.Revision,
         };
@@ -75,35 +73,21 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
             topology.Nodes.Add(new ClusterTopologyNode
             {
                 NodeId = node.NodeId,
-                Incarnation = view.Ranges == null ? string.Empty : node.Incarnation.ToString("N"),
+                Incarnation = node.Incarnation.ToString("N"),
                 NativeAddress = node.NativeAddress.AbsoluteUri,
                 RespAddress = node.RespAddress.AbsoluteUri,
                 PeerAddress = node.PeerAddress.AbsoluteUri,
             });
         }
 
-        if (view.Ranges is { } ranges)
-            AddRanges(topology, ranges);
-        else
-        {
-            foreach (var range in view.Slots!.Ranges)
-            {
-                topology.Ranges.Add(new ClusterTopologyRange
-                {
-                    FirstSlot = uint.CreateChecked(range.Start),
-                    EndSlot = uint.CreateChecked(range.End),
-                    GroupId = range.GroupId.ToString("N"),
-                    Epoch = range.Epoch,
-                });
-            }
-        }
+        AddRanges(topology, ranges);
 
         foreach (var placement in groups.Placements)
         {
             if (placement.Proof == null || RangeGroupLifecycle.IsRetired(view, placement.Plan.GroupId))
                 continue;
             var leader = await observe(placement, cancellationToken).ConfigureAwait(false);
-            topology.Groups.Add(DescribeGroup(placement, leader, topology.Version == 2));
+            topology.Groups.Add(DescribeGroup(placement, leader));
         }
 
         return topology;
@@ -153,7 +137,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
             ? Task.FromResult<LeaderRoute?>(route)
             : _observer.ObserveLeaderAsync(placement, token);
 
-    private static ClusterTopologyGroup DescribeGroup(CatalogGroupPlacement placement, LeaderRoute? leader, bool range)
+    private static ClusterTopologyGroup DescribeGroup(CatalogGroupPlacement placement, LeaderRoute? leader)
     {
         var voters = placement.EffectiveVoters;
         var promotion = placement.EffectivePromotion;
@@ -163,7 +147,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         var group = new ClusterTopologyGroup
         {
             GroupId = placement.StorageId,
-            Configuration = range ? promotion?.ConfigurationIndex ?? placement.Proof!.ConfigurationIndex : 0,
+            Configuration = promotion?.ConfigurationIndex ?? placement.Proof!.ConfigurationIndex,
             LeaderNodeId = leader?.NodeId ?? string.Empty,
             LeaderTerm = leader?.Term ?? 0,
         };

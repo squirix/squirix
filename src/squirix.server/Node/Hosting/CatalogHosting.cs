@@ -56,7 +56,6 @@ internal static class CatalogHosting
             AutomaticFailoverEnabled = true,
             QuorumReadsEnabled = true,
             RebalanceConcurrency = cluster.RebalanceConcurrency,
-            RebalanceDiagnosticSlot = cluster.RebalanceDiagnosticSlot,
         };
     }
 
@@ -172,7 +171,7 @@ internal static class CatalogHosting
             var catalog = sp.Require<CatalogHostState>();
             return new CatalogNativeRangeAuthority(() => catalog.Current, sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>().ObserveLeaderAsync);
         });
-        _ = services.Own<IRespSlotAuthority>(static sp => new CatalogRespSlotAuthority(
+        _ = services.Own<IRespRangeAuthority>(static sp => new CatalogRespRangeAuthority(
             sp.Require<CatalogHostState>(), sp.Require<IGroupLeaderTable>(), sp.Require<CatalogLearnerProofObserver>(), sp.Require<OwnerRouteMetrics>(),
             sp.Require<IServerClientPool>(), sp.Require<TimeProvider>()));
         _ = services.Own<RespPeerDispatch>(static sp =>
@@ -187,8 +186,7 @@ internal static class CatalogHosting
             };
         });
         _ = services.Own<IAtomicSlotRemove>(static sp => new AtomicSlotRemove(
-            sp.Require<ReplicaGroupCommitters>(), sp.Require<INodeLocator>(), sp.Require<IClusterDirectAuthority>(),
-            sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster.HasValue));
+            sp.Require<ReplicaGroupCommitters>(), sp.Require<INodeLocator>(), sp.Require<IClusterDirectAuthority>()));
         _ = services.Own<IClusterKeyScan>(static sp => new CatalogKeyScan(
             sp.Require<CatalogHostState>(),
             sp.Require<ReplicaGroupCommitters>(),
@@ -213,7 +211,7 @@ internal static class CatalogHosting
             var peers = new CatalogHandoffPeerClient(
                 localNodeId, sp.Require<IGroupLeaderTable>(), sp.Require<IServerClientPool>(), sp.Require<IHandoffPeerHandler>(), clock);
             return new CatalogHandoffWorker(
-                catalog, committers, peers, clock, sp.Require<CatalogHandoffEvents>(), sp.Require<CatalogHandoffLoad>(),
+                catalog, committers, clock, sp.Require<CatalogHandoffEvents>(), sp.Require<CatalogHandoffLoad>(),
                 sp.Require<TopologyOptions>(), peers.RangePeers(catalog, committers, sp.Find<RangeObservationExchange>()?.Reservations));
         });
 

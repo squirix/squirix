@@ -91,15 +91,15 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
-            var options = new TopologyOptions(services.Require<TopologyOptions>().Peers) { RebalanceDiagnosticSlot = slot };
+            var committers = services.Require<ReplicaGroupCommitters>();
             using var worker = new CatalogHandoffWorker(
                 catalog,
-                services.Require<ReplicaGroupCommitters>(),
-                ConnectParticipants(services),
+                committers,
                 services.Require<TimeProvider>(),
                 services.Require<CatalogHandoffEvents>(),
                 services.Require<CatalogHandoffLoad>(),
-                options);
+                services.Require<TopologyOptions>(),
+                ConnectParticipants(services).RangePeers(catalog, committers, null));
             await worker.StartAsync(token);
             try
             {

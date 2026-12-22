@@ -55,22 +55,16 @@ internal static class ReplicaAtomicRemove
         return anchorSeen;
     }
 
-    internal static string[] ValidateKeys(IReadOnlyList<string> keys, bool range = false)
+    internal static string[] ValidateKeys(IReadOnlyList<string> keys)
     {
         if (keys.Count is 0 or > AtomicSlotContract.MaximumKeys)
             throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid atomic remove key count.");
 
         var unique = new SortedSet<string>(StringComparer.Ordinal);
-        var slot = -1;
         foreach (var key in keys)
         {
             if (!CacheKeyValidator.TryValidate(key, out _))
                 throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid atomic remove key.");
-            var next = range ? 0 : RedisHashSlot.GetSlot(key);
-            if (slot != -1 && slot != next)
-                throw new ServerCallException(FrameStatus.FailedPrecondition, AtomicSlotContract.CrossSlotDetail);
-
-            slot = next;
             _ = unique.Add(key);
         }
 
@@ -99,13 +93,12 @@ internal static class ReplicaAtomicRemove
             !string.Equals(record.CacheName, record.OperationScope, StringComparison.Ordinal))
             throw InvalidRecord();
 
-        var slot = record.RangeFramed ? 0 : RedisHashSlot.GetSlot(record.KeyPayload.Span);
         var keys = new string[size];
         var previous = string.Empty;
         for (var i = 0; i < keys.Length; i++)
         {
             var key = reader.Text();
-            if (!CacheKeyValidator.TryValidate(key, out _) || string.CompareOrdinal(previous, key) >= 0 || (!record.RangeFramed && RedisHashSlot.GetSlot(key) != slot))
+            if (!CacheKeyValidator.TryValidate(key, out _) || string.CompareOrdinal(previous, key) >= 0)
                 throw InvalidRecord();
             keys[i] = key;
             previous = key;

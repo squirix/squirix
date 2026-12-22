@@ -19,7 +19,7 @@ public sealed class DynamicRespSamplingTests
     [Test]
     public async Task DefiniteRefusalIsCountedBeforeSuccess(CancellationToken token)
     {
-        var command = new Command(RedisErrorKind.TryAgain, "TRYAGAIN Slot transfer or election in progress");
+        var command = new Command(RedisErrorKind.TryAgain, "TRYAGAIN Range transfer or election in progress");
         var (_, refusals) = await DynamicRespHandoff.MeasureCommandAsync(command, static (state, _) => state.ExecuteAsync(), token);
 
         _ = await Assert.That((refusals, command.Calls)).IsEqualTo((1, 2));

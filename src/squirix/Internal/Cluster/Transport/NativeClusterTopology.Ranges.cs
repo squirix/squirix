@@ -48,7 +48,7 @@ internal sealed partial class NativeClusterTopology
         var hint = redirect.Hint;
         var hash = RangePartitioner.Hash(key);
         var parent = _view.Map.Lookup(hash);
-        if (redirect.Slot != 0 || source.Hint.Range is not { } origin || origin.Cluster != Cluster || origin.Hash != hash ||
+        if (source.Hint.Range is not { } origin || origin.Cluster != Cluster || origin.Hash != hash ||
             hint.Range is not { } stamp || stamp.Cluster != Cluster || stamp.Hash != hash || stamp.RangeId != parent.Id ||
             hint.Epoch != parent.Epoch || hint.Epoch < source.Hint.Epoch || hint.Asking != (stamp.Attempt != Guid.Empty) ||
             !_groups.TryGetValue(hint.GroupId, out var group) || stamp.Configuration != group.Configuration ||

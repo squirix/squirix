@@ -16,14 +16,12 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
     private readonly ReplicaGroupCommitters _committers;
     private readonly INodeLocator _owners;
     private readonly IClusterDirectAuthority _direct;
-    private readonly bool _range;
 
-    internal AtomicSlotRemove(ReplicaGroupCommitters committers, INodeLocator owners, IClusterDirectAuthority direct, bool range = false)
+    internal AtomicSlotRemove(ReplicaGroupCommitters committers, INodeLocator owners, IClusterDirectAuthority direct)
     {
         _committers = committers;
         _owners = owners;
         _direct = direct;
-        _range = range;
     }
 
     public async ValueTask<AtomicRemoveResponse> RemoveAsync(AtomicRemoveRequest request, ICacheRequestContext call, CancellationToken token)
@@ -33,7 +31,7 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
         if (request.OperationId.Length == 0)
             throw ServerOpContract.OperationIdRequired();
 
-        var keys = ReplicaAtomicRemove.ValidateKeys(request.Keys, _range);
+        var keys = ReplicaAtomicRemove.ValidateKeys(request.Keys);
         var group = _owners.GetOwner(cacheName, keys[0]);
         await RequireOneOwnerAsync(keys, cacheName, group, call, request.Keys[0], token).ConfigureAwait(false);
         var current = _committers.FindAuthorized(group) ?? ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.NoLeaderAuthority());
@@ -65,24 +63,10 @@ internal sealed class AtomicSlotRemove : IAtomicSlotRemove
                 throw ServerOpContract.SlotTransferInProgress();
         }
 
-        if (call.ClusterDirectHint is { } hint)
-        {
-            if (_range)
-            {
-                if (hint.Range == null || hint.Range.Attempt != Guid.Empty || hint.Asking)
-                    throw ServerOpContract.SlotTransferInProgress();
-
-                // Validate the wire anchor before queueing. The canonical set is sorted for the fingerprint.
-                await _direct.EnsureLocalAsync(cacheName, anchor, group, hint, token).ConfigureAwait(false);
-                return;
-            }
-
-            foreach (var key in keys)
-                await _direct.EnsureLocalAsync(cacheName, key, group, hint, token).ConfigureAwait(false);
-        }
-        else if (!string.Equals(call.RequiredLocalGroup, group, StringComparison.Ordinal))
-        {
+        if (call.ClusterDirectHint is not { } hint || hint.Range == null || hint.Range.Attempt != Guid.Empty || hint.Asking)
             throw ServerOpContract.SlotTransferInProgress();
-        }
+
+        // Validate the wire anchor before queueing. The canonical set is sorted for the fingerprint.
+        await _direct.EnsureLocalAsync(cacheName, anchor, group, hint, token).ConfigureAwait(false);
     }
 }

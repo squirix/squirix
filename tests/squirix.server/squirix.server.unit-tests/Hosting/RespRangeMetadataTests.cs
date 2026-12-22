@@ -38,6 +38,9 @@ public sealed class RespRangeMetadataTests
                 Bulk(Server) + Bulk(Replication) + Bulk(Cluster) + Bulk(string.Empty) +
                 Refused + Refused + Refused + Refused + Refused + Refused + (protocol == 3 ? "_\r\n" : "$-1\r\n") + "+PONG\r\n";
             await RespCacheTests.ExchangeAsync(stream, commands, expected, token);
+            var invalid = RespTestHost.Command("ASKING", "unexpected") + RespTestHost.Command("CLUSTER") +
+                RespTestHost.Command("CLUSTER", "SLOTS", "unexpected") + RespTestHost.Command("PING");
+            await RespCacheTests.ExchangeAsync(stream, invalid, Refused + Refused + Refused + "+PONG\r\n", token);
         }
     }
 
@@ -92,8 +95,6 @@ public sealed class RespRangeMetadataTests
 
     private sealed class RangeDiscovery : IClusterTopologyDiscovery
     {
-        public bool UsesRangeMap => true;
-
         public Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken) =>
             throw new InvalidOperationException("RESP session commands must not fetch a range map.");
     }

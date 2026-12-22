@@ -69,7 +69,6 @@ internal sealed class CatalogNativeRangeAuthority : IClusterDirectAuthority
 
         var redirect = new ClusterNativeRedirect
         {
-            Slot = 0,
             Hint = expected with { Term = leader.Term },
             Address = address.AbsoluteUri,
         };

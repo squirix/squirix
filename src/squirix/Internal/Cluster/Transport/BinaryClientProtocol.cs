@@ -268,7 +268,17 @@ internal static class BinaryClientProtocol
             if (code == CacheTransportStatusCode.FailedPrecondition && trailer.ValueCase == BinaryCallError.Types.Trailer.ValueOneofCase.Binary &&
                 string.Equals(error.Detail, ClusterNativeRedirect.Detail, StringComparison.Ordinal) &&
                 string.Equals(trailer.Key, ClusterNativeRedirect.Trailer, StringComparison.Ordinal))
-                return new SquirixTransportException(new CallStatus(code, error.Detail, Redirect: ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary)));
+            {
+                try
+                {
+                    var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
+                    return new SquirixTransportException(new CallStatus(code, error.Detail, Redirect: redirect));
+                }
+                catch (InvalidDataException)
+                {
+                    return new SquirixTransportException(new CallStatus(CacheTransportStatusCode.DataLoss, "Invalid native range redirect."));
+                }
+            }
         }
 
         return new SquirixTransportException(new CallStatus(code, error.Detail));

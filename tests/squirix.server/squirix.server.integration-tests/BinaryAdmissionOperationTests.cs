@@ -10,6 +10,7 @@ using Squirix.Server.Node.Backpressure;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -153,7 +154,10 @@ public sealed class BinaryAdmissionOperationTests : NodeIntegrationTestBase
             ? new ClusterDirectCall
             {
                 Operation = BinaryOperation.SetEntry,
-                Hint = new ClusterDirectHint("0123456789abcdef0123456789abcdef", 1, 2),
+                Hint = new ClusterDirectHint("0123456789abcdef0123456789abcdef", 1, 2)
+                {
+                    Range = new NativeRangeStamp(Guid.NewGuid(), Guid.NewGuid(), 1, Guid.Empty, RangePartitioner.Hash(write.Key)),
+                },
                 PayloadMessage = write,
             }
             : write;

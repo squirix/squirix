@@ -329,6 +329,7 @@ internal static class DynamicRespHandoff
             ["stationaryRefusals"] = stationaryRefusals,
             ["stationaryReads"] = stationaryPairs,
             ["stationaryWrites"] = stationaryPairs,
+            ["observedAttempts"] = (2L * stationaryPairs) + stationaryRefusals + reads.Count + writes.Count + readRefusals + writeRefusals,
         };
         return (moved, observedAt, samples);
     }
@@ -359,6 +360,9 @@ internal static class DynamicRespHandoff
         samples["forwards"] = traffic.Forwards;
         samples["askReplies"] = traffic.AskReplies;
         samples["askingRequests"] = traffic.AskingRequests;
+        var attempts = samples["observedAttempts"]!.GetValue<long>();
+        _ = await Assert.That(attempts).IsGreaterThan(0L);
+        _ = await Assert.That(traffic.Requests).IsGreaterThanOrEqualTo(attempts);
         _ = await Assert.That(traffic.Forwards).IsLessThanOrEqualTo(traffic.Requests);
         _ = await Assert.That((traffic.Redirects, traffic.AskReplies, traffic.AskingRequests)).IsEqualTo((0L, 0L, 0L));
     }
@@ -470,7 +474,7 @@ internal static class DynamicRespHandoff
         _ = await Assert.That(await cache.StringGetAsync(key).WaitAsync(token)).IsEqualTo((RedisValue)value);
 
     private static bool IsSlotRefusal(RedisServerException error) =>
-        string.Equals(error.Message, "TRYAGAIN Slot transfer or election in progress", StringComparison.Ordinal);
+        string.Equals(error.Message, "TRYAGAIN Range transfer or election in progress", StringComparison.Ordinal);
 
     private static async Task<(ServerProcess Offline, JsonObject Evidence)> RecoverAsync(
         (IDatabase Cache, DynamicProcessNode[] Nodes) clients, ServerProcess[] members, (Uri Inspection, ulong Epoch) placement, RespHandoffTiming timing, CancellationToken token)

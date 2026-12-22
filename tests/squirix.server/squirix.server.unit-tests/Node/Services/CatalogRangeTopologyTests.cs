@@ -102,7 +102,7 @@ public sealed class CatalogRangeTopologyTests
         }
     }
 
-    /// <summary>Version two requests can discover the internal preview. Version one cannot interpret ranges.</summary>
+    /// <summary>Discovery refuses preview requests and never downgrades range clients to a slot map.</summary>
     /// <param name="token">Test cancellation.</param>
     [Test]
     public async Task DispatchNegotiatesOnlySupportedViews(CancellationToken token)
@@ -110,8 +110,8 @@ public sealed class CatalogRangeTopologyTests
         var ranges = await ProjectAsync(Create(), 4, token);
         var preview = new ClusterTopologyResponse { Version = 1 };
         _ = await Assert.That((await DiscoverAsync(ranges, 2)).Payload).IsEqualTo(ranges);
-        _ = await Assert.That((await DiscoverAsync(preview, 2)).Payload).IsEqualTo(preview);
-        _ = await Assert.That((await DiscoverAsync(preview, 1)).Payload).IsEqualTo(preview);
+        _ = await Assert.That((await DiscoverAsync(preview, 2)).Status).IsEqualTo(FrameStatus.FailedPrecondition);
+        _ = await Assert.That((await DiscoverAsync(preview, 1)).Status).IsEqualTo(FrameStatus.FailedPrecondition);
         _ = await Assert.That((await DiscoverAsync(ranges, 1)).Status).IsEqualTo(FrameStatus.FailedPrecondition);
         _ = await Assert.That((await DiscoverAsync(ranges, 3)).Status).IsEqualTo(FrameStatus.FailedPrecondition);
 
@@ -176,8 +176,6 @@ public sealed class CatalogRangeTopologyTests
         private readonly ClusterTopologyResponse _response;
 
         internal Discovery(ClusterTopologyResponse response) => _response = response;
-
-        public bool UsesRangeMap => _response.Version == 2;
 
         public Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken) => Task.FromResult<ClusterTopologyResponse?>(_response);
     }

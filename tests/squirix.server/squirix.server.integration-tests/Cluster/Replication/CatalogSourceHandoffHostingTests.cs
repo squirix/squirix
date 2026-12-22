@@ -826,7 +826,7 @@ public sealed partial class CatalogSourceHandoffHostingTests : NodeIntegrationTe
             var trailer = error.Error.Trailers[0];
             _ = await Assert.That(trailer.Key).IsEqualTo(ClusterNativeRedirect.Trailer);
             var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
-            _ = await Assert.That((redirect.Slot, redirect.Hint, redirect.Address)).IsEqualTo((uint.CreateChecked(route.Slot), hint, hosts.Serving.Endpoint.AbsoluteUri));
+            _ = await Assert.That((redirect.Hint.Range!.Hash, redirect.Hint, redirect.Address)).IsEqualTo((RangePartitioner.Hash(route.Key), hint with { Range = redirect.Hint.Range }, hosts.Serving.Endpoint.AbsoluteUri));
 
             await RejectUnobservedTermAsync(follower, request, token);
 

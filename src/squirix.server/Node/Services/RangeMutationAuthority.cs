@@ -21,16 +21,20 @@ internal static class RangeMutationAuthority
 
         if (record.EvictedKey != null && !Owns(record.EvictedKey))
             return null;
+        var authority = RouteFor(prefix, catalog, record.CacheName, key);
         if (record.MutationKind == ReplicaAtomicRemove.Kind)
         {
+            if (!record.RangeFramed || authority == null)
+                return null;
+
             foreach (var member in ReplicaAtomicRemove.ReadKeys(in record))
             {
-                if (!Owns(member))
+                if (!Owns(member) || RouteFor(prefix, catalog, record.CacheName, member) != authority)
                     return null;
             }
         }
 
-        return RouteFor(prefix, catalog, record.CacheName, key);
+        return authority;
 
         bool Owns(string member) =>
             prefix.Covers(image.Cluster, image.Applied.Index, image.Configuration, image.Applied.Term, record.CacheName, member);

@@ -21,12 +21,14 @@ internal sealed class RangeBatchScheduler
 
     internal RangeBatchScheduler(TimeProvider clock, int maximum = 1)
     {
-        if (maximum is not (1 or 2 or 4))
+        if (maximum is not (0 or 1 or 2 or 4))
             throw new ArgumentOutOfRangeException(nameof(maximum));
 
         _throttle = new CatalogHandoffThrottle(maximum, clock);
         _throttle.Observe(false, HandoffPressure.None);
     }
+
+    internal bool CanStart => _throttle.CanStart;
 
     internal enum Phase
     {
@@ -35,6 +37,13 @@ internal sealed class RangeBatchScheduler
         Continuation,
         Fresh,
     }
+
+    internal static Phase Classify(ulong? decisionIndex, bool continuation) => decisionIndex switch
+    {
+        > 0 => Phase.Decided,
+        0 => Phase.Frozen,
+        _ => continuation ? Phase.Continuation : Phase.Fresh,
+    };
 
     internal readonly record struct Work(RangeTransferIdentity Identity, Phase Phase);
 

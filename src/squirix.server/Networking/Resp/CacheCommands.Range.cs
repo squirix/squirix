@@ -22,8 +22,8 @@ internal sealed partial class CacheCommands
         var budget = ServerDeadlineBudget.Start(new DateTime(frame.DeadlineUtcTicks, DateTimeKind.Utc), _clock)
             .CappedAt(RpcAttemptTimeout.OperationDeadline);
         var left = budget.Remaining;
-        if (left <= TimeSpan.Zero || _authority is not IRespRangeAuthority { UsesRanges: true })
-            return EncodeReply(RetrySlot);
+        if (left <= TimeSpan.Zero || _authority == null)
+            return EncodeReply(RetryRange);
 
         using var deadline = new TimedCancellation(left, _clock, token);
         using var request = new RequestReader();
@@ -60,7 +60,7 @@ internal sealed partial class CacheCommands
             return EncodeReply(Response.NoAuth);
         }
 
-        var response = await ExecuteAsync(operation, request, frame.ConnectionId, identity, false, deadline.Token,
+        var response = await ExecuteAsync(operation, request, frame.ConnectionId, identity, deadline.Token,
             forwarded: frame, remaining: budget).ConfigureAwait(false);
         return EncodeReply(response);
     }
@@ -99,7 +99,7 @@ internal sealed partial class CacheCommands
         token.ThrowIfCancellationRequested();
         if (resolved is not { } route || route.Hint.Range == null || budget.Remaining <= TimeSpan.Zero ||
             (forwarded != null && (route.Destination != null || forwarded.Hint != route.Hint)))
-            return RetrySlot;
+            return RetryRange;
 
         var operationId = forwarded?.OperationId ?? (IsMutation(operation) ? RpcOperationIdentity.New() : string.Empty);
         if (route.Destination is { } node)
@@ -123,21 +123,21 @@ internal sealed partial class CacheCommands
                 error.StatusCode == FrameStatus.Unavailable && OwnerUnreachableFailure.IsConnectFailure(error.InnerException))
             {
                 // The local transport proved that no request reached the peer.
-                return RetrySlot;
+                return RetryRange;
             }
             catch (ServerCallException error) when (!IsMutation(operation) &&
                 error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
             {
                 // Never turn a lost read into a miss or resend it from this ingress.
-                return RetrySlot;
+                return RetryRange;
             }
             catch (OperationCanceledException) when (!IsMutation(operation) && !token.IsCancellationRequested)
             {
-                return RetrySlot;
+                return RetryRange;
             }
             catch (Exception error) when (!IsMutation(operation) && error is IOException or TimeoutException)
             {
-                return RetrySlot;
+                return RetryRange;
             }
             catch (Exception error) when (IsMutation(operation) && error is IOException or OperationCanceledException or TimeoutException)
             {
@@ -150,7 +150,7 @@ internal sealed partial class CacheCommands
         call.RequiredLocalGroup = route.Hint.GroupId;
         call.Deadline = budget;
         if (!atomic)
-            return await DispatchAsync(operation, request, call, false, operationId).ConfigureAwait(false);
+            return await DispatchAsync(operation, request, call, operationId).ConfigureAwait(false);
 
         var remove = new AtomicRemoveRequest { CacheName = CacheName, OperationId = operationId };
         foreach (var key in keys)

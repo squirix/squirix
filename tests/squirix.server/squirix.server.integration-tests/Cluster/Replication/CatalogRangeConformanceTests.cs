@@ -193,7 +193,8 @@ public sealed class CatalogRangeConformanceTests
         _ = await Assert.That(throttle.KeyBudget < HandoffFields.MaximumPlannedKeys && !paused.CanStart).IsTrue();
         _ = await Assert.That(decided).IsEqualTo(before);
         _ = await Assert.That(decided?.Batch?.Decision).IsEqualTo(Ready);
-        _ = await Assert.That((CatalogHandoffWorker.SchedulingPriority(decided!), CatalogHandoffWorker.SchedulingPriority(pending!))).IsEqualTo((0, 1));
+        _ = await Assert.That(((int)RangeBatchScheduler.Classify(decided!.Batch?.DecisionIndex, decided.Cursor != null),
+            (int)RangeBatchScheduler.Classify(pending!.Batch?.DecisionIndex, pending.Cursor != null))).IsEqualTo((0, 1));
         _ = await Assert.That(context.Model.Accepts(Observe(recovered))).IsTrue();
     }
 

@@ -61,7 +61,7 @@ public sealed class CatalogNativeRangeAuthorityTests
         var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
         _ = await Assert.That(redirect.Hint).IsEqualTo(Hint(view, true, 7));
         _ = await Assert.That(redirect.Address).IsEqualTo("https://n4.example:6000/");
-        _ = await Assert.That(redirect.Slot).IsEqualTo(0U);
+        _ = await Assert.That(redirect.Hint.Range!.Hash).IsEqualTo(RangePartitioner.Hash(Key));
     }
 
     /// <summary>Remote hints never override newer client terms, voter membership or a concurrent cutover.</summary>
@@ -203,7 +203,7 @@ public sealed class CatalogNativeRangeAuthorityTests
         var parent = new RangeRoute(Id(51), 0, RangeBoundaryCodec.EndOfSpace, Source.GroupId, 5);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
         var view = CreateView() with { Ranges = new RangeCatalogState(7, [parent], metadata) };
-        var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha"], range: true);
+        var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha"]);
         var hash = RangePartitioner.Hash("omega");
         var stamp = new NativeRangeStamp(view.ClusterId, parent.Id, 1, Guid.Empty, hash);
         var hint = new ClusterDirectHint(Source.StorageId, 5, 6) { Range = stamp };
@@ -225,7 +225,7 @@ public sealed class CatalogNativeRangeAuthorityTests
     [Test]
     public async Task AtomicSuffixRefusedFromReservationUntilFinalPublication()
     {
-        var keys = ReplicaAtomicRemove.ValidateKeys(["alpha", "omega"], range: true);
+        var keys = ReplicaAtomicRemove.ValidateKeys(["alpha", "omega"]);
         var hash = RangePartitioner.Hash("omega");
         var otherHash = RangePartitioner.Hash("alpha");
         var cut = Math.Min(hash, otherHash);
@@ -281,7 +281,7 @@ public sealed class CatalogNativeRangeAuthorityTests
         var leaders = new FakeLeaderTable("n1", default) { Served = false };
         ulong term = 6;
         bool switchOwner = false;
-        ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespSlotAuthority.ResolveRangeAsync(
+        ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespRangeAuthority.ResolveRangeAsync(
             keys, () => state, leaders, (placement, _) =>
             {
                 if (switchOwner)
@@ -320,7 +320,7 @@ public sealed class CatalogNativeRangeAuthorityTests
         var state = CreateView() with { Ranges = new RangeCatalogState(8, [left, right], metadata) };
         var leaders = new FakeLeaderTable("n1", new LeaderRoute("n2", 7));
         int probes = 0;
-        ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespSlotAuthority.ResolveRangeAsync(
+        ValueTask<RespRangeRoute?> Resolve(params string[] keys) => CatalogRespRangeAuthority.ResolveRangeAsync(
             keys, () => state, leaders, (_, _) =>
             {
                 probes++;

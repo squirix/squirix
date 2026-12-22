@@ -237,8 +237,6 @@ P:Squirix.Server.SquirixServerOptions::QuorumReadsEnabled:System.Boolean.get
 P:Squirix.Server.SquirixServerOptions::QuorumReadsEnabled:System.Boolean.set
 P:Squirix.Server.SquirixServerOptions::RebalanceConcurrency:System.Int32.get
 P:Squirix.Server.SquirixServerOptions::RebalanceConcurrency:System.Int32.set
-P:Squirix.Server.SquirixServerOptions::RebalanceDiagnosticSlot:System.Nullable<System.Int32>.get
-P:Squirix.Server.SquirixServerOptions::RebalanceDiagnosticSlot:System.Nullable<System.Int32>.set
 P:Squirix.Server.SquirixServerOptions::ReplicaCount:System.Int32.get
 P:Squirix.Server.SquirixServerOptions::ReplicaCount:System.Int32.set
 P:Squirix.Server.SquirixServerOptions::ReplicationEnabled:System.Boolean.get

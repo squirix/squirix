@@ -76,7 +76,7 @@ public sealed class HandoffThrottleTests
 
         static int Priority(CatalogTransferClaim transfer)
         {
-            return CatalogHandoffWorker.SchedulingPriority(transfer);
+            return (int)RangeBatchScheduler.Classify(transfer.Batch?.DecisionIndex, transfer.Cursor != null);
         }
     }
 

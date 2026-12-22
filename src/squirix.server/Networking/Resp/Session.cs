@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Attributes;
+using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
@@ -30,6 +31,7 @@ internal sealed partial class Session
     private readonly TimeProvider _clock;
     private readonly string _connectionId;
     private readonly Metadata _metadata;
+    private readonly OwnerRouteMetrics? _routes;
     private RequestReader? _request;
     private AuthenticatedConnection? _identity;
     private string? _credential;
@@ -46,11 +48,12 @@ internal sealed partial class Session
         long id,
         TimeProvider clock,
         IClusterTopologyDiscovery? topology = null,
-        string nodeId = "")
+        OwnerRouteMetrics? routes = null)
     {
         _validator = validator;
         _clock = clock;
-        _metadata = new Metadata(id, topology, nodeId);
+        _metadata = new Metadata(id, topology != null);
+        _routes = topology == null ? null : routes;
         _cache = cache;
         _connectionId = string.Create(CultureInfo.InvariantCulture, $"resp:{id}");
     }
@@ -130,10 +133,18 @@ internal sealed partial class Session
         }
     }
 
+    private void AppendReply(ReplyBatch batch, in Response response)
+    {
+        // Inspect one framed reply at public ingress, including forwarded responses. Never scan bulk values.
+        var start = batch.WrittenCount;
+        response.AppendTo(batch, _resp3);
+        _routes?.ObserveRespReply(batch.WrittenMemory.Span[start..]);
+    }
+
     private async ValueTask WriteAsync(Stream stream, Response response, CancellationToken cancellationToken)
     {
         using var batch = new ReplyBatch();
-        response.AppendTo(batch, _resp3);
+        AppendReply(batch, in response);
         await FlushBatchAsync(stream, batch, cancellationToken).ConfigureAwait(false);
     }
 
@@ -144,7 +155,7 @@ internal sealed partial class Session
         var count = 0;
         while (true)
         {
-            response.AppendTo(batch, _resp3);
+            AppendReply(batch, in response);
             count++;
             if (count == ReplyBatch.ReplyLimit || batch.WrittenCount >= ReplyBatch.FlushThreshold || ReadingStopped(reading))
                 break;
@@ -155,7 +166,7 @@ internal sealed partial class Session
             if (status == ParseStatus.Invalid)
             {
                 RequestClose();
-                ProtocolError.AppendTo(batch, _resp3);
+                AppendReply(batch, in ProtocolError);
                 break;
             }
 
@@ -228,21 +239,14 @@ internal sealed partial class Session
 
     private async ValueTask<Response> ExecuteAsync(BinaryOperation operation, CancellationToken cancellationToken)
     {
-        var asking = _metadata.TakeAsking();
         if (operation != BinaryOperation.Unspecified)
-            return await _cache.ExecuteAsync(operation, Request, _connectionId, _identity, asking, cancellationToken, _credential).ConfigureAwait(false);
+            return await _cache.ExecuteAsync(operation, Request, _connectionId, _identity, cancellationToken, _credential).ConfigureAwait(false);
         if (Request.IsCommand(0, "AUTH"u8))
             return await ExecuteAuthAsync(cancellationToken).ConfigureAwait(false);
         if (Request.IsCommand(0, "HELLO"u8))
             return await ExecuteHelloAsync(cancellationToken).ConfigureAwait(false);
 
-        var authenticated = await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false);
-        return (authenticated, _metadata.IsDynamic, Request.IsCommand(0, "CLUSTER"u8)) switch
-        {
-            (true, true, true) => await _metadata.ClusterAsync(Request, _resp3, cancellationToken).ConfigureAwait(false),
-            (true, _, _) => ExecuteCommand(),
-            _ => Response.NoAuth,
-        };
+        return await IsAuthenticatedAsync(cancellationToken).ConfigureAwait(false) ? ExecuteCommand() : Response.NoAuth;
     }
 
     private async ValueTask<Response> ExecuteAuthAsync(CancellationToken cancellationToken) => Request.Count switch
@@ -254,7 +258,12 @@ internal sealed partial class Session
 
     private Response ExecuteCommand()
     {
-        _ = _metadata.TakeAsking();
+        if (_metadata.IsDynamic && Request.IsCommand(0, "ASKING"u8))
+        {
+            _routes?.RespAskingRequests?.Add(1);
+            return Metadata.NoSlots;
+        }
+
         return Request.Count switch
         {
             1 when Request.IsCommand(0, "PING"u8) => Pong,
@@ -262,7 +271,7 @@ internal sealed partial class Session
             _ when Request.IsCommand(0, "PING"u8) || Request.IsCommand(0, "ECHO"u8) => Response.Arity,
             2 when Request.IsCommand(0, "SELECT"u8) => Request[1].Span.SequenceEqual("0"u8) ? Response.Ok : UnsupportedDatabase,
             _ when Request.IsCommand(0, "SELECT"u8) => Response.Arity,
-            _ when _metadata.IsDynamic && Request.IsCommand(0, "ASKING"u8) => _metadata.Asking(Request.Count),
+            _ when _metadata.IsDynamic && Request.IsCommand(0, "CLUSTER"u8) => Metadata.NoSlots,
             _ when Request.IsCommand(0, "CLUSTER"u8) => Metadata.Cluster(Request),
             _ when Request.IsCommand(0, "INFO"u8) => _metadata.Info(Request),
             _ when Request.IsCommand(0, "CLIENT"u8) => _metadata.Client(Request),
@@ -326,8 +335,7 @@ internal sealed partial class Session
     private bool CanExecuteLocally(BinaryOperation operation, CancellationToken commandToken)
     {
         commandToken.ThrowIfCancellationRequested();
-        return operation == BinaryOperation.Unspecified && _validator == null && !Request.IsCommand(0, "AUTH"u8) && !Request.IsCommand(0, "HELLO"u8) &&
-               (!_metadata.IsDynamic || !Request.IsCommand(0, "CLUSTER"u8));
+        return operation == BinaryOperation.Unspecified && _validator == null && !Request.IsCommand(0, "AUTH"u8) && !Request.IsCommand(0, "HELLO"u8);
     }
 
     private async ValueTask<Response> ExecuteWithDeadlineAsync(BinaryOperation operation, CancellationTokenSource deadline, CancellationToken commandToken)

@@ -152,7 +152,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(trailer.Key).IsEqualTo(ClusterNativeRedirect.Trailer);
                 var redirect = ClusterNativeRedirect.Parser.ParseBorrowed(trailer.Binary);
                 var expected = new ClusterDirectHint(pair.Source.Committer.GroupId, epoch, pair.Source.Term);
-                _ = await Assert.That((redirect.Slot, redirect.Hint)).IsEqualTo((uint.CreateChecked(RedisHashSlot.GetSlot(request.Key)), expected));
+                _ = await Assert.That((redirect.Hint.Range!.Hash, redirect.Hint)).IsEqualTo((RangePartitioner.Hash(request.Key), expected with { Range = redirect.Hint.Range }));
             }
 
             private static async Task VerifyDeletedAsync(Authority target, TryAddEntryAsyncRequest[] requests, RollbackClock? clock, CancellationToken token)

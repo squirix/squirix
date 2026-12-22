@@ -51,7 +51,7 @@ public sealed class CommitOutcomeUnknownClientTests
     [Arguments("cluster_route_unavailable", false)]
     [Arguments("cluster_expiry_not_started", false)]
     [Arguments("replica_expiration_pending", true)]
-    [Arguments("slot_transfer_in_progress", false)]
+    [Arguments("range_transfer_in_progress", false)]
     [Arguments("peer unavailable", true)]
     [Arguments("COMMIT_OUTCOME_UNKNOWN", true)]
     public async Task RouteRejectionDoesNotBecomeUnknown(string detail, bool unconfirmed)

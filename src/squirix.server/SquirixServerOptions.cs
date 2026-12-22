@@ -106,11 +106,8 @@ public sealed class SquirixServerOptions
     /// </remarks>
     public bool QuorumReadsEnabled { get; set; }
 
-    /// <summary>Gets or sets the maximum number of simultaneous dynamic slot transfers. Zero drains active intervals and pauses new work.</summary>
+    /// <summary>Gets or sets the maximum number of simultaneous dynamic range transfers. Zero drains active intervals and pauses new work.</summary>
     public int RebalanceConcurrency { get; set; } = 1;
-
-    /// <summary>Gets or sets the only Redis slot eligible for a diagnostic rebalance on its initial ownership epoch.</summary>
-    public int? RebalanceDiagnosticSlot { get; set; }
 
     /// <summary>
     /// Gets or sets the replica factor. The default <c language="csharp">1</c> is for standalone startup.
@@ -182,7 +179,6 @@ public sealed class SquirixServerOptions
             AutomaticFailoverEnabled = options.AutomaticFailoverEnabled,
             QuorumReadsEnabled = options.QuorumReadsEnabled,
             RebalanceConcurrency = options.RebalanceConcurrency,
-            RebalanceDiagnosticSlot = options.RebalanceDiagnosticSlot,
             ForwardConnectTimeout = options.ForwardConnectTimeout,
         };
     }
@@ -205,10 +201,9 @@ public sealed class SquirixServerOptions
         ArgumentNullException.ThrowIfNull(options);
 
         var topology = BuildTopology(options);
-        if (options.RebalanceConcurrency is < 0 or > CatalogTransferLedger.MaximumAttempts ||
-            options.RebalanceDiagnosticSlot is < 0 or >= RedisHashSlot.Count)
+        if (options.RebalanceConcurrency is < 0 or > 16)
         {
-            errors = ["RebalanceConcurrency must be between 0 and 16 and RebalanceDiagnosticSlot must be between 0 and 16383."];
+            errors = ["RebalanceConcurrency must be between 0 and 16."];
             return false;
         }
 

@@ -13,6 +13,7 @@ using Squirix.Server.Adapters.Requests;
 using Squirix.Server.Composition;
 using Squirix.Server.Networking.Resp;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Hosting;
@@ -31,7 +32,7 @@ public sealed partial class RespRangeIngressTests
     private const string Other = "two{shared}界";
     private const string Destination = "owner";
     private const string Value = "a\0b\r\n";
-    private const string Retry = "-TRYAGAIN Slot transfer or election in progress\r\n";
+    private const string Retry = "-TRYAGAIN Range transfer or election in progress\r\n";
     private const string Unknown = "-ERR commit outcome unknown\r\n";
 
     /// <summary>Every supported data form has one authenticated hop and preserves its argument bytes and response position.</summary>
@@ -212,12 +213,13 @@ public sealed partial class RespRangeIngressTests
         return services.BuildNode();
     }
 
-    private static async Task<string> RunAsync(ServerApplication host, Peer authority, string commands, CancellationToken token, bool authenticated = false)
+    private static async Task<string> RunAsync(
+        ServerApplication host, Peer authority, string commands, CancellationToken token, bool authenticated = false, OwnerRouteMetrics? routes = null)
     {
         var services = host.Services;
         var validator = authenticated ? services.Require<NativeConnectionAuthenticationValidator>() : null;
-        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, true, NullLogger.Instance, authority);
-        var session = new Session(validator, cache, 1, TimeProvider.System, authority, "ingress");
+        var cache = new CacheCommands(services.Require<CacheRequestDispatcher>(), validator, TimeProvider.System, true, NullLogger.Instance, authority, routes);
+        var session = new Session(validator, cache, 1, TimeProvider.System, authority, routes);
         await using var stream = new ReplyStream(Encoding.UTF8.GetBytes(commands));
         await session.RunAsync(stream, token, token);
         return stream.Text;
@@ -242,10 +244,8 @@ public sealed partial class RespRangeIngressTests
         }
     }
 
-    private sealed class Peer : IRespSlotAuthority, IRespRangeAuthority, IClusterTopologyDiscovery
+    private sealed class Peer : IRespRangeAuthority, IClusterTopologyDiscovery
     {
-        public bool UsesRanges => true;
-        public bool UsesRangeMap => true;
         internal List<string[]> Keys { get; } = [];
         internal List<RespForwardFrame> Frames { get; } = [];
         internal Queue<string> Replies { get; } = [];
@@ -258,9 +258,6 @@ public sealed partial class RespRangeIngressTests
 
         public Task<ClusterTopologyResponse?> ReadAsync(CancellationToken cancellationToken) =>
             throw new InvalidOperationException("RESP must not fetch a Redis topology.");
-
-        public ValueTask<RespSlotRoute> ResolveAsync(string cache, string key, bool asking, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("Range commands must not consult slot routing.");
 
         public ValueTask<RespRangeRoute?> ResolveRangeAsync(string[] keys, CancellationToken token)
         {

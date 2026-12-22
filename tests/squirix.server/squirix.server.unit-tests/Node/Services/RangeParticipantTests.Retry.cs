@@ -63,7 +63,7 @@ public sealed partial class RangeParticipantTests
     public async Task CollectedMultiKeyRetryDoesNotCrossMergedFloor()
     {
         var now = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
-        var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha", "omega"], range: true);
+        var keys = ReplicaAtomicRemove.ValidateKeys(["omega", "alpha", "omega"]);
         var encoded = ReplicaAtomicRemove.EncodeKeys(keys);
         var mutation = Removal(2);
         var fingerprint = ReplicaOperationFingerprints.RemoveMany(mutation.OperationId, "cache", keys, encoded);

@@ -28,7 +28,7 @@ public sealed class RespRangeRecipientTests
     private const string Subject = "delegated-user";
     private const string Connection = "resp:79";
     private const string Operation = "018f643aa15d7000aadb13675d7b79cc";
-    private const string Retry = "-TRYAGAIN Slot transfer or election in progress\r\n";
+    private const string Retry = "-TRYAGAIN Range transfer or election in progress\r\n";
     private static readonly ClusterDirectHint Hint = new("00000000000000000000000000000003", 3, 5)
     {
         Range = new NativeRangeStamp(
@@ -164,9 +164,8 @@ public sealed class RespRangeRecipientTests
         return Encoding.UTF8.GetString(RespForwardReply.Parser.ParseFrom(reply.ToByteArray()).Payload);
     }
 
-    private sealed class Recipient : IRespSlotAuthority, IRespRangeAuthority, IBinaryAuthorizationHook, IAtomicSlotRemove
+    private sealed class Recipient : IRespRangeAuthority, IBinaryAuthorizationHook, IAtomicSlotRemove
     {
-        public bool UsesRanges => true;
         internal string Password { get; private set; } = string.Empty;
         internal BinaryOperation? Denied { get; init; }
         internal CancellationTokenSource? CancelOnLookup { get; set; }
@@ -183,9 +182,6 @@ public sealed class RespRangeRecipientTests
                 ? FrameStatus.PermissionDenied
                 : FrameStatus.Ok);
         }
-
-        public ValueTask<RespSlotRoute> ResolveAsync(string cache, string key, bool asking, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("The range recipient cannot resolve a Redis slot.");
 
         public ValueTask<RespRangeRoute?> ResolveRangeAsync(string[] keys, CancellationToken token)
         {
@@ -221,7 +217,7 @@ public sealed class RespRangeRecipientTests
                     JwtAudience = credentials.Audience,
                 },
                 cancellationToken: token);
-            _ = services.AddSingleton<IRespSlotAuthority>(this).AddSingleton<IBinaryAuthorizationHook>(this).AddSingleton<IAtomicSlotRemove>(this);
+            _ = services.AddSingleton<IRespRangeAuthority>(this).AddSingleton<IBinaryAuthorizationHook>(this).AddSingleton<IAtomicSlotRemove>(this);
             return services.BuildNode();
         }
     }

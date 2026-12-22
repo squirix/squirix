@@ -300,7 +300,7 @@ public sealed partial class RangeServingResponseTests
         internal ReplicaLogRecord Atomic(string stationary, int count)
         {
             var record = Set(stationary, 0);
-            var keys = ReplicaAtomicRemove.ValidateKeys([stationary, Key], range: true);
+            var keys = ReplicaAtomicRemove.ValidateKeys([stationary, Key]);
             var payload = ReplicaAtomicRemove.EncodeKeys(keys);
             return record with
             {

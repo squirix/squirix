@@ -17,6 +17,25 @@ namespace Squirix.Server.UnitTests.Node.Services;
 /// <summary>Permits for concurrent steps are independent of Raft authority.</summary>
 public sealed class RangeBatchSchedulerTests
 {
+    /// <summary>A local pause retains one recovery turn without admitting a new reservation.</summary>
+    [Test]
+    public async Task ZeroConcurrencyDrainsFrozenWorkOnly()
+    {
+        var state = Catalog();
+        var first = Candidate(state, 0, 1);
+        var second = Candidate(state, 3, 4);
+        var pending = Reserve(Reserve(state, first), second);
+        var clock = new FakeTimeProvider();
+        var scheduler = new RangeBatchScheduler(clock, 0);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        scheduler.Observe(true, HandoffPressure.None);
+        _ = await Assert.That(scheduler.CanStart).IsFalse();
+        _ = await Assert.That(scheduler.TryAcquire(state, [first], "a", out _)).IsFalse();
+        using var drain = Take(scheduler, pending, first with { Phase = Phase.Frozen });
+        _ = await Assert.That(drain.AllowPrecopy).IsFalse();
+        _ = await Assert.That(scheduler.TryAcquire(pending, [second with { Phase = Phase.Frozen }], "a", out _)).IsFalse();
+    }
+
     /// <summary>Admission stops immediately while the first bounded frozen turn still has dedicated capacity.</summary>
     [Test]
     public async Task EveryPressureSignalLimitsNewAndInflightWork()

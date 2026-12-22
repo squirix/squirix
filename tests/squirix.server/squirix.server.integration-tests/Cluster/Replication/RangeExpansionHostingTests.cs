@@ -86,8 +86,27 @@ public sealed class RangeExpansionHostingTests : NodeIntegrationTestBase
         var snapshot = await worker.ReadPolicyAsync(token);
         _ = await Assert.That(await worker.ExpandAsync(snapshot, target, token)).IsTrue();
 
-        await catalogs.WaitUntilAsync(static states => states.All(c => c.Current?.Ranges?.Metadata.Expansion is { Completed: > 0 }),
-            TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        try
+        {
+            await catalogs.WaitUntilAsync(static states => states.All(c => c.Current?.Ranges?.Metadata.Expansion is { Completed: > 0 }),
+                TimeSpan.FromSeconds(25), TimeProvider.System, token);
+        }
+        catch (TimeoutException error)
+        {
+            var reports = hosts.Select((host, i) =>
+            {
+                var view = catalogs[i].Current;
+                var ranges = view?.Ranges;
+                var metadata = host.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId);
+                var pressure = metadata == null ? "no-authority" :
+                    (CatalogHandoffLoad.ObserveGroup(metadata) | host.Services.Require<CatalogHandoffLoad>().ObserveProcess()).ToString();
+                var decisions = ranges == null ? "no-map" : string.Join(",", ranges.Metadata.Decisions.Select(
+                    step => $"{step.Reservation}/{step.Decision}/{step.Published}/{step.Released}"));
+                return $"{catalogs[i].LocalNodeId} catalog={view?.Revision} map={ranges?.Revision} " +
+                    $"pressure={pressure} complete={ranges?.Metadata.Expansion?.Completed} steps=[{decisions}]";
+            });
+            throw new TimeoutException($"Expansion {operation:N} stalled. {string.Join("; ", reports)}", error);
+        }
         var expected = catalogs[0].Current!.Ranges!;
         foreach (var catalog in catalogs)
         {

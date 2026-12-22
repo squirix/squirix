@@ -59,7 +59,7 @@ public sealed partial class NativeClusterTopologyTests
         _ = await Assert.That(topology.AcceptsRedirect("different", in source, redirect)).IsFalse();
         _ = await Assert.That(before.RouteFor(key)).IsEqualTo(source);
         _ = await Assert.That(topology.RouteFor(key)!.Value.Hint).IsEqualTo(Hint(key, Target, 4, InitialAttempt));
-        var unadmitted = new ClusterNativeRedirect { Slot = 0, Address = "https://localhost:55215/", Hint = Hint(key, Target, 5, NextAttempt) };
+        var unadmitted = new ClusterNativeRedirect { Address = "https://localhost:55215/", Hint = Hint(key, Target, 5, NextAttempt) };
         _ = await Assert.That(topology.AcceptsRedirect(key, in source, unadmitted)).IsFalse();
     }
 
@@ -91,7 +91,7 @@ public sealed partial class NativeClusterTopologyTests
             return published;
         });
         var original = await client.GetBatchTopologyAsync(token);
-        var redirect = asking ? Ask(key, 5) : new ClusterNativeRedirect { Slot = 0, Address = Second, Hint = Hint(key, Source, 5) };
+        var redirect = asking ? Ask(key, 5) : new ClusterNativeRedirect { Address = Second, Hint = Hint(key, Source, 5) };
         var (attempts, result) = await RedirectOnceAsync(client, key, redirect, token);
         _ = await Assert.That(attempts.Count).IsEqualTo(2);
         _ = await Assert.That(attempts[0].Hint).IsEqualTo(Hint(key, Source, 4));
@@ -270,7 +270,6 @@ public sealed partial class NativeClusterTopologyTests
         await using var client = ClientWithDiscovery(pool, fallback, () => elected);
         var redirect = new ClusterNativeRedirect
         {
-            Slot = 0,
             Address = Second,
             Hint = Hint(key, Source, 5),
         };
@@ -562,7 +561,7 @@ public sealed partial class NativeClusterTopologyTests
         };
 
     private static ClusterNativeRedirect Ask(string key, ulong term) =>
-        new() { Slot = 0, Address = Second, Hint = Hint(key, Target, term, NextAttempt) };
+        new() { Address = Second, Hint = Hint(key, Target, term, NextAttempt) };
 
     // Discovery omits tuple suffixes. Two batches can share a hash and only the server knows the exact cut.
     private static ClusterTopologyResponse Moving(string key, ulong term)

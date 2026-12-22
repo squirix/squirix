@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -32,7 +31,7 @@ internal sealed partial class CacheCommands
     private static readonly Response WrongType = Response.Encoded([.. "-WRONGTYPE operation against a key holding the wrong kind of value\r\n"u8]);
     private static readonly Response CommitOutcomeUnknown = Response.Encoded([.. "-ERR commit outcome unknown\r\n"u8]);
     private static readonly Response CrossSlot = Response.Encoded([.. "-CROSSSLOT Keys in request do not hash to the same slot\r\n"u8]);
-    private static readonly Response RetrySlot = Response.Encoded([.. "-TRYAGAIN Slot transfer or election in progress\r\n"u8]);
+    private static readonly Response RetryRange = Response.Encoded([.. "-TRYAGAIN Range transfer or election in progress\r\n"u8]);
     private static readonly Response Unavailable = Response.Encoded([.. "-ERR cache operation unavailable\r\n"u8]);
     private static readonly Response TooLarge = Response.Encoded([.. "-ERR cached value exceeds the RESP value limit\r\n"u8]);
 
@@ -41,7 +40,7 @@ internal sealed partial class CacheCommands
     private readonly TimeProvider _clock;
     private readonly NativeConnectionAuthenticationValidator? _validator;
     private readonly bool _mutationReplay;
-    private readonly IRespSlotAuthority? _authority;
+    private readonly IRespRangeAuthority? _authority;
     private readonly OwnerRouteMetrics? _routes;
 
     internal CacheCommands(
@@ -50,7 +49,7 @@ internal sealed partial class CacheCommands
         TimeProvider clock,
         bool mutationReplay,
         IServerLogger logger,
-        IRespSlotAuthority? authority = null,
+        IRespRangeAuthority? authority = null,
         OwnerRouteMetrics? routes = null)
     {
         _logger = logger;
@@ -80,7 +79,6 @@ internal sealed partial class CacheCommands
         RequestReader request,
         string connectionId,
         AuthenticatedConnection? identity,
-        bool asking,
         CancellationToken cancellationToken,
         string? credential = null,
         RespForwardFrame? forwarded = null,
@@ -107,20 +105,13 @@ internal sealed partial class CacheCommands
             if (status != FrameStatus.Ok)
                 return FromStatus(request, status, null, false, "authorize");
 
-            if (_authority is IRespRangeAuthority { UsesRanges: true } ranges)
-            {
-                if (asking)
-                    return Response.Unknown;
-                return await ExecuteRangeAsync(ranges, operation, request, call, credential, forwarded, budget).ConfigureAwait(false);
-            }
+            if (_authority != null)
+                return await ExecuteRangeAsync(_authority, operation, request, call, credential, forwarded, budget).ConfigureAwait(false);
 
             if (forwarded != null)
-                return RetrySlot;
+                return RetryRange;
 
-            if (asking)
-                _routes?.RespAskingRequests?.Add(1);
-
-            return await DispatchAsync(operation, request, call, asking).ConfigureAwait(false);
+            return await DispatchAsync(operation, request, call).ConfigureAwait(false);
         }
         catch (ServerCallException error)
         {
@@ -205,8 +196,8 @@ internal sealed partial class CacheCommands
         FrameStatus.FailedPrecondition when string.Equals(error?.Detail, AtomicSlotContract.CrossSlotDetail, StringComparison.Ordinal) => CrossSlot,
         FrameStatus.ResourceExhausted => Response.Busy,
         FrameStatus.Unavailable when ServerOpContractClassifier.IsCommitOutcomeUnknownDetail(error?.Detail) => CommitOutcomeUnknown,
-        FrameStatus.Unavailable when string.Equals(error?.Detail, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal) => RetrySlot,
-        FrameStatus.Unavailable when dynamicCluster && IsRetryableDuringElection(error?.Detail) => RetrySlot,
+        FrameStatus.Unavailable when string.Equals(error?.Detail, ServerOpContract.SlotTransferInProgressDetail, StringComparison.Ordinal) => RetryRange,
+        FrameStatus.Unavailable when dynamicCluster && IsRetryableDuringElection(error?.Detail) => RetryRange,
         _ => ReportUnavailable(request, status, path, FailureReason(error)),
     };
 
@@ -231,30 +222,16 @@ internal sealed partial class CacheCommands
     {
         if (_authority != null)
         {
-            _ = Isolated.Run((_logger, request, status, path, reason, ranges: _authority is IRespRangeAuthority { UsesRanges: true }), static item =>
+            _ = Isolated.Run((_logger, request, status, path, reason), static item =>
             {
                 if (!item._logger.IsEnabled(ServerLogLevel.Warning))
                     return;
 
-                var slot = !item.ranges && item.request.Count > 1 ? RedisHashSlot.GetSlot(item.request[1].Span) : -1;
-                Events.OperationUnavailable.Write(item._logger, ServerLogLevel.Warning, null, (Identify(item.request), slot, item.path, item.status, item.reason));
+                Events.OperationUnavailable.Write(item._logger, ServerLogLevel.Warning, null, (Identify(item.request), item.path, item.status, item.reason));
             });
         }
 
         return Unavailable;
-    }
-
-    private Response Redirect(in RespSlotRoute route)
-    {
-        if (route.Address is not { } target)
-            return RetrySlot;
-
-        if (route.Kind == RespSlotRouteKind.Ask)
-            _routes?.RespAskReplies?.Add(1);
-
-        var kind = route.Kind == RespSlotRouteKind.Ask ? "ASK" : "MOVED";
-        var message = string.Create(CultureInfo.InvariantCulture, $"-{kind} {route.Slot} {target.Host}:{target.Port}\r\n");
-        return Response.Encoded(Encoding.UTF8.GetBytes(message));
     }
 
     private Response FromBinaryResult(RequestReader request, BinaryResponse result) =>
@@ -284,10 +261,10 @@ internal sealed partial class CacheCommands
         return await _validator.AuthorizeAsync(identity!, fullEntry, call.RequestAborted).ConfigureAwait(false);
     }
 
-    private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call, bool asking, string? operationId = null)
+    private async ValueTask<Response> DispatchAsync(BinaryOperation operation, RequestReader request, CacheRequestContext call, string? operationId = null)
     {
         if (operation == BinaryOperation.AtomicRemove)
-            return await RemoveAtomicAsync(request, call, asking).ConfigureAwait(false);
+            return Response.Arity;
 
         if (!HasValidArity(operation, request))
             return Response.Arity;
@@ -297,15 +274,6 @@ internal sealed partial class CacheCommands
         var key = ReadKey(request[1].Span);
         if (key == null)
             return InvalidKey;
-
-        if (call.DirectCall == null && _authority != null)
-        {
-            var route = await _authority.ResolveAsync(CacheName, key, asking, call.RequestAborted).ConfigureAwait(false);
-            if (route.Kind != RespSlotRouteKind.Local)
-                return Redirect(in route);
-
-            call.RequiredLocalGroup = route.LocalGroup;
-        }
 
         var deadline = call.Deadline ?? new ServerDeadlineBudget(_clock, RpcAttemptTimeout.OperationDeadline, _clock.GetTimestamp());
         var context = new CacheRequestDispatcher.Request(call, deadline, Task.CompletedTask, Forwarded: call.Forwarded, ReportUnknownMutationOutcome: true);
@@ -410,6 +378,6 @@ internal sealed partial class CacheCommands
     private static class Events
     {
         internal static readonly LogEvent OperationUnavailable = new(
-            5013, nameof(OperationUnavailable), "RESP cache operation unavailable operation={Operation} slot={Slot} path={Path} status={Status} reason={Reason}");
+            5013, nameof(OperationUnavailable), "RESP cache operation unavailable operation={Operation} path={Path} status={Status} reason={Reason}");
     }
 }
