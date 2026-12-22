@@ -60,6 +60,7 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
             await VerifyPipelineAsync(ingress, null, token);
             await using var client = await ConnectRedisAsync(ingress, token);
             await VerifyRedisAsync(client, ingress, token);
+            await VerifyRangeCommandsAsync(ingress, moving.Leader == nodes[0].Uri ? firstResp : secondResp, moving.Key, stationary.Key, token);
             var database = client.GetDatabase();
             _ = await Assert.That(await database.StringSetAsync(moving.Key, "moving-group").WaitAsync(token)).IsTrue();
             _ = await Assert.That(await database.StringSetAsync(stationary.Key, "stationary-group").WaitAsync(token)).IsTrue();
@@ -141,6 +142,48 @@ public sealed class CatalogRespDiscoveryHostingTests : NodeIntegrationTestBase
         for (var i = 0; i < commands.Length - 1; i++)
             _ = await Assert.That(replies[i]).IsEqualTo("-" + Refusal);
         _ = await Assert.That(replies[^1]).IsEqualTo("+PONG");
+    }
+
+    private static async Task VerifyRangeCommandsAsync(Uri ingress, Uri leader, string key, string other, CancellationToken token)
+    {
+        await using var writer = await RespSocketProbe.ConnectAsync(ingress, token);
+        await using var witness = await RespSocketProbe.ConnectAsync(leader, token);
+        _ = await Assert.That(await writer.SendAsync(token, "SET", key, "first", "NX", "EX", "300")).IsEqualTo("+OK");
+        _ = await Assert.That(await writer.SendAsync(token, "SETNX", key, "wrong")).IsEqualTo(":0");
+        _ = await Assert.That(await writer.SendAsync(token, "SET", key, "wrong", "NX")).IsEqualTo("$-1");
+        _ = await Assert.That(await witness.SendAsync(token, "GET", key)).IsEqualTo("first");
+        _ = await Assert.That(await writer.SendAsync(token, "SET", key, "second", "XX", "PX", "300000")).IsEqualTo("+OK");
+        _ = await Assert.That(await witness.SendAsync(token, "GET", key)).IsEqualTo("second");
+        _ = await Assert.That(await writer.SendAsync(token, "EXPIRE", key, "120")).IsEqualTo(":1");
+        await VerifyRemainingAsync("TTL", 120);
+        _ = await Assert.That(await writer.SendAsync(token, "PEXPIRE", key, "60000")).IsEqualTo(":1");
+        await VerifyRemainingAsync("PTTL", 60000);
+        _ = await Assert.That(await writer.SendAsync(token, "PERSIST", key)).IsEqualTo(":1");
+        _ = await Assert.That(await witness.SendAsync(token, "TTL", key)).IsEqualTo(":-1");
+        _ = await Assert.That(await writer.SendAsync(token, "SETEX", key, "300", "third")).IsEqualTo("+OK");
+        _ = await Assert.That(await witness.SendAsync(token, "GET", key)).IsEqualTo("third");
+        _ = await Assert.That(await writer.SendAsync(token, "PSETEX", other, "300000", "neighbor")).IsEqualTo("+OK");
+        _ = await Assert.That(await writer.SendAsync(token, "DEL", key, other)).StartsWith("-CROSSSLOT", StringComparison.Ordinal);
+        _ = await Assert.That(await witness.SendAsync(token, "GET", key)).IsEqualTo("third");
+        _ = await Assert.That(await witness.SendAsync(token, "GET", other)).IsEqualTo("neighbor");
+        _ = await Assert.That(await writer.SendAsync(token, "UNLINK", key)).IsEqualTo(":1");
+        _ = await Assert.That(await witness.SendAsync(token, "EXISTS", key)).IsEqualTo(":0");
+        _ = await Assert.That(await writer.SendAsync(token, "SET", key, "wrong", "XX")).IsEqualTo("$-1");
+        _ = await Assert.That(await writer.SendAsync(token, "SETNX", key, "new")).IsEqualTo(":1");
+        _ = await Assert.That(await witness.SendAsync(token, "GET", key)).IsEqualTo("new");
+        _ = await Assert.That(await writer.SendAsync(token, "DEL", key)).IsEqualTo(":1");
+        _ = await Assert.That(await writer.SendAsync(token, "DEL", other)).IsEqualTo(":1");
+        _ = await Assert.That(await witness.SendAsync(token, "GET", key)).IsEqualTo("$-1");
+        _ = await Assert.That(await witness.SendAsync(token, "PTTL", other)).IsEqualTo(":-2");
+
+        async Task VerifyRemainingAsync(string command, int maximum)
+        {
+            var reply = await witness.SendAsync(token, command, key);
+            _ = await Assert.That(reply).StartsWith(":", StringComparison.Ordinal);
+            var remaining = int.Parse(reply.AsSpan(1), System.Globalization.CultureInfo.InvariantCulture);
+            _ = await Assert.That(remaining).IsGreaterThan(0);
+            _ = await Assert.That(remaining).IsLessThanOrEqualTo(maximum);
+        }
     }
 
     private static async Task VerifyNativeAsync(GenesisManifest manifest, CancellationToken token)
