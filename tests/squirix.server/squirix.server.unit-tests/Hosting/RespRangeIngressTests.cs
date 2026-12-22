@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -131,6 +132,27 @@ public sealed partial class RespRangeIngressTests
         _ = await Assert.That(WireReader.IsCompactId(authority.Frames[0].OperationId)).IsTrue();
     }
 
+    [Test]
+    public async Task LostReadAndUnsentWriteRefuseWithoutReplay(CancellationToken token)
+    {
+        await using var host = await CreateHostAsync(null, token);
+        var authority = new Peer { LoseNextReply = true };
+        var get = RespTestHost.Command("GET", Key);
+        _ = await Assert.That(await RunAsync(host, authority, get, token)).IsEqualTo(Retry);
+        authority.NextFailure = new ServerCallException(FrameStatus.Unavailable, "Peer request failed.");
+        _ = await Assert.That(await RunAsync(host, authority, get, token)).IsEqualTo(Retry);
+        authority.NextFailure = new OperationCanceledException("Peer deadline elapsed.");
+        _ = await Assert.That(await RunAsync(host, authority, get, token)).IsEqualTo(Retry);
+        authority.NextFailure = new ServerCallException(FrameStatus.Unavailable, "Peer request failed.",
+            new HttpRequestException(HttpRequestError.ConnectionError, "No peer connection."));
+        _ = await Assert.That(await RunAsync(host, authority, RespTestHost.Command("SET", Key, Value), token)).IsEqualTo(Retry);
+        _ = await Assert.That(authority.Frames.Count).IsEqualTo(4);
+        _ = await Assert.That(authority.Frames[0].OperationId).IsEqualTo(string.Empty);
+        _ = await Assert.That(authority.Frames[1].OperationId).IsEqualTo(string.Empty);
+        _ = await Assert.That(authority.Frames[2].OperationId).IsEqualTo(string.Empty);
+        _ = await Assert.That(WireReader.IsCompactId(authority.Frames[3].OperationId)).IsTrue();
+    }
+
     /// <summary>A stale map is a refusal. A lost write reply is ambiguous and must not trigger another send.</summary>
     [Test]
     public async Task LostMutationReplyDoesNotReplayOrPoisonPipeline(CancellationToken token)
@@ -228,6 +250,7 @@ public sealed partial class RespRangeIngressTests
         internal List<RespForwardFrame> Frames { get; } = [];
         internal Queue<string> Replies { get; } = [];
         internal bool RejectNextRoute { get; set; }
+        internal Exception? NextFailure { get; set; }
         internal bool LoseNextReply { get; set; }
         internal bool Local { get; init; }
         internal CacheCommands? Recipient { get; init; }
@@ -260,6 +283,12 @@ public sealed partial class RespRangeIngressTests
             Frames.Add(RespForwardFrame.Parser.ParseFrom(frame.ToByteArray()));
             if (Recipient != null)
                 return Recipient.ExecuteForwardedAsync(Frames[^1], token);
+            if (NextFailure is { } failure)
+            {
+                NextFailure = null;
+                throw failure;
+            }
+
             if (LoseNextReply)
             {
                 LoseNextReply = false;

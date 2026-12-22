@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Adapters.Authentication;
 using Squirix.Server.Adapters.Requests;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Observability;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Utils;
@@ -117,6 +118,26 @@ internal sealed partial class CacheCommands
             {
                 var response = await ranges.ForwardAsync(node, frame, token).ConfigureAwait(false);
                 return response.Payload.AsSpan().SequenceEqual("$-1\r\n"u8) ? default : Response.Encoded(response.Payload);
+            }
+            catch (ServerCallException error) when (
+                error.StatusCode == FrameStatus.Unavailable && OwnerUnreachableFailure.IsConnectFailure(error.InnerException))
+            {
+                // The local transport proved that no request reached the peer.
+                return RetrySlot;
+            }
+            catch (ServerCallException error) when (!IsMutation(operation) &&
+                error.StatusCode is FrameStatus.Unavailable or FrameStatus.DeadlineExceeded)
+            {
+                // Never turn a lost read into a miss or resend it from this ingress.
+                return RetrySlot;
+            }
+            catch (OperationCanceledException) when (!IsMutation(operation) && !token.IsCancellationRequested)
+            {
+                return RetrySlot;
+            }
+            catch (Exception error) when (!IsMutation(operation) && error is IOException or TimeoutException)
+            {
+                return RetrySlot;
             }
             catch (Exception error) when (IsMutation(operation) && error is IOException or OperationCanceledException or TimeoutException)
             {
