@@ -124,6 +124,8 @@ internal sealed class ChaosSession
         {
             ["seed"] = JsonNode.Parse(this.Options.Seed.ToString(CultureInfo.InvariantCulture)),
             ["cluster_id"] = this.ClusterId.ToString("D"),
+            ["manifest_version"] = ChaosClusterSetup.ManifestVersion,
+            ["initial_groups"] = this.Nodes.Length,
             ["replicas"] = this.Options.Replicas,
             ["scenario"] = this.Options.Scenario,
             ["schedule"] = schedule,

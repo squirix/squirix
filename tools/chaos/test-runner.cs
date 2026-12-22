@@ -76,12 +76,22 @@ static void CheckDynamicSettings()
         var genesis = ChaosClusterSetup.CreateGenesis(clusterId, addresses);
         var voters = genesis["Voters"]!.AsArray();
         var members = genesis["DataMembers"]?.AsArray();
+        var budget = genesis["PlacementBudget"]!;
+        var hosts = budget["Hosts"]!.AsArray();
+        Check(genesis["Version"]!.GetValue<int>() == 2 && genesis["InitialGroups"]!.GetValue<int>() == replicas
+            && budget["Version"]!.GetValue<int>() == 1 && budget["ReplicaCount"]!.GetValue<int>() == replicas
+            && budget["MinimumDomains"]!.GetValue<int>() == replicas && budget["MinimumSurvivors"]!.GetValue<int>() == (replicas / 2) + 1
+            && hosts.Count == replicas, "Range placement must admit a full voter set per founder group.");
         Check(voters.Count == 3 && (members?.Count ?? 0) == replicas - 3, "Genesis must separate metadata voters from additional data members.");
 
         var incarnations = new HashSet<Guid>();
         for (var index = 0; index < replicas; index++)
         {
             var member = index < voters.Count ? voters[index]! : members![index - voters.Count]!;
+            var host = hosts[index]!;
+            Check(JsonNode.DeepEquals(host["NodeId"], member["NodeId"]) && JsonNode.DeepEquals(host["Incarnation"], member["Incarnation"])
+                && host["Host"]!.GetValue<string>() == addresses[index] && host["Domain"]!.GetValue<string>() == addresses[index]
+                && host["Eligible"]!.GetValue<bool>(), "Each budget must be bound to one admitted founder disk and failure domain.");
             var settings = ChaosClusterSetup.CreateSettings(clusterId, addresses[index], index, replicas)["Squirix"]!["Cluster"]!.AsObject();
             Check(
                 string.Equals(member["NodeId"]!.GetValue<string>(), settings["NodeId"]!.GetValue<string>(), StringComparison.Ordinal)
@@ -93,6 +103,7 @@ static void CheckDynamicSettings()
                 string.Equals(settings["ClusterId"]!.GetValue<string>(), genesis["ClusterId"]!.GetValue<string>(), StringComparison.Ordinal)
                 && string.Equals(settings["GenesisManifestPath"]!.GetValue<string>(), "genesis.json", StringComparison.Ordinal)
                 && settings["ReplicaCount"]!.GetValue<int>() == replicas
+                && settings["DataDirectory"]!.GetValue<string>() == "/data/cluster"
                 && settings["PersistenceEnabled"]!.GetValue<bool>()
                 && settings["ReplicationEnabled"]!.GetValue<bool>()
                 && settings["AutomaticFailoverEnabled"]!.GetValue<bool>()
@@ -110,7 +121,9 @@ static void ParseEvidence()
     Check(ChaosEvidence.ParseLeader(authority + term, "n0") == 13, "An authoritative observation must return the matching term.");
     Check(ChaosEvidence.ParseLeader(term, "n0") == null, "A term alone is insufficient evidence.");
     Check(ChaosEvidence.ParseLeader(authority + term, "n1") == null, "Authority for a different group cannot satisfy a probe.");
-    const string eventText = """{"EventId":4006,"Category":"Squirix.Server.Node.Services.ReplicaGroupCommitter","Exception":"GroupLogAppendUnconfirmedException: COMMIT_OUTCOME_UNKNOWN: operation '0123456789abcdef0123456789abcdef'. System.IO.IOException: No space left on device /data/replication/grp-6E30/group.log.1"}""";
+    const string eventText = """{"EventId":4006,"Category":"Squirix.Server.Node.Services.ReplicaGroupCommitter","Exception":"GroupLogAppendUnconfirmedException: COMMIT_OUTCOME_UNKNOWN: operation '0123456789abcdef0123456789abcdef'. System.IO.IOException: No space left on device /data/cluster/range-data/replication/grp-6E30/group.log.1"}""";
+    Check(ChaosEvidence.FindDiskWriteFailure(eventText.Replace("/data/cluster/range-data/", "/data/", StringComparison.Ordinal), "n0") == null,
+        "A failure in an old-format storage tree cannot qualify the active range journal.");
     var failure = ChaosEvidence.FindDiskWriteFailure("irrelevant\n" + eventText, "n0");
     Check(
         string.Equals(failure?["operation_id"]?.GetValue<string>(), "0123456789abcdef0123456789abcdef", StringComparison.Ordinal),
@@ -179,6 +192,8 @@ static async Task PreserveFailureAfterCleanupAsync(string scratch)
     var error = await MustFailAsync(() => cluster.RunAsync(CancellationToken.None), "start failed").ConfigureAwait(false);
     var evidence = JsonNode.Parse(await File.ReadAllTextAsync(Path.Join(output, "run.json"), CancellationToken.None).ConfigureAwait(false));
     var events = evidence!["events"]!.AsArray();
+    Check(evidence["manifest_version"]!.GetValue<int>() == 2 && evidence["initial_groups"]!.GetValue<int>() == options.Replicas,
+        "Run metadata must identify the active placement format and group count.");
     Check(
         error is IOException && calls.Contains("remove container") && calls.Contains("remove network")
         && string.Equals(events[^1]?["event"]?.GetValue<string>(), "cleanup-failed", StringComparison.Ordinal),

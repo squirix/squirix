@@ -23,15 +23,17 @@ def schedule(run, replicas, revision, scenario):
     require(run["commit"] == revision and run["scenario"] == scenario and
             type(run["replicas"]) is int and run["replicas"] == replicas and type(run["seed"]) is int,
             f"{scenario}: revision, scenario, replicas or seed mismatch")
+    require(run.get("manifest_version") == 2 and run.get("initial_groups") == replicas,
+            f"{scenario}: expected a range manifest and one initial group per founder")
     plan = run["schedule"]
     required = FAULTS if scenario == "chaos" else EXITS
     require(len(plan) == len(required) and {item["kind"] for item in plan} == required,
             f"{scenario}: incomplete fault plan")
     events = run["events"]
     phases = ("fault-start", "fault-active", "healed")
-    milestones = ("register-writers-stopped", "full-cluster-restart", "passed")
-    observed = [e for e in events if e["event"] in phases + milestones]
-    require([e["event"] for e in observed] == list(phases) * len(plan) + list(milestones)
+    milestones = ("register-writers-stopped", "all-nodes-stopped", "full-cluster-restart", "passed")
+    observed = [e for e in events if e["event"] in phases + milestones + ("founders-ready",)]
+    require([e["event"] for e in observed] == ["founders-ready"] + list(phases) * len(plan) + list(milestones)
             and events[-1]["event"] == "passed" and not any(e["event"] == "failed" for e in events),
             f"{scenario}: missing fault, recovery or completion event")
     for i, step in enumerate(plan):
@@ -40,13 +42,13 @@ def schedule(run, replicas, revision, scenario):
         require(all(type(n) is int for n in nodes) and sorted(nodes) == list(range(replicas)),
                 f"{scenario}: invalid node order at step {i}")
         # TargetLeaderAsync moves the observed leader to the front for these three faults.
-        for event in observed[3*i:3*i+3]:
+        for event in observed[1+3*i:4+3*i]:
             target = nodes
             if kind in EXITS or kind == "pause":
                 leader = event["leader_before"]["node"]
                 require(type(leader) is int and leader in nodes, "invalid leader before fault")
                 target = [leader] + [n for n in nodes if n != leader]
-            require(event["kind"] == kind and event["nodes"] == target == observed[3*i]["nodes"]
+            require(event["kind"] == kind and event["nodes"] == target == observed[1+3*i]["nodes"]
                     and all(type(n) is int for n in event["nodes"]),
                     f"{scenario}: observed fault differs from schedule at step {i}")
     return plan

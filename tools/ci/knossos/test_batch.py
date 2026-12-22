@@ -34,7 +34,7 @@ def fixture(root, replicas):
     for index, (folder, scenario) in enumerate(SCENARIOS.items(), 1):
         nodes = list(range(replicas))
         plan = [dict(kind=kind, nodes=nodes) for kind in sorted(FAULTS if index == 1 else EXITS)]
-        events = []
+        events = [dict(event="founders-ready")]
         for step, item in enumerate(plan):
             for phase in ("fault-start", "fault-active", "healed"):
                 event = dict(item, event=phase)
@@ -51,8 +51,8 @@ def fixture(root, replicas):
                 for key in keys:
                     add(history, key, identity, i+2)
             save(root / folder / "control" / f"{step}.history.json", history)
-        events.extend(dict(event=name) for name in ("register-writers-stopped", "full-cluster-restart", "passed"))
-        save(root / folder / "run.json", dict(seed=1478, commit=SHA, replicas=replicas,
+        events.extend(dict(event=name) for name in ("register-writers-stopped", "all-nodes-stopped", "full-cluster-restart", "passed"))
+        save(root / folder / "run.json", dict(seed=1478, commit=SHA, replicas=replicas, manifest_version=2, initial_groups=replicas,
                                              scenario=scenario, schedule=plan, events=events))
     if replicas == 3:
         folder = root / "dynamic-handoff"
@@ -107,7 +107,11 @@ class BatchTests(unittest.TestCase):
             ("dns-loss/run.json", lambda r: r.update(scenario="leader-exit")),
             ("dns-loss/run.json", lambda r: r.update(seed=0)),
             ("run/run.json", lambda r: r.update(commit="b" * 40)),
-            ("run/run.json", lambda r: r["events"][0].update(nodes=[1, 1, 2])),
+            ("run/run.json", lambda r: r.update(manifest_version=1)),
+            ("run/run.json", lambda r: r.update(initial_groups=1)),
+            ("run/run.json", lambda r: r["events"].pop(0)),
+            ("run/run.json", lambda r: r["events"].pop(-3)),
+            ("run/run.json", lambda r: r["events"][1].update(nodes=[1, 1, 2])),
             ("run/control/1.history.json", lambda r: r["reads"].pop()),
             ("dynamic-handoff/5-replicas-handoff.before-restart.history.json", lambda r: r["writes"][0].__setitem__(1, 42)),
             ("dynamic-handoff/3-replicas-handoff.history.json", lambda r: r["reads"].pop()),

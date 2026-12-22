@@ -13,6 +13,9 @@ namespace Squirix.Tools;
 /// <summary>Creates the containers, client and storage used by one chaos run.</summary>
 internal sealed class ChaosClusterSetup
 {
+    internal const string Volume = "/data/cluster";
+    internal const int ManifestVersion = 2;
+
     private readonly ChaosSession session;
 
     internal ChaosClusterSetup(ChaosSession session)
@@ -24,6 +27,7 @@ internal sealed class ChaosClusterSetup
     {
         var voters = new JsonArray();
         var dataMembers = new JsonArray();
+        var hosts = new JsonArray();
         for (var index = 0; index < nodes.Length; index++)
         {
             var address = nodes[index];
@@ -37,13 +41,50 @@ internal sealed class ChaosClusterSetup
             };
             var memberList = index < 3 ? voters : dataMembers;
             memberList.Insert(memberList.Count, member);
+            hosts.Add(new JsonObject
+            {
+                ["NodeId"] = $"n{index}",
+                ["Incarnation"] = member["Incarnation"]!.DeepClone(),
+                ["Host"] = address,
+                ["Domain"] = address,
+                ["Eligible"] = true,
+                ["ReplicaLimit"] = 64,
+                ["LeaderLimit"] = 32,
+                ["Capacity"] = Resources(8L << 30, 64L << 30, 8 * TimeSpan.TicksPerSecond, 1L << 30, 100000),
+                ["Reserved"] = Resources(0, 0, 0, 0, 0),
+                ["PerReplica"] = Resources(64L << 20, 512L << 20, 1000000, 8L << 20, 1000),
+            });
         }
 
-        var manifest = new JsonObject { ["Version"] = 1, ["ClusterId"] = clusterId.ToString("D"), ["Voters"] = voters };
+        var manifest = new JsonObject
+        {
+            ["Version"] = ManifestVersion,
+            ["ClusterId"] = clusterId.ToString("D"),
+            ["Voters"] = voters,
+            ["InitialGroups"] = nodes.Length,
+            ["PlacementBudget"] = new JsonObject
+            {
+                ["Version"] = 1,
+                ["ReplicaCount"] = nodes.Length,
+                ["GroupLimit"] = 256,
+                ["MinimumDomains"] = nodes.Length,
+                ["MinimumSurvivors"] = (nodes.Length / 2) + 1,
+                ["Hosts"] = hosts,
+            },
+        };
         if (dataMembers.Count != 0)
             manifest["DataMembers"] = dataMembers;
 
         return manifest;
+
+        static JsonObject Resources(long memory, long disk, long cpu, long network, long flush) => new()
+        {
+            ["Memory"] = memory,
+            ["Disk"] = disk,
+            ["Cpu"] = cpu,
+            ["Network"] = network,
+            ["Flush"] = flush,
+        };
     }
 
     internal static JsonObject CreateSettings(Guid clusterId, string node, int index, int replicas) => new()
@@ -61,7 +102,8 @@ internal sealed class ChaosClusterSetup
                 ["ReplicationEnabled"] = true,
                 ["AutomaticFailoverEnabled"] = true,
                 ["QuorumReadsEnabled"] = true,
-                ["DataDirectory"] = "/data",
+                // ext4 lost+found and the fault injector's fill file belong outside the range volume.
+                ["DataDirectory"] = Volume,
             },
             ["PrometheusMetrics"] = new JsonObject { ["enabled"] = true },
         },
@@ -101,8 +143,20 @@ internal sealed class ChaosClusterSetup
         }
 
         await this.session.RecordAsync("nodes-started", new JsonObject { ["addresses"] = addresses }).ConfigureAwait(false);
-        await this.session.SleepAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-        await this.session.RequireRunningNodesAsync("Node failed startup: ").ConfigureAwait(false);
+        var probes = new ChaosClusterFaults(this.session);
+        _ = await this.session.WaitAsync(
+            async () =>
+            {
+                await this.session.RequireRunningNodesAsync("Node failed startup: ").ConfigureAwait(false);
+                for (var i = 0; i < this.session.Nodes.Length; i++)
+                {
+                    if (await probes.ProbeAsync(i, "/health/ready", [200]).ConfigureAwait(false) == null)
+                        return false;
+                }
+
+                return true;
+            }, 90, "Range founders did not become ready").ConfigureAwait(false);
+        await this.session.RecordAsync("founders-ready").ConfigureAwait(false);
         await this.StartClientAsync().ConfigureAwait(false);
     }
 
@@ -150,6 +204,9 @@ internal sealed class ChaosClusterSetup
             ["SQUIRIX_CLUSTER_MTLS_CERT_PFX_PATH"] = $"/certs/{index}.pfx",
             ["SQUIRIX_CLUSTER_MTLS_CA_PATH"] = "/certs/ca.crt",
             ["SQUIRIX_TLS_CERTIFICATE_PATH"] = $"/certs/{index}.pfx",
+            ["SQUIRIX_RESP_ENABLED"] = "true",
+            ["SQUIRIX_RESP_BIND_ADDRESS"] = "0.0.0.0",
+            ["SQUIRIX_RESP_PORT"] = "5003",
             ["SQUIRIX_MANAGEMENT_URI"] = "https://127.0.0.1:5002",
             ["DOTNET_PROCESSOR_COUNT"] = "2",
             ["Logging__LogLevel__Default"] = this.session.LeaderExit ? "Information" : "Warning",

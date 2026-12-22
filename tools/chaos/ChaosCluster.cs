@@ -162,7 +162,17 @@ internal sealed class ChaosCluster
 
     private async Task RestartClusterAsync()
     {
-        _ = await this.session.DockerAsync(["restart", .. this.session.Nodes]).ConfigureAwait(false);
+        // Establish an actual all-down interval. A multi-container restart can overlap stop and start.
+        _ = await this.session.DockerAsync(["stop", "--timeout", "20", .. this.session.Nodes]).ConfigureAwait(false);
+        foreach (var node in this.session.Nodes)
+        {
+            var state = (await this.session.InspectStateAsync(node, "Status").ConfigureAwait(false)).Trim();
+            if (!string.Equals(state, "exited", StringComparison.Ordinal))
+                throw new IOException($"Expected all range hosts to stop before recovery. {node} reported {state}.");
+        }
+
+        await this.session.RecordAsync("all-nodes-stopped").ConfigureAwait(false);
+        _ = await this.session.DockerAsync(["start", .. this.session.Nodes]).ConfigureAwait(false);
         await this.session.RecordAsync("full-cluster-restart").ConfigureAwait(false);
         await this.AwaitReadyAsync().ConfigureAwait(false);
         await this.session.SignalAsync("cluster-restarted", "restarted").ConfigureAwait(false);
