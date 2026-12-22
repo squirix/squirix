@@ -210,6 +210,25 @@ public sealed class RangeTransferReplayTests
         _ = await Assert.That(() => GroupSnapshotStore.ComputePublishedLength(stale, Limit)).Throws<InvalidDataException>();
     }
 
+    /// <summary>Only a bounded suffix may be reused. A committed abort never reopens for late bytes.</summary>
+    [Test]
+    public async Task PrecopyBudgetAndAbortAreIrrevocable()
+    {
+        _ = await Assert.That(HandoffPrecopy.WithinRetention(2, 1UL + HandoffPrecopy.MaximumEntries)).IsTrue();
+        _ = await Assert.That(HandoffPrecopy.WithinRetention(2, 2UL + HandoffPrecopy.MaximumEntries)).IsFalse();
+        var replay = Snapshot().RangeImage;
+        var state = RangeGroupImage.Unpack(replay.Span).Restore();
+        _ = await Assert.That(state.Pins(5)).IsTrue();
+        var digest = ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, First.Digest);
+        var abort = new RangeTransferRecord(Intent, new(6, 3), RangeTransferStep.Abort, Freeze, 1, digest, Decision: new(92, 12));
+        Append(state, abort);
+        _ = await Assert.That(state.Pins(6)).IsFalse();
+        Reject(state, Second with { Position = new(7, 3) });
+        Reject(state, new RangeTransferRecord(Intent, new(7, 3), RangeTransferStep.Seal, Freeze, 1, digest, Seal: new(7, 3)));
+        _ = await Assert.That(state.Latest(Intent.Attempt)).IsEqualTo(abort);
+        _ = await Assert.That(state.Pins(7)).IsFalse();
+    }
+
     private static GroupSnapshot Snapshot()
     {
         var image = new RangeGroupImage(Cluster, Target, 1, new(5, 2), [], [], [], [First.Encode()]);

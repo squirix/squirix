@@ -77,6 +77,13 @@ internal sealed class RangePrecopy
                 continue;
 
             var change = codec.Decode(item.Payload, new HandoffLogPosition(item.LogIndex, item.Term));
+            if (change.MutationKind == ReplicaAtomicRemove.Kind)
+            {
+                foreach (var key in ReplicaAtomicRemove.ReadKeys(in change))
+                    _ = _frames.Remove(new SlotKey(change.CacheName, key));
+                continue;
+            }
+
             _ = _frames.Remove(new SlotKey(change.CacheName, WireReader.Utf8.GetString(change.KeyPayload.Span)));
             if (change.EvictedKey != null)
                 _ = _frames.Remove(new SlotKey(change.CacheName, change.EvictedKey));

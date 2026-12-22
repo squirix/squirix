@@ -292,17 +292,26 @@ public sealed partial class RangeHandoffElectionTests
         {
             _id = id;
             _replay = new RangeTransferReplay(Cluster, id, 1);
-            string key = Key;
             for (int i = 0; i < Members.Length; i++)
-            {
-                _logs[i] = new FollowerLog(Path.Combine(root, Members[i]), key, GroupComposition.Create(key),
-                    NullLogger<FollowerLog>.Instance, new FollowerLogOptions
-                    {
-                        LocalNodeId = Members[i],
-                        TimeProvider = TimeProvider.System,
-                        ShutdownTimeProvider = TimeProvider.System,
-                    }, Cluster);
-            }
+                _logs[i] = OpenMember(root, i);
+        }
+
+        private FollowerLog OpenMember(string root, int index) =>
+            new(Path.Combine(root, Members[index]), Key, GroupComposition.Create(Key),
+                NullLogger<FollowerLog>.Instance, new FollowerLogOptions
+                {
+                    LocalNodeId = Members[index],
+                    TimeProvider = TimeProvider.System,
+                    ShutdownTimeProvider = TimeProvider.System,
+                }, Cluster);
+
+        internal async Task ReplaceAfterReopenAsync(string root, CancellationToken token)
+        {
+            await IsolateAsync(token);
+            await _logs[1].DisposeAsync();
+            _logs[1] = OpenMember(root, 1);
+            await _logs[1].OpenAsync(token);
+            await ReplaceAsync(token);
         }
 
         internal ulong Index { get; private set; }

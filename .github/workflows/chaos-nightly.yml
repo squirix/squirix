@@ -79,9 +79,16 @@ jobs:
             - name: Check handoff replay
               run: |
                   dotnet test --project tests/squirix.server/squirix.server.integration-tests/Squirix.Server.IntegrationTests.csproj \
-                    --treenode-filter '/*/*/(*ConformanceTests)|(HandoffThrottleTests)|(HandoffPrecopyTests)|(HandoffChunkWindowTests)/*' \
+                    --treenode-filter '/*/*/(*ConformanceTests)|(HandoffThrottleTests)|(RangeHandoffElectionTests)/*' \
                     --report-trx --minimum-expected-tests 40 --zero-tests-policy strict \
                     --results-directory "$CONTROLS_ROOT/handoff-conformance-results"
+
+            - name: Check range transfer
+              run: |
+                  dotnet test --project tests/squirix.server/squirix.server.unit-tests/Squirix.Server.UnitTests.csproj \
+                    --treenode-filter '/*/*/(RangeHandoffDriverTests|RangePeerFrameTests|RangeTransferChunksTests|RangeTransferReplayTests|RangePrecopyAdapterTests|RangePhysicalExportTests)/*' \
+                    --report-trx --minimum-expected-tests 47 --zero-tests-policy strict \
+                    --results-directory "$CONTROLS_ROOT/range-transfer-results"
 
             - name: Check leadership transfer
               run: |

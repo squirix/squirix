@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
@@ -174,6 +175,37 @@ public sealed class RangeHandoffDriverTests
         _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
     }
 
+    /// <summary>A different fence in the second receipt must stop the window before any subsequent append.</summary>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task BoundedReadsAndDurablePrefix(bool badProof, CancellationToken token)
+    {
+        var run = new Run { Bytes = new byte[4 * HandoffFields.ImageChunkBytes + 1], Drop = RangeTransferStep.Chunk };
+        for (int i = 0; i < 5; i++)
+            run.Bytes[i * HandoffFields.ImageChunkBytes] = (byte)(i + 1);
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(async () => await run.StepAsync(token)).Throws<IOException>();
+        _ = await Assert.That(run.Chunks).IsEqualTo(1);
+        if (badProof)
+        {
+            run.WrongBarrier = true;
+            var error = await Assert.That(async () => await run.StepAsync(token)).Throws<SquirixException>();
+            _ = await Assert.That(error!.Code).IsEqualTo(SquirixErrorCode.CommitOutcomeUnknown);
+            _ = await Assert.That(run.Chunks).IsEqualTo(2);
+            _ = await Assert.That(run.Decision.Decision).IsEqualTo(0UL);
+            _ = await Assert.That(run.Catalog.Ranges!.Routes[0]).IsEqualTo(Parent);
+            run.WrongBarrier = false;
+        }
+
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(run.Chunks).IsEqualTo(5);
+        _ = await Assert.That(run.Decision.Decision).IsEqualTo(0UL);
+        _ = await Assert.That(await run.StepAsync(token)).IsTrue();
+        _ = await Assert.That(run.Decision.Decision).IsGreaterThan(0UL);
+        _ = await Assert.That(run.Decision.Aborted).IsFalse();
+    }
+
     private sealed class Run
     {
         private readonly RangeTransferReplay _source = new(Cluster, Source, 1);
@@ -199,7 +231,9 @@ public sealed class RangeHandoffDriverTests
 
         internal int DivergentExports { get; set; }
 
-        internal byte[] Bytes { get; } = new byte[HandoffFields.ImageChunkBytes + 1];
+        internal bool WrongBarrier { get; set; }
+
+        internal byte[] Bytes { get; init; } = new byte[HandoffFields.ImageChunkBytes + 1];
 
         internal Task<bool> StepAsync(CancellationToken token)
         {
@@ -258,6 +292,9 @@ public sealed class RangeHandoffDriverTests
                 Drop = null;
                 throw new IOException("Lost response after apply.");
             }
+
+            if (WrongBarrier && committed.Step == RangeTransferStep.Chunk)
+                return Task.FromResult(committed with { Freeze = committed.Freeze with { Term = committed.Freeze.Term + 1 } });
 
             return Task.FromResult(committed);
         }

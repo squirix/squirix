@@ -1,4 +1,6 @@
 using System;
+using System.Globalization;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Acorin;
@@ -16,7 +18,6 @@ using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
-using static Squirix.Server.IntegrationTests.Cluster.Replication.HandoffPrecopyTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -69,8 +70,8 @@ public sealed class HandoffPublicationTests
     public async Task CompactedRetirementRejectsStaleMirror(CancellationToken token)
     {
         using var directory = new TempDirectory("source-mirror");
-        var freeze = new ReplicaSourceHandoffRecord(1, HandoffPrecopyTests.Cluster, new(1, 1), ReplicaSourceHandoffAction.Freeze, Intent);
-        var release = new ReplicaSourceHandoffRecord(1, HandoffPrecopyTests.Cluster, new(2, 1), ReplicaSourceHandoffAction.Retire, Intent, 11, freeze.Position, new(90, 4), new(91, 4));
+        var freeze = new ReplicaSourceHandoffRecord(1, LegacyCluster, new(1, 1), ReplicaSourceHandoffAction.Freeze, Intent);
+        var release = new ReplicaSourceHandoffRecord(1, LegacyCluster, new(2, 1), ReplicaSourceHandoffAction.Retire, Intent, 11, freeze.Position, new(90, 4), new(91, 4));
         await using (var source = Open(directory, Source))
         {
             await source.OpenSeededAsync(token);
@@ -158,6 +159,49 @@ public sealed class HandoffPublicationTests
             _ = await Assert.That(receipt.LogIndex).IsEqualTo(index);
             _ = await Assert.That(cache.GetValue(new CacheKey(Cache, key), token).Value.Integer).IsEqualTo(expected);
         }
+    }
+
+    private const int Slot = 12_739;
+    private static readonly Guid LegacyCluster = new(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly Guid Source = new(2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly Guid Target = new(3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private static readonly HandoffInterval Intent = new(Slot, Source, Target, 1, 7, 8, null, null);
+
+    private static byte[] ImageBytes(long value, long version, string key = "{123456789}a")
+    {
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(value), version);
+        var item = new ReplicaHandoffImageItem(new ReplicaStateEntry("alpha", Encoding.UTF8.GetBytes(key), ReplicaCacheApplier.EncodeEntry(entry), 0));
+        return ReplicaHandoffImageCodec.Encode(in item);
+    }
+
+    private static FollowerLogEntry Mutation(ulong index, ulong term, long value, string key = "{123456789}a")
+    {
+        var name = index.ToString(CultureInfo.InvariantCulture);
+        var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromInteger(value), long.CreateChecked(index));
+        var record = new ReplicaLogRecord(
+            index, term, name, "alpha", new byte[] { 1 }, GroupRecordKinds.UserMutation, "alpha", Encoding.UTF8.GetBytes(key), ReplicaMutationKinds.Set, ReplicaCacheApplier.EncodeEntry(entry), ReplicaOutcomeCodec.Applied, 0, 0, 0);
+        return new FollowerLogEntry(index, term, ReplicaLogCodec.Encode(in record));
+    }
+
+    private static ReplicaTargetStageRecord Stage(HandoffLogPosition position, ReplicaTargetStageAction action, HandoffLogPosition? basis) =>
+        new(1, LegacyCluster, position, action, Intent, basis);
+
+    private static FollowerLogEntry Entry(ReplicaTargetStageRecord stage) =>
+        new(stage.Position.Index, stage.Position.Term, ReplicaTargetStageCodec.Encode(stage));
+
+    private static FollowerLog Open(string directory, Guid id)
+    {
+        var group = id.ToString("N");
+        return new FollowerLog(directory, group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+    }
+
+    private static async Task AppendAsync(FollowerLog log, FollowerLogEntry[] entries, CancellationToken token)
+    {
+        var status = await log.GetStatusAsync(token);
+        var term = entries[0].Term;
+        var append = new FollowerLogAppendRequest($"term-{term}", term, status.LastLogIndex, status.LastLogTerm, status.CommitIndex, entries);
+        _ = await Assert.That((await log.AppendAsync(append, token)).Success).IsTrue();
+        _ = await Assert.That((await log.AdvanceCommitAsync(entries[^1].LogIndex, token)).Success).IsTrue();
     }
 
     private sealed class Mirror : ISlotEpochAuthority

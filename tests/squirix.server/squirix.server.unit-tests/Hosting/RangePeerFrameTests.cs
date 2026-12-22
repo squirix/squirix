@@ -80,6 +80,26 @@ public sealed class RangePeerFrameTests
         };
     }
 
+    /// <summary>The speculative flag belongs only to a source freeze, never a final target append.</summary>
+    [Test]
+    public async Task WireDistinguishesPrecopyAndFinal()
+    {
+        byte[] bytes = [1, 2, 3];
+        var chunk = new RangeTransferRecord(Identity, default, RangeTransferStep.Chunk, Point, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
+        var final = RangePeerFrame.Parser.ParseFrom(Frame(false).ToByteArray());
+        _ = await Assert.That(final.IsRequest()).IsTrue();
+        _ = await Assert.That(final.Precopy).IsFalse();
+        _ = await Assert.That(final.Record!.Digest).IsEqualTo(chunk.Digest);
+        _ = await Assert.That(final.Record.Freeze).IsEqualTo(Point);
+        _ = await Assert.That(final.Record.Chunk.Span.SequenceEqual(bytes)).IsTrue();
+        _ = await Assert.That(Frame(true).IsRequest()).IsFalse();
+
+        RangePeerFrame Frame(bool speculative) => new()
+        {
+            Action = RangePeerAction.Append, Identity = Identity, Group = Identity.Target, Term = 4, Record = chunk, Precopy = speculative,
+        };
+    }
+
     /// <summary>A proposal needs its exact elected term and cannot be decoded as a slot operation.</summary>
     [Test]
     public async Task AppendRequiresTermAndUnstampedPosition()
