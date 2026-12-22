@@ -606,7 +606,6 @@ internal static class ServerHostingComposition
             sp.Require<IServerLoggerFactory>().CreateLogger<ReplicaGroupAppliers>(),
             sp.Require<ReplicationMetrics>(),
             sp.Require<INodeLocator>(),
-            sp.Require<ICacheOwner<StoredValue>>(),
             () => sp.Find<CatalogHostState>()?.Current,
             sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster.HasValue
                 ? new RangeTransferPayload(sp.Require<NodeCache<SlotValue>>().Inventory, sp.Require<ICacheRawReader<StoredValue>>(),

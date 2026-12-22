@@ -63,7 +63,7 @@ public sealed partial class RangeParticipantTests
         };
         using var meter = new Meter("replay-and-wipe");
         var appliers = new ReplicaGroupAppliers(
-            registry, paused, "n1", NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(meter), owners, storage.Physical, owners.Read, owners.Payload);
+            registry, paused, "n1", NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(meter), owners, owners.Read, owners.Payload);
         await using var committers = new ReplicaGroupCommitters([], "n1", owners, TimeProvider.System);
         var snapshots = ISnapshotReadinessStatus.Mock(MockBehavior.Strict);
         _ = snapshots.HasFatalFailure.Returns(false);
@@ -130,7 +130,7 @@ public sealed partial class RangeParticipantTests
         };
         using var meter = new Meter("overlapping-installs");
         var appliers = new ReplicaGroupAppliers(
-            registry, storage.Cache, "n1", NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(meter), owners, storage.Physical, owners.Read, owners.Payload);
+            registry, storage.Cache, "n1", NullLogger<ReplicaGroupAppliers>.Instance, new ReplicationMetrics(meter), owners, owners.Read, owners.Payload);
         await using var committers = new ReplicaGroupCommitters([], "n1", owners, TimeProvider.System);
         var snapshots = ISnapshotReadinessStatus.Mock(MockBehavior.Strict);
         var entries = owners.Entries;

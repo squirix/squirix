@@ -52,7 +52,6 @@ internal sealed class ReplicaGroupApplier
 
     /// <summary>Whether the applied index was seeded from the durable one; read and written only by the serialized caller of the catch-up.</summary>
     private bool _seeded;
-    private ImmutableArray<ReplicaSourceHandoffRecord> _recoveryRetirements;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupApplier" /> class.</summary>
     /// <param name="local">Local cache pipeline the entries are applied to.</param>
@@ -110,12 +109,6 @@ internal sealed class ReplicaGroupApplier
     internal AsyncLock ReplayEffectGate { get; } = new();
 
     internal CatalogReplicaState? Catalog { get; set; }
-
-    internal ReplicaSourceAuthority? SourceAuthority { get; init; }
-
-    internal ReplicaTargetActivation? TargetActivation { get; init; }
-
-    internal ReplicaSourceRetirement? SourceRetirement { get; init; }
 
     internal Guid ReplicaGroup { get; init; }
 
@@ -214,33 +207,18 @@ internal sealed class ReplicaGroupApplier
 
         if (!_seeded)
         {
-            if (SourceAuthority is { } source)
-                await RestoreSourceFencesAsync(source, log, durableAppliedIndex, cancellationToken).ConfigureAwait(false);
-
             _advanced.Notify(durableAppliedIndex);
             _seeded = true;
         }
         else if (durableAppliedIndex > AppliedIndex)
         {
-            if (SourceAuthority is { } source)
-                await RestoreSourceFencesAsync(source, log, durableAppliedIndex, cancellationToken).ConfigureAwait(false);
-
             var from = AppliedIndex;
             _advanced.Notify(durableAppliedIndex);
             ReplicaMaintenanceLog.ReplicaAppliedIndexReseeded(_log, GroupId, from, durableAppliedIndex);
         }
 
         if (AppliedIndex >= commitIndex)
-        {
-            _recoveryRetirements = [];
             return;
-        }
-
-        // Repair can commit a retirement after this applier has started from an empty WAL.
-        // Inspect each arriving committed prefix before replaying any effects into the shared cache.
-        if (SourceAuthority != null)
-            _recoveryRetirements = await log.ReadSourceRetirementsAsync(AppliedIndex, commitIndex, cancellationToken).ConfigureAwait(false);
-
         // The flow suppression covers only the start, and must be undone on this thread before the apply is awaited.
         Task reapply;
         if (ExecutionContext.IsFlowSuppressed())
@@ -253,14 +231,7 @@ internal sealed class ReplicaGroupApplier
                 reapply = StartReapplyAsync(log, commitIndex, cancellationToken);
         }
 
-        try
-        {
-            await reapply.ConfigureAwait(false);
-        }
-        finally
-        {
-            _recoveryRetirements = [];
-        }
+        await reapply.ConfigureAwait(false);
     }
 
     /// <summary>Sets the applied index to the index a state transfer installed, in either direction, without logging a gap.</summary>
@@ -271,8 +242,7 @@ internal sealed class ReplicaGroupApplier
         Volatile.Write(ref _rangePrefix, null);
         _pendingRangeBase = null;
         _advanced.Notify(index);
-        _recoveryRetirements = [];
-        _seeded = SourceAuthority == null && !RangeCluster.HasValue;
+        _seeded = !RangeCluster.HasValue;
         _ = Interlocked.Increment(ref _reseeds);
     }
 
@@ -313,15 +283,6 @@ internal sealed class ReplicaGroupApplier
         ? ReplicaOutcomeRecovery.OutcomeOf(in record, trackRoutingKey)
         : ThrowHelper.Throw<GroupIdempotencyRecord>(new InvalidDataException($"Replica log entry {logIndex} carries the record of entry {record.LogIndex}."));
 
-    private async Task RestoreSourceFencesAsync(ReplicaSourceAuthority source, IFollowerLog log, ulong through, CancellationToken cancellationToken)
-    {
-        var fences = await log.ReadSourceFencesAsync(through, cancellationToken).ConfigureAwait(false);
-        if (SourceRetirement is { } retirement)
-            await retirement.ReclaimRecoveredAsync(ReplicaGroup, fences, cancellationToken).ConfigureAwait(false);
-
-        source.Restore(fences);
-    }
-
     /// <summary>Applies the next committed entry to memory, records its outcome when asked to, and advances the applied index to it.</summary>
     /// <param name="logIndex">The log index of the entry.</param>
     /// <param name="term">The enclosing Raft entry term required for range records.</param>
@@ -341,7 +302,6 @@ internal sealed class ReplicaGroupApplier
     private async ValueTask ApplyCoreAsync(
         ulong logIndex, ulong term, ReadOnlyMemory<byte> canonicalPayload, GroupIdempotencyState? outcomes, IFollowerLog? groupLog, ulong replayThrough, CancellationToken cancellationToken)
     {
-        bool recovering = replayThrough != 0;
         var next = AppliedIndex + 1;
         if (logIndex != next)
             throw new InvalidOperationException($"Replica log entry {logIndex} cannot be applied: the next entry to apply is {next}.");
@@ -369,9 +329,7 @@ internal sealed class ReplicaGroupApplier
                 return;
             }
 
-            if (await TryApplyControlAsync(logIndex, canonicalPayload, cancellationToken).ConfigureAwait(false) ||
-                (ReplicaTargetStageCodec.HasMarker(canonicalPayload.Span) &&
-                 await ApplyTargetStageAsync(logIndex, canonicalPayload, groupLog, cancellationToken).ConfigureAwait(false)))
+            if (IsVotingRecord(logIndex, canonicalPayload))
             {
                 _advanced.Notify(logIndex);
                 return;
@@ -379,7 +337,7 @@ internal sealed class ReplicaGroupApplier
 
             record = ReplicaLogCodec.DecodeBorrowed(canonicalPayload) ??
                 ThrowHelper.Throw<ReplicaLogRecord>(new InvalidDataException($"Replica log entry {logIndex} carries an undecodable canonical payload."));
-            if ((!recovering || SourceAuthority == null) && record.EvictedKey is { } victim && Owners != null && !string.Equals(Owners.GetOwner(record.CacheName, victim), GroupId, StringComparison.Ordinal))
+            if (record.EvictedKey is { } victim && Owners != null && !string.Equals(Owners.GetOwner(record.CacheName, victim), GroupId, StringComparison.Ordinal))
                 throw new InvalidDataException($"Replica log entry {logIndex} evicts a key from another group.");
             effect = ReplicaCacheApplier.Resolve(in record, out entry, out encodedLength);
             if (entry != null && ReplicaGroup != Guid.Empty)
@@ -389,7 +347,7 @@ internal sealed class ReplicaGroupApplier
             }
 
             if (outcomes != null)
-                outcome = BuildOutcome(logIndex, in record, SourceAuthority != null);
+                outcome = BuildOutcome(logIndex, in record, false);
         }
         catch (InvalidDataException error)
         {
@@ -399,93 +357,10 @@ internal sealed class ReplicaGroupApplier
 
         // The group log already made the record durable. The node journal flush precedes the durable applied index.
         if (effect != ReplicaEffectKind.NoCacheEffect)
-            await ExecuteEffectAsync(in record, effect, entry, encodedLength, recovering, cancellationToken).ConfigureAwait(false);
+            await ReplicaCacheApplier.ExecuteAsync(_local, record, effect, entry, encodedLength, true, cancellationToken).ConfigureAwait(false);
 
         outcomes?.RecordCommittedOutcome(in outcome);
         _advanced.Notify(logIndex);
-    }
-
-    private Task ExecuteEffectAsync(
-        in ReplicaLogRecord record, ReplicaEffectKind effect, NodeCacheEntry<StoredValue>? entry, int? encodedLength, bool recovering, CancellationToken token) =>
-        !recovering || ((SourceAuthority == null || Owners == null) && _recoveryRetirements.IsDefaultOrEmpty)
-            ? ReplicaCacheApplier.ExecuteAsync(_local, record, effect, entry, encodedLength, true, token)
-            : ExecuteRecoveredEffectAsync(record, effect, entry, encodedLength, token);
-
-    private async Task ExecuteRecoveredEffectAsync(
-        ReplicaLogRecord record,
-        ReplicaEffectKind effect,
-        NodeCacheEntry<StoredValue>? entry,
-        int? encodedLength,
-        CancellationToken token)
-    {
-        // A target snapshot waits for physical effects that passed the earlier owner check.
-        using var replay = await ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
-        if (effect == ReplicaEffectKind.DeleteMany)
-        {
-            await ReplayAtomicRemovalAsync(record, token).ConfigureAwait(false);
-            return;
-        }
-
-        var victim = record.EvictedKey;
-        if (victim != null && ReplicaSourceRetirement.RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, Encoding.UTF8.GetBytes(victim)))
-            victim = null;
-
-        var retired = ReplicaSourceRetirement.RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, record.KeyPayload.Span);
-        if (SourceAuthority != null && Owners is { } owners)
-        {
-            if (!retired && effect is (ReplicaEffectKind.Upsert or ReplicaEffectKind.Delete))
-                retired = !ShouldReplay(owners, in record, Encoding.UTF8.GetString(record.KeyPayload.Span));
-            if (victim != null && !ShouldReplay(owners, in record, victim))
-                victim = null;
-        }
-
-        // The target already installed the retired prefix. A source replay can still owe an effect on a different, retained key.
-        if (retired)
-        {
-            if (victim != null)
-                _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, record.OperationId, new CacheKey(record.CacheName, victim), token).ConfigureAwait(false);
-
-            return;
-        }
-
-        await ReplicaCacheApplier.ExecuteAsync(_local, record with { EvictedKey = victim }, effect, entry, encodedLength, true, token).ConfigureAwait(false);
-    }
-
-    private async Task ReplayAtomicRemovalAsync(ReplicaLogRecord record, CancellationToken token)
-    {
-        var keys = ReplicaAtomicRemove.ReadKeys(in record);
-        var retained = new bool[keys.Length];
-        for (var i = 0; i < keys.Length; i++)
-        {
-            retained[i] = !ReplicaSourceRetirement.RetiredDuringRecovery(_recoveryRetirements, record.LogIndex, record.CacheName, Encoding.UTF8.GetBytes(keys[i]));
-            if (retained[i] && SourceAuthority != null && Owners is { } owner)
-                retained[i] = ShouldReplay(owner, in record, keys[i]);
-        }
-
-        for (var i = 0; i < keys.Length; i++)
-        {
-            if (retained[i])
-                _ = await ReplicaCacheApplier.RemoveReplicaAsync(_local, record.OperationId, new CacheKey(record.CacheName, keys[i]), token).ConfigureAwait(false);
-        }
-    }
-
-    private bool ShouldReplay(INodeLocator owners, in ReplicaLogRecord record, string key)
-    {
-        string owner;
-        try
-        {
-            owner = owners.GetOwner(record.CacheName, key);
-        }
-        catch (ServerCallException error) when (string.Equals(error.Error.Detail, ServerOpContract.NoLeaderAuthorityDetail, StringComparison.Ordinal))
-        {
-            throw new ReplicaUnseededException("Replica replay is waiting for the committed slot map.", error);
-        }
-
-        // A newer mirror may have dropped the pending proof since the owner lookup. Wait for retirement in that case.
-        var local = string.Equals(owner, GroupId, StringComparison.Ordinal);
-        return local || (owners is ISlotEpochAuthority epochs && epochs.IsPublishedSource(ReplicaGroup, record.LogIndex, record.CacheName, key))
-            ? local
-            : ThrowHelper.Throw<bool>(new ReplicaUnseededException("Replica replay is waiting for the retirement fence of a key owned by another group."));
     }
 
     private async ValueTask ApplyRangeAsync(Guid cluster, ulong index, ulong term, ReadOnlyMemory<byte> payload, GroupIdempotencyState? outcomes, ulong replayThrough, CancellationToken token)
@@ -565,7 +440,7 @@ internal sealed class ReplicaGroupApplier
         Volatile.Write(ref _rangePrefix, next);
     }
 
-    private async ValueTask<bool> TryApplyControlAsync(ulong index, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken)
+    private static bool IsVotingRecord(ulong index, ReadOnlyMemory<byte> payload)
     {
         if (ReplicaVotingRecordCodec.HasMarker(payload.Span))
         {
@@ -574,40 +449,7 @@ internal sealed class ReplicaGroupApplier
                 : throw new InvalidDataException($"Replica log entry {index} carries an invalid voting configuration.");
         }
 
-        if (ReplicaSourceHandoffCodec.HasMarker(payload.Span))
-        {
-            if (SourceAuthority == null || !ReplicaSourceHandoffCodec.TryDecode(payload.Span, index, 0, out var command))
-                throw new InvalidDataException($"Replica log entry {index} carries an invalid source handoff command.");
-
-            if (SourceAuthority.Plan(command) is { IsEmpty: false } changed)
-            {
-                if (command.Action == ReplicaSourceHandoffAction.Retire && SourceRetirement is { } retirement)
-                    await retirement.ReclaimAsync(command, cancellationToken).ConfigureAwait(false);
-
-                SourceAuthority.Restore(changed);
-            }
-
-            return true;
-        }
-
         return false;
-    }
-
-    private async ValueTask<bool> ApplyTargetStageAsync(ulong index, ReadOnlyMemory<byte> payload, IFollowerLog? log, CancellationToken token)
-    {
-        if (SourceAuthority == null || !ReplicaTargetStageCodec.TryDecode(payload.Span, index, 0, out var command))
-            throw new InvalidDataException($"Replica log entry {index} carries an invalid target staging command.");
-
-        if (command.Action == ReplicaTargetStageAction.Activate)
-        {
-            if (TargetActivation == null || log == null)
-                throw new InvalidDataException("Target activation requires the retained dynamic WAL and local cache.");
-
-            using var replay = await ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
-            await TargetActivation.ApplyAsync(log, command, _recoveryRetirements, token).ConfigureAwait(false);
-        }
-
-        return true;
     }
 
     private async Task ReapplyCoreAsync(IFollowerLog log, ulong commitIndex, CancellationToken cancellationToken)

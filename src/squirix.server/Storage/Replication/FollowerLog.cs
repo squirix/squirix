@@ -502,51 +502,6 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
         return image;
     }
 
-    async ValueTask<ImmutableArray<ReplicaSourceHandoffSlot>> IFollowerLog.ReadSourceFencesAsync(ulong index, CancellationToken cancellationToken)
-    {
-        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        return index > _meta.CommitIndex || index < _journal.SnapshotBaseline.LastIncludedIndex
-            ? throw new ArgumentOutOfRangeException(nameof(index), "Source fences require a retained committed boundary.")
-            : _journal.SourceHandoff.At(index);
-    }
-
-    /// <inheritdoc />
-    async ValueTask<ImmutableArray<ReplicaSourceHandoffRecord>> IFollowerLog.ReadSourceRetirementsAsync(
-        ulong appliedIndex, ulong commitIndex, CancellationToken cancellationToken)
-    {
-        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        ArgumentOutOfRangeException.ThrowIfLessThan(appliedIndex, _journal.SnapshotBaseline.LastIncludedIndex);
-        ArgumentOutOfRangeException.ThrowIfLessThan(commitIndex, appliedIndex);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(commitIndex, _meta.CommitIndex);
-        return _journal.SourceHandoff.RetiredBetween(appliedIndex, commitIndex);
-    }
-
-    /// <inheritdoc />
-    async ValueTask<ReplicaTargetStageState?> IFollowerLog.ReadTargetStageAsync(int slot, ulong index, CancellationToken cancellationToken)
-    {
-        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        var stages = index > _meta.CommitIndex || index < _journal.SnapshotBaseline.LastIncludedIndex
-            ? throw new ArgumentOutOfRangeException(nameof(index), "Target staging requires a retained committed boundary.")
-            : _journal.TargetStages.At(index);
-        return stages.GetValueOrDefault(slot);
-    }
-
-    /// <inheritdoc />
-    async ValueTask<ReplicaTargetStageState?> IFollowerLog.ReadPrecopyStageAsync(int slot, ulong index, CancellationToken cancellationToken)
-    {
-        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        return index > _meta.CommitIndex || index < _journal.SnapshotBaseline.LastIncludedIndex
-            ? throw new ArgumentOutOfRangeException(nameof(index), "Pre-copy staging requires a retained committed boundary.")
-            : _journal.TargetStages.PrecopiesAt(index).GetValueOrDefault(slot);
-    }
-
-    /// <inheritdoc />
-    async ValueTask<ImmutableArray<(HandoffLogPosition Position, ReplicaTargetStageState Stage)>> IFollowerLog.ReadAppliedActivationsAsync(CancellationToken cancellationToken)
-    {
-        using var lockGuard = await _gate.LockAsync(cancellationToken).ConfigureAwait(false);
-        return _journal.TargetStages.AppliedActivations(_meta.LastAppliedIndex);
-    }
-
     /// <inheritdoc />
     public async ValueTask<FollowerLogStatus> GetStatusAsync(CancellationToken cancellationToken)
     {

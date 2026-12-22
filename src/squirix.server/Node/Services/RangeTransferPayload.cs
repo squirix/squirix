@@ -117,7 +117,7 @@ internal sealed partial class RangeTransferPayload
                 continue;
 
             if (imports.TryGetValue(i, out var activation))
-                receipt = ReplicaTargetActivation.AtTarget(in receipt, activation);
+                receipt = receipt with { LogIndex = activation.Index, Term = activation.Term };
             if (!freeze.Position.Follows(new HandoffLogPosition(receipt.LogIndex, receipt.Term)))
                 throw new InvalidDataException("A receipt lies beyond the frozen generation.");
 

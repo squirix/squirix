@@ -124,17 +124,6 @@ internal static class ReplicaAtomicRemove
         return encoded;
     }
 
-    internal static void RequireOwner(INodeLocator owners, ReplicaSourceAuthority source, string groupId, string cacheName, string[] keys)
-    {
-        foreach (var key in keys)
-        {
-            if (!string.Equals(owners.GetOwner(cacheName, key), groupId, StringComparison.Ordinal))
-                throw ServerOpContract.SlotTransferInProgress();
-
-            source.RequireServing(cacheName, key);
-        }
-    }
-
     internal static async ValueTask<int> CountLiveAsync(
         IRequestCache<StoredValue> local, string cacheName, string[] keys, DateTime now, ReplicaExpiryQuorum? expiryQuorum, CancellationToken token)
     {

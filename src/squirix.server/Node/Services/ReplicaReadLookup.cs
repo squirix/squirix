@@ -22,9 +22,7 @@ internal readonly struct ReplicaReadLookup
     private readonly ReplicaGroupCommitter? _leader;
     private readonly ReplicaGroupCommitPipeline? _pipeline;
     private readonly ClusterDirectHint? _direct;
-    private readonly ReplicaSourceHandoffSlot? _generation;
     private readonly RangeServingPrefix? _range;
-    private readonly int _slot;
 
     internal ReplicaReadLookup(IRequestCache<StoredValue> inner, string cacheName, string key, ReplicaGroupCommitter? leader, ClusterDirectHint? direct = null)
     {
@@ -35,11 +33,6 @@ internal readonly struct ReplicaReadLookup
         _pipeline = leader?.RunningPipeline;
         _direct = direct;
         _range = leader?.Applier.RangePrefix;
-        if (leader?.Applier.SourceAuthority is { } authority)
-        {
-            _slot = RedisHashSlot.GetSlot(key);
-            _generation = authority.Read(_slot);
-        }
     }
 
     internal ValueTask<NodeCacheEntry<StoredValue>?> GetEntryAsync(CancellationToken token) =>
@@ -78,15 +71,6 @@ internal readonly struct ReplicaReadLookup
 
     private void RequireCurrent()
     {
-        if (_leader?.Applier.SourceAuthority is { } authority)
-        {
-            // A return to this group can make Blocks false again. It never restores a previous slot generation.
-            if (!ReferenceEquals(authority.Read(_slot), _generation))
-                throw ServerOpContract.SlotTransferInProgress();
-
-            authority.RequireServing(_cacheName, _key);
-        }
-
         if (_leader == null || !ReferenceEquals(_range, _leader.Applier.RangePrefix) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
             _pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
             _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term)

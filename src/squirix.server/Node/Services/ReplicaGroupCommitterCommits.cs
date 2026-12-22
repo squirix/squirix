@@ -485,7 +485,6 @@ internal static class ReplicaGroupCommitterCommits
                 {
                     if (!committer.HasRangeAuthority(keys[i].CacheName, keys[i].Key))
                         throw ServerOpContract.SlotTransferInProgress();
-                    committer.Applier.SourceAuthority?.RequireServing(keys[i].CacheName, keys[i].Key);
                     (tombstone, current) = await factory.PrepareExpireAsync(keys[i].CacheName, keys[i].Key, firstIndex + ulong.CreateChecked(batch.Run.Count), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested)

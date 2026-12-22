@@ -36,8 +36,7 @@ internal readonly record struct ReplicaEntryPolicy
 
     internal static bool IsControlRecord(ReadOnlySpan<byte> payload) =>
         IsRangeTransfer(payload) || RangeGeometryRecord.HasMarker(payload) || RangeRetryRecord.HasMarker(payload) || RangeGrantRecord.HasMarker(payload) ||
-        ReplicaVotingRecordCodec.HasMarker(payload) || CatalogLogCodec.HasMarker(payload) ||
-        ReplicaSourceHandoffCodec.HasMarker(payload) || ReplicaTargetStageCodec.HasMarker(payload);
+        ReplicaVotingRecordCodec.HasMarker(payload) || CatalogLogCodec.HasMarker(payload);
 
     internal static bool IsRangeTransfer(ReadOnlySpan<byte> payload) =>
         payload.Length >= 8 && payload.StartsWith("SQR3"u8) && payload[7] != 0 &&
@@ -55,8 +54,6 @@ internal readonly record struct ReplicaEntryPolicy
             true when RangeRetryRecord.HasMarker(payload) => _rangeFormat && IsRetryCollection(groupId, in entry),
             true when RangeGeometryRecord.HasMarker(payload) => _rangeFormat && IsGeometry(groupId, in entry),
             true when IsRangeTransfer(payload) => _rangeFormat && IsRangeParticipant(groupId, in entry),
-            true when ReplicaSourceHandoffCodec.HasMarker(payload) => !_rangeFormat && IsSourceHandoffRecord(groupId, in entry),
-            true when ReplicaTargetStageCodec.HasMarker(payload) => !_rangeFormat && IsTargetStageRecord(groupId, in entry),
             _ => IsGroupRecord(groupId, in entry),
         };
     }
@@ -119,16 +116,6 @@ internal readonly record struct ReplicaEntryPolicy
 
     private static bool IsVotingRecord(in FollowerLogEntry entry) =>
         ReplicaVotingRecordCodec.TryDecode(entry.PayloadSpan, out var voting) && voting.Index == entry.LogIndex && voting.Term == entry.Term;
-
-    private bool IsSourceHandoffRecord(string groupId, in FollowerLogEntry entry) =>
-        Guid.TryParseExact(groupId, "N", out var group) &&
-        ReplicaSourceHandoffCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var record) &&
-        record.ClusterId == _clusterId && record.Intent.Source == group;
-
-    private bool IsTargetStageRecord(string groupId, in FollowerLogEntry entry) =>
-        Guid.TryParseExact(groupId, "N", out var group) &&
-        ReplicaTargetStageCodec.TryDecode(entry.PayloadSpan, entry.LogIndex, entry.Term, out var record) &&
-        record.ClusterId == _clusterId && (record.SourceImage ? record.Intent.Source : record.Intent.Target) == group;
 
     private bool IsRangeData(string groupId, in FollowerLogEntry entry)
     {

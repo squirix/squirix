@@ -97,7 +97,8 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
             if (!string.Equals(_owners.GetOwner(cacheName, rawKey), request.GroupId, StringComparison.Ordinal))
                 continue;
 
-            leader.Applier.SourceAuthority?.RequireServing(cacheName, rawKey);
+            if (!leader.HasRangeAuthority(cacheName, rawKey))
+                throw ServerOpContract.SlotTransferInProgress();
             if (page.Keys.Count == limit)
             {
                 page.More = true;

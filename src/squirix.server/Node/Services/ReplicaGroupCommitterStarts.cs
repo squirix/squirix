@@ -228,7 +228,6 @@ internal static class ReplicaGroupCommitterStarts
                 ExpiryQuorum = expiry,
                 ReplacementAdmission = committer.ReplacementAdmission,
                 EntryPolicy = committer.Registry.EntryPolicy,
-                SourceAuthority = committer.Applier.SourceAuthority,
                 InspectGrant = committer.InspectGrant,
                 RangeWriter = committer.Applier.RangeParticipant as RangeParticipant,
                 HasMemberPressure = committer.ReplacementAdmission == null ? null : committer.HasMemberPressure,

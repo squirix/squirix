@@ -38,7 +38,6 @@ internal sealed class ReplicaGroupAppliers
     /// <param name="log">Logger of the appliers.</param>
     /// <param name="metrics">Replication metrics counting the inconsistent records.</param>
     /// <param name="owners">Validates ownership of evicted keys on every apply.</param>
-    /// <param name="snapshot">The local cache key walk used to clear absent target values.</param>
     /// <param name="catalog">Applied range decisions used to resolve replicated ownership.</param>
     /// <param name="payload">Access to the cache under the participant apply lease.</param>
     /// <param name="rangeWork">Shared host scheduling limits for all range participants.</param>
@@ -49,7 +48,6 @@ internal sealed class ReplicaGroupAppliers
         IServerLogger<ReplicaGroupAppliers> log,
         ReplicationMetrics metrics,
         INodeLocator? owners = null,
-        ICacheSnapshotReader<StoredValue>? snapshot = null,
         Func<CatalogCheckpoint?>? catalog = null,
         RangeTransferPayload? payload = null,
         RangeHostWork? rangeWork = null)
@@ -63,22 +61,12 @@ internal sealed class ReplicaGroupAppliers
         _catalog = catalog;
         RangeWork = rangeWork ?? new RangeHostWork();
         var cluster = registry.EntryPolicy.RangeCluster;
-        var preview = registry.EntryPolicy.IsDynamic && !cluster.HasValue;
         _create = groupId => new ReplicaGroupApplier(local, log, groupId, nodeId, metrics)
         {
             Owners = owners,
             RangeCluster = groupId == CatalogLogCommand.GroupId ? null : cluster,
             RangeParticipant = cluster.HasValue && catalog != null && payload != null && Guid.TryParseExact(groupId, "N", out var data)
                 ? new RangeParticipant(cluster.Value, data, catalog, payload, PersistRangeSourceAsync) { Work = RangeWork, Telemetry = Telemetry }
-                : null,
-            SourceAuthority = preview && !string.Equals(groupId, CatalogLogCommand.GroupId, StringComparison.Ordinal)
-                ? new ReplicaSourceAuthority(owners as ISlotEpochAuthority, groupId)
-                : null,
-            TargetActivation = preview && snapshot != null && owners is ISlotEpochAuthority epochs
-                ? new ReplicaTargetActivation(local, snapshot, LocalApplied, epochs) { PersistSource = PersistSourceAsync }
-                : null,
-            SourceRetirement = preview && snapshot != null && local is IReplicaCacheMutations<StoredValue> replica
-                ? new ReplicaSourceRetirement(replica, snapshot)
                 : null,
             ReplicaGroup = registry.EntryPolicy.IsDynamic && Guid.TryParseExact(groupId, "N", out var group) ? group : Guid.Empty,
         };
@@ -160,6 +148,4 @@ internal sealed class ReplicaGroupAppliers
         if (!result.Success)
             throw new InvalidOperationException($"The local source freeze was refused: {result.RefusalCode}.");
     }
-
-    private ulong? LocalApplied(string group) => _registry.TryGetLog(group, out _) ? For(group).AppliedIndex : null;
 }

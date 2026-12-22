@@ -72,8 +72,6 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
     internal Func<bool>? HasMemberPressure { private get; init; }
 
-    internal ReplicaSourceAuthority? SourceAuthority { private get; init; }
-
     internal ReplicaExpiryQuorum? ExpiryQuorum { private get; init; }
 
     internal RangeParticipant? RangeWriter { private get; init; }
@@ -535,9 +533,6 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
         {
             var address = new CacheKey(record.CacheName, key);
             var victim = RangeWriter != null ? RangeWriter.SelectVictim(address, InspectGrant) : SelectCapacityVictim!(address);
-            if (victim is { } chosen)
-                SourceAuthority?.RequireServing(chosen.Namespace, chosen.Key);
-
             record = record with { EvictedKey = victim?.Key };
         }
 
@@ -601,9 +596,7 @@ internal sealed class ReplicaMutationFactory : IReplicaTailRebuilder
 
         internal async ValueTask<PreparedReplicaMutation> PrepareAsync(ReplicaAtomicRemove.Request request, ulong index, CancellationToken token)
         {
-            if (_factory.SourceAuthority is { } source)
-                ReplicaAtomicRemove.RequireOwner(request.Owners, source, _factory._groupId, request.CacheName, request.Keys);
-            else if (_factory.RangeWriter == null)
+            if (_factory.RangeWriter == null)
                 throw new ServerCallException(FrameStatus.Unimplemented, "Atomic removals require a dynamic replica group.");
             var now = _factory._clock.GetUtcNow().UtcDateTime;
             var removed = await ReplicaAtomicRemove.CountLiveAsync(_factory._local, request.CacheName, request.Keys, now, _factory.ExpiryQuorum, token).ConfigureAwait(false);
