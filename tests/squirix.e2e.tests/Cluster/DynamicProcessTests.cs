@@ -387,7 +387,7 @@ public sealed class DynamicProcessTests
         _ = await Assert.That(read.Value).IsEqualTo(value);
         ServerProcess[] all = [.. processes, joined];
         await DynamicRouteMetrics.VerifyDirectReadAsync(all, null, (cache, key, value), token);
-        var victim = await VerifyTargetLeaderLossAsync(all, (cache, key, ownerEpoch), token);
+        var victim = await VerifyTargetLeaderLossAsync(all, (cache, cacheName, key, ownerGroup, ownerEpoch), token);
         var index = Array.IndexOf(processes, victim);
         await using var revived = index < 0 ? null : await nodes[index].StartAsync(directory, clusterId, null, replicaCount, token);
         var live = (ServerProcess[])processes.Clone();
@@ -411,12 +411,15 @@ public sealed class DynamicProcessTests
 
     private static async Task<ServerProcess> VerifyTargetLeaderLossAsync(
         ServerProcess[] processes,
-        (ICache<string> Cache, string Key, ulong Epoch) transfer,
+        (ICache<string> Cache, string Namespace, string Key, string Group, ulong Epoch) transfer,
         CancellationToken token)
     {
         const string overwrite = "after-activation";
         await transfer.Cache.SetAsync(transfer.Key, overwrite, cancellationToken: token);
-        var leader = await DynamicTopologyProbe.FindServingNodeAsync(processes[^1].Uri, transfer.Key, transfer.Epoch, null, token);
+        var (leader, term) = await DynamicTopologyProbe.FindLeaderAsync(processes[^1].Uri, transfer.Key, transfer.Epoch, null, token);
+        var missing = RangeProcessKeys.Moving("joined-absent");
+        var before = await DynamicMinorityNativeProbe.VerifiedRoute.CaptureAsync(leader, (transfer.Group, transfer.Epoch, term),
+            transfer.Namespace, [(transfer.Key, overwrite), (missing, null)], token);
         var failed = FindProcess(processes, leader);
         await failed.StopAsync(token);
 
@@ -430,6 +433,9 @@ public sealed class DynamicProcessTests
             [],
             token);
         _ = await Assert.That(recovered.Value).IsEqualTo(overwrite);
+        await before.VerifyRefusalAsync(newLeader, token);
+        _ = await Assert.That((await transfer.Cache.GetValueAsync(transfer.Key, token)).Value).IsEqualTo(overwrite);
+        _ = await Assert.That((await transfer.Cache.GetValueAsync(missing, token)).Found).IsFalse();
         await transfer.Cache.SetAsync(transfer.Key, "after-target-election", cancellationToken: token);
         await DynamicRouteMetrics.VerifyDirectReadAsync(processes, failed, (transfer.Cache, transfer.Key, "after-target-election"), token);
         return failed;
