@@ -2229,6 +2229,8 @@ jobs:
                       --configuration Release \
                       --no-build \
                       --treenode-filter "/*/*/*/*[Suite=Stress]" \
+                      --results-directory "$SQUIRIX_EVIDENCE_DIR" --report-trx --report-trx-filename stress.trx \
+                      --minimum-expected-tests 1 --zero-tests-policy strict \
                       --detailed-stacktrace \
                       --timeout 30m 2>&1 | tee test-output-e2e-stress.log
                     if grep -q "Zero tests ran" test-output-e2e-stress.log; then
@@ -2236,11 +2238,23 @@ jobs:
                       exit 1
                     fi
 
+            -   name: Check mixed load
+                shell: pwsh
+                run: |
+                    [xml]$report = Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/failover-evidence/stress.trx"
+                    $load = @($report.TestRun.Results.UnitTestResult | Where-Object testName -ceq 'MixedLoadSurvivesLeaderLoss')
+                    if ($load.Count -ne 1 -or $load[0].outcome -cne 'Passed' -or
+                        $load[0].Output.StdOut -cnotmatch '(?m)^mixed-load readback groups=3 verified=3000\r?$') {
+                      throw 'Missing mixed-load readback for all 3000 writes.'
+                    }
+
             -   name: Upload failover timings
                 if: always()
                 uses: actions/upload-artifact@v7
                 with:
                     name: failover-timing-evidence
                     retention-days: 30
-                    path: ${{ runner.temp }}/failover-evidence/*.json
+                    path: |
+                        ${{ runner.temp }}/failover-evidence/*.json
+                        ${{ runner.temp }}/failover-evidence/stress.trx
                     if-no-files-found: warn
