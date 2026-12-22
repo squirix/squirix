@@ -10,6 +10,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
@@ -33,11 +34,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(150_000)]
-    public Task CrashDuringPublishedCleanup(CancellationToken token) => FullRestart.ProcessCrash.RunAsync(token);
+    public Task CrashDuringPublishedCleanup(CancellationToken token) => FullRestart.RangeRestart.RunAsync(token);
 
     private static partial class FullRestart
     {
-        internal static partial class ProcessCrash
+        internal static partial class RangeRestart
         {
             private const string ChildRoot = "SQUIRIX_TEST_PENDING_CLEANUP_CHILD";
             private const string Marker = "SQUIRIX_TARGET_ACK=";
@@ -327,7 +328,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     {
                         return (await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.TryAddEntry, create, TryAddAsyncResponse.Parser, token)).Added;
                     }
-                    catch (ServerCallException failure) when (failure.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+                    catch (ServerCallException failure) when (failure.Message != ServerOpContract.CommitOutcomeUnknownDetail &&
+                        failure.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
                     {
                         return null;
                     }
@@ -360,7 +362,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var recovered = false;
                 foreach (var member in before.Membership!.Admissions)
                 {
-                    var store = new CatalogCheckpointStore(Path.Join(directory, member.Node.NodeId), rangeFormat: true);
+                    var data = RangeVolume.Preflight(Path.Join(directory, member.Node.NodeId), before.ClusterId);
+                    var store = new CatalogCheckpointStore(data, rangeFormat: true);
                     if (await store.ReadAsync(token) is not { } saved || saved.Revision < claim.Published)
                         continue;
 

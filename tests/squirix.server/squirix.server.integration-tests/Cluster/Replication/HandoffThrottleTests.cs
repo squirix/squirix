@@ -5,7 +5,9 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
+using Squirix.Transport.Wire;
 using Squirix.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -68,42 +70,40 @@ public sealed class HandoffThrottleTests
         paused.Observe(true, HandoffPressure.None);
         _ = await Assert.That((paused.Limit, paused.DrainLimit, paused.CanStart, paused.CanPrecopy)).IsEqualTo((0, 1, false, false));
 
-        var claim = new CatalogTransferClaim(0, Guid.NewGuid(), Guid.NewGuid(), 1, 3);
-        var cursor = claim with { Cursor = HandoffBoundary.FromKey("test", "a"u8), CursorIndex = 4 };
-        var pending = cursor with { Batch = new CatalogTransferBatch(5, HandoffBoundary.FromKey("test", "b"u8)) };
-        var aborted = pending with { Batch = pending.Batch with { DecisionIndex = 6 } };
-        _ = await Assert.That((Priority(aborted), Priority(pending), Priority(cursor), Priority(claim))).IsEqualTo((0, 1, 2, 3));
+        var parent = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
+        var next = parent with { Id = Guid.NewGuid(), Owner = Guid.NewGuid(), Epoch = 2 };
+        var change = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1, [parent], [next]);
+        var cursor = change with { After = HandoffBoundary.FromKey("test", "a"u8) };
+        var pending = new RangeDecision(cursor, 5);
+        var aborted = pending with { Decision = 6, DecisionTerm = 1, Aborted = true };
+        _ = await Assert.That((Priority(cursor, aborted), Priority(cursor, pending), Priority(cursor, null), Priority(change, null)))
+            .IsEqualTo((0, 1, 2, 3));
 
-        static int Priority(CatalogTransferClaim transfer)
-        {
-            return (int)RangeBatchScheduler.Classify(transfer.Batch?.DecisionIndex, transfer.Cursor != null);
-        }
+        static int Priority(RangeChange work, RangeDecision? reservation) =>
+            (int)RangeBatchScheduler.Classify(reservation?.Decision, work.After != null);
     }
 
     /// <summary>The planning request carries distinct key and byte limits without changing the named transfer.</summary>
     [Test]
     public async Task WireCarriesIndependentPlanningLimits()
     {
-        var intent = new HandoffInterval(1, Guid.NewGuid(), Guid.NewGuid(), 1, 3, 0, null, null);
-        var request = new HandoffPeerRequest
-        {
-            Cluster = Guid.NewGuid(),
-            Intent = intent,
-            Step = HandoffPeerStep.Plan,
-            Sequence = 32,
-            PlanningBytes = HandoffFields.ImageChunkBytes,
-        };
-        var decoded = HandoffPeerRequest.Parser.ParseFrom(request.ToByteArray());
-        _ = await Assert.That((decoded.Intent, decoded.Sequence, decoded.PlanningBytes)).IsEqualTo((intent, 32, HandoffFields.ImageChunkBytes));
+        var parent = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1);
+        var intent = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            parent, 0, parent.End, Guid.NewGuid(), 1, 1, null, null);
+        var request = Plan(32, HandoffFields.ImageChunkBytes);
+        var decoded = RangePeerFrame.Parser.ParseFrom(request.ToByteArray());
+        _ = await Assert.That(decoded.IsRequest()).IsTrue();
+        _ = await Assert.That((decoded.Identity, decoded.MaximumKeys, decoded.ByteBudget)).IsEqualTo((intent, 32, HandoffFields.ImageChunkBytes));
+        Reject(Plan(32, CatalogHandoffThrottle.MaximumBytes + 1));
+        Reject(Plan(32, HandoffFields.ImageChunkBytes - 1));
+        Reject(Plan(HandoffFields.MaximumPlannedKeys + 1, HandoffFields.ImageChunkBytes));
 
-        var invalid = new HandoffPeerRequest
+        RangePeerFrame Plan(int keys, int bytes) => new()
         {
-            Cluster = request.Cluster,
-            Intent = intent,
-            Step = request.Step,
-            Sequence = request.Sequence,
-            PlanningBytes = CatalogHandoffThrottle.MaximumBytes + 1,
+            Action = RangePeerAction.Plan, Group = parent.Owner, Identity = intent, MaximumKeys = keys, ByteBudget = bytes,
         };
-        _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static request => _ = HandoffPeerRequest.Parser.ParseFrom(request.ToByteArray()));
+
+        static void Reject(RangePeerFrame invalid) =>
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static frame => _ = RangePeerFrame.Parser.ParseFrom(frame.ToByteArray()));
     }
 }

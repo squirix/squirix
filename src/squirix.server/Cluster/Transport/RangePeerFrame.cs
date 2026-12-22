@@ -163,6 +163,8 @@ internal sealed class RangePeerFrame : WireMessage
 
         var bytes = reader.Bytes(out _);
         if (!id.IsValid() || (group != owner && group != target) || action is < RangePeerAction.Read or > RangePeerAction.StageTooLarge ||
+            (action == RangePeerAction.Plan && (maximumKeys is <= 0 or > MaximumPlannedKeys ||
+                byteBudget is < ImageChunkBytes or > ReplicaTransferOptions.EntryBatchTargetBytes)) ||
             (action == RangePeerAction.StageTooLarge && (part != 0 || !bytes.IsEmpty || length != 0 || precopy ||
                 record != null || term == 0 || session != Guid.Empty || group != target)) ||
             (action == RangePeerAction.ExportTooLarge && (part != 0 || !bytes.IsEmpty || length != 0 || precopy ||

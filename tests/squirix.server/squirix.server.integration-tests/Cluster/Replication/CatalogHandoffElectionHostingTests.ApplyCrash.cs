@@ -25,11 +25,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Timeout(120_000)]
-    public Task CrashDuringTargetApply(CancellationToken token) => FullRestart.ProcessCrash.RunAsync(token, true);
+    public Task CrashDuringTargetApply(CancellationToken token) => FullRestart.RangeRestart.RunAsync(token, true);
 
     private static partial class FullRestart
     {
-        internal static partial class ProcessCrash
+        internal static partial class RangeRestart
         {
             private static async Task InterruptAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
             {

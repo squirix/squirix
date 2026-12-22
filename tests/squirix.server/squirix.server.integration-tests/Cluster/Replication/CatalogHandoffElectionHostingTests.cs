@@ -124,7 +124,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         var voters = new CatalogNodeIdentity[replicas];
         for (var i = 0; i < voters.Length; i++)
             voters[i] = Voter(peers[i], i + 1);
-        var manifest = cursor != CursorSchedule.None || restart == RestartPoint.SealingLeader || apply != null
+        var manifest = cursor != CursorSchedule.None || restart != RestartPoint.None || apply != null
             ? RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)], replicas,
                 [.. voters.AsSpan(GenesisManifest.MetadataVoters)])
             : new GenesisManifest(1, Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)])
@@ -148,7 +148,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 await (restart switch
                 {
                     RestartPoint.SealingLeader => FullRestart.LoseSealingLeaderAsync(hosts, setup!, (directory, nodes, handoff), token),
-                    RestartPoint.Activated or RestartPoint.Published => FullRestart.ActivatedAsync(hosts, (owned, nodes, peers), (path, directory), restart, token),
+                    RestartPoint.Activated or RestartPoint.Published => FullRestart.RangeRestart.ActivatedAsync(hosts, control, restart, token),
                     RestartPoint.None when apply is { } interruption => FullRestart.InterruptVoterAsync(hosts, control, handoff, interruption.Prefix, token),
                     RestartPoint.None => CursorHandoff.RunAsync(hosts, (setup!, control), cursor, token),
                     _ => throw new ArgumentOutOfRangeException(nameof(restart)),
