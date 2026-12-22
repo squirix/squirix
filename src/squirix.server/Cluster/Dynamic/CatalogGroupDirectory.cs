@@ -110,15 +110,6 @@ internal sealed class CatalogGroupDirectory
         }
     }
 
-    internal void ValidateSlots(CatalogSlotMap slots)
-    {
-        foreach (var range in slots.Ranges)
-        {
-            if (!IsReady(range.GroupId, slots.Revision))
-                throw new InvalidDataException("A serving slot owner was not admitted as a ready data group.");
-        }
-    }
-
     internal void ValidateFirstAfter(ulong previousRevision)
     {
         foreach (var placement in Placements)
@@ -158,6 +149,4 @@ internal sealed class CatalogGroupDirectory
             ? next.Proof == null || next.ReadyRevision > previousRevision
             : current.Proof == next.Proof && current.ReadyRevision == next.ReadyRevision);
 
-    private bool IsReady(Guid id, ulong revision) =>
-        _groups.TryGetValue(id, out var placement) && placement.Proof != null && placement.ReadyRevision < revision;
 }

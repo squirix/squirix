@@ -75,7 +75,6 @@ internal static class CatalogLogApply
                 CatalogOperation.AssignLearner when state.Ranges?.Metadata.Placement.Pins(command.Learner!.GroupId) == true ||
                     RangeDecisionLedger.Uses(state, command.Learner!.GroupId) ||
                     RangeGroupLifecycle.IsDraining(state, command.Learner.GroupId) => state,
-                CatalogOperation.AssignLearner when CatalogTransferLedger.Uses(state.Transfers, command.Learner!.GroupId) => state,
                 CatalogOperation.AssignLearner when state.Ranges != null &&
                     state.Ranges.Metadata.Budget?.AllowsLearner(state, command.Learner!) != true => state,
                 CatalogOperation.AssignLearner => state with { Groups = state.Groups?.AssignLearner(command.Learner, membership, command.Index) },

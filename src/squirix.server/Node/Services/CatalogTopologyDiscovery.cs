@@ -58,7 +58,7 @@ internal sealed class CatalogTopologyDiscovery : IClusterTopologyDiscovery, IDis
         Func<CatalogGroupPlacement, CancellationToken, Task<LeaderRoute?>> observe, CancellationToken cancellationToken)
     {
         if (view.Membership is not { } members || view.Groups is not { } groups ||
-            view.Slots != null || view.Ranges is not { Revision: > 0 } ranges)
+            view.Ranges is not { Revision: > 0 } ranges)
             return null;
 
         var topology = new ClusterTopologyResponse

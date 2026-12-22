@@ -42,7 +42,7 @@ public sealed class CatalogLogReplayTests
             _ = await log.AdvanceCommitAsync(1, cancellationToken);
             var seeded = await store.ReplayCommittedAsync(log, genesis, cancellationToken);
             _ = await Assert.That(seeded!.Membership!.Admissions.Length).IsEqualTo(3);
-            _ = await Assert.That(seeded.Slots).IsNull();
+            _ = await Assert.That(seeded.Ranges).IsNull();
 
             await AppendAsync(log, Admission(2, "d", 4), 1, cancellationToken);
             _ = await log.AdvanceCommitAsync(2, cancellationToken);

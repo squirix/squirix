@@ -33,7 +33,7 @@ internal static class RangeInitialPlacement
         CatalogCheckpoint checkpoint, ulong revision, ImmutableArray<Guid> owners, ImmutableArray<Guid> rangeIds)
     {
         checkpoint.Validate();
-        if (revision <= checkpoint.Revision || checkpoint.Slots != null || checkpoint.Ranges is { Revision: > 0 } ||
+        if (revision <= checkpoint.Revision || checkpoint.Ranges is { Revision: > 0 } ||
             owners.IsDefaultOrEmpty || owners.Length > 256 || rangeIds.IsDefault || owners.Length != rangeIds.Length)
             throw new InvalidDataException("Invalid initial range placement.");
 

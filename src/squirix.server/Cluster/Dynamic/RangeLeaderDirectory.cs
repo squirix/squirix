@@ -21,7 +21,7 @@ internal sealed class RangeLeaderDirectory
     internal static RangeLeaderDirectory Create(CatalogCheckpoint checkpoint)
     {
         checkpoint.Validate();
-        if (checkpoint.Slots != null || checkpoint.Membership == null)
+        if (checkpoint.Membership == null)
             throw new InvalidDataException("A range leader directory requires catalog membership.");
 
         return new RangeLeaderDirectory(checkpoint, ImmutableDictionary<Guid, Observation>.Empty);

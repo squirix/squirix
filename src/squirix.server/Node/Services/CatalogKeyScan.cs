@@ -73,7 +73,7 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
         var current = _catalog.Current ?? ThrowHelper.Throw<CatalogCheckpoint>(ServerOpContract.NoLeaderAuthority());
         var revision = request.Revision;
         var sameCluster = Guid.TryParseExact(request.ClusterId, "N", out var cluster) && cluster == current.ClusterId;
-        var unavailable = current.Revision < revision || (current.Slots == null && current.Ranges is not { Revision: > 0 });
+        var unavailable = current.Revision < revision || current.Ranges is not { Revision: > 0 };
         return (sameCluster, unavailable, revision == 0 || revision == current.Revision, !NativeRangeAuthority.HasPendingChanges(current)) switch
         {
             (false, _, _, _) => ThrowHelper.Throw<CatalogCheckpoint>(new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail)),
