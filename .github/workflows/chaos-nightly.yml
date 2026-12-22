@@ -53,6 +53,12 @@ jobs:
               run: |
                   dotnet run --file tools/chaos/test-runner.cs --
 
+            - name: Check history validators
+              shell: pwsh
+              run: |
+                  ./tools/ci/test-atomic-history.ps1
+                  ./tools/ci/test-parallel-clients.ps1
+
             - name: Check register model
               run: |
                   dotnet test --project tests/squirix.e2e.tests/Squirix.E2ETests.csproj \
@@ -170,11 +176,7 @@ jobs:
                   $replicaCounts = @(3, 5)
                   foreach ($replicas in $replicaCounts) {
                     $prefix = Join-Path $env:GITHUB_WORKSPACE "TestResults/dynamic-histories/$replicas-replicas-handoff"
-                    $joint = Get-Content -Raw -LiteralPath "$prefix.atomic.json" | ConvertFrom-Json
-                    if ($joint.accepted -isnot [bool] -or !$joint.accepted -or $joint.order.Count -ne $joint.events.Count -or
-                        $joint.recovery -le 0 -or @($joint.events | Where-Object Start -gt $joint.recovery).Count -lt 2) {
-                      throw "Missing atomic removal witness or recovery observations for RF$replicas."
-                    }
+                    ./tools/ci/verify-atomic-history.ps1 -Recovery "$prefix.atomic.json"
                     $histories = [ordered]@{ "before-restart" = "$prefix.before-restart.history.json"; "after-restart" = "$prefix.history.json" }
                     foreach ($replay in $histories.GetEnumerator()) {
                       if (!(Test-Path $replay.Value)) {
@@ -398,6 +400,10 @@ jobs:
                     }
                     "$suite passed $($passed.Count) tests" >> $env:GITHUB_STEP_SUMMARY
                   }
+
+            - name: Replay atomic histories
+              shell: pwsh
+              run: ./tools/ci/verify-atomic-history.ps1 -Trx TestResults/dynamic-hosting.trx
 
             - name: Upload cluster results
               if: always()
