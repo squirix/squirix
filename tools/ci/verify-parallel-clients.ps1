@@ -15,10 +15,30 @@ $created = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::O
 $recovered = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $positions = [System.Collections.Generic.HashSet[long]]::new()
 $refusals = [System.Collections.Generic.HashSet[string]]::new()
+$bounds = @{}
+$keySlots = [System.Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
 $previous = 0
 foreach ($row in $trace) {
     if (!$positions.Add($row.position) -or $row.position -le $previous) {
         throw "Invalid boundary at $($row.phase) in $Path."
+    }
+    # Elections drain clients but do not project a new range map.
+    if ($row.phase -cne 'election') {
+        if ($row.modelAccepted -isnot [bool] -or !$row.modelAccepted) {
+            throw "Unconfirmed model transition at $($row.phase) in $Path."
+        }
+        $seen = [System.Collections.Generic.HashSet[long]]::new()
+        foreach ($range in $row.slots) {
+            $slot = [long]$range.slot
+            $start = [bigint]$range.start
+            $end = [bigint]::Parse($range.end, [Globalization.CultureInfo]::InvariantCulture)
+            if (!$seen.Add($slot) -or $start -lt 0 -or $end -le $start -or $end -gt ([bigint]1 -shl 64)) {
+                throw "Invalid range $slot in $Path."
+            }
+            if (!$previous) { $bounds[$slot] = "$start/$end" }
+            if ($bounds[$slot] -cne "$start/$end") { throw "Changed range $slot in $Path." }
+        }
+        if (!$seen.Count -or $seen.Count -ne $bounds.Count) { throw "Incomplete range map in $Path." }
     }
     foreach ($call in $row.clients) {
         $where = "$Path at $($call.invoked) slot=$($call.slot) attempt=$($call.attempt) key=$($call.key)"
@@ -27,11 +47,15 @@ foreach ($row in $trace) {
             $call.term -le 0 -or $call.protocol -cnotin 'Native', 'RESP') {
             throw "Invalid client event in $where."
         }
+        $id = "$($call.cache)/$($call.key)"
+        if (!$bounds.ContainsKey([long]$call.slot) -or ($keySlots.ContainsKey($id) -and $keySlots[$id] -ne $call.slot)) {
+            throw "Wrong range in $where."
+        }
+        $keySlots[$id] = $call.slot
         if ($call.result -ceq 'refused') {
             if ($call.attempt -gt 0) { $null = $refusals.Add("$($call.protocol)/$($call.command)") }
             continue
         }
-        $id = "$($call.cache)/$($call.key)"
         switch -CaseSensitive ("$($call.command)/$($call.result)") {
             'SET/ack' {
                 if ($row.phase -eq 'verified-cold-restart') { throw "Unexpected rewrite after restart in $where." }
