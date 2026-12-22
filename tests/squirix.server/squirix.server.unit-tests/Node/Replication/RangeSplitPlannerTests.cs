@@ -133,7 +133,7 @@ public sealed class RangeSplitPlannerTests
         var placement = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Parent.Owner, plan.OperationId, 2, 2, 1), 3);
         var groups = new CatalogGroupDirectory([placement], membership, Input.Revision);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        return new CatalogCheckpoint(Input.Cluster, Input.Revision, null, membership)
+        return new CatalogCheckpoint(Input.Cluster, Input.Revision, membership)
         {
             Groups = groups,
             Ranges = new RangeCatalogState(8, [.. routes], metadata),

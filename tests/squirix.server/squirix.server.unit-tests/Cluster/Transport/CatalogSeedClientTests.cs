@@ -54,7 +54,7 @@ public sealed class CatalogSeedClientTests
         var manifest = new GenesisManifest(1, cluster, [first, second, retired]);
         var membership = CatalogMembership.Bootstrap(manifest, 1);
         var admission = new CatalogJoinRequest(cluster, Guid.NewGuid(), CatalogMembership.AdmissionVersion, next);
-        var current = new CatalogCheckpoint(cluster, 3, null, membership.ApplyAdmission(admission, next.NodeId, 2).Membership)
+        var current = new CatalogCheckpoint(cluster, 3, membership.ApplyAdmission(admission, next.NodeId, 2).Membership)
         {
             MetadataVoting = new CatalogMetadataVoting(3, 2, [first.NodeId, next.NodeId, second.NodeId], new string('a', 64)),
         };

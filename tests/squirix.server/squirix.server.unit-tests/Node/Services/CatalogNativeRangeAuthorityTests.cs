@@ -349,7 +349,7 @@ public sealed class CatalogNativeRangeAuthorityTests
         var overlay = new RangeCatalogOverlay(parent.Id, parent.Epoch, Source.GroupId, Target.GroupId, Id(32), Id(33),
             1, 1, 8, 3, 4, 5, new string('a', 64), "default", Key);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [overlay], []);
-        return new CatalogCheckpoint(members.ClusterId, 9, null, members)
+        return new CatalogCheckpoint(members.ClusterId, 9, members)
         {
             Groups = new CatalogGroupDirectory([Ready(Source, 3), Ready(Target, 5)], members, 6),
             Ranges = new RangeCatalogState(9, [parent], metadata),

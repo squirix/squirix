@@ -84,7 +84,7 @@ public sealed class RangeLeaderDirectoryTests
         };
         var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var pending = Placement(8, 8) with { Proof = null, ReadyRevision = 0 };
-        return new CatalogCheckpoint(manifest.ClusterId, 8, null, membership)
+        return new CatalogCheckpoint(manifest.ClusterId, 8, membership)
         {
             Groups = new CatalogGroupDirectory([Placement(1, 2), Placement(2, 4), Placement(3, 6), pending], membership, 8),
         };

@@ -67,7 +67,7 @@ public sealed class RangeRetirementFrameTests
         var manifest = Manifest();
         var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
-        var state = new CatalogCheckpoint(Cluster, 6, null, membership)
+        var state = new CatalogCheckpoint(Cluster, 6, membership)
         {
             Groups = new CatalogGroupDirectory([Placement(Owner, 2), Placement(Spare, 4)], membership, 6),
             Ranges = new RangeCatalogState(6, [new RangeRoute(Id(6), 0, RangeBoundaryCodec.EndOfSpace, Owner, 1)], metadata),

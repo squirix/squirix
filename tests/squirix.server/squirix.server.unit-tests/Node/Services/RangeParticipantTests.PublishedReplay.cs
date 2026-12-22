@@ -70,10 +70,12 @@ public sealed partial class RangeParticipantTests
         if (atomic)
         {
             var owners = INodeLocator.Mock(MockBehavior.Strict);
-            var keys = ReplicaAtomicRemove.ValidateKeys([moved, retained]);
+            var keys = ReplicaAtomicRemove.ValidateKeys([moved, retained, moved]);
             var encoded = ReplicaAtomicRemove.EncodeKeys(keys);
             var print = ReplicaOperationFingerprints.RemoveMany(id, cache, keys, encoded);
             var removal = await factory.AtomicRemovals.PrepareAsync(new ReplicaAtomicRemove.Request(id, cache, keys, encoded, print, owners.Object), 2, token);
+            _ = await Assert.That((removal.LogIndex, ReplicaAtomicRemove.DecodeRemoved(removal.OutcomePayload),
+                Encoding.UTF8.GetString(removal.RoutingKey.Span))).IsEqualTo((2UL, 2, keys[0]));
             bytes = removal.CanonicalPayload;
         }
         else
@@ -123,5 +125,113 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(Encoding.UTF8.GetString(actual!.Value.Memory.Span)).IsEqualTo("target-ack");
         var other = storage.Physical.GetEntry(new CacheKey(cache, retained), token);
         _ = await Assert.That(other == null ? null : Encoding.UTF8.GetString(other.Value.Memory.Span)).IsEqualTo(evictMoved ? "source-write" : null);
+        await journal.ShutdownAsync();
+        var recovered = await storage.RecoverAsync(token);
+        var target = recovered.GetEntry(address, token);
+        _ = await Assert.That(target?.ReplicaOrigin).IsEqualTo(current);
+        _ = await Assert.That(Encoding.UTF8.GetString(target!.Value.Memory.Span)).IsEqualTo("target-ack");
+        var source = recovered.GetEntry(new CacheKey(cache, retained), token);
+        _ = await Assert.That(source == null ? null : Encoding.UTF8.GetString(source.Value.Memory.Span)).IsEqualTo(evictMoved ? "source-write" : null);
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task CatchUpKeepsColocatedTargetValue(bool laterFreeze, bool seededEmpty, CancellationToken token)
+    {
+        using var root = new TempDirectory("range-retired-mutations");
+        using var data = new TempDirectory("range-colocated-cache");
+        await using var journal = await StallableJournal.CreateAsync(data, false, token);
+        var storage = new FusedWriteHarness(data, journal);
+        var view = new ReceiverView(storage);
+        const string cache = "cache";
+        string[] names = ["red", "blue", "green"];
+        Array.Sort(names, static (left, right) => RangePartitioner.Hash(left).CompareTo(RangePartitioner.Hash(right)));
+        var moved = new CacheKey(cache, names[0]);
+        var deleted = new CacheKey(cache, names[1]);
+        var stays = new CacheKey(cache, names[2]);
+        var change = Change with { Through = HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(deleted.Key)) };
+        var cut = new HandoffLogPosition(5, 2);
+        var freeze = Freeze with { Identity = RangeHandoffProof.Identity(Cluster, change), Position = cut, Freeze = cut };
+        var retirement = freeze with
+        {
+            Step = RangeTransferStep.Retire, Position = new(6, 2), Seal = new(9, 2), Decision = new(8, 3), Publication = new(10, 3),
+        };
+        var decision = new RangeDecision(change, 6, cut, retirement.Seal, retirement.Digest, 8, false, new(10, 2),
+            10, retirement.Position, 11, 3, 3);
+        var catalog = Catalog(new RangeDecision(change, 6));
+        await using var registry = Registry(root);
+        var log = await OpenAsync(registry, Source, token);
+        await SeedAsync(log, Source, token);
+        RangeParticipant Create() => new(Cluster, Source.GroupId, () => catalog, view.Payload,
+            static (_, _) => throw new InvalidOperationException());
+        var writer = Create();
+        _ = await writer.RestoreAsync(log, 1, token);
+        var factory = new ReplicaMutationFactory(storage.Cache, Source.StorageId, 2, TimeProvider.System, NullLogger.Instance)
+        {
+            EntryPolicy = new ReplicaEntryPolicy(Cluster, true, 3), RangeWriter = writer,
+        };
+        var applier = new ReplicaGroupApplier(storage.Cache, NullLogger.Instance, Source.StorageId, "a")
+        {
+            RangeCluster = Cluster, ReplicaGroup = Source.GroupId, RangeParticipant = Create(),
+        };
+        if (seededEmpty)
+            await applier.CatchUpAsync(log, 1, 1, token);
+        ulong index = 1;
+        foreach (var name in names)
+        {
+            view.Track(cache, name, token);
+            var value = name == stays.Key ? "unmoved-source" : "obsolete";
+            var put = factory.PrepareSet(Guid.CreateVersion7().ToString("N"), cache, name, Entry(value), ++index);
+            var entry = new FollowerLogEntry(index, 2, put.CanonicalPayload);
+            var request = new FollowerLogAppendRequest("b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1, new[] { entry });
+            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(index, token)).Success).IsTrue();
+            _ = await writer.ApplyMutationAsync(entry, null, null, token);
+        }
+
+        var fresh = new ReplicaEntryOrigin(Target.GroupId, 13);
+        await storage.Cache.SetEntryAsync(NewOperationId(), moved, Entry("latest-on-target").WithReplicaOrigin(fresh), null, (true, null), token);
+        var ranges = catalog.Ranges!;
+        var next = change with { Attempt = Guid.NewGuid(), After = change.Through, Through = null };
+        catalog = catalog with
+        {
+            Revision = 12,
+            Ranges = ranges with
+            {
+                Metadata = ranges.Metadata with
+                {
+                    Decisions = laterFreeze ? [decision, new(next, 12)] : [decision],
+                    Overlays = [RangeBatchLedger.Overlay(decision)],
+                },
+            },
+        };
+        _ = await Assert.That(async () => await applier.CatchUpAsync(log, 1, 4, token)).Throws<ReplicaUnseededException>();
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(1UL);
+        await VerifyAsync(storage.Physical, false);
+        await AppendAsync(log, freeze, token);
+        await AppendAsync(log, retirement, token);
+        if (laterFreeze)
+            await AppendAsync(log, freeze with { Identity = RangeHandoffProof.Identity(Cluster, next), Position = new(7, 2), Freeze = new(7, 2) }, token);
+        ulong through = laterFreeze ? 7UL : 6UL;
+        await applier.CatchUpAsync(log, 1, through, token);
+        _ = await Assert.That(applier.AppliedIndex).IsEqualTo(through);
+        _ = await Assert.That(applier.RangePrefix!.HasSourceFence(cache, stays.Key)).IsEqualTo(laterFreeze);
+        await VerifyAsync(storage.Physical, true);
+        await journal.ShutdownAsync();
+        await VerifyAsync(await storage.RecoverAsync(token), true);
+
+        async Task VerifyAsync(ICacheOwner<StoredValue> physical, bool completed)
+        {
+            var current = physical.GetEntry(moved, token);
+            _ = await Assert.That(current?.ReplicaOrigin).IsEqualTo(fresh);
+            _ = await Assert.That(Encoding.UTF8.GetString(current!.Value.Memory.Span)).IsEqualTo("latest-on-target");
+            _ = await Assert.That(physical.GetEntry(deleted, token)).IsNull();
+            var retained = physical.GetEntry(stays, token);
+            _ = await Assert.That(retained == null ? null : Encoding.UTF8.GetString(retained.Value.Memory.Span))
+                .IsEqualTo(completed ? "unmoved-source" : null);
+        }
     }
 }

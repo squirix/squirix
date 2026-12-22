@@ -146,7 +146,7 @@ public sealed class RangeMergePlannerTests
         var membership = new CatalogMembership(Input.Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(A, 2), Placement(B, 4)], membership, Input.Revision);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        return new CatalogCheckpoint(Input.Cluster, Input.Revision, null, membership)
+        return new CatalogCheckpoint(Input.Cluster, Input.Revision, membership)
         {
             Groups = groups,
             Ranges = new RangeCatalogState(8, [left, right], metadata),

@@ -149,7 +149,7 @@ public sealed class RangeStorageSamplerTests
     private static SlotEntry<SlotValue> Entry(string text) =>
         new(SlotValue.FromText(text)) { ReplicaOrigin = new EntryOrigin(Group, 1) };
 
-    private static CatalogCheckpoint State(ulong boundary) => new(Guid.NewGuid(), 8, null, null)
+    private static CatalogCheckpoint State(ulong boundary) => new(Guid.NewGuid(), 8, null)
     {
         Ranges = new RangeCatalogState(
             8,

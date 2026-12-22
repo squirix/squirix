@@ -88,6 +88,7 @@ public sealed partial class RangeParticipantTests
             };
             if (partial && pass == 0)
             {
+                await applier.CatchUpAsync(log, 3, 3, token);
                 Task replay;
                 using (await applier.ReplayEffectGate.LockAsync(token))
                 {

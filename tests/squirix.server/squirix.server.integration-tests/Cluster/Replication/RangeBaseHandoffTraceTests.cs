@@ -133,7 +133,7 @@ public sealed class RangeBaseHandoffTraceTests
         var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(15), 2), Placement(Target, Id(16), 4)], membership, 8);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        return new CatalogCheckpoint(Cluster, 8, null, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent, Neighbor], metadata) };
+        return new CatalogCheckpoint(Cluster, 8, membership) { Groups = groups, Ranges = new RangeCatalogState(8, [Parent, Neighbor], metadata) };
     }
 
     private static CatalogGroupPlacement Placement(Guid group, Guid operation, ulong revision) =>

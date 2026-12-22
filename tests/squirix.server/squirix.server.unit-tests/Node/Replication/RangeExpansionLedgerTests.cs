@@ -274,7 +274,7 @@ public sealed partial class RangeExpansionLedgerTests
             NamespaceQuota = RangeNamespaceQuota.From(manifest),
             Budget = budget,
         };
-        var state = new CatalogCheckpoint(manifest.ClusterId, revision, null, membership)
+        var state = new CatalogCheckpoint(manifest.ClusterId, revision, membership)
         {
             Groups = new CatalogGroupDirectory(placements.MoveToImmutable(), membership, revision),
             Ranges = new RangeCatalogState(0, [], metadata),

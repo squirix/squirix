@@ -32,7 +32,7 @@ internal static class CatalogLogApply
         if (ReplicaVotingRecordCodec.HasMarker(entry.PayloadSpan))
             return ApplyVoting(state, genesis.Manifest, in entry);
         if (ReplicaEntryPolicy.IsLeaderNoop(in entry))
-            return state ?? new CatalogCheckpoint(genesis.Manifest.ClusterId, entry.LogIndex, null, null);
+            return state ?? new CatalogCheckpoint(genesis.Manifest.ClusterId, entry.LogIndex, null);
 
         var command = CatalogLogCodec.Decode(in entry);
         if (rangeFormat && state?.Ranges is { Revision: 0 } && command.ClusterId == genesis.Manifest.ClusterId &&
@@ -110,7 +110,7 @@ internal static class CatalogLogApply
     private static CatalogCheckpoint PublishGenesis(CatalogCheckpoint? state, CatalogGenesisFile genesis, CatalogLogCommand command) =>
         state?.Membership != null
             ? state
-            : new CatalogCheckpoint(command.ClusterId, command.Index, null, CatalogMembership.Bootstrap(genesis.Manifest, command.Index))
+            : new CatalogCheckpoint(command.ClusterId, command.Index, CatalogMembership.Bootstrap(genesis.Manifest, command.Index))
             {
                 Ranges = state?.Ranges,
             };
@@ -144,7 +144,7 @@ internal static class CatalogLogApply
                 throw new InvalidDataException("The initial metadata voting record disagrees with the authorized genesis.");
         }
 
-        return state ?? new CatalogCheckpoint(genesis.ClusterId, entry.LogIndex, null, null);
+        return state ?? new CatalogCheckpoint(genesis.ClusterId, entry.LogIndex, null);
     }
 
     private static CatalogCheckpoint ApplyReplacement(CatalogCheckpoint state, GenesisManifest genesis, ReplicaVotingRecord voting)

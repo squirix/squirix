@@ -196,7 +196,7 @@ public sealed partial class RangePlacementIntentTests
         var plan = new CatalogGroupPlan(Guid.NewGuid(), Group, "alpha", ["alpha", "bravo", "charlie"]);
         var group = new CatalogGroupPlacement(plan, 2, new CatalogGroupProof(Group, plan.OperationId, 2, 2, 1), 3);
         var policy = new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1) { Execution = new(true, false, false, false, false) };
-        var state = new CatalogCheckpoint(manifest.ClusterId, 4, null, membership)
+        var state = new CatalogCheckpoint(manifest.ClusterId, 4, membership)
         {
             Groups = new CatalogGroupDirectory([group], membership, 4),
             Ranges = new RangeCatalogState(4, [new RangeRoute(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],

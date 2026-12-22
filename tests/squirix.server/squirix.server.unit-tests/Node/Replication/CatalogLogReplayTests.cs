@@ -74,7 +74,7 @@ public sealed class CatalogLogReplayTests
             await AppendAsync(log, Genesis(genesis, 1), 0, cancellationToken);
             _ = await log.AdvanceCommitAsync(1, cancellationToken);
             var membership = CatalogMembership.Bootstrap(genesis.Manifest, 1);
-            await store.WriteAsync(new CatalogCheckpoint(Cluster, 1, null, membership), cancellationToken);
+            await store.WriteAsync(new CatalogCheckpoint(Cluster, 1, membership), cancellationToken);
         }
 
         await using var restarted = OpenLog(directory);

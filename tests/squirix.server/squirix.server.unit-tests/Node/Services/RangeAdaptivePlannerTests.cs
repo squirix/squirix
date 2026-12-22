@@ -313,7 +313,7 @@ public sealed class RangeAdaptivePlannerTests
                     ? [Host(a), Host(b), Host(c), Host(d)] : [Host(a), Host(b), Host(c)]),
             };
             const ulong Midpoint = 1UL << 63;
-            State = new CatalogCheckpoint(Id(1), 4, null, membership)
+            State = new CatalogCheckpoint(Id(1), 4, membership)
             {
                 Groups = new CatalogGroupDirectory([placement], membership, 4),
                 Ranges = new RangeCatalogState(4, coldPair

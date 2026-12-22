@@ -261,7 +261,7 @@ public sealed partial class RangeParticipantTests
         durable.BindRangeCapture(Cluster, successor.Capture);
         _ = await Assert.That(await durable.CompactThroughAsync(5, token)).IsEqualTo(GroupCompactionOutcome.Compacted);
 
-        RangeParticipant Create() => new(Cluster, Source.GroupId, () => new CatalogCheckpoint(Cluster, 10, null, null)
+        RangeParticipant Create() => new(Cluster, Source.GroupId, () => new CatalogCheckpoint(Cluster, 10, null)
         {
             Ranges = new RangeCatalogState(5, [left, right],
                 new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []) { Decisions = [first, second] }),

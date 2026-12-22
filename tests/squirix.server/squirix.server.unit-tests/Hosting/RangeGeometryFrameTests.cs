@@ -89,7 +89,7 @@ public sealed class RangeGeometryFrameTests
     {
         var request = RoundTrip(Frame(Reserved));
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        CatalogCheckpoint State(RangeDecision proof) => new(Cluster, 10, null, null)
+        CatalogCheckpoint State(RangeDecision proof) => new(Cluster, 10, null)
         {
             Ranges = new RangeCatalogState(10, [Parent], metadata with { Decisions = [proof] }),
         };

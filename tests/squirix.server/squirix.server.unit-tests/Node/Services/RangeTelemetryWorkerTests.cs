@@ -131,7 +131,7 @@ public sealed class RangeTelemetryWorkerTests
     private static RangeHostResources Sample(ulong term) => new(TimeSpan.FromSeconds(10).Ticks, 0, 0, 0, 0, 0, 0,
         [new RangeGroupResources(Group, "a", term, 0, 0, 0, 0, 0, true) { TransferBytes = 0 }], true) { TransferBytes = 0 };
 
-    private static CatalogCheckpoint State() => new(Guid.NewGuid(), 8, null, null)
+    private static CatalogCheckpoint State() => new(Guid.NewGuid(), 8, null)
     {
         Ranges = new RangeCatalogState(8, [new RangeRoute(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],
             new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])),

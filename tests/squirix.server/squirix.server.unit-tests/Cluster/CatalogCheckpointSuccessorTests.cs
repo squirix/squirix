@@ -83,10 +83,10 @@ public sealed class CatalogCheckpointSuccessorTests
         var plan = new CatalogGroupPlan(Target, Source, "alpha", ["alpha", "bravo", "delta"]);
         var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(plan, 6, null, 0)], expanded, 8);
 
-        new CatalogCheckpoint(Cluster, 8, null, expanded) { Groups = groups }.Validate();
-        new CatalogCheckpoint(Cluster, 5, null, expanded).Validate();
-        Reject(new CatalogCheckpoint(Cluster, 5, null, expanded) { Groups = groups });
-        Reject(new CatalogCheckpoint(Cluster, 8, null, original) { Groups = groups });
+        new CatalogCheckpoint(Cluster, 8, expanded) { Groups = groups }.Validate();
+        new CatalogCheckpoint(Cluster, 5, expanded).Validate();
+        Reject(new CatalogCheckpoint(Cluster, 5, expanded) { Groups = groups });
+        Reject(new CatalogCheckpoint(Cluster, 8, original) { Groups = groups });
     }
 
     /// <summary>Only bootstrap can create genesis identities.</summary>
@@ -94,7 +94,7 @@ public sealed class CatalogCheckpointSuccessorTests
     public void RejectsNewGenesisIdentity()
     {
         var original = CatalogMembership.Bootstrap(Manifest(), 1);
-        var current = new CatalogCheckpoint(Cluster, 3, null, original);
+        var current = new CatalogCheckpoint(Cluster, 3, original);
         var joined = new CatalogAdmission(Node("delta"), Other, 4);
         var valid = new CatalogMembership(Cluster, 4, original.Admissions.Add(joined), rangeFormat: true);
         var invalid = new CatalogMembership(Cluster, 4, original.Admissions.Add(joined with { OperationId = Guid.Empty }), rangeFormat: true);
@@ -107,7 +107,7 @@ public sealed class CatalogCheckpointSuccessorTests
     [Test]
     public void RejectsDefaultLearnerHistory()
     {
-        var current = new CatalogCheckpoint(Cluster, 1, null, CatalogMembership.Bootstrap(Manifest(), 1));
+        var current = new CatalogCheckpoint(Cluster, 1, CatalogMembership.Bootstrap(Manifest(), 1));
         var next = current with { Revision = 2, MetadataLearners = default };
 
         current.Validate();
@@ -124,7 +124,7 @@ public sealed class CatalogCheckpointSuccessorTests
         var plan = new CatalogLearnerPlan(Source, Cluster, "delta", "alpha");
         var first = new CatalogLearnerAssignment(plan, 4, new CatalogLearnerProof(Cluster, Source, 2, 4), 5, new CatalogLearnerPromotion(Cluster, Source, 6, 2), 6);
         var voting = new CatalogMetadataVoting(6, 2, ["delta", "bravo", "charlie"], new string('A', 64));
-        var current = new CatalogCheckpoint(Cluster, 6, null, members) { MetadataLearners = [first], MetadataVoting = voting };
+        var current = new CatalogCheckpoint(Cluster, 6, members) { MetadataLearners = [first], MetadataVoting = voting };
         var fresh = new CatalogLearnerAssignment(new CatalogLearnerPlan(Target, Cluster, "echo", "delta"), 7);
         var next = current with { Revision = 7, MetadataLearners = current.MetadataLearners.Add(fresh) };
         var retiredCandidate = next with { MetadataLearners = [first, fresh with { Plan = fresh.Plan with { CandidateNodeId = "alpha" } }] };

@@ -91,7 +91,7 @@ public sealed class CatalogJoinStoreTests
         var reply = new CatalogJoinReply(CatalogJoinStatus.Accepted, receipt, manifest);
         var identity = await identityStore.CompleteAsync(reply, token);
 
-        var first = new CatalogCheckpoint(manifest.ClusterId, 7, null, membership);
+        var first = new CatalogCheckpoint(manifest.ClusterId, 7, membership);
         var next = first with { Revision = 9 };
         var staleReply = reply with { Checkpoint = CatalogCheckpointStore.Pack(first) };
         var nextReply = reply with { Checkpoint = CatalogCheckpointStore.Pack(next) };
@@ -125,7 +125,7 @@ public sealed class CatalogJoinStoreTests
         var identity = await identities.CompleteAsync(reply, token);
         var store = new CatalogCheckpointStore(directory);
         var active = new CatalogMetadataVoting(8, 3, ["a", "b", "d"], new string('A', 64));
-        var prior = new CatalogCheckpoint(manifest.ClusterId, 9, null, membership) { MetadataVoting = active };
+        var prior = new CatalogCheckpoint(manifest.ClusterId, 9, membership) { MetadataVoting = active };
         await new CatalogJoinedReplica(store, identity).InstallAsync(reply with { Checkpoint = CatalogCheckpointStore.Pack(prior) }, token);
 
         var restarted = new CatalogJoinedReplica(store, identity);
@@ -149,7 +149,7 @@ public sealed class CatalogJoinStoreTests
         var voter = new CatalogJoinRequest(manifest.ClusterId, Id(22), CatalogMembership.AdmissionVersion, Node("e", Id(13)));
         var (admitted, _) = CatalogMembership.Bootstrap(manifest, 3).ApplyAdmission(self, self.Node.NodeId, 7);
         var (members, _) = admitted.ApplyAdmission(voter, voter.Node.NodeId, 8);
-        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 11, null, members);
+        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 11, members);
         (string NodeId, Uri Address)[] seeds =
             [("a", manifest.Voters[0].PeerAddress), ("b", manifest.Voters[1].PeerAddress), ("c", manifest.Voters[2].PeerAddress)];
         var genesis = CatalogJoinedReplica.SynchronizationSeeds(seeds, checkpoint, self.Node.NodeId);

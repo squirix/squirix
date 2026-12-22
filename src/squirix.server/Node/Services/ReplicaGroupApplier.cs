@@ -202,6 +202,12 @@ internal sealed class ReplicaGroupApplier
             {
                 log.BindRangeCapture(RangeCluster.Value, RangeParticipant.CaptureForTransfer);
                 var prefix = await RangeParticipant.RestoreAsync(log, durableAppliedIndex, cancellationToken).ConfigureAwait(false);
+                if (prefix != null && RangeParticipant is RangeParticipant participant)
+                {
+                    using var replay = await ReplayEffectGate.LockAsync(cancellationToken).ConfigureAwait(false);
+                    await participant.ReclaimRecoveredAsync(prefix, cancellationToken).ConfigureAwait(false);
+                }
+
                 Volatile.Write(ref _rangePrefix, prefix);
             }
         }

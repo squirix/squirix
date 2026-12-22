@@ -58,7 +58,7 @@ internal static class RangeHostingManifest
             owners.Add(plan.GroupId);
         }
 
-        var state = new CatalogCheckpoint(manifest.ClusterId, revision, null, membership)
+        var state = new CatalogCheckpoint(manifest.ClusterId, revision, membership)
         {
             Groups = directory,
             Ranges = new RangeCatalogState(0, [], new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])

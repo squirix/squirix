@@ -161,7 +161,7 @@ public sealed partial class RangeServingResponseTests
         var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(Source, 2), Placement(Target, 4)], membership, 10);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 2), [], [], []);
-        return new CatalogCheckpoint(Cluster, 10, null, membership) { Groups = groups, Ranges = new RangeCatalogState(10, [left, right], metadata) };
+        return new CatalogCheckpoint(Cluster, 10, membership) { Groups = groups, Ranges = new RangeCatalogState(10, [left, right], metadata) };
 
         static CatalogGroupPlacement Placement(Guid group, ulong index)
         {

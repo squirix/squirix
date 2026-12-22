@@ -153,7 +153,7 @@ public sealed class CatalogRangeTopologyTests
 
         var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []);
-        return new CatalogCheckpoint(manifest.ClusterId, 6, null, membership)
+        return new CatalogCheckpoint(manifest.ClusterId, 6, membership)
         {
             Groups = new CatalogGroupDirectory([Placement(Source, 2), Placement(Target, 4)], membership, 6),
             Ranges = new RangeCatalogState(6, [Parent, Other], metadata),

@@ -169,7 +169,7 @@ public sealed partial class CatalogGroupBootstrapTests
         var joined = genesis.ApplyAdmission(fourth, "n4", 2).Membership.ApplyAdmission(fifth, "n5", 3).Membership;
         var wide = new CatalogGroupPlan(Id(65), Id(66), "n5", ["n1", "n2", "n3", "n4", "n5"]);
         var directory = new CatalogGroupDirectory([], joined, 3).Declare(Group, joined, 4).Declare(wide, joined, 5);
-        var checkpoint = new CatalogCheckpoint(Cluster, 5, null, joined) { Groups = directory };
+        var checkpoint = new CatalogCheckpoint(Cluster, 5, joined) { Groups = directory };
         IReplicaGroupLocator locator = new CatalogReplicaLocator(manifest, () => checkpoint);
 
         _ = await Assert.That(locator.GetReplicaMembers(CatalogLogCommand.GroupId).AsSpan().SequenceEqual(Group.Voters.AsSpan())).IsTrue();

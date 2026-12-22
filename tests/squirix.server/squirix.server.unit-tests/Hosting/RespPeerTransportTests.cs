@@ -25,7 +25,7 @@ public sealed class RespPeerTransportTests : ServerUnitTestBase
     public async Task OnlyAdmittedIngressCanDelegate()
     {
         var members = new CatalogMembership(Cluster, 1, [Member("a"), Member("b"), Member("c")], rangeFormat: true);
-        var view = new CatalogCheckpoint(Cluster, 1, null, members)
+        var view = new CatalogCheckpoint(Cluster, 1, members)
         {
             Ranges = new RangeCatalogState(1, [new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, Guid.NewGuid(), 1)],
                 new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])),

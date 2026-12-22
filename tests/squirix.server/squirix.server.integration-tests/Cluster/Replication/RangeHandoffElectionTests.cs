@@ -256,7 +256,7 @@ public sealed partial class RangeHandoffElectionTests
         var membership = new CatalogMembership(Cluster, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(A, 2), Placement(B, 4), Placement(C, 6), Placement(D, 8)], membership, 10);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 2), [], [], []);
-        return new CatalogCheckpoint(Cluster, 10, null, membership) { Groups = groups, Ranges = new RangeCatalogState(10, [Left, Right], metadata) };
+        return new CatalogCheckpoint(Cluster, 10, membership) { Groups = groups, Ranges = new RangeCatalogState(10, [Left, Right], metadata) };
     }
 
     private static CatalogGroupPlacement Placement(Guid group, int index) =>

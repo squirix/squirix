@@ -14,7 +14,7 @@ internal static class RangeGroupAdmission
 
         var plans = RangeGroupAllocation.CreatePlans(manifest, manifest.InitialGroups);
         var membership = CatalogMembership.Bootstrap(manifest, 1);
-        var state = new CatalogCheckpoint(manifest.ClusterId, 1, null, membership);
+        var state = new CatalogCheckpoint(manifest.ClusterId, 1, membership);
         var directory = new CatalogGroupDirectory([], membership, 1);
         foreach (var plan in plans)
         {

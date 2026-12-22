@@ -13,6 +13,11 @@ namespace Squirix.Server.Cluster.Dynamic;
 [Immutable]
 internal sealed record CatalogCheckpoint(Guid ClusterId, ulong Revision, CatalogSlotMap? Slots, CatalogMembership? Membership)
 {
+    internal CatalogCheckpoint(Guid clusterId, ulong revision, CatalogMembership? membership)
+        : this(clusterId, revision, null, membership)
+    {
+    }
+
     internal CatalogCheckpoint(Guid clusterId, CatalogSlotMap slots)
         : this(clusterId, slots.Revision, slots, null)
     {

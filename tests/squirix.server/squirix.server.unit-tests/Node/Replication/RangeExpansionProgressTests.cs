@@ -103,7 +103,7 @@ public sealed class RangeExpansionProgressTests
         {
             NamespaceQuota = new RangeNamespaceQuota(0, count),
         };
-        return new CatalogCheckpoint(cluster, 10, null, null) { Ranges = new RangeCatalogState(10, routes.MoveToImmutable(), metadata) };
+        return new CatalogCheckpoint(cluster, 10, null) { Ranges = new RangeCatalogState(10, routes.MoveToImmutable(), metadata) };
     }
 
     private static CatalogCheckpoint Publish(CatalogCheckpoint state, int index, ImmutableArray<RangeRoute> children)

@@ -477,7 +477,7 @@ public sealed class DoctorCommandTests : NodeIntegrationTestBase
             Budget = manifest.PlacementBudget,
             NamespaceQuota = RangeNamespaceQuota.From(manifest),
         };
-        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 1, null, members) { Ranges = new RangeCatalogState(0, [], metadata) };
+        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 1, members) { Ranges = new RangeCatalogState(0, [], metadata) };
         await new CatalogCheckpointStore(dir, rangeFormat: true).WriteAsync(checkpoint, token);
         var digest = mismatch ? new byte[32] : Convert.FromHexString(file.Digest);
         const string group = CatalogLogCommand.GroupId;

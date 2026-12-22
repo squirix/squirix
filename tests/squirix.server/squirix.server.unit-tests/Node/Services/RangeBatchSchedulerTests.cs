@@ -453,7 +453,7 @@ public sealed class RangeBatchSchedulerTests
         {
             Budget = new RangePlacementBudget(1, 3, 256, 3, 2, hosts.ToImmutable()),
         };
-        return new CatalogCheckpoint(cluster, 16, null, membership)
+        return new CatalogCheckpoint(cluster, 16, membership)
         {
             Groups = new CatalogGroupDirectory(groups.ToImmutable(), membership, 16),
             Ranges = new RangeCatalogState(16, routes.ToImmutable(), metadata),

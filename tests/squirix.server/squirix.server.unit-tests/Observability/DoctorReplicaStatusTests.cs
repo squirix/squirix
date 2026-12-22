@@ -59,7 +59,7 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
         var members = CatalogMembership.Bootstrap(manifest, 1);
         var plan = RangeGroupAdmission.Initial(manifest)[0];
         var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(plan, 2, null, 0)], members, 2);
-        var view = new CatalogCheckpoint(manifest.ClusterId, 2, null, members) { Groups = groups, Ranges = Ranges(manifest) };
+        var view = new CatalogCheckpoint(manifest.ClusterId, 2, members) { Groups = groups, Ranges = Ranges(manifest) };
         var store = new CatalogCheckpointStore(data, rangeFormat: true);
         if (fault == "foreign-budget")
             view = view with { Ranges = Ranges(manifest, manifest.PlacementBudget! with { GroupLimit = 255 }) };
@@ -144,7 +144,7 @@ public sealed class DoctorReplicaStatusTests : ServerUnitTestBase
         var groups = new CatalogGroupDirectory([new CatalogGroupPlacement(other, 4, null, 0), new CatalogGroupPlacement(local, 5, null, 0)], members, 5);
         var budget = manifest.PlacementBudget!;
         var extended = budget with { Hosts = budget.Hosts.Add(Host(request.Node) with { EnrolledAt = 3, Foreground = new(100, 0, 100, 10) }) };
-        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 5, null, members) { Groups = groups, Ranges = Ranges(manifest, extended) };
+        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 5, members) { Groups = groups, Ranges = Ranges(manifest, extended) };
         _ = await store.CompleteAsync(new CatalogJoinReply(CatalogJoinStatus.Accepted, admission, manifest, CatalogCheckpointStore.Pack(checkpoint))
         {
             Agreement = request.Agreement,

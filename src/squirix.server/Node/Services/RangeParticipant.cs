@@ -272,6 +272,21 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         return _current;
     }
 
+    // Reconcile a recovered cache journal with the durable Raft prefix. RetireAsync removes
+    // only rows still tagged with this group at or before the corresponding freeze.
+    internal async Task ReclaimRecoveredAsync(RangeServingPrefix prefix, CancellationToken token)
+    {
+        foreach (var record in prefix.ForkReplay().Participants)
+        {
+            if (record.Step == RangeTransferStep.Retire)
+                await _payload.RetireAsync(record, IsCurrent, token).ConfigureAwait(false);
+        }
+
+        bool IsCurrent(RangeTransferRecord candidate) =>
+            ReferenceEquals(prefix, _current) && RangeHandoffProof.Find(_catalog(), candidate.Identity) is { } item &&
+            RangeHandoffProof.Matches(item, candidate, false);
+    }
+
     private void RequireActiveGroup()
     {
         if (!IsRetired)

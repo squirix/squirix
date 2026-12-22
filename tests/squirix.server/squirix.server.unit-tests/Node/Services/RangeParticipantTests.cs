@@ -105,6 +105,16 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(recovered!.Covers(Cluster, 3, 1, 2, "cache", "key")).IsTrue();
         _ = await Assert.That(recovered.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(release);
 
+        var delayed = Freeze with { Position = new(4, 3), Freeze = new(4, 3) };
+        _ = await Assert.That(() => recovered.ForkReplay().Append(delayed.Encode(), delayed.Position)).Throws<InvalidDataException>();
+        var retry = delayed with { Identity = Identity with { Attempt = Guid.NewGuid() } };
+        var replay = recovered.ForkReplay();
+        replay.Append(retry.Encode(), retry.Position);
+        var lateAbort = release with { Position = new(5, 3) };
+        _ = await Assert.That(() => replay.Append(lateAbort.Encode(), lateAbort.Position)).Throws<InvalidDataException>();
+        _ = await Assert.That(replay.Latest(retry.Identity.Attempt)).IsEqualTo(retry);
+        _ = await Assert.That(replay.Pins(4)).IsTrue();
+
         RangeParticipant Create() => new(Cluster, Source.GroupId, () => Catalog(decision), payload,
             static (_, _) => throw new InvalidOperationException("The source cannot activate a target."));
     }
@@ -311,7 +321,7 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(RangeGroupImage.Unpack(target.Capture(4).Span).Floors[0].Issued).IsEqualTo(-1L);
     }
 
-    private static CatalogCheckpoint Catalog(RangeDecision decision) => new(Cluster, 10, null, null)
+    private static CatalogCheckpoint Catalog(RangeDecision decision) => new(Cluster, 10, null)
     {
         Ranges = new RangeCatalogState(5, [decision.Published == 0 ? Parent : Child],
             new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []) { Decisions = [decision] }),

@@ -146,7 +146,7 @@ public sealed class CatalogMembershipTests
         var membership = Bootstrap().ApplyAdmission(Request(), "d", 2).Membership;
         var next = CatalogJoinRequest.ForRange(Cluster, Id(20), Node("e", 5), 3);
         var first = new CatalogLearnerPlan(Id(21), Cluster, "d", "c");
-        var state = new CatalogCheckpoint(Cluster, 8, null, membership.ApplyAdmission(next, "e", 8).Membership)
+        var state = new CatalogCheckpoint(Cluster, 8, membership.ApplyAdmission(next, "e", 8).Membership)
         {
             MetadataVoting = new CatalogMetadataVoting(7, 2, ["a", "b", "d"], new string('a', 64)),
             MetadataLearners = [new CatalogLearnerAssignment(first, 3, Promotion: new CatalogLearnerPromotion(Cluster, first.OperationId, 7, 2), PromotionRevision: 7)],

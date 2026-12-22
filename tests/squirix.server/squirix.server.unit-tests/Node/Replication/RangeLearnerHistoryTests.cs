@@ -170,7 +170,7 @@ public sealed class RangeLearnerHistoryTests
             .RecordLearnerPromotion(new(plan.GroupId, first.OperationId, 4, 3), membership, 9);
         var budget = new RangePlacementBudget(1, 3, 256, 3, 2, hosts.ToImmutable());
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], []) { Budget = budget };
-        var state = new CatalogCheckpoint(cluster, 9, null, membership) { Groups = groups, Ranges = new RangeCatalogState(0, [], metadata) };
+        var state = new CatalogCheckpoint(cluster, 9, membership) { Groups = groups, Ranges = new RangeCatalogState(0, [], metadata) };
         return (state, budget, first);
     }
 }

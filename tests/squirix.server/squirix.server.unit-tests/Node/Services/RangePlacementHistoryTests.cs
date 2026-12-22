@@ -65,7 +65,7 @@ public sealed class RangePlacementHistoryTests
         private static readonly Guid Group = Guid.NewGuid();
         private static readonly Guid Range = Guid.NewGuid();
         private readonly RangePlacementHistory _history = new();
-        private readonly CatalogCheckpoint _state = new(Guid.NewGuid(), 8, null, null)
+        private readonly CatalogCheckpoint _state = new(Guid.NewGuid(), 8, null)
         {
             Ranges = new RangeCatalogState(8, [new RangeRoute(Range, 0, RangeBoundaryCodec.EndOfSpace, Group, 1)],
                 new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, true, false, 4000, 8000, 1), [], [], [])),

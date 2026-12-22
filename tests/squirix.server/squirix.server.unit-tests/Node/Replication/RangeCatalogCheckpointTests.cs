@@ -172,7 +172,7 @@ public sealed class RangeCatalogCheckpointTests
             Decisions = [new RangeDecision(change, 9, new(4, 2), new(5, 2), new string('a', 64), 10,
                 Applied: new(6, 2), Published: 11, Cleanup: new(6, 2), Released: 12, DecisionTerm: 2, PublicationTerm: 2)],
         };
-        return new CatalogCheckpoint(Cluster, 13, null, membership)
+        return new CatalogCheckpoint(Cluster, 13, membership)
         {
             Groups = groups,
             Ranges = new RangeCatalogState(8,

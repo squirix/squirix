@@ -276,7 +276,7 @@ public sealed class RangeDecisionLedgerTests
         var membership = new CatalogMembership(manifest.ClusterId, 1, CatalogMembership.Bootstrap(manifest, 1).Admissions, rangeFormat: true);
         var groups = new CatalogGroupDirectory([Placement(Source, Id(8), 2), Placement(second ?? Target, Id(9), 4)], membership, 13);
         var metadata = new RangeCatalogMetadata(new RangeCatalogPolicy(1, 1, false, false, 4000, 8000, 1), [], [], []);
-        return new CatalogCheckpoint(Id(1), 13, null, membership)
+        return new CatalogCheckpoint(Id(1), 13, membership)
         {
             Groups = groups,
             Ranges = new RangeCatalogState(8, [Parent], metadata),

@@ -194,7 +194,7 @@ public sealed class RangeObservationExchangeTests
         {
             Budget = new(1, 3, 256, 3, 2, [Host("a", 1), Host("b", 2), Host("c", 3)]),
         };
-        return new CatalogCheckpoint(manifest.ClusterId, 9, null, membership)
+        return new CatalogCheckpoint(manifest.ClusterId, 9, membership)
         {
             Groups = new CatalogGroupDirectory([placement], membership, 9),
             Ranges = new RangeCatalogState(8, [Route], metadata),

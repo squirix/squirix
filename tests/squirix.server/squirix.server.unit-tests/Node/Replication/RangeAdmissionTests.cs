@@ -115,7 +115,7 @@ public sealed class RangeAdmissionTests
             Budget = manifest.PlacementBudget,
             NamespaceQuota = RangeNamespaceQuota.From(manifest),
         };
-        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 2, null, members) { Ranges = new RangeCatalogState(0, [], metadata) };
+        var checkpoint = new CatalogCheckpoint(manifest.ClusterId, 2, members) { Ranges = new RangeCatalogState(0, [], metadata) };
         var reply = new CatalogJoinReply(CatalogJoinStatus.Accepted, admission, manifest, CatalogCheckpointStore.Pack(checkpoint))
         {
             Agreement = received.Agreement,
