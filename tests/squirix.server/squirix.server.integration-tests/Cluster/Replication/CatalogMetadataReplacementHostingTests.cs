@@ -36,7 +36,7 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
         using var root = new TempDirectory("catalog-metadata-voter-replacement");
-        var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+        var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
         var path = Path.Join(root, "genesis.json");
         var replacement = new SquirixServerMetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
         var candidateNode = Voter(peers[3], 4);
@@ -55,7 +55,7 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
             await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, replacement, null, null));
             await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, replacement, null, null));
             await first.Services.Require<CatalogHostState>().WaitUntilAsync(
-                static catalog => catalog.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+                static catalog => catalog.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(40), TimeProvider.System, token);
             var retired = third.Services.Require<ReplicaGroupRegistry>();
             _ = await Assert.That(retired.TryGetLog(CatalogLogCommand.GroupId, out var retiredLog)).IsTrue();
             await using var candidate = await StartVoterAsync(owned, (nodes[3], peers), null, Path.Join(root, "d"), token, (joining, manifest.ClusterId));
@@ -136,7 +136,7 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
             },
             token);
         var command = new CatalogLogCommand(
-            CatalogLogCommand.CurrentVersion,
+            CatalogLogCommand.RangeVersion,
             manifest.ClusterId,
             0,
             0,

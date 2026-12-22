@@ -42,7 +42,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
         var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
         using var owned = identity!;
         using var root = new TempDirectory("catalog-joint-network");
-        var manifest = new GenesisManifest(1, Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
+        var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [Voter(peers[0], 1), Voter(peers[1], 2), Voter(peers[2], 3)]);
         var candidate = Voter(peers[3], 4);
         var path = Path.Join(root, "genesis.json");
         var operation = new SquirixServerMetadataReplacementOptions { OperationId = Guid.NewGuid(), CandidateNodeId = "n4", ReplacedNodeId = "n3" };
@@ -62,7 +62,7 @@ public sealed class CatalogMetadataJointHostingTests : NodeIntegrationTestBase
             await using var b = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, operation, null, faults.Bind("n2", ManualWorker.Suppress<CatalogLearnerSyncService>)));
             await using var c = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, operation, null, faults.Bind("n3", ManualWorker.Suppress<CatalogLearnerSyncService>)));
             await a.Services.Require<CatalogHostState>().WaitUntilAsync(
-                static view => view.Current?.Slots != null,
+                static view => view.Current?.Ranges is { Revision: > 0 },
                 TimeSpan.FromSeconds(40),
                 TimeProvider.System,
                 token);
