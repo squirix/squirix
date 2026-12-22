@@ -55,7 +55,7 @@ public sealed class ReplicaPlacementPropertyTests
     public async Task OwnerRangesShareOrderedReplicaGroup()
     {
         var nodes = new[] { "node-a", "node-b", "node-c", "node-d" };
-        var locator = new SlotPartition(nodes);
+        var locator = new FixtureRangeLocator(nodes);
         var groupLocator = new ReplicaGroupLocator(new ReplicaAssignments(nodes), 3);
         string? expected0 = null;
         string? expected1 = null;
@@ -179,12 +179,12 @@ public sealed class ReplicaPlacementPropertyTests
         _ = await Assert.That(group[2]).IsEqualTo("node-c");
     }
 
-    /// <summary>Slot ownership remains a single original owner string.</summary>
+    /// <summary>Range ownership remains a single original owner string.</summary>
     [Test]
-    public async Task SlotPartitionOnlySelectsOriginalOwner()
+    public async Task RangePartitionOnlySelectsOriginalOwner()
     {
         var nodes = new[] { "node-a", "node-b", "node-c", "node-d" };
-        var locator = new SlotPartition(nodes);
+        var locator = new FixtureRangeLocator(nodes);
         for (var i = 0; i < 2_000; i++)
         {
             var owner = locator.GetOwner("cache", "k" + i.ToString(CultureInfo.InvariantCulture));

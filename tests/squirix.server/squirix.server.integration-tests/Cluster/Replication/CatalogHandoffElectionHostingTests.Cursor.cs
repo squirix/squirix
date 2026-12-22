@@ -159,10 +159,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
             cut.Heal();
             return (pair.Source, target);
         }
-
-        internal sealed record PendingBatch(CatalogCheckpoint View, HandoffInterval Intent);
-
-        internal sealed record PrefixState(CatalogTransferClaim Claim, PendingBatch Pending, CatalogTransferBatch Proof);
     }
 
     private sealed class CursorHosts

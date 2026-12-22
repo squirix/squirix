@@ -116,7 +116,7 @@ internal sealed class CatalogGroupDirectory
             if (!IsReady(owner, revision) || (i > 0 && owner == sorted[i - 1]))
                 return null;
 
-            var size = SlotPartition.RangeSize(i, sorted.Length);
+            var size = CatalogPlacement.RangeSize(i, sorted.Length);
             ranges.Add(new CatalogSlotRange(start, start + size, owner, 1));
             start += size;
         }

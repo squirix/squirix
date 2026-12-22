@@ -203,19 +203,6 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         throw new InvalidOperationException("No generated test key was placed in the requested range.");
     }
 
-    internal static string KeyInRange(in CatalogSlotRange range, string purpose)
-    {
-        for (var index = 0; index < RedisHashSlot.Count * 8; index++)
-        {
-            var key = $"{purpose}{{learner-{index}}}";
-            var slot = RedisHashSlot.GetSlot(key);
-            if (slot >= range.Start && slot < range.End)
-                return key;
-        }
-
-        throw new InvalidOperationException("No generated test key was placed in the learner slot range.");
-    }
-
     internal static async Task VerifyCatchUpBarrierAsync(
         (ServerApplication Source, ServerApplication Candidate) hosts, Guid groupId, IFollowerLog learner, CancellationToken token)
     {

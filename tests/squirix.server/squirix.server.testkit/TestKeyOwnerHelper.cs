@@ -4,7 +4,7 @@ using Squirix.Server.Cluster;
 
 namespace Squirix.Server.TestKit;
 
-/// <summary>Key ownership helper mirroring the fixed slot partition for multi-node tests.</summary>
+/// <summary>Key ownership helper mirroring the initial range map for multi-node tests.</summary>
 [Immutable]
 public sealed class TestKeyOwnerHelper
 {
@@ -14,13 +14,13 @@ public sealed class TestKeyOwnerHelper
     /// <summary>Shared partition for the default two-node topology (<c language="csharp">node-a</c>, <c language="csharp">node-b</c>).</summary>
     public static readonly TestKeyOwnerHelper TwoNode = new(["node-a", "node-b"]);
 
-    private readonly SlotPartition _partition;
+    private readonly FixtureRangeLocator _partition;
 
     /// <summary>Initializes a new instance of the <see cref="TestKeyOwnerHelper" /> class.</summary>
     /// <param name="nodeIds">Node identifiers participating in the partition.</param>
     public TestKeyOwnerHelper(ReadOnlySpan<string> nodeIds)
     {
-        _partition = new SlotPartition(nodeIds);
+        _partition = new FixtureRangeLocator(nodeIds);
     }
 
     /// <summary>Returns a cache key owned by <paramref name="ownerId" />.</summary>
@@ -42,9 +42,9 @@ public sealed class TestKeyOwnerHelper
         throw new InvalidOperationException("Unable to find a key owned by the requested node.");
     }
 
-    /// <summary>Builds distinct benchmark keys for a single slot owner.</summary>
+    /// <summary>Builds distinct benchmark keys for a single range owner.</summary>
     /// <param name="cacheName">Name of the cache.</param>
-    /// <param name="ownerId">Expected slot owner.</param>
+    /// <param name="ownerId">Expected range owner.</param>
     /// <param name="count">Number of keys.</param>
     /// <param name="prefix">Candidate key prefix.</param>
     /// <returns>Distinct keys owned by the requested node.</returns>

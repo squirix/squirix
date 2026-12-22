@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
 using Squirix.Server.Cluster;
+using Squirix.Server.TestKit;
 using Squirix.Server.Core;
 using Squirix.Server.UnitTests.Support;
 using TUnit.Assertions;
@@ -49,8 +50,8 @@ public sealed class RingFingerprintTests : ServerUnitTestBase
         string[] second = ["n2", "n3", "n1"];
         _ = await Assert.That(Fingerprint(first)).IsEqualTo(Fingerprint(second));
 
-        var left = new SlotPartition(first);
-        var right = new SlotPartition(second);
+        var left = new FixtureRangeLocator(first);
+        var right = new FixtureRangeLocator(second);
         for (var i = 0; i < 200; i++)
         {
             var key = $"key-{i.ToString(CultureInfo.InvariantCulture)}";

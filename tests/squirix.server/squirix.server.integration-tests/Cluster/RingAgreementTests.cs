@@ -28,7 +28,7 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
     /// <summary>The most times a forwarded call is sent while its forward times out.</summary>
     private const int MaxSends = 5;
 
-    /// <summary>A call forwarded by a node whose slot partition differs from the owner is refused before it executes, and both nodes stop serving.</summary>
+    /// <summary>A call forwarded by a node whose founder ranges differs from the owner is refused before it executes, and both nodes stop serving.</summary>
     /// <param name="cancellationToken">The test cancellation token.</param>
     [Test]
     public async Task ForwardFromNodeWithOtherRingIsRefused(CancellationToken cancellationToken)
@@ -138,7 +138,7 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
 
     private static string FindKeyInTwoNodePartition(string owner)
     {
-        var twoNodes = new SlotPartition(["n1", "n2"]);
+        var twoNodes = new FixtureRangeLocator(["n1", "n2"]);
         for (var i = 0; i < 10_000; i++)
         {
             var candidate = $"ring-agreement-{i}";
@@ -151,8 +151,8 @@ public sealed class RingAgreementTests : NodeIntegrationTestBase
 
     private static string FindKeySharedByPartitions(string owner)
     {
-        var twoNodes = new SlotPartition(["n1", "n2"]);
-        var threeNodes = new SlotPartition(["n1", "n2", "n3"]);
+        var twoNodes = new FixtureRangeLocator(["n1", "n2"]);
+        var threeNodes = new FixtureRangeLocator(["n1", "n2", "n3"]);
         for (var i = 0; i < 10_000; i++)
         {
             var candidate = $"ring-agreement-{i}";

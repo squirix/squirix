@@ -446,9 +446,6 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             services.Require<IHandoffPeerHandler>(),
             services.Require<TimeProvider>());
 
-    private static CatalogLogCommand Command(Guid cluster, CatalogTransferCommand transfer) =>
-        new(1, cluster, 0, 0, CatalogOperation.Transfer, null, null, null, Transfer: transfer);
-
     private static bool HasAppliedCatalog((ServerApplication App, Uri Address)[] hosts, ulong revision)
     {
         foreach (var (app, _) in hosts)

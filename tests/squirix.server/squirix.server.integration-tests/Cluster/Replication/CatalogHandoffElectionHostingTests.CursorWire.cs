@@ -3,9 +3,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
-using Squirix.ProtocolModel;
 using Squirix.Server.Cluster.Dynamic;
-using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
@@ -25,75 +23,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
     private static class CursorWire
     {
         internal const string Cache = "resp";
-
-        internal static async Task FreezeBothAsync(
-            Authority metadata, CursorHandoff.PendingBatch held, CursorHandoff.PendingBatch moving, SlotRangeTrace model, CancellationToken token)
-        {
-            // Both independently addressed freeze RPCs are in flight before either is awaited.
-            var freezes = await Task.WhenAll(
-                SendPeerAsync(metadata, held, HandoffPeerStep.Freeze, token),
-                SendPeerAsync(metadata, moving, HandoffPeerStep.Freeze, token));
-            _ = await Assert.That(freezes[0].Position).IsNotNull();
-            _ = await Assert.That(freezes[1].Position).IsNotNull();
-            _ = await Assert.That(freezes[0].Position).IsNotEqualTo(freezes[1].Position);
-            await Console.Out.WriteLineAsync($"parallel-freezes heldSlot={held.Intent.Slot} heldClaim={held.Intent.ClaimIndex} heldAttempt={held.Intent.AttemptIndex} heldFreeze={freezes[0].Position} movingSlot={moving.Intent.Slot} movingClaim={moving.Intent.ClaimIndex} movingAttempt={moving.Intent.AttemptIndex} movingFreeze={freezes[1].Position}".AsMemory(), token);
-            _ = await Assert.That(model.Freeze(held.Intent.Slot, held.Intent.AttemptIndex)).IsTrue();
-            _ = await Assert.That(model.Freeze(moving.Intent.Slot, moving.Intent.AttemptIndex)).IsTrue();
-        }
-
-        internal static async Task<HandoffPeerReceipt> SendPeerAsync(
-            Authority metadata,
-            CursorHandoff.PendingBatch batch,
-            HandoffPeerStep step,
-            CancellationToken token,
-            HandoffLogPosition? freeze = null,
-            HandoffPeerReceipt? source = null,
-            ReadOnlyMemory<byte> bytes = default)
-        {
-            var seal = step == HandoffPeerStep.SealTarget;
-            var request = new HandoffPeerRequest
-            {
-                Cluster = batch.View.ClusterId,
-                Intent = batch.Intent,
-                Step = step,
-                Freeze = freeze ?? source?.Freeze,
-                Ready = step == HandoffPeerStep.ReadChunk ? source?.Ready : null,
-                Sequence = seal ? source!.Chunks : 0,
-                Digest = seal ? source!.Digest : null,
-                Bytes = bytes,
-            };
-            var peer = ConnectParticipants(metadata.App.Services);
-            HandoffPeerReceipt? result = null;
-            await peer.WaitUntilValueAsync(
-                async (client, stopping) =>
-                {
-                    result = await client.SendAsync(batch.View.Groups!, request, stopping);
-                    return result != null;
-                },
-                TimeSpan.FromSeconds(20),
-                token);
-            return result!;
-        }
-
-        internal static Task<HandoffPeerReceipt?> ReplayActivationAsync(
-            Authority metadata, Authority currentTarget, CursorHandoff.PrefixState prefix, ulong decision, CancellationToken token)
-        {
-            var proof = prefix.Proof.Decision!;
-            var request = new HandoffPeerRequest
-            {
-                Cluster = prefix.Pending.View.ClusterId,
-                Intent = prefix.Pending.Intent,
-                Step = HandoffPeerStep.Activate,
-                Freeze = proof.Freeze,
-                Ready = proof.Ready,
-                Digest = proof.ManifestDigest,
-                Sequence = 1,
-                Decision = decision,
-            };
-            var sender = metadata.App.Services.Require<CatalogHostState>().LocalNodeId;
-            var target = currentTarget.App.Services.Require<IHandoffPeerHandler>();
-            return target.ExecuteAsync(sender, request, token);
-        }
 
         internal static async Task WriteAsync(
             Authority leader, ulong epoch, (string Native, string NativeValue, string Resp, string RespValue) keys, ClientHistory? history, CancellationToken token)

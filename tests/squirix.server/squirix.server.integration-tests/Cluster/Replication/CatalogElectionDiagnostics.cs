@@ -28,7 +28,7 @@ internal static class CatalogElectionDiagnostics
                 var catalog = app.Services.Require<CatalogHostState>();
                 var registry = app.Services.Require<ReplicaGroupRegistry>();
                 var view = catalog.Current;
-                var node = $"{catalog.LocalNodeId}@{address} revision={view?.Revision} slots={view?.Slots?.Revision}";
+                var node = $"{catalog.LocalNodeId}@{address} revision={view?.Revision} ranges={view?.Ranges?.Revision}";
                 if (!registry.TryGetState(group, out var election) || !registry.TryGetLog(group, out var log))
                 {
                     details.Add($"{node} group not open");

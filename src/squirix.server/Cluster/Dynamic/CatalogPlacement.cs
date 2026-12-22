@@ -9,6 +9,12 @@ namespace Squirix.Server.Cluster.Dynamic;
 /// <summary>Plans bounded equal-weight placement changes against a committed slot map.</summary>
 internal static class CatalogPlacement
 {
+    internal static int RangeSize(int position, int groups)
+    {
+        var (width, remainder) = Math.DivRem(RedisHashSlot.Count, groups);
+        return width + (position < remainder ? 1 : 0);
+    }
+
     internal static ImmutableArray<CatalogSlotMove> Plan(CatalogSlotMap map, ImmutableArray<Guid> groups, ReadOnlySpan<CatalogSlotMove> pending, int limit)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
@@ -127,7 +133,7 @@ internal static class CatalogPlacement
         for (var i = 0; i < orderedGroups.Length; i++)
         {
             var group = orderedGroups[i];
-            if (group == Guid.Empty || !loads.TryAdd(group, -SlotPartition.RangeSize(i, orderedGroups.Length)))
+            if (group == Guid.Empty || !loads.TryAdd(group, -RangeSize(i, orderedGroups.Length)))
                 throw new ArgumentException("Placement group IDs must be nonempty and distinct.", nameof(orderedGroups));
         }
 

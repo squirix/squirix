@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
-using Squirix.Server.Cluster;
+using Squirix.Server.TestKit;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Server.Utils;
 using TUnit.Assertions;
@@ -14,19 +13,20 @@ using TUnit.Core;
 
 namespace Squirix.Server.UnitTests.Cluster;
 
-/// <summary>Tests that the hash locator agrees with an independent CRC16 slot model.</summary>
+/// <summary>Tests that the hash locator agrees with an independent XXH3 range model.</summary>
 [Immutable]
-public sealed class SlotOwnerTests : ServerUnitTestBase
+public sealed class RangeOwnerTests : ServerUnitTestBase
 {
     private const int LongKeyLength = 1024;
 
-    /// <summary>Alternating cache names and keys always match an independent CRC16 slot model.</summary>
+    /// <summary>Alternating cache names and keys always match an independent XXH3 range model.</summary>
     [Test]
-    public async Task InterleavedLookupsMatchIndependentSlots()
+    public async Task InterleavedLookupsMatchIndependentRanges()
     {
         string[] nodes = ["n1", "n2", "n3"];
-        var locator = new SlotPartition(nodes);
-        var reference = new ReferenceSlots(nodes);
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
+        _ = await Assert.That(() => locator.GetOwner("cache", string.Empty)).Throws<ArgumentException>();
         var keys = SampleKeys();
         for (var i = 0; i < keys.Count * 2; i++)
         {
@@ -35,13 +35,13 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
         }
     }
 
-    /// <summary>The same key under another cache name matches the independent slot model.</summary>
+    /// <summary>The same key under another cache name matches the independent range model.</summary>
     [Test]
-    public async Task OtherCacheNameMatchesIndependentSlots()
+    public async Task OtherCacheNameMatchesIndependentRanges()
     {
         string[] nodes = ["n1", "n2", "n3", "n4"];
-        var locator = new SlotPartition(nodes);
-        var reference = new ReferenceSlots(nodes);
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
         for (var i = 0; i < 200; i++)
         {
             var key = "key-" + i.ToString(CultureInfo.InvariantCulture);
@@ -52,11 +52,11 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
 
     /// <summary>Repeated lookups of the same key return a stable owner.</summary>
     [Test]
-    public async Task RepeatedLookupsMatchIndependentSlots()
+    public async Task RepeatedLookupsMatchIndependentRanges()
     {
         string[] nodes = ["n1", "n2", "n3"];
-        var locator = new SlotPartition(nodes);
-        var reference = new ReferenceSlots(nodes);
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
         var keys = SampleKeys();
         for (var i = 0; i < keys.Count; i++)
         {
@@ -71,8 +71,8 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
     [Test]
     public async Task InterleavedPartitionsKeepTheirOwners()
     {
-        var first = new SlotPartition(["first"]);
-        var second = new SlotPartition(["second"]);
+        var first = new FixtureRangeLocator(["first"]);
+        var second = new FixtureRangeLocator(["second"]);
         for (var i = 0; i < 10; i++)
         {
             var firstOwner = first.GetOwner("cache", "key");
@@ -89,8 +89,8 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
     public async Task EqualStringsKeepTheirOwners()
     {
         string[] nodes = ["n1", "n2", "n3"];
-        var locator = new SlotPartition(nodes);
-        var reference = new ReferenceSlots(nodes);
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
         foreach (var (cacheName, key) in SampleKeys())
         {
             var expected = reference.OwnerOf(key);
@@ -101,11 +101,11 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
 
     /// <summary>Concurrent keys and namespaces keep matching independently calculated owners.</summary>
     [Test]
-    public Task ConcurrentLookupsMatchIndependentSlots()
+    public Task ConcurrentLookupsMatchIndependentRanges()
     {
         string[] nodes = ["n1", "n2", "n3"];
-        var locator = new SlotPartition(nodes);
-        var reference = new ReferenceSlots(nodes);
+        var locator = new FixtureRangeLocator(nodes);
+        var reference = new ReferenceRanges(nodes);
         var keys = SampleKeys();
         var expected = new string[keys.Count];
         for (var i = 0; i < keys.Count; i++)
@@ -117,7 +117,7 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
             tasks[worker] = Task.Factory.StartNew(
                 static state =>
                 {
-                    var input = state as Tuple<SlotPartition, List<(string CacheName, string Key)>, string[], int>;
+                    var input = state as Tuple<FixtureRangeLocator, List<(string CacheName, string Key)>, string[], int>;
                     var (sharedLocator, sharedKeys, owners, offset) = ThrowHelper.Required(input, "Lookup state is required.");
                     for (var i = 0; i < sharedKeys.Count * 4; i++)
                     {
@@ -143,7 +143,6 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
     {
         var keys = new List<(string CacheName, string Key)>
         {
-            ("cache", string.Empty),
             ("cache", "a"),
             ("cache", "prefix{account}suffix"),
             ("other", "{account}"),
@@ -159,37 +158,28 @@ public sealed class SlotOwnerTests : ServerUnitTestBase
         return keys;
     }
 
-    private sealed class ReferenceSlots
+    // Independent System.IO.Hashing.XxHash3 vectors. Each digit is floor(hash * owners / 2^64)
+    // for SampleKeys in order, extending the numbered keys through key-199 for four owners.
+    private sealed class ReferenceRanges
     {
-        private readonly string[] _slots = new string[16_384];
+        private readonly Dictionary<string, string> _owners = new(StringComparer.Ordinal);
 
-        internal ReferenceSlots(string[] nodes)
+        internal ReferenceRanges(string[] nodes)
         {
-            var index = 0;
-            for (var i = 0; i < nodes.Length; i++)
+            var expected = nodes.Length switch
             {
-                var count = (_slots.Length / nodes.Length) + (i < _slots.Length % nodes.Length ? 1 : 0);
-                Array.Fill(_slots, nodes[i], index, count);
-                index += count;
-            }
+                3 => "202202211012222201011012201210111100120121022010111021202111010211100211201101110120110002122210112220010202",
+                4 => "303302322012233301011123202310122100131232023110112032303112021321200211311211210120220002123210213330020313" +
+                     "2113130220103000302322321321110113322200023300202321133122023201233302302310230120301111223032212321",
+                _ => throw new ArgumentOutOfRangeException(nameof(nodes)),
+            };
+            var keys = SampleKeys();
+            for (int i = keys.Count; i < expected.Length; i++)
+                keys.Add(("cache", "key-" + (i - 8).ToString(CultureInfo.InvariantCulture)));
+            for (int i = 0; i < keys.Count; i++)
+                _owners.Add(keys[i].Key, nodes[expected[i] - '0']);
         }
 
-        internal string OwnerOf(string key)
-        {
-            var start = key.IndexOf('{', StringComparison.Ordinal);
-            var end = key.AsSpan(start + 1).IndexOf('}') + start + 1;
-            if (start >= 0 && end > start + 1)
-                key = key[(start + 1)..end];
-
-            var crc = 0;
-            foreach (var value in Encoding.UTF8.GetBytes(key))
-            {
-                crc ^= value << 8;
-                for (var bit = 0; bit < 8; bit++)
-                    crc = ((crc << 1) ^ ((crc & 0x8000) == 0 ? 0 : 0x1021)) & 0xffff;
-            }
-
-            return _slots[crc % _slots.Length];
-        }
+        internal string OwnerOf(string key) => _owners[key];
     }
 }

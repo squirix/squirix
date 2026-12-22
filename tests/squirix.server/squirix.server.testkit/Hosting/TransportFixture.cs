@@ -44,7 +44,7 @@ internal static class TransportFixture
 
         var placement = new ReplicaGroupLocator(new ReplicaAssignments(ids), cluster.ReplicaCount);
         _ = services.ReplaceFactory<IReplicaGroupLocator>(_ => placement);
-        _ = services.ReplaceFactory<INodeLocator>(_ => new SlotPartition(ids));
+        _ = services.ReplaceFactory<INodeLocator>(_ => new FixtureRangeLocator(ids));
         var valueLimit = EntryLimits.ValueBytes(FeatureState.Resolve(cluster, args.FoundationOnly).NetworkReplicationEnabled);
         _ = services.ReplaceFactory<RingFingerprint>(_ => RingFingerprint.Create(cluster.ClusterId, ids, valueLimit));
         _ = services.ReplaceFactory<IGroupLeaderTable>(_ => new StaticLeaderTable(cluster.NodeId, ids.Length == 1));
