@@ -24,6 +24,7 @@ public sealed class ConnectTests
 
         var options = AppSettings.Read(json.RootElement);
 
+        _ = await Assert.That(options.ClusterRoutingEnabled).IsFalse();
         _ = await Assert.That(options.Endpoints.Count).IsEqualTo(2);
         _ = await Assert.That(options.Endpoints[0].Host).IsEqualTo("first");
         _ = await Assert.That(options.Endpoints[1].Host).IsEqualTo("second");
@@ -68,4 +69,46 @@ public sealed class ConnectTests
 
         _ = await Assert.That(ex.Message).Contains("absolute Squirix server URI", StringComparison.Ordinal);
     }
+
+    /// <summary>Settings preserve explicit routing mode regardless of endpoint count.</summary>
+    /// <param name="enabled">The requested discovery mode.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task SettingsHonorClusterRouting(bool enabled)
+    {
+        var flag = enabled ? "true" : "false";
+        using var json = SettingsWith("\"clusterRoutingEnabled\":" + flag);
+        var options = AppSettings.Read(json.RootElement);
+        _ = await Assert.That(options.ClusterRoutingEnabled).IsEqualTo(enabled);
+        _ = await Assert.That(options.Endpoints.Count).IsEqualTo(1);
+    }
+
+    /// <summary>Ambiguous routing mode must not silently change the deployment mode.</summary>
+    /// <param name="setting">Invalid or conflicting JSON settings.</param>
+    [Test]
+    [Arguments("\"ClusterRoutingEnabled\":\"true\"")]
+    [Arguments("\"ClusterRoutingEnabled\":null")]
+    [Arguments("\"ClusterRoutingEnabled\":false,\"clusterRoutingEnabled\":true")]
+    public void RejectsInvalidRoutingMode(string setting)
+    {
+        using var json = SettingsWith(setting);
+        _ = ExceptionAssert.For<InvalidOperationException>().Throws(json.RootElement, static root => _ = AppSettings.Read(root));
+    }
+
+    /// <summary>Both settings entry points honor cancellation before reading the file or invoking overrides.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    public async Task SettingsCancellationPrecedesBootstrap(CancellationToken token)
+    {
+        var cancelled = new CancellationToken(true);
+        _ = await AsyncAssert.ThrowsAsync<OperationCanceledException, ISquirixClient>(
+            SquirixClient.ConnectAsync(cancelled), TimeSpan.FromSeconds(2), TimeProvider.System, token);
+        _ = await AsyncAssert.ThrowsAsync<OperationCanceledException, ISquirixClient>(
+            SquirixClient.ConnectFromSettingsAsync(static _ => throw new InvalidOperationException(), cancelled),
+            TimeSpan.FromSeconds(2), TimeProvider.System, token);
+    }
+
+    private static JsonDocument SettingsWith(string setting) =>
+        JsonDocument.Parse("{\"Squirix\":{\"Client\":{\"Endpoints\":[\"https://seed:5001\"]," + setting + "}}}");
 }
