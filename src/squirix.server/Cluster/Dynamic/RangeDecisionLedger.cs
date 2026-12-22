@@ -49,6 +49,13 @@ internal static class RangeDecisionLedger
         var metadata = ranges.Metadata;
         switch (command.Action)
         {
+            case RangeCatalogAction.AssignReplica:
+                if (ranges.Revision == 0 || state.Groups == null || state.Membership == null ||
+                    metadata.Policy is not { ObserveOnly: false, Paused: false, Execution.Replica: true } ||
+                    metadata.Placement.Pending != null || metadata.Budget?.AllowsLearner(state, command.Learner!) != true)
+                    return state;
+                var groups = state.Groups.AssignLearner(command.Learner!, state.Membership, index);
+                return ReferenceEquals(groups, state.Groups) ? state : state with { Groups = groups, Revision = index };
             case RangeCatalogAction.Expand:
                 if (RangeExpansion.Begin(state, command.Group, index) is not { } expansion)
                     return state;

@@ -99,7 +99,7 @@ public sealed class DynamicWholeBalanceTests
     }
 
     internal static async Task RequestExpansionAsync(
-        string directory, Guid clusterId, DynamicProcessNode[] founders, DynamicProcessNode candidate, CancellationToken token)
+        string directory, Guid clusterId, DynamicProcessNode[] founders, DynamicProcessNode candidate, CancellationToken token, string? replaceInGroup = null)
     {
         var path = Path.Join(directory, candidate.NodeId, "range-data", "cluster-join-request");
         var admission = JsonNode.Parse(await File.ReadAllBytesAsync(path, token))!.AsObject();
@@ -129,6 +129,16 @@ public sealed class DynamicWholeBalanceTests
             ["ControlP99Ticks"] = 100000,
             ["ControlRequestsPerSecond"] = 1000,
         };
+        if (replaceInGroup != null)
+        {
+            request["Replacement"] = new JsonObject
+            {
+                ["OperationId"] = Guid.NewGuid(),
+                ["GroupId"] = Guid.ParseExact(replaceInGroup, "N"),
+                ["ReplacedNodeId"] = founders[^1].NodeId,
+            };
+        }
+
         var file = Path.Join(directory, "expansion.json");
         await File.WriteAllTextAsync(file + ".tmp", request.ToJsonString(), token);
         File.Move(file + ".tmp", file);

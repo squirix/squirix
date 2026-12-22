@@ -6,6 +6,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Storage.Replication;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -15,6 +16,59 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 /// <summary>Checks recovery across consecutive voter replacements in the same data group.</summary>
 public sealed class RangeLearnerHistoryTests
 {
+    /// <summary>Only the current, enabled operator request may enroll a nonvoting replacement.</summary>
+    [Test]
+    public async Task AssignmentRequiresCurrentPolicyAndAvailableCapacity()
+    {
+        var (beforeMap, budget, first) = Create();
+        var metadata = beforeMap.Ranges!.Metadata;
+        var policy = metadata.Policy with { ObserveOnly = false, Execution = metadata.Policy.Execution with { Replica = true } };
+        var enabled = metadata with { Policy = policy };
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, first.GroupId, 1);
+        var state = beforeMap with { Revision = 10, Ranges = new RangeCatalogState(10, [route], enabled) };
+        var learner = new CatalogLearnerPlan(Guid.NewGuid(), first.GroupId, "e", "d");
+        var command = new RangeCatalogCommand(RangeCatalogAction.AssignReplica, state.Revision, Learner: learner);
+        _ = await Assert.That(budget.AllowsLearner(state, learner)).IsTrue();
+        await RefuseAsync(beforeMap with { Ranges = beforeMap.Ranges! with { Metadata = enabled } }, command with { ExpectedRevision = beforeMap.Revision });
+        await RefuseAsync(state, command with { ExpectedRevision = state.Revision - 1 });
+        await RefuseAsync(state, command with { Learner = learner with { ReplacedNodeId = "c" } });
+        await RefuseAsync(state, command with { Learner = learner with { CandidateNodeId = "a" } });
+        await RefuseAsync(With(enabled with { Policy = policy with { Paused = true } }), command);
+        await RefuseAsync(With(enabled with { Policy = policy with { ObserveOnly = true } }), command);
+        await RefuseAsync(With(enabled with { Policy = policy with { Execution = default } }), command);
+        await RefuseAsync(With(enabled with { Budget = budget with { Hosts = budget.Hosts.RemoveAt(4) } }), command);
+
+        var intent = new RangePlacementIntent(Guid.NewGuid(), policy.Revision, 10, RangePlacementKind.Replica,
+            first.GroupId, Guid.Empty, "f", 0, Guid.Empty, "b", 8400, 9000, 6900, 100, 1024, 120);
+        var busy = With(enabled with { Placement = new(intent, 11, null, 0, 0) }) with { Revision = 11 };
+        await RefuseAsync(busy, command with { ExpectedRevision = busy.Revision });
+
+        var log = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 11, 3,
+            CatalogOperation.Range, null, null, null, Range: command);
+        var entry = new FollowerLogEntry(log.Index, log.Term, CatalogLogCodec.Encode(log));
+        var decoded = CatalogLogCodec.Decode(in entry);
+        var assigned = RangeDecisionLedger.Apply(state, decoded.Range!, decoded.Index, decoded.Term);
+        var recovered = CatalogCheckpointStore.DecodeRange(CatalogCheckpointStore.Pack(assigned));
+        state.ValidateSuccessor(recovered);
+        _ = await Assert.That(recovered.Revision).IsEqualTo(11UL);
+        var placement = recovered.Groups!.FindPlacement(first.GroupId)!;
+        _ = await Assert.That(placement.Learner).IsEqualTo(new CatalogLearnerAssignment(learner, 11));
+        _ = await Assert.That(placement.EffectiveVoters.AsSpan().SequenceEqual(["a", "b", "d"])).IsTrue();
+        _ = await Assert.That(placement.EffectivePromotion!.ConfigurationIndex).IsEqualTo(4UL);
+        _ = await Assert.That(recovered.Ranges!.Routes.AsSpan().SequenceEqual([route])).IsTrue();
+        await RefuseAsync(recovered, command);
+        await RefuseAsync(recovered, command with { ExpectedRevision = recovered.Revision });
+        await RefuseAsync(recovered, command with { ExpectedRevision = recovered.Revision, Learner = learner with { CandidateNodeId = "f" } });
+
+        CatalogCheckpoint With(RangeCatalogMetadata value) => state with { Ranges = state.Ranges! with { Metadata = value } };
+
+        static async Task RefuseAsync(CatalogCheckpoint current, RangeCatalogCommand request)
+        {
+            var next = RangeDecisionLedger.Apply(current, request, current.Revision + 1, 3);
+            _ = await Assert.That(next == current).IsTrue();
+        }
+    }
+
     /// <summary>A fresh replacement remains a learner until a fresh final configuration is published.</summary>
     [Test]
     public async Task ResumesReplacementFromLastFinalVoters()

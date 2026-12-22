@@ -13,6 +13,7 @@ public sealed class SquirixPlacementPolicy
         var metadata = state.Ranges!.Metadata;
         var policy = metadata.Policy;
         PolicyRevision = policy.Revision;
+        ExpansionOperation = metadata.Expansion?.Plan;
         ExpansionTarget = metadata.Expansion?.Target;
         ExpansionBlocked = metadata.Expansion?.ExportFailures(metadata) >= 2;
         ExpansionCompleted = metadata.Expansion is { Completed: > 0 };
@@ -38,6 +39,9 @@ public sealed class SquirixPlacementPolicy
 
     /// <summary>Gets the effective policy revision before local edits.</summary>
     public ulong PolicyRevision { get; }
+
+    /// <summary>Gets the accepted expansion operation, including after its final release.</summary>
+    public Guid? ExpansionOperation { get; }
 
     /// <summary>Gets the destination of the initial equal-share expansion, if accepted.</summary>
     public Guid? ExpansionTarget { get; }

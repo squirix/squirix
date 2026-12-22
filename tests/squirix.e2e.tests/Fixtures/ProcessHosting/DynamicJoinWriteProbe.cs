@@ -2,16 +2,17 @@ using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.E2ETests.Cluster;
 using Squirix.Transport;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 
 namespace Squirix.E2ETests.Fixtures.ProcessHosting;
 
-/// <summary>Keeps one writer active on a separate slot while the cluster changes ownership of the tested slot.</summary>
+/// <summary>Keeps one writer active on a separate range while the cluster changes ownership of the tested range.</summary>
 internal sealed class DynamicJoinWriteProbe : IAsyncDisposable
 {
-    internal const string Key = "{dynamic-join-steady-2}confirmed";
+    internal static readonly string Key = RangeProcessKeys.Retained("dynamic-join-steady");
 
     private const string DefinitiveRouteRefusal = "cluster_route_unavailable";
     private readonly TaskCompletionSource _firstWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);

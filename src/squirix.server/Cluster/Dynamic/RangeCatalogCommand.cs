@@ -20,6 +20,7 @@ internal enum RangeCatalogAction
     EnrollHost,
     Grant,
     Expand,
+    AssignReplica,
 }
 
 internal sealed record RangeChange(
@@ -52,7 +53,8 @@ internal sealed record RangeCatalogCommand(
     Guid Group = default, RangeGroupLifecycleProof? Retirement = null, RangeCatalogPolicy? Policy = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Owners = default,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<Guid> Ids = default,
-    RangePlacementBudgetHost? Host = null, RangeGrantIntent? Grant = null, RangeGrantResult? Result = null)
+    RangePlacementBudgetHost? Host = null, RangeGrantIntent? Grant = null, RangeGrantResult? Result = null,
+    CatalogLearnerPlan? Learner = null)
 {
     internal bool HasShape()
     {
@@ -67,6 +69,9 @@ internal sealed record RangeCatalogCommand(
                 this == (empty with { Grant = Grant, Result = Result }),
             RangeCatalogAction.Initial => !Owners.IsDefaultOrEmpty && !Ids.IsDefaultOrEmpty && Ids.Length == Owners.Length &&
                 this == (empty with { Owners = Owners, Ids = Ids }),
+            RangeCatalogAction.AssignReplica => Learner is { } plan && plan.OperationId != Guid.Empty && plan.GroupId != Guid.Empty &&
+                !string.IsNullOrWhiteSpace(plan.CandidateNodeId) && !string.IsNullOrWhiteSpace(plan.ReplacedNodeId) &&
+                plan.CandidateNodeId != plan.ReplacedNodeId && this == (empty with { Learner = plan }),
             RangeCatalogAction.EnrollHost => Host is { EnrolledAt: 0 } && this == (empty with { Host = Host }),
             RangeCatalogAction.Policy => Policy != null && this == (empty with { Policy = Policy }),
             RangeCatalogAction.Expand or RangeCatalogAction.Drain => Group != Guid.Empty && this == (empty with { Group = Group }),

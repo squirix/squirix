@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Attributes;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Logging;
 using Squirix.Server.Node.Hosting;
@@ -96,6 +97,22 @@ public sealed class SquirixServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(host);
         return ObservePlacementAsync(_handle.Placement().EnrollHostAsync(host, cancellationToken));
+    }
+
+    /// <summary>Assigns an enrolled host as a nonvoting learner. Promotion requires catch-up and joint consensus.</summary>
+    /// <param name="candidate">A fresh host snapshot from the catalog leader.</param>
+    /// <param name="operationId">Stable identity of this request across retries.</param>
+    /// <param name="groupId">The data group to reconfigure.</param>
+    /// <param name="replacedNodeId">The current voter to replace after catch-up.</param>
+    /// <param name="cancellationToken">Cancels the wait without rolling back committed work.</param>
+    /// <returns>True for a confirmed assignment, including an identical retry. This does not confirm promotion.</returns>
+    public Task<bool> TryAssignReplicaAsync(SquirixPlacementHost candidate, Guid operationId, Guid groupId,
+        string replacedNodeId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentException.ThrowIfNullOrWhiteSpace(replacedNodeId);
+        var plan = new CatalogLearnerPlan(operationId, groupId, candidate.NodeId, replacedNodeId);
+        return ObservePlacementAsync(_handle.Placement().AssignReplicaAsync(candidate, plan, cancellationToken));
     }
 
     private static async Task<T> ObservePlacementAsync<T>(Task<T> operation)

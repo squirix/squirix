@@ -18,7 +18,7 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Verifies a promoted learner wins with older replicas and its successor preserves the acknowledged write.</summary>
 internal static class DynamicJoinedFollower
 {
-    private const string Key = "joined-source-89";
+    internal static readonly string Key = RangeProcessKeys.Source("joined-source");
     private const string Confirmed = "acknowledged-on-the-quorum";
     private const string ByJoiner = "written-by-promoted-replica";
     private const string BySuccessor = "written-after-promoted-exit";
@@ -33,16 +33,29 @@ internal static class DynamicJoinedFollower
         _ = await Assert.That(group).IsEqualTo(register.Group);
         _ = await Assert.That(voters.Length).IsEqualTo(cluster.Originals.Length);
         _ = await Assert.That(Array.IndexOf(voters, cluster.Candidate.NodeId)).IsGreaterThanOrEqualTo(0);
+        _ = await Assert.That(epoch).IsEqualTo(2UL);
+        _ = await Assert.That(Array.IndexOf(voters, cluster.Nodes[^1].NodeId)).IsEqualTo(-1);
+        for (int i = 0; i < cluster.Nodes.Length - 1; i++)
+            _ = await Assert.That(Array.IndexOf(voters, cluster.Nodes[i].NodeId)).IsGreaterThanOrEqualTo(0);
         var incumbent = await DynamicTopologyProbe.FindLeaderAsync(cluster.Joined.Uri, Key, epoch, null, token);
         var previous = Array.Find(cluster.Originals, node => node.Uri == incumbent.Endpoint);
         _ = await Assert.That(previous).IsNotNull();
         var follower = (Leader: previous!, Group: group, Peer: cluster.Candidate.NodeId);
         await WaitForCurrentCopyAsync(follower, token);
         var (stale, fresh) = PickOtherVoters(cluster.Nodes, voters, incumbent.Endpoint);
+        foreach (var index in stale)
+        {
+            await WaitForCurrentCopyAsync((previous!, group, cluster.Nodes[index].NodeId), token);
+            var observed = await DynamicTopologyProbe.ReadOwnershipAsync(cluster.Nodes[index].Uri, Key, epoch, token);
+            _ = await Assert.That((observed.GroupId, observed.Epoch)).IsEqualTo((group, epoch));
+            _ = await Assert.That(observed.Voters.AsSpan().SequenceEqual(voters)).IsTrue();
+        }
+
         await StopAsync(cluster.Originals, stale, token);
         _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(cluster.Joined.Uri, Key, epoch, null, token)).IsEqualTo(incumbent);
         await WaitForCurrentCopyAsync(follower, token);
         await register.Cache.SetAsync(Key, Confirmed, cancellationToken: token);
+        await WaitForCurrentCopyAsync(follower, token);
 
         // The write now survives on the exact live quorum. Leave the joining replica as its only live member.
         await previous!.StopAsync(token);

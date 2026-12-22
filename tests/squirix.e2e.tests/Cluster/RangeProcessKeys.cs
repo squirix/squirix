@@ -9,17 +9,22 @@ internal static class RangeProcessKeys
 {
     // One founder per voter. Even at RF5 the transferred tail exceeds 1/32
     // of the hash space and the retained head exceeds 1/8.
-    internal static string Moving(string prefix) => Find(prefix, true);
+    internal static string Moving(string prefix) => Find(prefix, 31);
 
-    internal static string Retained(string prefix) => Find(prefix, false);
+    internal static string Middle(string prefix) => Find(prefix, 16);
 
-    private static string Find(string prefix, bool moving)
+    internal static string Retained(string prefix) => Find(prefix, 0);
+
+    // Bucket 26 is in the retained left child of the final founder for both RF3 and RF5.
+    internal static string Source(string prefix) => Find(prefix, 26);
+
+    private static string Find(string prefix, ulong bucket)
     {
         for (int i = 0; i < 65536; i++)
         {
             var key = string.Create(CultureInfo.InvariantCulture, $"{prefix}-{i}");
             var hash = RangePartitioner.Hash(key);
-            if (moving ? (hash >> 59) == 31 : (hash >> 61) == 0)
+            if ((hash >> 59) == bucket)
                 return key;
         }
 

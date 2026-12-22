@@ -76,6 +76,34 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return applied.ClusterId == state.ClusterId && SquirixPlacementHost.Confirmed(applied, update);
     }
 
+    internal async Task<bool> AssignReplicaAsync(SquirixPlacementHost candidate, CatalogLearnerPlan plan, CancellationToken token)
+    {
+        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
+        if (!candidate.Enrolled || candidate.ClusterId != state.ClusterId ||
+            state.Membership?.FindAdmission(plan.CandidateNodeId) is not { } admitted ||
+            admitted.OperationId != candidate.AdmissionId || admitted.Node.Incarnation != candidate.Incarnation)
+            return false;
+
+        if (state.Groups?.FindPlacement(plan.GroupId) is not { } placement)
+            return false;
+        if (placement.Learner?.Plan == plan)
+            return true;
+        foreach (var prior in placement.PriorLearners)
+            if (prior.Plan == plan)
+                return true;
+
+        var edit = new RangeCatalogCommand(RangeCatalogAction.AssignReplica, candidate.CatalogRevision, Learner: plan);
+        if (!edit.HasShape() || state.Revision != candidate.CatalogRevision ||
+            state.Ranges!.Metadata is not { Policy: { ObserveOnly: false, Paused: false, Execution.Replica: true },
+                Placement.Pending: null, Budget: { } budget } || !budget.AllowsLearner(state, plan))
+            return false;
+
+        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
+            CatalogOperation.Range, null, null, null, Range: edit);
+        var result = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
+        return result.Groups?.FindPlacement(plan.GroupId)?.Learner?.Plan == plan;
+    }
+
     internal async Task<bool> ExpandAsync(SquirixPlacementPolicy snapshot, Guid target, CancellationToken token)
     {
         if (target == Guid.Empty)
