@@ -78,7 +78,7 @@ internal static class FollowerLogSnapshotRecovery
             await ReconcileSnapshotMetadataAsync(journal, owner, snapshot.Value, cancellationToken).ConfigureAwait(false);
             owner.Idempotency.RestoreFromSnapshot(range?.Receipts ?? value.CommittedOutcomes, value.CapturedUtc, []);
             if (range == null)
-                owner.Idempotency.Floors.Merge(value.OperationFloorImage.Span);
+                owner.Idempotency.RetryHistory.Merge(value.RetryCheckpoint.Span);
 
             owner.RestoreBaseline(SnapshotBaseline.From(snapshot.Value));
             journal.SnapshotWalPosition = snapshot.Value.WalPosition;

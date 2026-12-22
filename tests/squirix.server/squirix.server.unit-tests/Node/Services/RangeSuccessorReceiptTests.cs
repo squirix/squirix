@@ -46,7 +46,7 @@ public sealed class RangeSuccessorReceiptTests
         successor.Expire();
         var remaining = successor.ExportResolved(out _);
         _ = await Assert.That(remaining.Count).IsEqualTo(0);
-        var checkpoint = RangeRetryCheckpoint.Pack([new(0, RangeBoundaryCodec.EndOfSpace, OperationFloors.Issued(Operation))], remaining);
+        var checkpoint = RangeRetryCheckpoint.Pack([new(0, RangeBoundaryCodec.EndOfSpace, RangeRejectionFloor.IssuedAt(Operation))], remaining);
         _ = await Assert.That(RangeRetryCheckpoint.TryUnpack(checkpoint, out var floors, out var records)).IsTrue();
         _ = await Assert.That(records.Length).IsEqualTo(0);
         var hash = RangePartitioner.Hash("counter");

@@ -45,7 +45,7 @@ internal static class ReplicaHandoffImageCodec
         if (kind == Floor)
         {
             var floor = reader.Signed();
-            return floor is >= 0 and <= OperationFloors.Maximum && reader.Remaining == 0
+            return floor is >= 0 and <= RangeRejectionFloor.MaximumIssued && reader.Remaining == 0
                 ? new ReplicaHandoffImageItem(Floor: floor)
                 : throw new InvalidDataException("Invalid interval operation floor.");
         }
@@ -68,7 +68,7 @@ internal static class ReplicaHandoffImageCodec
     {
         if (item.Floor is { } floor)
         {
-            if (item.Entry != null || item.Outcome != null || floor is < 0 or > OperationFloors.Maximum)
+            if (item.Entry != null || item.Outcome != null || floor is < 0 or > RangeRejectionFloor.MaximumIssued)
                 throw new InvalidDataException("Invalid interval operation floor.");
 
             writer.Byte(Floor);

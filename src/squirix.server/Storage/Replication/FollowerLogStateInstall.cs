@@ -121,7 +121,7 @@ internal static class FollowerLogStateInstall
         var range = snapshot.RangeImage.IsEmpty ? null : RangeGroupImage.Unpack(snapshot.RangeImage.Span);
         owner.Idempotency.RestoreFromSnapshot(range?.Receipts ?? snapshot.CommittedOutcomes, snapshot.CapturedUtc, []);
         if (range == null)
-            owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
+            owner.Idempotency.RetryHistory.Merge(snapshot.RetryCheckpoint.Span);
 
         // The log holds nothing above the baseline: the transferred state is the committed prefix, and the leader sends what follows.
         var length = await FollowerLogDurable.ReplaceLogAsync(journal, owner, default, null, cancellationToken).ConfigureAwait(false);
@@ -207,7 +207,7 @@ internal static class FollowerLogStateInstall
 
         if (snapshot.RangeImage.IsEmpty || snapshot.VotingConfiguration is not { IsJoint: false } voting ||
             snapshot.CommitIndex != snapshot.LastIncludedIndex || snapshot.CommittedOutcomes is not { Count: 0 } ||
-            !snapshot.CatalogImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty)
+            !snapshot.CatalogImage.IsEmpty || !snapshot.RetryCheckpoint.IsEmpty)
             return false;
 
         // An uncommitted suffix may be replaced. A committed entry at this same index must agree with the baseline.

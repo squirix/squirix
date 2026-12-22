@@ -28,7 +28,7 @@ internal static class FollowerLogSnapshot
             capturedUtc)
         {
             VotingConfiguration = journal.Voting.At(lastIncludedIndex),
-            OperationFloorImage = owner.Idempotency.Floors.Capture(),
+            RetryCheckpoint = owner.Idempotency.RetryHistory.Capture(),
         };
     }
 
@@ -276,7 +276,7 @@ internal static class FollowerLogSnapshot
             capturedUtc)
         {
             VotingConfiguration = journal.Voting.At(lastIncludedIndex),
-            OperationFloorImage = owner.Idempotency.Floors.Capture(),
+            RetryCheckpoint = owner.Idempotency.RetryHistory.Capture(),
         };
     }
 
@@ -368,7 +368,7 @@ internal static class FollowerLogSnapshot
             var range = snapshot.RangeImage.IsEmpty ? null : RangeGroupImage.Unpack(snapshot.RangeImage.Span);
             owner.Idempotency.RestoreFromSnapshot(range?.Receipts ?? snapshot.CommittedOutcomes, snapshot.CapturedUtc, snapshot.LastIncludedIndex, owner.LastLogIndex);
             if (range == null)
-                owner.Idempotency.Floors.Merge(snapshot.OperationFloorImage.Span);
+                owner.Idempotency.RetryHistory.Merge(snapshot.RetryCheckpoint.Span);
         }
         catch
         {

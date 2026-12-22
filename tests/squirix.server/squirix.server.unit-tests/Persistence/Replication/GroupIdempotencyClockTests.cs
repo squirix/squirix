@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Server.Attributes;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
@@ -30,7 +31,7 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
 
     private static readonly DateTimeOffset Epoch = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-    /// <summary>Collection leaves an inclusive slot fence even across compaction, installation and a clock rollback.</summary>
+    /// <summary>Collection leaves an inclusive exact hash fence even across compaction, installation and a clock rollback.</summary>
     /// <param name="token">Test cancellation token.</param>
     [Test]
     public async Task CollectedFloorSurvivesInstallation(CancellationToken token)
@@ -41,7 +42,7 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
         var leader = new FakeTimeProvider(Epoch);
         var follower = new FakeTimeProvider(Epoch);
         var id = Guid.CreateVersion7(Epoch).ToString("N");
-        var slot = RedisHashSlot.GetSlot("key");
+        var hash = RangePartitioner.Hash("key");
         var record = new GroupIdempotencyRecord("cache", id, new byte[] { 1 }, new byte[] { 2 }, GroupRecordKind.UserMutation, Epoch.UtcDateTime, Epoch.UtcDateTime, 1, 1)
         {
             RoutingKey = new byte[] { 107, 101, 121 },
@@ -62,14 +63,16 @@ public sealed class GroupIdempotencyClockTests : ServerUnitTestBase
             _ = await target.AdvanceCommitAsync(1UL, token);
             _ = await target.AdvanceAppliedAsync(1UL, token);
             _ = await Assert.That((await FollowerSnapshotScenario.InstallAsync(target, snapshot, 1UL, token)).Success).IsTrue();
-            _ = await Assert.That(target.Idempotency.Floors.Read(slot)).IsEqualTo(Epoch.ToUnixTimeMilliseconds());
+            _ = await Assert.That(target.Idempotency.RetryHistory.Read(hash)).IsEqualTo(Epoch.ToUnixTimeMilliseconds());
         }
 
         await using var reopened = new FollowerLog(targetDir, GroupId, composition, NullLogger<FollowerLog>.Instance, Options(follower));
         await reopened.OpenAsync(token);
-        var floor = reopened.Idempotency.Floors.Read(slot);
+        var floor = reopened.Idempotency.RetryHistory.Read(hash);
         _ = await Assert.That(floor).IsEqualTo(Epoch.ToUnixTimeMilliseconds());
-        _ = await Assert.That(reopened.Idempotency.Floors.Read(slot ^ 1)).IsEqualTo(-1L);
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(id, Epoch, floor)).IsFalse();
+        _ = await Assert.That(ReplicaOperationWindow.CanStart(id, Epoch, reopened.Idempotency.RetryHistory.Read(hash ^ 1))).IsTrue();
+        _ = await Assert.That(reopened.Idempotency.RetryHistory.Read(hash ^ 1)).IsEqualTo(-1L);
     }
 
     /// <summary>A node whose clock is hours ahead of or behind the capturing node keeps an outcome for exactly the rest of its window.</summary>

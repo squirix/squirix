@@ -421,9 +421,10 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         /// <summary>Format containing the durable metadata catalog at its Raft boundary.</summary>
         internal const byte CatalogVersion = 11;
 
-        internal const byte FloorVersion = 12;
-
         internal const byte RangeVersion = 13;
+
+        // The retired version 12 has no conversion path. Generic keyed logs use v2 retry frames.
+        internal const byte RetryVersion = 14;
 
         /// <summary>Length-prefix byte count for a 16-bit-prefixed UTF-8 string field.</summary>
         internal const int String16LengthPrefixByteCount = 2;
@@ -444,7 +445,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
         {
             { RangeImage.IsEmpty: false } => RangeVersion,
             { CatalogImage.IsEmpty: false } => CatalogVersion,
-            { OperationFloorImage.IsEmpty: false } => FloorVersion,
+            { RetryCheckpoint.IsEmpty: false } => RetryVersion,
             _ when GroupSnapshotRoutingKeys.Measure(snapshot.CommittedOutcomes) != 0 => RoutingKeyVersion,
             { VotingConfiguration: not null } => VotingVersion,
             _ => SnapshotVersion,
@@ -501,7 +502,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             length += MeasureFloors(in snapshot, routingLength);
             if (!snapshot.RangeImage.IsEmpty)
             {
-                if (outcomes.Count != 0 || !snapshot.CatalogImage.IsEmpty || !snapshot.OperationFloorImage.IsEmpty ||
+                if (outcomes.Count != 0 || !snapshot.CatalogImage.IsEmpty || !snapshot.RetryCheckpoint.IsEmpty ||
                     snapshot.VotingConfiguration is not { } rangeVoting ||
                     !RangeGroupImage.Matches(snapshot.RangeImage.Span, snapshot.GroupId, rangeVoting.Index,
                         snapshot.LastIncludedIndex, snapshot.LastIncludedTerm))
@@ -516,7 +517,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
                 length += sizeof(int) + snapshot.CatalogImage.Length;
             }
-            else if (routingLength != 0 || !snapshot.OperationFloorImage.IsEmpty)
+            else if (routingLength != 0 || !snapshot.RetryCheckpoint.IsEmpty)
             {
                 length += (2 * sizeof(int));
             }
@@ -578,7 +579,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
             failure = "snapshot-version-unsupported";
             if ((observedVersion == RangeVersion) != rangeCluster.HasValue)
                 return false;
-            if (observedVersion is not (SnapshotVersion or VotingVersion or RoutingKeyVersion or CatalogVersion or FloorVersion or RangeVersion))
+            if (observedVersion is not (SnapshotVersion or VotingVersion or RoutingKeyVersion or CatalogVersion or RetryVersion or RangeVersion))
                 return false;
 
             failure = "snapshot-payload-undecodable";
@@ -596,13 +597,13 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         private static long MeasureFloors(in GroupSnapshot snapshot, long routingLength)
         {
-            if (snapshot.OperationFloorImage.IsEmpty)
+            if (snapshot.RetryCheckpoint.IsEmpty)
                 return 0;
 
             var prefix = routingLength == 0 ? sizeof(int) : 0;
-            return !snapshot.CatalogImage.IsEmpty || !OperationFloors.IsValid(snapshot.OperationFloorImage.Span)
+            return !snapshot.CatalogImage.IsEmpty || !GroupRetryHistory.IsValid(snapshot.RetryCheckpoint.Span)
                 ? throw new InvalidDataException("Invalid operation floors in data snapshot.")
-                : sizeof(int) + snapshot.OperationFloorImage.Length + prefix;
+                : sizeof(int) + snapshot.RetryCheckpoint.Length + prefix;
         }
 
         /// <summary>Computes the exact encoded length of one committed idempotency outcome.</summary>
@@ -663,7 +664,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 return false;
 
             ReadOnlySpan<byte> floors = default;
-            if (version == GroupSnapshotCodec.FloorVersion && !TryReadFloors(buffer, ref offset, out floors))
+            if (version == GroupSnapshotCodec.RetryVersion && !TryReadFloors(buffer, ref offset, out floors))
                 return false;
 
             if (!TryDecodeTail(buffer[offset..], version, in header, groupId, out var tail))
@@ -680,7 +681,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 outcomes ?? [],
                 header.CapturedUtc)
             {
-                OperationFloorImage = materialize ? BufferEx.CopyToOwned(floors) : default,
+                RetryCheckpoint = materialize ? BufferEx.CopyToOwned(floors) : default,
                 VotingConfiguration = tail.Voting,
                 CatalogImage = materialize && version == GroupSnapshotCodec.CatalogVersion ? BufferEx.CopyToOwned(tail.Catalog) : default,
                 RangeImage = materialize && version == GroupSnapshotCodec.RangeVersion ? BufferEx.CopyToOwned(tail.Catalog) : default,
@@ -690,7 +691,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
         private static bool TryReadRouting(ReadOnlySpan<byte> buffer, scoped ref int offset, int count, List<GroupIdempotencyRecord>? outcomes, byte version)
         {
-            var hasFloors = version == GroupSnapshotCodec.FloorVersion;
+            var hasFloors = version == GroupSnapshotCodec.RetryVersion;
             return (!hasFloors && version != GroupSnapshotCodec.RoutingKeyVersion) ||
                 GroupSnapshotRoutingKeys.TryRead(buffer, ref offset, count, outcomes, hasFloors);
         }
@@ -708,7 +709,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
             floors = buffer.Slice(offset, length);
             offset += length;
-            return OperationFloors.IsValid(floors);
+            return GroupRetryHistory.IsValid(floors);
         }
 
         private static bool TryDecodeTail(ReadOnlySpan<byte> tail, byte version, in SnapshotHeader header, string group, out SnapshotTail decoded)
@@ -724,7 +725,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
 
                 tail = tail[..^(catalog.Length + sizeof(int))];
             }
-            else if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
+            else if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.RetryVersion)
             {
                 if (tail.Length < sizeof(long) || BinaryPrimitives.ReadInt64LittleEndian(tail[^sizeof(long)..]) != 0)
                     return false;
@@ -929,15 +930,15 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 WriteOutcome(buffer, in outcome, ref offset);
             }
 
-            if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
+            if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.RetryVersion)
                 GroupSnapshotRoutingKeys.Write(buffer, ref offset, outcomes);
 
-            if (version == GroupSnapshotCodec.FloorVersion)
+            if (version == GroupSnapshotCodec.RetryVersion)
             {
-                BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], snapshot.OperationFloorImage.Length);
+                BinaryPrimitives.WriteInt32LittleEndian(buffer[offset..], snapshot.RetryCheckpoint.Length);
                 offset += sizeof(int);
-                snapshot.OperationFloorImage.Span.CopyTo(buffer[offset..]);
-                offset += snapshot.OperationFloorImage.Length;
+                snapshot.RetryCheckpoint.Span.CopyTo(buffer[offset..]);
+                offset += snapshot.RetryCheckpoint.Length;
             }
 
             if (snapshot.VotingConfiguration is { } voting)
@@ -953,7 +954,7 @@ internal sealed class GroupSnapshotStore : IFollowerLogSnapshotStore
                 image.Span.CopyTo(buffer[offset..]);
                 BinaryPrimitives.WriteInt32LittleEndian(buffer[^sizeof(int)..], image.Length);
             }
-            else if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.FloorVersion)
+            else if (version is GroupSnapshotCodec.RoutingKeyVersion or GroupSnapshotCodec.RetryVersion)
             {
                 // These formats reserve two zero length fields. Nonzero values are unsupported.
                 buffer[offset..].Clear();

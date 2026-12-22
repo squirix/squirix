@@ -39,7 +39,7 @@ public sealed class ReplicaOperationWindowTests : ServerUnitTestBase
     public async Task IntervalFloorIsMonotonic()
     {
         var epoch = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
-        var floors = new OperationFloors();
+        var floors = new GroupRetryHistory();
         var item = new ReplicaHandoffImageItem(Floor: epoch.ToUnixTimeMilliseconds());
         var bytes = ReplicaHandoffImageCodec.Encode(in item);
         var decoded = ReplicaHandoffImageCodec.Decode(bytes.AsMemory(ReplicaHandoffImageCodec.PrefixLength));
@@ -48,12 +48,18 @@ public sealed class ReplicaOperationWindowTests : ServerUnitTestBase
         _ = await Assert.That(ReplicaOperationWindow.CanStart(id, epoch, floors.Read(0))).IsFalse();
         _ = await Assert.That(ReplicaOperationWindow.CanStart(id, epoch, floors.Read(1))).IsTrue();
         _ = await Assert.That(ReplicaOperationWindow.CanStart(Guid.CreateVersion7(epoch.AddMilliseconds(1)).ToString("N"), epoch, floors.Read(0))).IsTrue();
+        floors.Advance(ulong.MaxValue, epoch.ToUnixTimeMilliseconds());
         var snapshot = floors.Capture();
+        var restored = new GroupRetryHistory();
+        restored.Merge(snapshot);
+        _ = await Assert.That(restored.Read(ulong.MaxValue)).IsEqualTo(epoch.ToUnixTimeMilliseconds());
+        _ = await Assert.That(restored.Read(ulong.MaxValue - 1)).IsEqualTo(-1L);
+        _ = await Assert.That(GroupRetryHistory.IsValid(RangeRetryCheckpoint.Pack([new(0, 2, 1)], []))).IsFalse();
         floors.Advance(0, epoch.ToUnixTimeMilliseconds() + 1);
         floors.Merge(snapshot);
         _ = await Assert.That(floors.Read(0)).IsEqualTo(epoch.ToUnixTimeMilliseconds() + 1);
-        _ = await Assert.That(OperationFloors.IsValid(snapshot.AsSpan(1))).IsFalse();
-        _ = await Assert.That(OperationFloors.IsValid([.. snapshot, .. snapshot])).IsFalse();
+        _ = await Assert.That(GroupRetryHistory.IsValid(snapshot.AsSpan(1))).IsFalse();
+        _ = await Assert.That(GroupRetryHistory.IsValid([.. snapshot, .. snapshot])).IsFalse();
     }
 
     /// <summary>A fast client and a slow successor cannot jointly reopen an expired operation.</summary>

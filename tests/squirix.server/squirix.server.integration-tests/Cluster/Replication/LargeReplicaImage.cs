@@ -195,7 +195,7 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
     private async Task<bool> HasCommittedCollectionAsync(
         IFollowerLog log, RangeGroupImage image, GroupIdempotencyRecord original, CancellationToken token)
     {
-        long issued = OperationFloors.Issued(original.OperationId);
+        long issued = RangeRejectionFloor.IssuedAt(original.OperationId);
         ulong hash = RangePartitioner.HashUtf8(original.RoutingKey.Span);
         if (issued < 0 || original.ResolvedUtc is not { } resolved || Range is not { } range ||
             image.Group != range.Owner || !image.Owned.AsSpan().Contains(range) ||

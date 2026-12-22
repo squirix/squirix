@@ -106,7 +106,8 @@ internal sealed class FollowerLog : IFollowerLog, IFollowerLogContext
             options.IdempotencyRetention ?? GroupIdempotencyState.DefaultRetention,
             options.TimeProvider,
             options.IdempotencyMinRetention,
-            options.ResolveIdempotencyMaxOutcomeBytes());
+            options.ResolveIdempotencyMaxOutcomeBytes(),
+            rangeImage: rangeCluster.HasValue);
         Idempotency = _idempotency;
     }
 

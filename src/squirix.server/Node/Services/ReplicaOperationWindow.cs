@@ -10,11 +10,11 @@ internal static class ReplicaOperationWindow
     /// <summary>Bounds first admission to less than retention minus the inter-node clock allowance.</summary>
     /// <param name="operationId">Canonical wire identity of the mutation.</param>
     /// <param name="now">Time on the admitting leader.</param>
-    /// <param name="floor">Latest discarded operation timestamp in the slot, inclusive.</param>
+    /// <param name="floor">Latest discarded operation timestamp in the interval, inclusive.</param>
     /// <returns>Whether the identity may still start a new mutation.</returns>
     internal static bool CanStart(string operationId, DateTimeOffset now, long floor = -1)
     {
-        var issued = OperationFloors.Issued(operationId);
+        var issued = RangeRejectionFloor.IssuedAt(operationId);
         if (issued <= floor)
             return false;
 

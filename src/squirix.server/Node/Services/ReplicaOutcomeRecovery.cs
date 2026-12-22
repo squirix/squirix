@@ -181,7 +181,7 @@ internal static class ReplicaOutcomeRecovery
             // A rolled-back clock destroys the time ordering of the suffix. Account for every omitted dynamic identity.
             if (_trackRoutingKey && (_clientOutcomes >= _state.Capacity || outcomeAge >= _retention))
             {
-                _state.Floors.Observe(decoded.OperationId, decoded.KeyPayload.Span);
+                _state.ObserveDiscarded(decoded.OperationId, decoded.KeyPayload.Span);
                 return true;
             }
 

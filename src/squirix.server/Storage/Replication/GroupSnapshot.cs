@@ -32,7 +32,7 @@ internal readonly record struct GroupSnapshot(
 
     internal ReadOnlyMemory<byte> RangeImage { get; init; }
 
-    internal ReadOnlyMemory<byte> OperationFloorImage { get; init; }
+    internal ReadOnlyMemory<byte> RetryCheckpoint { get; init; }
 
     internal ReadOnlyMemory<byte> CatalogImage { get; init; }
 

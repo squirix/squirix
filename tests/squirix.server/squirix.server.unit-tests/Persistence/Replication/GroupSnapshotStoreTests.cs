@@ -51,6 +51,7 @@ public sealed class GroupSnapshotStoreTests : ServerUnitTestBase
     [Arguments(5)]
     [Arguments(8)]
     [Arguments(9)]
+    [Arguments(12)]
     public async Task PreviousSnapshotVersionStopsRecovery(int version, CancellationToken cancellationToken)
     {
         using var dir = NewDirectory("squirix-snapshot-store-previous");

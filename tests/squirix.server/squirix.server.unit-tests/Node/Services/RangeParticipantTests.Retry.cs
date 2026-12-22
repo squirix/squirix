@@ -54,7 +54,7 @@ public sealed partial class RangeParticipantTests
         var image = RangeGroupImage.Unpack(current!.Image.Pack());
         _ = await Assert.That(image.Applied).IsEqualTo(item.Position);
         _ = await Assert.That(image.Receipts.Length).IsEqualTo(0);
-        _ = await Assert.That(image.Floors[0].Issued).IsEqualTo(OperationFloors.Issued(receipt.OperationId));
+        _ = await Assert.That(image.Floors[0].Issued).IsEqualTo(RangeRejectionFloor.IssuedAt(receipt.OperationId));
         _ = await Assert.That(RangeRejectionFloor.Allows(image.Floors, RangePartitioner.Hash("gone"), receipt.OperationId)).IsFalse();
     }
 
@@ -95,7 +95,7 @@ public sealed partial class RangeParticipantTests
             var capture = await log.CaptureSnapshotAsync(token);
             _ = await Assert.That(capture.Outcome).IsEqualTo(GroupSnapshotCaptureOutcome.Captured);
             snapshot = await DecodeAsync(capture.Snapshot);
-            _ = await Assert.That(snapshot.OperationFloorImage.IsEmpty).IsTrue();
+            _ = await Assert.That(snapshot.RetryCheckpoint.IsEmpty).IsTrue();
             _ = await Assert.That(snapshot.CommittedOutcomes.Count).IsEqualTo(0);
         }
 
@@ -121,7 +121,7 @@ public sealed partial class RangeParticipantTests
             _ = await Assert.That(restored.Floors.Length).IsEqualTo(3);
             _ = await Assert.That(restored.Floors[0]).IsEqualTo(seed.Floors[0]);
             _ = await Assert.That(restored.Floors[2]).IsEqualTo(seed.Floors[2]);
-            _ = await Assert.That(restored.Floors[1].Issued).IsEqualTo(OperationFloors.Issued(receipt.OperationId));
+            _ = await Assert.That(restored.Floors[1].Issued).IsEqualTo(RangeRejectionFloor.IssuedAt(receipt.OperationId));
             _ = await Assert.That(RangeRejectionFloor.Allows(restored.Floors, hash, receipt.OperationId)).IsFalse();
             _ = await Assert.That(RangeRejectionFloor.Allows(restored.Floors, hash - 1, receipt.OperationId)).IsTrue();
             _ = await Assert.That(RangeRejectionFloor.Allows(restored.Floors, hash + 1, receipt.OperationId)).IsTrue();

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using Squirix.Transport.Wire;
 
@@ -8,13 +9,21 @@ namespace Squirix.Server.Storage.Replication;
 /// <summary>A contiguous rejection interval. Minus one is explicit coverage with no collected IDs.</summary>
 internal readonly record struct RangeRejectionFloor(ulong Start, UInt128 End, long Issued)
 {
+    internal const long MaximumIssued = 0xffffffffffff;
+
+    internal static long IssuedAt(string id) =>
+        id.Length == 32 && id[12] == '7' && id[16] is '8' or '9' or 'a' or 'b' &&
+        long.TryParse(id.AsSpan(0, 12), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var value)
+            ? value
+            : -1;
+
     internal static bool IsOrdered(ReadOnlySpan<RangeRejectionFloor> floors)
     {
         UInt128 cursor = 0;
         foreach (var floor in floors)
         {
             if (floor.Start < cursor || floor.End <= floor.Start || floor.End > RangeBoundaryCodec.EndOfSpace ||
-                floor.Issued is < -1 or > OperationFloors.Maximum)
+                floor.Issued is < -1 or > RangeRejectionFloor.MaximumIssued)
                 return false;
 
             cursor = floor.End;
@@ -66,7 +75,7 @@ internal readonly record struct RangeRejectionFloor(ulong Start, UInt128 End, lo
     // Call only on a validated ordered checkpoint. Missing coverage cannot authorize a fresh effect.
     internal static bool Allows(ReadOnlySpan<RangeRejectionFloor> floors, ulong hash, string operationId)
     {
-        var issued = OperationFloors.Issued(operationId);
+        var issued = RangeRejectionFloor.IssuedAt(operationId);
         int low = 0;
         int high = floors.Length;
         while (low < high)

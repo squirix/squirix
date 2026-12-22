@@ -46,7 +46,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 using var channel = CreateBinaryChannel(leader.Address);
                 var client = new CacheWireClient(channel);
                 _ = await Assert.That((await client.AddEntryIfAbsentAsync(old, cancellationToken: token)).Added).IsTrue();
-                clock.Prior = OperationFloors.Issued(old.OperationId);
+                clock.Prior = RangeRejectionFloor.IssuedAt(old.OperationId);
                 clock.SetUtc(TimeProvider.System.GetUtcNow());
                 await CollectAsync(leader, client, moving, clock.Prior, token);
             }
@@ -114,7 +114,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await cluster.Control.StartAllAsync(token);
                 var recovered = await FindLeaderAsync(cluster.Hosts, groups.Target, null, token);
                 using var channel = CreateBinaryChannel(recovered.Address);
-                var latest = Math.Max(OperationFloors.Issued(retry.Requests[0].OperationId), OperationFloors.Issued(retry.Requests[1].OperationId));
+                var latest = Math.Max(RangeRejectionFloor.IssuedAt(retry.Requests[0].OperationId), RangeRejectionFloor.IssuedAt(retry.Requests[1].OperationId));
                 await CollectAsync(recovered, new CacheWireClient(channel), key, latest, token);
                 clock.SetUtc(DateTimeOffset.FromUnixTimeMilliseconds(latest).AddSeconds(1));
                 await VerifyDeletedAsync(recovered, retry.Requests, clock, token);

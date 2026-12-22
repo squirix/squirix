@@ -121,11 +121,12 @@ internal sealed class GroupIdempotencyState
     /// How long a resolved outcome is always retrievable: a full table gives up its oldest outcome to a new operation only once that outcome is this old.
     /// <see langword="null" /> selects <paramref name="retention" />, which never evicts an unexpired outcome.
     /// </param>
+    /// <param name="rangeImage">Whether the replicated range image owns retry boundaries and collection.</param>
     /// <param name="maxOutcomeBytes">The most snapshot bytes the resolved outcomes take; it bounds new reservations as the capacity does.</param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// The capacity or the byte bound is not positive, or a retention is negative or <paramref name="minRetention" /> exceeds <paramref name="retention" />.
     /// </exception>
-    internal GroupIdempotencyState(int capacity, TimeSpan retention, TimeProvider timeProvider, TimeSpan? minRetention = null, long maxOutcomeBytes = DefaultMaxOutcomeBytes)
+    internal GroupIdempotencyState(int capacity, TimeSpan retention, TimeProvider timeProvider, TimeSpan? minRetention = null, long maxOutcomeBytes = DefaultMaxOutcomeBytes, bool rangeImage = false)
     {
         if (capacity <= 0)
             throw new ArgumentOutOfRangeException(nameof(capacity), "Idempotency capacity must be positive.");
@@ -142,11 +143,13 @@ internal sealed class GroupIdempotencyState
         ArgumentNullException.ThrowIfNull(timeProvider);
         _timeProvider = timeProvider;
         _limits = new GroupOutcomeLimits(capacity, retention, floor, maxOutcomeBytes, timeProvider);
-        _records = new GroupOutcomeTable();
+        _records = new GroupOutcomeTable { RetryHistory = rangeImage ? null : new GroupRetryHistory() };
         _order = new GroupOutcomeOrder<GroupOperationKey>(timeProvider, retention, floor, IsLiveRecord);
     }
 
-    internal OperationFloors Floors => _records.Floors;
+    internal void ObserveDiscarded(string id, ReadOnlySpan<byte> key) => _records.RetryHistory?.Observe(id, key);
+
+    internal GroupRetryHistory RetryHistory => _records.RetryHistory ?? throw new InvalidOperationException("Range retries require the applied range image.");
 
     /// <summary>Gets the maximum number of retained idempotency records.</summary>
     internal int Capacity => _limits.Capacity;
@@ -437,7 +440,7 @@ internal sealed class GroupIdempotencyState
                 ? ThrowHelper.Throw<GroupOutcomeRestoreResult>(new InvalidOperationException("The outcomes of the committed log entries are already rebuilt."))
                 : (_rebuild ??= new GroupOutcomeRebuild()).Restore(_records, _order, in record, age, in _limits);
             if (result is GroupOutcomeRestoreResult.Expired or GroupOutcomeRestoreResult.Full)
-                Floors.Observe(in record);
+                _records.RetryHistory?.Observe(in record);
 
             return result;
         }

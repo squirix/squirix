@@ -209,7 +209,7 @@ internal sealed class ReplicaCommitBatchFormer
 
         // A miss can mean collection on a previous owner. Only a fresh identity can start a new effect.
         if (!dynamicGroup || (_log != null && ReplicaOperationWindow.CanStart(
-            candidate.OperationId, _committer.Clock.GetUtcNow(), _log.Idempotency.Floors.Read(RedisHashSlot.GetSlot(candidate.Key)))))
+            candidate.OperationId, _committer.Clock.GetUtcNow(), _log.Idempotency.RetryHistory.Read(RangePartitioner.Hash(candidate.Key)))))
             return false;
 
         candidate.Fail(ServerOpContract.CommitOutcomeUnknown());

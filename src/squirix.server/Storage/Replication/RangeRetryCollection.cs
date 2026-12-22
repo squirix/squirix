@@ -129,7 +129,7 @@ internal static class RangeRetryCollection
     private static int EligibleFloor(RangeGroupImage image, RangeTransferReplay replay, GroupIdempotencyRecord receipt,
         long cutoff, Cut? cut, RangeRejectionFloor[] floors, out long issued)
     {
-        issued = OperationFloors.Issued(receipt.OperationId);
+        issued = RangeRejectionFloor.IssuedAt(receipt.OperationId);
         if (issued < 0 || issued > (cutoff - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMillisecond ||
             receipt.CreatedUtc.Ticks > cutoff || receipt.ResolvedUtc is not { } resolved || resolved.Ticks > cutoff)
             return -1;

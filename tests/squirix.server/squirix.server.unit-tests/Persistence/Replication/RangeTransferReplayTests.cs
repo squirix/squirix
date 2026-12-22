@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Logging;
 using Squirix.Server.TestKit.Replication;
+using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -69,12 +71,22 @@ public sealed class RangeTransferReplayTests
         const int limit = GroupSnapshotStore.DefaultMaxSnapshotBytes;
         _ = await Assert.That(GroupSnapshotStore.TryDecodeRange(previous, limit, Cluster, out _, out _)).IsTrue();
 
-        var foreign = new GroupSnapshot(snapshot.GroupId, ReadOnlyMemory<byte>.Empty, 0, 1, 1, 1, [], DateTime.UnixEpoch)
-        {
-            OperationFloorImage = version == 12 ? new byte[10] : default,
-        };
+        var foreign = new GroupSnapshot(snapshot.GroupId, ReadOnlyMemory<byte>.Empty, 0, 1, 1, 1, [], DateTime.UnixEpoch);
         var bytes = new byte[GroupSnapshotStore.ComputePublishedLength(foreign, limit)];
         GroupSnapshotStore.EncodePublished(bytes, foreign);
+        if (version == 12)
+        {
+            // Historical fixture only: zero routing keys, one ten-byte fence and two empty reserved fields.
+            const int header = sizeof(uint) + sizeof(byte) + sizeof(int);
+            int offset = bytes.Length - sizeof(uint);
+            Array.Resize(ref bytes, bytes.Length + (4 * sizeof(int)) + 10);
+            bytes[sizeof(uint)] = 12;
+            bytes.AsSpan(offset).Clear();
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(offset + sizeof(int)), 10);
+            int length = bytes.Length - header - sizeof(uint);
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(header - sizeof(int)), length);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(header + length), Crc32C.Compute(bytes.AsSpan(header, length)));
+        }
         _ = await Assert.That((int)bytes[sizeof(uint)]).IsEqualTo(version);
         await File.WriteAllBytesAsync(path, bytes, token);
 
