@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Node.Replication;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Transport.Wire;
@@ -83,6 +84,7 @@ public sealed class RangeExpansionLedgerTests
         _ = await Assert.That(Expansion(state)).IsEqualTo(new RangeExpansion(target.GroupId, target.OperationId, accepted));
         for (int i = 0; i < original.Length; i++)
         {
+            await VerifyClearAsync(state, allowed: false);
             var split = Expansion(state).Split(state)!;
             var change = split.Change!;
             _ = await Assert.That(change.Parents[0]).IsEqualTo(original[i]);
@@ -90,6 +92,7 @@ public sealed class RangeExpansionLedgerTests
             _ = await Assert.That(RangeDecisionLedger.Uses(state, original[i].Owner)).IsTrue();
             Reject(state, split with { Change = change with { Plan = Id(101) } });
             state = await CompleteAsync(state, split);
+            await VerifyClearAsync(state, allowed: false);
 
             var transfer = Expansion(state).Transfer(state)!;
             _ = await Assert.That(transfer.Parent).IsEqualTo(change.Successors[1]);
@@ -103,6 +106,7 @@ public sealed class RangeExpansionLedgerTests
         }
 
         _ = await Assert.That(Expansion(state)).IsEqualTo(new RangeExpansion(target.GroupId, target.OperationId, accepted, state.Revision));
+        await VerifyClearAsync(state, allowed: true);
         _ = await Assert.That(Expansion(state).Split(state)).IsNull();
         _ = await Assert.That(Expansion(state).Transfer(state)).IsNull();
         _ = await Assert.That(RangeDecisionLedger.Uses(state, target.GroupId)).IsFalse();
@@ -204,6 +208,16 @@ public sealed class RangeExpansionLedgerTests
             Decision: committed.Revision, Cleanup: new(index + 3, 4));
         Reject(published, release with { Decision = committed.Revision - 1 });
         return Apply(published, release);
+    }
+
+    private static async Task VerifyClearAsync(CatalogCheckpoint state, bool allowed)
+    {
+        _ = await Assert.That(NativeRangeAuthority.HasPendingChanges(state)).IsEqualTo(!allowed);
+        _ = await Assert.That(NativeRangeAuthority.TryResolve(state, "default", "key", out var owner)).IsTrue();
+        var direct = owner.Hint(state.ClusterId, 3);
+        _ = await Assert.That(NativeRangeAuthority.Matches(state, "default", "key", direct)).IsTrue();
+        var clear = direct with { Range = direct.Range! with { ClearRevision = state.Revision } };
+        _ = await Assert.That(NativeRangeAuthority.Matches(state, "default", "key", clear)).IsEqualTo(allowed);
     }
 
     private static RangeExpansion Expansion(CatalogCheckpoint state) => state.Ranges!.Metadata.Expansion!;
