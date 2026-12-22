@@ -425,18 +425,26 @@ internal sealed partial class RangeParticipant : IRangeParticipant
                     if (!new RangeBatchFrontier.Bounds(id).Contains(RangeKeyInventory.Position.For(new(key.Namespace, key.Key))))
                         continue;
 
-                    if (decision.Cleanup is not { } cleanup)
+                    // A colocated target may already have acknowledged a write between publication
+                    // and source cleanup. Require both its physical generation and our committed fence.
+                    if (decision.Cleanup == null &&
+                        (decision.Applied is not { } applied || _payload.CurrentOrigin(key) is not { } target ||
+                         target.Group != id.Target || target.Index < applied.Index))
                         continue;
-                    if (cleanup.Index > through || _log == null)
-                        throw new ReplicaUnseededException("Range replay needs the committed source retirement.");
 
-                    var entries = await _log.GetCommittedEntriesAsync(cleanup.Index - 1, 1, token).ConfigureAwait(false);
-                    if (entries.Count != 1 || entries[0].LogIndex != cleanup.Index || entries[0].Term != cleanup.Term)
-                        throw new ReplicaUnseededException("Range retirement is missing from the committed prefix.");
+                    var required = decision.Cleanup ?? freeze;
+                    var step = decision.Cleanup == null ? RangeTransferStep.Freeze : RangeTransferStep.Retire;
+                    if (required.Index > through || _log == null)
+                        throw new ReplicaUnseededException("Range replay needs the committed source barrier.");
 
-                    var retirement = RangeTransferRecord.Decode(entries[0].PayloadSpan);
-                    if (retirement.Step != RangeTransferStep.Retire || !RangeHandoffProof.Matches(decision, retirement, false))
-                        throw new InvalidDataException("Source retirement contradicts the published range.");
+                    var entries = await _log.GetCommittedEntriesAsync(required.Index - 1, 1, token).ConfigureAwait(false);
+                    if (entries.Count != 1 || entries[0].LogIndex != required.Index || entries[0].Term != required.Term)
+                        throw new ReplicaUnseededException("Source barrier is missing from the committed prefix.");
+
+                    var proof = RangeTransferRecord.Decode(entries[0].PayloadSpan);
+                    if (proof.Step != step || proof.Position != required || proof.Identity != id ||
+                        !RangeHandoffProof.Matches(decision, proof, false))
+                        throw new InvalidDataException("Source barrier contradicts the published range.");
                     return false;
                 }
             }
