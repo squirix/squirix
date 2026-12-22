@@ -137,9 +137,9 @@ internal static class DynamicTopologyProbe
         }
     }
 
-    internal static async Task WaitForServingGroupsAsync(Uri endpoint, int expectedGroups, CancellationToken token)
+    internal static async Task WaitForServingGroupsAsync(Uri endpoint, int expectedGroups, CancellationToken token, string? credential = null)
     {
-        using var channel = new PublicBinaryChannel(endpoint);
+        using var channel = new PublicBinaryChannel(endpoint, credential);
         var client = new CacheWireClient(channel);
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(35), TimeProvider.System, token);
         while (true)
@@ -217,10 +217,10 @@ internal static class DynamicTopologyProbe
 
     internal readonly record struct Interval(UInt128 Start, UInt128 End, string Group, string Id, ulong Epoch);
 
-    internal static async Task<InitialMap> ReadInitialMapAsync(Uri endpoint, int replicas, CancellationToken token)
+    internal static async Task<InitialMap> ReadInitialMapAsync(Uri endpoint, int replicas, CancellationToken token, string? credential = null)
     {
-        await WaitForServingGroupsAsync(endpoint, replicas, token).ConfigureAwait(false);
-        using var channel = new PublicBinaryChannel(endpoint);
+        await WaitForServingGroupsAsync(endpoint, replicas, token, credential).ConfigureAwait(false);
+        using var channel = new PublicBinaryChannel(endpoint, credential);
         var view = await new CacheWireClient(channel).ReadTopologyAsync(2, token).ConfigureAwait(false);
         var ownership = ReadCoverage(view);
         _ = CountHashes(view);

@@ -12,4 +12,7 @@ namespace Squirix.E2ETests.Fixtures;
 /// effect.
 /// </param>
 [Immutable]
-internal readonly record struct RegisterWrite(string Key, long Value, long Start, long End, bool Acked);
+internal readonly record struct RegisterWrite(string Key, long Value, long Start, long End, bool Acked)
+{
+    internal RegisterStamp Stamp { get; init; }
+}

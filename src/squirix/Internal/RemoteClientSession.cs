@@ -44,7 +44,7 @@ internal sealed class RemoteClientSession : IAsyncDisposable
         }
     }
 
-    internal ICache<T> GetCache<T>(string cacheName) => new RemoteCache<T>(cacheName, _bootstrapFailover, _remoteClients, _serializer, _cluster);
+    internal IIdentifiedCache<T> GetCache<T>(string cacheName) => new RemoteCache<T>(cacheName, _bootstrapFailover, _remoteClients, _serializer, _cluster);
 
     internal RemoteDistributedCache OpenDistributedCache(string canonicalName) =>
         new(this, canonicalName, new RemoteCache<byte[]>.RemoteCacheRpc(canonicalName, _bootstrapFailover, _remoteClients, _serializer, _cluster));

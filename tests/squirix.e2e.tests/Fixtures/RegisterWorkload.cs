@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using Squirix.Internal;
+using Squirix.Networking.Scurry;
 using Squirix.Transport;
 
 namespace Squirix.E2ETests.Fixtures;
@@ -12,8 +13,8 @@ namespace Squirix.E2ETests.Fixtures;
 /// writes the integers from one upwards, while one reader per key reads it through a second client.
 /// </summary>
 /// <remarks>
-/// The workload is bounded by its operation counts, not by time. A write that fails with an RPC status or an unknown commit outcome is recorded as ambiguous and the
-/// writer goes on with the next value; a read that fails with an RPC status is counted. Any other failure, the cancellation of the test
+/// The workload is bounded by its operation counts, not by time. Expected transport failures distinguish refused writes from unknown outcomes.
+/// The writer goes on with the next value. A failed read is counted. Any other failure, the cancellation of the test
 /// token included, ends the workload with that exception.
 /// </remarks>
 internal sealed class RegisterWorkload
@@ -39,6 +40,20 @@ internal sealed class RegisterWorkload
         _writer = writer;
         _reader = reader;
         _keys = [.. keys];
+        if (writer is IIdentifiedCache<long> remote)
+        {
+            if (reader is not IIdentifiedCache<long> other || remote.Namespace != other.Namespace)
+                throw new ArgumentException("Register clients must use the same namespace.", nameof(reader));
+            History = new RegisterHistory { Namespace = remote.Namespace, Keys = _keys };
+        }
+    }
+
+    internal static RegisterWorkload Capture(ICache<long> writer, ICache<long> reader, IReadOnlyCollection<string> keys)
+    {
+        if (writer is not IIdentifiedCache<long> || reader is not IIdentifiedCache<long>)
+            throw new InvalidOperationException("Process histories require SDK operation identities.");
+
+        return new RegisterWorkload(writer, reader, keys) { Pace = TimeSpan.FromMilliseconds(100) };
     }
 
     /// <summary>Gets the history the workload records into.</summary>
@@ -124,22 +139,13 @@ internal sealed class RegisterWorkload
             if (pacer != null)
                 _ = await pacer.WaitForNextTickAsync(cancellationToken);
 
-            var start = Stopwatch.GetTimestamp();
-            var succeeded = false;
             try
             {
-                var read = await _reader.GetValueAsync(key, cancellationToken);
-                History.RecordRead(new RegisterRead(key, start, Stopwatch.GetTimestamp(), read.Found ? read.Value : 0L));
-                succeeded = true;
+                _ = await History.ReadRegisterAsync(_reader, key, cancellationToken);
             }
-            catch (SquirixTransportException)
+            catch (SquirixTransportException error) when (ExpectedFailure(error))
             {
                 // A failed read has no effect on the register model.
-            }
-            finally
-            {
-                if (!succeeded)
-                    History.RecordReadFailure(key, start, Stopwatch.GetTimestamp());
             }
         }
     }
@@ -155,21 +161,88 @@ internal sealed class RegisterWorkload
             if (pacer != null)
                 _ = await pacer.WaitForNextTickAsync(cancellationToken);
 
-            var start = Stopwatch.GetTimestamp();
-            var acked = false;
             try
             {
-                await _writer.SetAsync(key, value, cancellationToken: cancellationToken);
-                acked = true;
+                await History.WriteRegisterAsync(_writer, key, value, cancellationToken);
             }
-            catch (Exception exception) when (exception is SquirixTransportException or CommitOutcomeUnknownException)
+            catch (Exception exception) when (exception is CommitOutcomeUnknownException ||
+                (exception is SquirixTransportException error && ExpectedFailure(error)))
             {
-                // The write may or may not have taken effect: the history keeps it as ambiguous.
-            }
-            finally
-            {
-                History.RecordWrite(new RegisterWrite(key, value, start, Stopwatch.GetTimestamp(), acked));
+                // The observer recorded a definite refusal or an unknown outcome before propagation.
             }
         }
+    }
+
+    private static bool ExpectedFailure(SquirixTransportException error) =>
+        error.Status.IsRouteRefusal || error.StatusCode is CacheTransportStatusCode.Unavailable or CacheTransportStatusCode.DeadlineExceeded or
+            CacheTransportStatusCode.ResourceExhausted;
+}
+
+internal static class RegisterCapture
+{
+    internal static async Task<CacheValueResult<long>> ReadRegisterAsync(this RegisterHistory history, ICache<long> cache, string key, CancellationToken token)
+    {
+        Validate(history, cache);
+        var id = Guid.NewGuid().ToString("N");
+        var (client, invoke, start) = history.Begin(cache);
+        CacheValueResult<long> read;
+        try
+        {
+            read = await cache.GetValueAsync(key, token);
+        }
+        catch
+        {
+            var (failure, stopped) = history.End();
+            history.RecordReadFailure(key, start, stopped, new RegisterStamp(client, id, invoke, failure, true));
+            throw;
+        }
+
+        var (completion, end) = history.End();
+        if (read.Found && read.Value <= 0)
+            throw new InvalidOperationException("A present register must hold a positive value.");
+        history.RecordRead(new RegisterRead(key, start, end, read.Found ? read.Value : 0L)
+        {
+            Stamp = new RegisterStamp(client, id, invoke, completion, false),
+        });
+        return read;
+    }
+
+    internal static async Task WriteRegisterAsync(this RegisterHistory history, ICache<long> cache, string key, long value, CancellationToken token)
+    {
+        Validate(history, cache);
+        var id = Guid.CreateVersion7().ToString("N");
+        var (client, invoke, start) = history.Begin(cache);
+        var acked = false;
+        var refused = false;
+        try
+        {
+            if (cache is IIdentifiedCache<long> remote)
+                await remote.SetWithIdentityAsync(key, value, null, id, token);
+            else
+                await cache.SetAsync(key, value, cancellationToken: token);
+            acked = true;
+        }
+        catch (SquirixTransportException error) when (error.Status.IsRouteRefusal || error.Status.IsClockRefusal ||
+            error.StatusCode == CacheTransportStatusCode.ResourceExhausted ||
+            (error.StatusCode == CacheTransportStatusCode.Unavailable &&
+             (error.Status.Detail == ClusterNativeRedirect.Retry || error.Status.Detail == Frames.OwnerUnreachableDetail)))
+        {
+            refused = true;
+            throw;
+        }
+        finally
+        {
+            var (completion, end) = history.End();
+            history.RecordWrite(new RegisterWrite(key, value, start, end, acked)
+            {
+                Stamp = new RegisterStamp(client, id, invoke, completion, refused),
+            });
+        }
+    }
+
+    private static void Validate(RegisterHistory history, ICache<long> cache)
+    {
+        if (history.Namespace != null && (cache is not IIdentifiedCache<long> remote || remote.Namespace != history.Namespace))
+            throw new InvalidOperationException("Register namespace changed during capture.");
     }
 }

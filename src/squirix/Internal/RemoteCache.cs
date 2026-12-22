@@ -14,7 +14,7 @@ using Squirix.Transport.Wire;
 namespace Squirix.Internal;
 
 [Immutable]
-internal sealed class RemoteCache<T> : ICache<T>
+internal sealed class RemoteCache<T> : IIdentifiedCache<T>
 {
     private readonly string _cacheName;
     private readonly CoalescingCacheRpc _rpc;
@@ -134,10 +134,16 @@ internal sealed class RemoteCache<T> : ICache<T>
         return response.Found;
     }
 
-    public async Task SetAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)
+    public Task SetAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default) =>
+        SetWithIdentityAsync(key, value, options, string.Empty, cancellationToken);
+
+    public string Namespace => _cacheName;
+
+    public async Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, CancellationToken cancellationToken)
     {
         KeyInputValidator.Validate(key, nameof(key));
         var request = _rpc.ToSetEntryAsyncRequest(key, value);
+        request.OperationId = operationId;
         request.Entry = _rpc.WithExpiration(request.Entry, options);
 
         _ = await _rpc.ExecuteAsync(

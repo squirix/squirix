@@ -1,0 +1,141 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+from replay import digest, new_report, run_checker
+from run_batch import collect, EXITS, FAULTS, SCENARIOS
+
+SHA = "a" * 40
+
+
+def save(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(content), encoding="utf-8")
+
+
+def register(keys, namespace):
+    return dict(version=2, namespace=namespace, keys=keys, initial=0, scope="complete",
+                writes=[], reads=[], failedReadCalls=[], failedReads=0, eventCount=0)
+
+
+def add(history, key, identity, client, write=False, value=1):
+    n = history["eventCount"] + 1
+    history["eventCount"] += 2
+    stamp = [f"{client:032x}", f"018f643aa15d7000aadb{identity:04x}{n:08x}", n, n+1, "ok"]
+    if write:
+        history["writes"].append([key, value, n, n+1, True, stamp])
+    else:
+        history["reads"].append([key, n, n+1, value, stamp])
+
+
+def fixture(root, replicas):
+    for index, (folder, scenario) in enumerate(SCENARIOS.items(), 1):
+        nodes = list(range(replicas))
+        plan = [dict(kind=kind, nodes=nodes) for kind in sorted(FAULTS if index == 1 else EXITS)]
+        events = []
+        for step, item in enumerate(plan):
+            for phase in ("fault-start", "fault-active", "healed"):
+                event = dict(item, event=phase)
+                if item["kind"] in EXITS or item["kind"] == "pause":
+                    event.update(leader_before={"node": 1}, nodes=[1, 0, *nodes[2:]])
+                events.append(event)
+            keys = [f"step-{step}-{i}:{{key}}" for i in nodes]
+            identity = index * 10 + step
+            history = register(keys, "process-chaos")
+            for key in keys:
+                add(history, key, identity, 1, write=True)
+                add(history, key, identity, 10)
+            for i in nodes:
+                for key in keys:
+                    add(history, key, identity, i+2)
+            save(root / folder / "control" / f"{step}.history.json", history)
+        events.extend(dict(event=name) for name in ("register-writers-stopped", "full-cluster-restart", "passed"))
+        save(root / folder / "run.json", dict(seed=1478, commit=SHA, replicas=replicas,
+                                             scenario=scenario, schedule=plan, events=events))
+    if replicas == 3:
+        folder = root / "dynamic-handoff"
+        save(folder / "revision.json", dict(tested=SHA, runtime="linux", workload="dynamic-correctness-rf3-rf5"))
+        for rf in (3, 5):
+            name = f"{rf}-replicas-handoff"
+            keys = ["moving", "stationary"]
+            save(folder / (name + ".restart.json"), dict(seedless=True, startedNodes=rf+1))
+            save(folder / (name + ".fault.json"), dict(movingKey=keys[0], stationaryKey=keys[1]))
+            history = register(keys, "dynamic-history")
+            for key in keys:
+                add(history, key, rf, 1, write=True)
+                add(history, key, rf, 2)
+            save(folder / (name + ".before-restart.history.json"), dict(history, scope="prefix"))
+            for key in keys:
+                add(history, key, rf, 2)
+                add(history, key, rf, 1, write=True, value=2)
+                add(history, key, rf, 2, value=2)
+            save(folder / (name + ".history.json"), history)
+
+
+class BatchTests(unittest.TestCase):
+    def test_manifest_precedes_jvm_and_contains_every_raw_case_once(self):
+        for replicas, total in [(3, 22), (5, 20)]:
+            with self.subTest(replicas=replicas), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, replicas)
+                report = new_report()
+                inputs = collect(root, replicas, SHA, report)
+                output = root / "knossos"
+                output.mkdir()
+                args = SimpleNamespace(output=output, classpath_file=root / "missing")
+                with self.assertRaises(FileNotFoundError):
+                    run_checker(args, report, inputs)
+                self.assertEqual("BLOCKED", report["verdict"])
+                raw = (output / "cases.json").read_bytes()
+                self.assertEqual(digest(raw), report["manifestSha256"])
+                cases = json.loads(raw)
+                self.assertEqual(total, len(cases))
+                self.assertEqual(total, len({case["path"] for case in cases}))
+                self.assertEqual({"stale.control.json", "lost.control.json", "refusal-applied.control.json"},
+                                 {case["path"] for case in cases if not case["expected"]})
+                self.assertEqual(set(inputs), {(c["path"], (output / c["path"]).read_bytes()) for c in cases
+                                               if c["path"].endswith(".history.json")})
+                for case in cases:
+                    self.assertEqual(digest((output / case["path"]).read_bytes()), case["sha256"])
+
+    def test_corrupt_or_incomplete_evidence_is_blocked(self):
+        for filename, change in [
+            ("run/run.json", lambda r: r["schedule"].pop()),
+            ("leader-exit/run.json", lambda r: r["events"].pop()),
+            ("dns-loss/run.json", lambda r: r.update(scenario="leader-exit")),
+            ("dns-loss/run.json", lambda r: r.update(seed=0)),
+            ("run/run.json", lambda r: r.update(commit="b" * 40)),
+            ("run/run.json", lambda r: r["events"][0].update(nodes=[1, 1, 2])),
+            ("run/control/1.history.json", lambda r: r["reads"].pop()),
+            ("dynamic-handoff/5-replicas-handoff.before-restart.history.json", lambda r: r["writes"][0].__setitem__(1, 42)),
+            ("dynamic-handoff/3-replicas-handoff.history.json", lambda r: r["reads"].pop()),
+        ]:
+            with self.subTest(filename=filename), TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, 3)
+                path = root / filename
+                data = json.loads(path.read_bytes())
+                change(data)
+                save(path, data)
+                with self.assertRaises(ValueError):
+                    collect(root, 3, SHA, new_report())
+
+    def test_missing_or_extra_input_blocks_batch(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, 5)
+            folder = root / "run" / "control"
+            extra = folder / "9.history.json"
+            extra.write_bytes((folder / "0.history.json").read_bytes())
+            with self.assertRaises(ValueError):
+                collect(root, 5, SHA, new_report())
+            extra.unlink()
+            (folder / "0.history.json").unlink()
+            with self.assertRaises(ValueError):
+                collect(root, 5, SHA, new_report())
+
+
+if __name__ == "__main__":
+    unittest.main()

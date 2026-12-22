@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace Squirix.E2ETests.Fixtures;
+
+internal readonly record struct RegisterStamp(Guid Client, string Operation, long Invocation, long Completion, bool Refused);
 
 /// <summary>
 /// Records the calls on a set of single-writer registers and checks necessary conditions of linearizability on every read: one cache key
@@ -46,6 +49,34 @@ internal sealed class RegisterHistory
     private readonly List<RegisterRead> _failedReadCalls = [];
     private readonly List<RegisterWrite> _writes = [];
     private int _ambiguousWrites;
+    private readonly Dictionary<object, Guid> _clients = new(ReferenceEqualityComparer.Instance);
+    private long _events;
+
+    internal string? Namespace { get; init; }
+
+    internal string[] Keys { get; init; } = [];
+
+    internal long EventCount => Interlocked.Read(ref _events);
+
+    internal (Guid Client, long Invocation, long Start) Begin(object cache)
+    {
+        lock (_gate)
+        {
+            if (!_clients.TryGetValue(cache, out var id))
+            {
+                id = Guid.NewGuid();
+                _clients.Add(cache, id);
+            }
+
+            return (id, ++_events, Stopwatch.GetTimestamp());
+        }
+    }
+
+    internal (long Completion, long End) End()
+    {
+        lock (_gate)
+            return (++_events, Stopwatch.GetTimestamp());
+    }
 
     /// <summary>Gets the number of writes that failed, whose effect is ambiguous.</summary>
     internal int AmbiguousWrites
@@ -107,7 +138,30 @@ internal sealed class RegisterHistory
             reads = [.. _reads];
         }
 
-        return RegisterLinearizability.Check(writes, reads, cancellationToken);
+        return CheckCaptured(writes, reads, cancellationToken);
+    }
+
+    internal static List<string> CheckCaptured(RegisterWrite[] writes, RegisterRead[] reads, CancellationToken token)
+    {
+        // Keep original timestamps for latency and fault correlation. Both replayers use the
+        // same observer sequence, including distinct events sampled in one clock tick.
+        var eligible = 0;
+        foreach (var write in writes)
+        {
+            if (write.Stamp.Refused)
+                continue;
+            writes[eligible++] = write.Stamp.Invocation == 0 ? write :
+                write with { Start = write.Stamp.Invocation, End = write.Stamp.Completion };
+        }
+
+        for (var i = 0; i < reads.Length; i++)
+        {
+            var read = reads[i];
+            if (read.Stamp.Invocation != 0)
+                reads[i] = read with { Start = read.Stamp.Invocation, End = read.Stamp.Completion };
+        }
+
+        return RegisterLinearizability.Check(new ArraySegment<RegisterWrite>(writes, 0, eligible), reads, token);
     }
 
     /// <summary>Captures an atomic snapshot for a portable history artifact.</summary>
@@ -122,10 +176,11 @@ internal sealed class RegisterHistory
     /// <param name="key">The register key.</param>
     /// <param name="start">Invocation timestamp.</param>
     /// <param name="end">Failure timestamp.</param>
-    internal void RecordReadFailure(string key, long start, long end)
+    /// <param name="stamp">Logical call identity and monotonic observer order.</param>
+    internal void RecordReadFailure(string key, long start, long end, RegisterStamp stamp = default)
     {
         lock (_gate)
-            _failedReadCalls.Add(new RegisterRead(key, start, end, 0));
+            _failedReadCalls.Add(new RegisterRead(key, start, end, 0) { Stamp = stamp });
     }
 
     /// <summary>Counts the acknowledged writes and the successful reads that started at or after a point in time.</summary>

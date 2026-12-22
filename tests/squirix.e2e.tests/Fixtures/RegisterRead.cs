@@ -8,4 +8,7 @@ namespace Squirix.E2ETests.Fixtures;
 /// <param name="End">When the call returned, in <see cref="System.Diagnostics.Stopwatch" /> ticks.</param>
 /// <param name="Observed">The value seen; zero when the key was not found, which is the register before its first write.</param>
 [Immutable]
-internal readonly record struct RegisterRead(string Key, long Start, long End, long Observed);
+internal readonly record struct RegisterRead(string Key, long Start, long End, long Observed)
+{
+    internal RegisterStamp Stamp { get; init; }
+}

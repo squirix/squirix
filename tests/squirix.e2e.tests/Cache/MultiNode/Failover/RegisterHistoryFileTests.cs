@@ -13,6 +13,52 @@ namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 /// <summary>Saved history evidence preserves ambiguous outcomes, call intervals and consistency verdicts.</summary>
 public sealed class RegisterHistoryFileTests
 {
+    /// <summary>Equal clock samples retain causal order. A definite refusal cannot explain a later observation.</summary>
+    /// <param name="refused">The second write was definitely refused instead of losing the reply.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CapturedOutcomesKeepObserverOrder(bool refused, CancellationToken token)
+    {
+        var writer = new object();
+        var reader = new object();
+        var history = new RegisterHistory { Namespace = "control", Keys = ["key"] };
+        foreach (var value in new[] { 1, 2 })
+        {
+            var begin = history.Begin(writer);
+            var end = history.End();
+            history.RecordWrite(new RegisterWrite("key", value, 1, 1, value == 1)
+            {
+                Stamp = new RegisterStamp(begin.Client, Guid.CreateVersion7().ToString("N"), begin.Invocation, end.Completion, value == 2 && refused),
+            });
+        }
+
+        var call = history.Begin(reader);
+        var response = history.End();
+        history.RecordRead(new RegisterRead("key", 1, 1, 2)
+        {
+            Stamp = new RegisterStamp(call.Client, Guid.NewGuid().ToString("N"), call.Invocation, response.Completion, false),
+        });
+        var directory = Directory.CreateTempSubdirectory("squirix-register-");
+        try
+        {
+            var path = Path.Join(directory.FullName, "register.history.json");
+            await RegisterHistoryFile.SaveAsync(path, history, token);
+            using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(path, token));
+            var root = document.RootElement;
+            _ = await Assert.That(root.GetProperty("version").GetInt32()).IsEqualTo(2);
+            _ = await Assert.That(root.GetProperty("eventCount").GetInt64()).IsEqualTo(6L);
+            _ = await Assert.That(root.GetProperty("writes")[1][5][4].GetString()).IsEqualTo(refused ? "fail" : "info");
+            _ = await Assert.That((await RegisterHistoryFile.CheckAsync(path, token)).Count > 0).IsEqualTo(refused);
+            _ = await Assert.That(history.Check(token).Count > 0).IsEqualTo(refused);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     /// <summary>Cleanup preserves a controller failure, while independent workload cancellation still propagates.</summary>
     /// <param name="alreadyFailed">Whether a controller error is already propagating.</param>
     /// <param name="saveFails">Whether the history path has an absent parent directory.</param>

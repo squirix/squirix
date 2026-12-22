@@ -118,17 +118,25 @@ public sealed class SquirixClient : ISquirixClient
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
     [Immutable]
-    private sealed class InternalCache<T> : ICache<T>
+    private sealed class InternalCache<T> : IIdentifiedCache<T>
     {
-        private readonly ICache<T> _inner;
+        private readonly IIdentifiedCache<T> _inner;
         private readonly Action _throwIfDisposed;
 
-        internal InternalCache(Action throwIfDisposed, ICache<T> inner)
+        internal InternalCache(Action throwIfDisposed, IIdentifiedCache<T> inner)
         {
             ArgumentNullException.ThrowIfNull(throwIfDisposed);
             ArgumentNullException.ThrowIfNull(inner);
             _throwIfDisposed = throwIfDisposed;
             _inner = inner;
+        }
+
+        public string Namespace => _inner.Namespace;
+
+        public Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, CancellationToken cancellationToken)
+        {
+            _throwIfDisposed();
+            return _inner.SetWithIdentityAsync(key, value, options, operationId, cancellationToken);
         }
 
         public Task AddAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)

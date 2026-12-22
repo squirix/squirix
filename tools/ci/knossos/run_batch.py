@@ -1,0 +1,168 @@
+"""Reconcile the nightly schedule with full histories and run one offline Knossos JVM."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from history import require, unique_fields
+from replay import digest, new_report, run_checker
+
+EXITS = {"graceful-stop", "kill"}
+FAULTS = EXITS | {"pause", "partition", "bridge", "one-way", "latency", "clock", "disk-full"}
+SCENARIOS = {"run": "chaos", "leader-exit": "leader-exit", "dns-loss": "leader-dns-loss"}
+
+
+def parse(raw):
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+
+
+def schedule(run, replicas, revision, scenario):
+    require(run["commit"] == revision and run["scenario"] == scenario and
+            type(run["replicas"]) is int and run["replicas"] == replicas and type(run["seed"]) is int,
+            f"{scenario}: revision, scenario, replicas or seed mismatch")
+    plan = run["schedule"]
+    required = FAULTS if scenario == "chaos" else EXITS
+    require(len(plan) == len(required) and {item["kind"] for item in plan} == required,
+            f"{scenario}: incomplete fault plan")
+    events = run["events"]
+    phases = ("fault-start", "fault-active", "healed")
+    milestones = ("register-writers-stopped", "full-cluster-restart", "passed")
+    observed = [e for e in events if e["event"] in phases + milestones]
+    require([e["event"] for e in observed] == list(phases) * len(plan) + list(milestones)
+            and events[-1]["event"] == "passed" and not any(e["event"] == "failed" for e in events),
+            f"{scenario}: missing fault, recovery or completion event")
+    for i, step in enumerate(plan):
+        nodes = step["nodes"]
+        kind = step["kind"]
+        require(all(type(n) is int for n in nodes) and sorted(nodes) == list(range(replicas)),
+                f"{scenario}: invalid node order at step {i}")
+        # TargetLeaderAsync moves the observed leader to the front for these three faults.
+        for event in observed[3*i:3*i+3]:
+            target = nodes
+            if kind in EXITS or kind == "pause":
+                leader = event["leader_before"]["node"]
+                require(type(leader) is int and leader in nodes, "invalid leader before fault")
+                target = [leader] + [n for n in nodes if n != leader]
+            require(event["kind"] == kind and event["nodes"] == target == observed[3*i]["nodes"]
+                    and all(type(n) is int for n in event["nodes"]),
+                    f"{scenario}: observed fault differs from schedule at step {i}")
+    return plan
+
+
+def handoff(folder, replicas):
+    prefix = folder / f"{replicas}-replicas-handoff"
+    path = prefix.with_suffix(".history.json")
+    raw = path.read_bytes()
+    history = parse(raw)
+    before = parse(prefix.with_suffix(".before-restart.history.json").read_bytes())
+    restart = parse(prefix.with_suffix(".restart.json").read_bytes())
+    fault = parse(prefix.with_suffix(".fault.json").read_bytes())
+    require(restart["startedNodes"] == replicas + 1 and restart["seedless"] is True and
+            history["namespace"] == "dynamic-history" and history["keys"] == [fault["movingKey"], fault["stationaryKey"]],
+            f"RF{replicas}: wrong handoff history or restart")
+    require(before["scope"] == "prefix" and all(before[k] == history[k] for k in ("version", "namespace", "keys", "initial"))
+            and before["failedReads"] == len(before["failedReadCalls"]), "invalid pre-restart capture")
+    count = 0
+    for table in ("writes", "reads", "failedReadCalls"):
+        rows = before[table]
+        require(rows == history[table][:len(rows)] and all(row[-1][3] <= before["eventCount"] for row in rows),
+                "pre-restart operations diverged")
+        count += len(rows)
+    require(count * 2 == before["eventCount"] > 0, "incomplete pre-restart capture")
+    for key in history["keys"]:
+        for table in ("writes", "reads"):
+            require(any(row[0] == key and row[-1][4] == "ok" for row in before[table]), "missing pre-restart progress")
+        reads = [row for row in history["reads"] if row[0] == key and row[-1][2] > before["eventCount"]]
+        writes = [row for row in history["writes"] if row[0] == key and row[-1][2] > before["eventCount"]]
+        require(len(reads) == 2 and reads[0][3] > 0 and len(writes) == 1 and writes[0][4] is True
+                and reads[0][-1][3] < writes[0][-1][2] and writes[0][-1][3] < reads[1][-1][2]
+                and reads[1][3] == writes[0][1], "missing post-restart read, overwrite or readback")
+    return path, raw
+
+
+def collect(root, replicas, revision, report):
+    require(re.fullmatch("[0-9a-f]{40}", revision), "expected full revision SHA")
+    report.update(revision=revision, replicas=replicas, schedules={})
+    inputs = []
+    exits = None
+    for folder, scenario in SCENARIOS.items():
+        base = root / folder
+        raw = (base / "run.json").read_bytes()
+        run = parse(raw)
+        plan = schedule(run, replicas, revision, scenario)
+        report["schedules"][folder] = digest(raw)
+        if exits is None:
+            exits = [step for step in plan if step["kind"] in EXITS]
+            report["seed"] = run["seed"]
+        else:
+            require(plan == exits and run["seed"] == report["seed"], f"{scenario}: inconsistent replay seed or exit schedule")
+        control = base / "control"
+        paths = [control / f"{i}.history.json" for i in range(len(plan))]
+        require(set(control.rglob("*.history.json")) == set(paths), f"{scenario}: missing or unexpected history")
+        for index, path in enumerate(paths):
+            raw = path.read_bytes()
+            history = parse(raw)
+            keys = history["keys"]
+            require(history["namespace"] == "process-chaos" and len(keys) == replicas and
+                    all(key.startswith(f"step-{index}-{i}:") for i, key in enumerate(keys)),
+                    f"{scenario}: unexpected register set at step {index}")
+            # VerifyRestartAsync visits every endpoint and reads every key on a new cache handle.
+            # A final workload read cannot stand in for a missing recovery read.
+            tail = history["reads"][-replicas * replicas:]
+            last_write = max(row[-1][3] for row in history["writes"])
+            readers = set()
+            for offset in range(0, replicas * replicas, replicas):
+                group = tail[offset:offset + replicas]
+                require([row[0] for row in group] == keys and all(row[-1][2] > last_write for row in group)
+                        and len({row[-1][0] for row in group}) == 1, f"{scenario}: incomplete readback at step {index}")
+                readers.add(group[0][-1][0])
+            prior = {row[-1][0] for row in history["reads"][:-replicas * replicas]}
+            require(len(readers) == replicas and prior and readers.isdisjoint(prior),
+                    f"{scenario}: missing fresh post-restart readers at step {index}")
+            inputs.append((f"{folder}-{path.name}", raw))
+    if replicas == 3:
+        folder = root / "dynamic-handoff"
+        meta = parse((folder / "revision.json").read_bytes())
+        require(meta["tested"] == revision and meta["runtime"] == "linux" and
+                meta["workload"] == "dynamic-correctness-rf3-rf5", "wrong handoff revision or workload")
+        expected = {f"{rf}-replicas-handoff{suffix}.history.json" for rf in (3, 5) for suffix in ("", ".before-restart")}
+        require({p.relative_to(folder).as_posix() for p in folder.rglob("*.history.json")} == expected,
+                "missing or unexpected handoff history")
+        for rf in (3, 5):
+            path, raw = handoff(folder, rf)
+            inputs.append((path.name, raw))
+    else:
+        require(not any((root / "dynamic-handoff").rglob("*.history.json")), "unexpected handoff in RF5-only job")
+    require(len({digest(raw) for _, raw in inputs}) == len(inputs), "a real history was reused")
+    return inputs
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--replicas", type=int, choices=(3, 5), required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--classpath-file", type=Path, required=True)
+    parser.add_argument("--timeout", type=int, default=120)
+    args = parser.parse_args()
+    args.output = args.root / "knossos"
+    args.output.mkdir(exist_ok=False)
+    report = new_report()
+    try:
+        require(args.timeout > 0, "timeout must be positive")
+        inputs = collect(args.root, args.replicas, args.revision, report)
+        run_checker(args, report, inputs)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as failure:
+        report["error"] = str(failure)
+        print(failure, file=sys.stderr)
+        return 1
+    finally:
+        (args.output / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

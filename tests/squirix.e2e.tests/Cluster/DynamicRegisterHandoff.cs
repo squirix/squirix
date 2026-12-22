@@ -31,7 +31,7 @@ internal static class DynamicRegisterHandoff
         await using var writer = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         await using var reader = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var (writeCache, readCache, versioned, scan, atomic) = await PrepareClientsAsync(writer, reader, token);
-        var workload = new RegisterWorkload(writeCache, readCache, [Moving, Stationary]) { Pace = TimeSpan.FromMilliseconds(100) };
+        var workload = RegisterWorkload.Capture(writeCache, readCache, [Moving, Stationary]);
         var prefix = ResultPrefix(directory, processes.Length);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -58,7 +58,7 @@ internal static class DynamicRegisterHandoff
             await WaitForProgressAsync(workload.History, Stopwatch.GetTimestamp(), token);
             _ = done.TrySetResult();
             await running;
-            await RegisterHistoryFile.SaveAsync(prefix + ".before-restart.history.json", workload.History, token);
+            await RegisterHistoryFile.SaveAsync(prefix + ".before-restart.history.json", workload.History, token, complete: false);
             await DynamicHandoffTiming.SaveAsync(
                 prefix, workload.History, (workloadStarted, joinAt, timing.Cutover, timing.Fault, timing.Exited, timing.Recovered), (Moving, Stationary), token);
             await VerifyRestartAsync(
@@ -327,24 +327,18 @@ internal static class DynamicRegisterHandoff
     {
         var (group, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(candidate, register.Key, register.Placement.Epoch, token);
         _ = await Assert.That((group, epoch)).IsEqualTo(register.Placement);
-        var beforeRead = Stopwatch.GetTimestamp();
         var recovered = await Eventually.SucceedsAsync(
-            (Cache: client.Reader, register.Key),
-            static (state, stopping) => state.Cache.GetValueAsync(state.Key, stopping),
+            (Cache: client.Reader, register.Key, client.History),
+            static (state, stopping) => state.History.ReadRegisterAsync(state.Cache, state.Key, stopping),
             TimeSpan.FromSeconds(20),
             [],
             token);
         _ = await Assert.That(recovered.Found).IsTrue();
-        client.History.RecordRead(new RegisterRead(register.Key, beforeRead, Stopwatch.GetTimestamp(), recovered.Value));
 
         const long newValue = 1_000_000;
-        var beforeWrite = Stopwatch.GetTimestamp();
-        await client.Writer.SetAsync(register.Key, newValue, cancellationToken: token);
-        client.History.RecordWrite(new RegisterWrite(register.Key, newValue, beforeWrite, Stopwatch.GetTimestamp(), true));
-        var afterWrite = Stopwatch.GetTimestamp();
-        var fresh = await client.Reader.GetValueAsync(register.Key, token);
+        await client.History.WriteRegisterAsync(client.Writer, register.Key, newValue, token);
+        var fresh = await client.History.ReadRegisterAsync(client.Reader, register.Key, token);
         _ = await Assert.That((fresh.Found, fresh.Value)).IsEqualTo((true, newValue));
-        client.History.RecordRead(new RegisterRead(register.Key, afterWrite, Stopwatch.GetTimestamp(), fresh.Value));
     }
 
     private static string ResultPrefix(string directory, int replicas)
