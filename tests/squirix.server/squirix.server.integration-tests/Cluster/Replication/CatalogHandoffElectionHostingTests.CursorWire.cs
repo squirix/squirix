@@ -4,12 +4,16 @@ using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.ProtocolModel;
+using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
+using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
@@ -110,7 +114,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             using var channel = CreateBinaryChannel(leader.Address);
             var request = CreateRespWrite(key);
             request.Entry = new CacheEntryWire { Value = new CacheValue { BinaryValue = Encoding.UTF8.GetBytes(value) } };
-            var hint = new ClusterDirectHint(leader.Committer.GroupId, epoch, leader.Term);
+            var hint = DirectHint(leader, Cache, key, epoch);
             _ = await ExchangeAsync(channel, in hint, BinaryOperation.SetEntry, request, SetAsyncResponse.Parser, token);
         }
 
@@ -125,52 +129,76 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(reply).IsEqualTo(keys.RespValue);
         }
 
-        internal static async Task ReadPrefixAsync(Authority target, ulong epoch, string key, string value, bool asking, CancellationToken token)
+        internal static ClusterDirectHint DirectHint(Authority endpoint, string cache, string key, ulong epoch)
         {
-            await VerifyNativeValueAsync(target, epoch, key, value, asking, null, token);
-            await using var redis = await RespSocketProbe.ConnectAsync(RespEndpoint(target.App), token);
-            if (asking)
-                _ = await Assert.That(await redis.SendAsync(token, "ASKING")).IsEqualTo("+OK");
+            var state = endpoint.App.Services.Require<CatalogHostState>().Current!;
+            if (!NativeRangeAuthority.TryResolve(state, cache, key, out var owner))
+                throw new InvalidOperationException("The client probe requires published range ownership.");
 
-            _ = await Assert.That(await redis.SendAsync(token, "GET", key)).IsEqualTo(value);
+            var group = endpoint.Committer.GroupId;
+            if (owner.Placement.StorageId == group && owner.Parent.Epoch == epoch)
+                return owner.Hint(state.ClusterId, endpoint.Term);
+
+            // Probe the actual pending target or retired source, not a malformed stamp.
+            var id = Guid.ParseExact(group, "N");
+            var decisions = state.Ranges!.Metadata.Decisions;
+            for (int i = decisions.Length - 1; i >= 0; i--)
+            {
+                var change = decisions[i].Change;
+                if (!change.IsTransfer || decisions[i].Aborted)
+                    continue;
+                var parent = change.Parents[0];
+                if (parent.Epoch != epoch || owner.Hash < parent.Start || owner.Hash >= parent.End)
+                    continue;
+                var target = change.Successors[0].Owner == id;
+                if (!target && parent.Owner != id)
+                    continue;
+                return new ClusterDirectHint(group, epoch, endpoint.Term, target)
+                {
+                    Range = new NativeRangeStamp(state.ClusterId, parent.Id,
+                        target ? change.TargetConfiguration : change.SourceConfiguration,
+                        target ? change.Attempt : Guid.Empty, owner.Hash),
+                };
+            }
+
+            // A competing create can run before reservation. Only the assigned group may serve it.
+            return new ClusterDirectHint(group, epoch, endpoint.Term)
+            {
+                Range = new NativeRangeStamp(state.ClusterId, owner.Parent.Id,
+                    RangeDecisionLedger.Configuration(state, id), Guid.Empty, owner.Hash),
+            };
         }
 
         internal static Task VerifyFencedAsync((Authority Source, Authority Target) pair, ulong epoch, string[] keys, ClientHistory? history, CancellationToken token) =>
             Task.WhenAll(
                 VerifyRefusedAsync(pair.Source, epoch, keys, false, history, token),
                 VerifyRefusedAsync(pair.Target, epoch, keys, true, history, token),
-                VerifyRespRefusedAsync(pair.Source.App, keys, false, (history, pair.Source, epoch), token),
-                VerifyRespRefusedAsync(pair.Target.App, keys, true, (history, pair.Target, epoch), token));
+                VerifyRespRefusedAsync(pair.Source.App, keys, (history, pair.Source, epoch), token),
+                VerifyRespRefusedAsync(pair.Target.App, keys, (history, pair.Target, epoch), token));
 
         internal static async Task VerifyRefusedAsync(Authority endpoint, ulong epoch, string[] keys, bool asking, ClientHistory? history, CancellationToken token)
         {
             using var channel = CreateBinaryChannel(endpoint.Address);
-            var hint = new ClusterDirectHint(endpoint.Committer.GroupId, epoch, endpoint.Term) { Asking = asking };
             foreach (var key in keys)
             {
+                var hint = DirectHint(endpoint, Cache, key, epoch);
+                _ = await Assert.That(hint.Asking).IsEqualTo(asking);
                 var get = new GetValueAsyncRequest { CacheName = Cache, Key = key };
                 await VerifyNativeRefusalAsync(channel, hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, history?.Begin(endpoint, epoch, "Native", "GET", key), token);
                 await VerifyNativeRefusalAsync(channel, hint, BinaryOperation.SetEntry, CreateRespWrite(key), SetAsyncResponse.Parser, history?.Begin(endpoint, epoch, "Native", "SET", key), token);
             }
         }
 
-        internal static async Task VerifyRespRefusedAsync(ServerApplication app, string[] keys, bool asking, (ClientHistory? History, Authority Leader, ulong Epoch) trace, CancellationToken token)
+        internal static async Task VerifyRespRefusedAsync(ServerApplication app, string[] keys, (ClientHistory? History, Authority Leader, ulong Epoch) trace, CancellationToken token)
         {
             await using var endpoint = await RespSocketProbe.ConnectAsync(RespEndpoint(app), token);
             var read = new[] { "GET", string.Empty };
             var write = new[] { "SET", string.Empty, "forbidden-at-barrier" };
-            string[] allow = ["ASKING"];
             foreach (var key in keys)
             {
                 read[1] = key;
                 write[1] = key;
-                if (asking)
-                    _ = await Assert.That(await endpoint.SendAsync(token, allow)).IsEqualTo("+OK");
-
                 await VerifyRespRefusalAsync(trace.History?.Begin(trace.Leader, trace.Epoch, "RESP", "GET", key), endpoint.SendAsync(token, read));
-                if (asking)
-                    _ = await Assert.That(await endpoint.SendAsync(token, allow)).IsEqualTo("+OK");
-
                 await VerifyRespRefusalAsync(trace.History?.Begin(trace.Leader, trace.Epoch, "RESP", "SET", key), endpoint.SendAsync(token, write));
             }
         }
@@ -185,7 +213,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static async Task VerifyNativeValueAsync(Authority endpoint, ulong epoch, string key, string expected, bool asking, ClientHistory? history, CancellationToken token)
         {
             using var channel = CreateBinaryChannel(endpoint.Address);
-            var hint = new ClusterDirectHint(endpoint.Committer.GroupId, epoch, endpoint.Term) { Asking = asking };
+            var hint = DirectHint(endpoint, Cache, key, epoch);
+            _ = await Assert.That(hint.Asking).IsEqualTo(asking);
             var get = new GetValueAsyncRequest { CacheName = Cache, Key = key };
             var call = history?.Begin(endpoint, epoch, "Native", "GET", key);
             var answer = await ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
@@ -202,7 +231,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 _ = await ExchangeAsync(channel, in hint, operation, request, parser, token);
             }
-            catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+            catch (ServerCallException error) when (error.Message != ServerOpContract.CommitOutcomeUnknownDetail &&
+                error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
             {
                 call?.Complete("refused", error.StatusCode == FrameStatus.Unavailable ? nameof(FrameStatus.Unavailable) : nameof(FrameStatus.FailedPrecondition));
                 return;
@@ -214,9 +244,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private static async Task VerifyRespRefusalAsync(ClientHistory.Call? call, Task<string?> attempt)
         {
             var reply = await attempt;
-            _ = await Assert.That(reply?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true ||
-                                  reply?.StartsWith("-MOVED ", StringComparison.Ordinal) == true ||
-                                  reply?.StartsWith("-ASK ", StringComparison.Ordinal) == true).IsTrue().Because(reply ?? "<null>");
+            _ = await Assert.That(reply?.StartsWith("-TRYAGAIN ", StringComparison.Ordinal) == true).IsTrue().Because(reply ?? "<null>");
             call?.Complete("refused", reply);
         }
 

@@ -6,6 +6,8 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -37,17 +39,17 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
 
             internal async Task RunAsync(
-                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, CursorHandoff.PendingBatch first, CursorHandoff.PendingBatch second, Keys[] keys, SlotRangeTrace model, CancellationToken token)
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, ParallelBatch first, ParallelBatch second, Keys[] keys, SlotRangeTrace model, CancellationToken token)
             {
                 var (hosts, control) = cluster;
                 var intent = first.Intent;
-                var groups = (Source: intent.Source.ToString("N"), Target: intent.Target.ToString("N"));
+                var groups = (Source: intent.Parent.Owner.ToString("N"), Target: intent.Target.ToString("N"));
                 var pair = await CreateRace.FindAsync(hosts, groups, null, token);
                 var a = await SealAsync(metadata, first, token);
                 var b = await SealAsync(metadata, second, token);
                 _ = await Assert.That(a.Freeze).IsNotEqualTo(b.Freeze);
-                _ = await Assert.That(a.Ready).IsNotEqualTo(b.Ready);
-                _ = await Assert.That(a.ManifestDigest).IsNotEqualTo(b.ManifestDigest);
+                _ = await Assert.That(a.Position).IsNotEqualTo(b.Position);
+                _ = await Assert.That(a.Digest).IsNotEqualTo(b.Digest);
                 await _scenario.EvidenceAsync(metadata, "both-sealed", keys, model, token);
                 _ = await _scenario.ReplaceAsync(hosts, control, pair.Target, token);
                 metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
@@ -55,70 +57,71 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await _scenario.DecideAsync(metadata, first, model, keys, token);
                 pair = await CreateRace.FindAsync(hosts, groups, null, token);
                 await RejectMixedAsync(metadata, pair, first, (a, b), keys[0], token);
-                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[1]), keys[1].History, token);
+                await CursorWire.VerifyFencedAsync(pair, intent.Parent.Epoch, ProbeKeys(keys[1]), keys[1].History, token);
                 await _scenario.EvidenceAsync(metadata, "mixed-proofs-refused", keys, model, token);
                 await _scenario.PublishAsync(metadata, first, model, keys, token);
-                await VerifyActiveAsync(pair, keys[0], intent.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[0], "target-ack"), keys[0].History, token);
+                await VerifyActiveAsync(pair, keys[0], intent.Parent.Epoch, "before", token);
+                await CursorWire.WriteAsync(pair.Target, intent.Parent.Epoch + 1, Values(keys[0], "target-ack"), keys[0].History, token);
                 await _scenario.DecideAsync(metadata, second, model, keys, token);
                 await RejectMixedAsync(metadata, pair, second, (b, a), keys[1], token);
                 await _scenario.EvidenceAsync(metadata, "stale-proofs-refused", keys, model, token);
                 await _scenario.PublishAsync(metadata, second, model, keys, token);
-                await VerifyActiveAsync(pair, keys[1], intent.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[1], "target-ack"), keys[1].History, token);
-                await CursorWire.WriteAsync(pair.Source, intent.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
+                await VerifyActiveAsync(pair, keys[1], intent.Parent.Epoch, "before", token);
+                await CursorWire.WriteAsync(pair.Target, intent.Parent.Epoch + 1, Values(keys[1], "target-ack"), keys[1].History, token);
+                await CursorWire.WriteAsync(pair.Source, keys[2].Route.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
                 var revision = metadata.App.Services.Require<CatalogHostState>().Current!.Revision;
-                await _scenario.ColdRestartAsync(cluster, revision, groups, keys, model, intent.Epoch, token);
+                await _scenario.ColdRestartAsync(cluster, revision, groups, keys, model, intent.Parent.Epoch, token);
             }
 
-            private static async Task<CatalogTransferDecision> SealAsync(Authority metadata, CursorHandoff.PendingBatch pending, CancellationToken token)
+            private static async Task<RangeTransferRecord> SealAsync(Authority metadata, ParallelBatch pending, CancellationToken token)
             {
-                var freeze = await CursorWire.SendPeerAsync(metadata, pending, HandoffPeerStep.Freeze, token);
-                var source = await CursorWire.SendPeerAsync(metadata, pending, HandoffPeerStep.Capture, token, freeze.Position);
-                _ = await Assert.That(source.Chunks).IsEqualTo(1);
-                var chunk = await CursorWire.SendPeerAsync(metadata, pending, HandoffPeerStep.ReadChunk, token, source: source);
-                _ = await CursorWire.SendPeerAsync(metadata, pending, HandoffPeerStep.StageChunk, token, freeze.Position, bytes: chunk.Bytes);
-                var target = await CursorWire.SendPeerAsync(metadata, pending, HandoffPeerStep.SealTarget, token, source: source);
+                var freeze = await FreezeAsync(metadata, pending, token);
+                var target = await AdvanceAsync(metadata, pending, CursorHandoff.CursorCut.Sealed, token);
+                _ = await Assert.That(target!.Sequence).IsEqualTo(1);
                 _ = await Assert.That(target.Freeze).IsEqualTo(freeze.Position);
-                _ = await Assert.That(target.Digest).IsEqualTo(source.Digest);
-                return new CatalogTransferDecision(freeze.Position!.Value, target.Ready!.Value, target.Digest!);
+                _ = await Assert.That(target.Identity).IsEqualTo(pending.Intent);
+                _ = await Assert.That(target.Seal).IsEqualTo(target.Position);
+                var services = metadata.App.Services;
+                var peers = ConnectParticipants(services).RangePeers(services.Require<CatalogHostState>(), services.Require<ReplicaGroupCommitters>(), null);
+                await using var stream = await peers.ExportAsync(freeze, token);
+                var source = await RangeTransferChunks.SendAsync(freeze, stream, stream.Length,
+                    static (_, _, _, _) => ValueTask.CompletedTask, token);
+                _ = await Assert.That((target.Sequence, target.Digest)).IsEqualTo((source.Count, source.Digest));
+                return target;
             }
 
             private static async Task RejectMixedAsync(
-                Authority metadata, (Authority Source, Authority Target) pair, CursorHandoff.PendingBatch pending, (CatalogTransferDecision Own, CatalogTransferDecision Other) proofs, Keys key, CancellationToken token)
+                Authority metadata, (Authority Source, Authority Target) pair, ParallelBatch pending, (RangeTransferRecord Own, RangeTransferRecord Other) proofs, Keys key, CancellationToken token)
             {
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 var view = catalog.Current!;
-                var batch = CatalogTransferLedger.Find(view.Transfers, key.Slot)!.Batch!;
+                var batch = RangeHandoffProof.Find(view, pending.Intent)!;
                 var (own, other) = proofs;
-                _ = await Assert.That(batch.Decision).IsEqualTo(own);
+                _ = await Assert.That(batch.Decision).IsGreaterThan(0UL);
+                _ = await Assert.That((batch.Barrier!.Value, batch.Ready!.Value, batch.Digest)).IsEqualTo((own.Freeze, own.Position, own.Digest));
                 await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
-                var handler = pair.Target.App.Services.Require<IHandoffPeerHandler>();
-                CatalogTransferDecision[] mixed =
+                var handler = (IRangeHandoffHandler)pair.Target.App.Services.Require<IHandoffPeerHandler>();
+                RangeTransferRecord[] mixed =
                 [
                     own with { Freeze = other.Freeze },
-                    own with { Ready = other.Ready },
-                    own with { ManifestDigest = other.ManifestDigest },
+                    own with { Position = other.Position },
+                    own with { Digest = other.Digest },
                     other,
                 ];
                 foreach (var proof in mixed)
                 {
-                    var request = new HandoffPeerRequest
+                    var record = new RangeTransferRecord(pending.Intent, default, RangeTransferStep.Activate,
+                        proof.Freeze, 1, proof.Digest, Seal: proof.Position, Decision: new(batch.Decision, batch.DecisionTerm));
+                    var request = new RangePeerFrame
                     {
-                        Cluster = view.ClusterId,
-                        Intent = pending.Intent,
-                        Step = HandoffPeerStep.Activate,
-                        Freeze = proof.Freeze,
-                        Ready = proof.Ready,
-                        Digest = proof.ManifestDigest,
-                        Sequence = 1,
-                        Decision = batch.DecisionIndex,
+                        Action = RangePeerAction.Append, Identity = pending.Intent, Group = pending.Intent.Target, Record = record, Term = pair.Target.Term,
                     };
-                    _ = await Assert.That(await handler.ExecuteAsync(catalog.LocalNodeId, request, token)).IsNull();
-                    await CursorWire.VerifyFencedAsync(pair, pending.Intent.Epoch, ProbeKeys(key), key.History, token);
+                    _ = await Assert.That(request.IsRequest()).IsTrue();
+                    _ = await Assert.That(await handler.ExecuteRangeAsync(catalog.LocalNodeId, request, token)).IsNull();
+                    await CursorWire.VerifyFencedAsync(pair, pending.Intent.Parent.Epoch, ProbeKeys(key), key.History, token);
                 }
 
-                _ = await Assert.That(CatalogTransferLedger.Find(catalog.Current!.Transfers, key.Slot)!.Batch).IsEqualTo(batch);
+                _ = await Assert.That(RangeHandoffProof.Find(catalog.Current!, pending.Intent)).IsEqualTo(batch);
             }
         }
     }

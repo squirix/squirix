@@ -124,7 +124,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         var voters = new CatalogNodeIdentity[replicas];
         for (var i = 0; i < voters.Length; i++)
             voters[i] = Voter(peers[i], i + 1);
-        var manifest = cursor != CursorSchedule.None
+        var manifest = cursor != CursorSchedule.None || restart == RestartPoint.SealingLeader || apply != null
             ? RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)], replicas,
                 [.. voters.AsSpan(GenesisManifest.MetadataVoters)])
             : new GenesisManifest(1, Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)])
@@ -1158,12 +1158,11 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
 
         internal static Task VerifyAsync(
             (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string tag, CancellationToken token) =>
-            VerifyAsync(pair, route, expected, tag, null, token);
+            VerifyAsync(pair, route, expected, route.Phase + tag, null, token);
 
         internal static async Task VerifyAsync(
-            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string tag, ClientHistory? history, CancellationToken token)
+            (Authority Source, Authority Target) pair, (string Phase, ulong SourceEpoch, ulong TargetEpoch) route, (bool? Source, bool? Target) expected, string key, ClientHistory? history, CancellationToken token)
         {
-            var key = route.Phase + tag;
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var source = AddAsync(pair.Source, (key, route.SourceEpoch, "source"), gate.Task, history, token);
             var target = AddAsync(pair.Target, (key, route.TargetEpoch, "target"), gate.Task, history, token);
@@ -1220,7 +1219,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
             var direct = new ClusterDirectCall
             {
                 Operation = BinaryOperation.TryAddEntry,
-                Hint = new ClusterDirectHint(authority.Committer.GroupId, write.Epoch, authority.Term),
+                Hint = CursorWire.DirectHint(authority, CacheName, write.Key, write.Epoch),
                 PayloadMessage = add,
             };
 
@@ -1232,7 +1231,8 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 call?.Complete(response.Added ? "ack" : "exists", write.Value);
                 return response.Added;
             }
-            catch (ServerCallException error) when (error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+            catch (ServerCallException error) when (error.Message != ServerOpContract.CommitOutcomeUnknownDetail &&
+                error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
             {
                 call?.Complete("refused");
                 return null;

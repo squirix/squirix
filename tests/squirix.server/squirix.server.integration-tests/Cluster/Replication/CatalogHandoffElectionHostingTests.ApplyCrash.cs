@@ -1,20 +1,21 @@
 using System;
-using System.IO;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster.Dynamic;
+using Squirix.Networking.Scurry;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
-using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
-using Squirix.Server.Utils;
+using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
+using static Squirix.Server.IntegrationTests.Cluster.Replication.CatalogElectionHostingTests;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -30,33 +31,46 @@ public sealed partial class CatalogHandoffElectionHostingTests
     {
         internal static partial class ProcessCrash
         {
-            private const string SecondKey = "second" + Tag;
-
             private static async Task InterruptAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
             {
-                var paused = await PauseAsync(hosts, true, token, SecondKey);
-                var claim = paused.Claim;
-                var target = await FindLeaderAsync(hosts, claim.Target.ToString("N"), null, token);
+                var (metadata, target, id) = await DecideAsync(hosts, true, token);
+                var catalog = target.App.Services.Require<CatalogHostState>();
+                var claim = Decision(catalog.Current!);
                 var group = target.Committer.GroupId;
-                var gate = ThrowHelper.Required(target.App.Services.Require<ICacheMutationOperations<StoredValue>>() as ApplyGate, "Missing activation gate.");
-                gate.Target = claim.Target;
-                var activation = Task.Run(() => ActivateOnlyAsync(hosts, paused, token), token);
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var participant = (RangeParticipant)target.Committer.Applier.RangeParticipant!;
+                participant.ItemApplied = async stopping =>
+                {
+                    stopping.ThrowIfCancellationRequested();
+                    _ = entered.TrySetResult();
+                    await release.Task.WaitAsync(token);
+                };
+
+                var activation = Task.Run(() => CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Confirmed, token), token);
                 try
                 {
-                    var first = await Task.WhenAny(gate.Pending.Task, activation).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
+                    var first = await Task.WhenAny(entered.Task, activation).WaitAsync(TimeSpan.FromSeconds(20), TimeProvider.System, token);
                     await first;
                     _ = await Assert.That(activation.IsCompleted).IsFalse();
-                    var pending = await gate.Pending.Task;
-                    var applied = string.Equals(pending, Key, StringComparison.Ordinal) ? SecondKey : Key;
-                    var origin = await VerifyPrefixAsync(target.App, claim, applied, pending, token);
+                    var (origin, pending) = await VerifyPrefixAsync(target.App, id, token);
                     _ = await Assert.That(target.Committer.Registry.TryGetLog(group, out var log)).IsTrue();
                     var status = await log!.GetStatusAsync(token);
-                    var stage = (await log.ReadTargetStageAsync(claim.Slot, status.CommitIndex, token))!;
-                    _ = await Assert.That(stage.ActivationDecisionIndex).IsEqualTo(claim.Batch!.DecisionIndex);
-                    _ = await Assert.That(stage.LastPosition.Index).IsEqualTo(origin.Index);
+                    _ = await Assert.That(status.CommitIndex).IsGreaterThanOrEqualTo(origin.Index);
+                    var entries = await log.GetCommittedEntriesAsync(origin.Index - 1, 1, token);
+                    _ = await Assert.That(entries.Count).IsEqualTo(1);
+                    var record = RangeTransferRecord.Decode(entries[0].Payload.Span);
+                    _ = await Assert.That(record.Step).IsEqualTo(RangeTransferStep.Activate);
+                    _ = await Assert.That(record.Identity).IsEqualTo(id);
+                    _ = await Assert.That(record.Decision).IsEqualTo(new HandoffLogPosition(claim.Decision, claim.DecisionTerm));
+                    _ = await Assert.That(record.Position).IsEqualTo(new HandoffLogPosition(origin.Index, entries[0].Term));
                     _ = await Assert.That(status.LastAppliedIndex).IsLessThan(origin.Index);
                     _ = await Assert.That(target.Committer.Applier.AppliedIndex).IsLessThan(origin.Index);
-                    var read = DynamicMinorityNativeProbe.VerifyAsync(target.Address, (group, claim.Epoch, target.Term), "default", [pending], token);
+                    var hint = new ClusterDirectHint(group, id.Parent.Epoch, target.Term, true)
+                    {
+                        Range = new NativeRangeStamp(id.Cluster, id.Parent.Id, id.TargetConfiguration, id.Attempt, RangePartitioner.Hash(pending)),
+                    };
+                    var read = DynamicMinorityNativeProbe.VerifyAsync(target.Address, hint, Cache, [pending], token);
                     var snapshot = await log.CaptureSnapshotAsync(token);
                     if (snapshot.Outcome == GroupSnapshotCaptureOutcome.Captured)
                         _ = await Assert.That(snapshot.Snapshot.LastIncludedIndex).IsLessThan(origin.Index);
@@ -64,78 +78,33 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     await read;
                     _ = await Assert.That(activation.IsCompleted).IsFalse();
                     _ = await Assert.That(target.Committer.Applier.AppliedIndex).IsLessThan(origin.Index);
-                    var view = target.App.Services.Require<CatalogHostState>().Current!;
-                    _ = await Assert.That(view.Transfers[0]).IsEqualTo(claim);
-                    var packed = Convert.ToBase64String(CatalogCheckpointStore.Pack(view));
-                    var marker = $"{Marker}{paused.Term}|{origin.Index},{stage.LastPosition.Term}|{packed}";
-                    await using var output = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
-                    await output.WriteLineAsync(marker.AsMemory(), token);
+                    var view = catalog.Current!;
+                    _ = await Assert.That(Decision(view)).IsEqualTo(claim);
+                    var position = string.Create(CultureInfo.InvariantCulture, $"{origin.Index},{record.Position.Term}");
+                    await SignalAsync(metadata.Term, position, view, token);
                     await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
                 }
                 finally
                 {
-                    gate.Resume.Set();
-                    _ = await activation;
+                    participant.ItemApplied = null;
+                    _ = release.TrySetResult();
+                    await activation;
                 }
             }
 
-            private static async Task<ReplicaEntryOrigin> VerifyPrefixAsync(
-                ServerApplication app, CatalogTransferClaim claim, string applied, string pending, CancellationToken token)
+            private static async Task<(ReplicaEntryOrigin Origin, string Pending)> VerifyPrefixAsync(
+                ServerApplication app, RangeTransferIdentity id, CancellationToken token)
             {
                 var cache = app.Services.Require<ICacheRawReader<StoredValue>>();
-                var origin = cache.GetEntryRaw(new CacheKey("default", applied), token)!.ReplicaOrigin;
-                _ = await Assert.That(origin.Group).IsEqualTo(claim.Target);
-                _ = await Assert.That(cache.GetEntryRaw(new CacheKey("default", pending), token)!.ReplicaOrigin.Group).IsEqualTo(claim.Source);
-                return origin;
-            }
-
-            private sealed record ApplyGate(ICacheMutationOperations<StoredValue> Inner) : ICacheMutationOperations<StoredValue>
-            {
-                private int _writes;
-
-                internal Guid Target { get; set; }
-
-                internal TaskCompletionSource<string> Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-                internal ManualResetEventSlim Resume { get; } = new();
-
-                public void Set(CacheKey key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, int? encodedLength = null)
-                {
-                    if (Target != Guid.Empty && entry.ReplicaOrigin.Group == Target && Interlocked.Increment(ref _writes) == 2)
-                    {
-                        Pending.SetResult(key.Key);
-                        if (!Resume.Wait(TimeSpan.FromSeconds(35), cancellationToken))
-                            throw new TimeoutException();
-                    }
-
-                    Inner.Set(key, entry, cancellationToken, encodedLength);
-                }
-
-                public bool Remove(CacheKey key, CancellationToken cancellationToken) => Inner.Remove(key, cancellationToken);
-
-                public bool RemoveExpiration(CacheKey key, CancellationToken cancellationToken) => Inner.RemoveExpiration(key, cancellationToken);
-
-                public bool Touch(CacheKey key, TimeSpan expiration, CancellationToken cancellationToken) => Inner.Touch(key, expiration, cancellationToken);
-
-                public bool TryAdd(CacheKey key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken, int? encodedLength = null) =>
-                    Inner.TryAdd(key, entry, cancellationToken, encodedLength);
-
-                public bool TryReplace(CacheKey key, NodeCacheEntry<StoredValue> entry, CancellationToken cancellationToken) =>
-                    Inner.TryReplace(key, entry, cancellationToken);
-
-                public bool Update(CacheKey key, StoredValue value, CancellationToken cancellationToken) => Inner.Update(key, value, cancellationToken);
-
-                internal static void Attach(TestServiceCollection services)
-                {
-                    ManualWorker.Suppress<CatalogHandoffWorker>(services);
-                    var index = services.FindIndex(static entry => entry.ServiceType == typeof(ICacheMutationOperations<StoredValue>));
-                    var registration = services[index];
-                    var factory = registration.ImplementationFactory!;
-                    services[index] = registration with
-                    {
-                        ImplementationFactory = provider => new ApplyGate(ThrowHelper.Required(factory(provider) as ICacheMutationOperations<StoredValue>, "Missing mutation service.")),
-                    };
-                }
+                var second = KeyInRange(id.Parent, "second");
+                var left = cache.GetEntryRaw(new CacheKey(Cache, Primary), token)!.ReplicaOrigin;
+                var right = cache.GetEntryRaw(new CacheKey(Cache, second), token)!.ReplicaOrigin;
+                var firstMoved = left.Group == id.Target;
+                var moved = firstMoved ? left : right;
+                var pending = firstMoved ? right : left;
+                _ = await Assert.That(moved.Group).IsEqualTo(id.Target);
+                _ = await Assert.That(pending.Group).IsEqualTo(id.Parent.Owner);
+                return (moved, firstMoved ? second : Primary);
             }
         }
     }

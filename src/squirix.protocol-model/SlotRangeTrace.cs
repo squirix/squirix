@@ -39,6 +39,15 @@ public sealed partial class SlotRangeTrace
                 return false;
         }
 
+        return ReserveRange(start, end, source, target, epoch, claim);
+    }
+
+    /// <summary>Reserve disjoint range ordinals even when another range shares the same participant groups.</summary>
+    public bool ReserveRange(int start, int end, Guid source, Guid target, ulong epoch, ulong claim)
+    {
+        if (start >= end || source == target || source == Guid.Empty || target == Guid.Empty || claim == 0)
+            return false;
+
         for (var slot = start; slot < end; slot++)
         {
             if (!_slots.TryGetValue(slot, out var current) || current.Owner != source || current.Epoch != epoch || current.Claim != 0)

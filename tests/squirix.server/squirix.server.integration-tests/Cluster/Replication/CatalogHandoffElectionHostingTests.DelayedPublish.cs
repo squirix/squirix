@@ -41,33 +41,33 @@ public sealed partial class CatalogHandoffElectionHostingTests
             internal static async Task RunAsync(
                 ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
                 Authority metadata,
-                (CursorHandoff.PendingBatch Late, CursorHandoff.PendingBatch Early) batches,
+                (ParallelBatch Late, ParallelBatch Early) batches,
                 Keys[] keys,
                 SlotRangeTrace model,
                 ParallelSlots scenario,
                 CancellationToken token)
             {
                 var (late, early) = batches;
-                var held = keys[0].Slot == late.Intent.Slot ? keys[0] : keys[1];
-                var sibling = keys[0].Slot == early.Intent.Slot ? keys[0] : keys[1];
-                var groups = (Source: late.Intent.Source.ToString("N"), Target: late.Intent.Target.ToString("N"));
+                var held = keys[0].Slot == late.Slot ? keys[0] : keys[1];
+                var sibling = keys[0].Slot == early.Slot ? keys[0] : keys[1];
+                var groups = (Source: late.Intent.Parent.Owner.ToString("N"), Target: late.Intent.Target.ToString("N"));
                 var pair = await CreateRace.FindAsync(cluster.Hosts, groups, null, token);
                 var prepared = pair.Target.Committer.Applier.AppliedIndex;
                 await scenario.DecideAsync(metadata, late, model, keys, token);
                 var pending = metadata.App.Services.Require<CatalogHostState>().Current!;
-                var decision = CatalogTransferLedger.Find(pending.Transfers, held.Slot)!.Batch!.Decision!;
-                _ = await Assert.That(decision.Ready.Index).IsGreaterThan(prepared);
+                var decision = RangeHandoffProof.Find(pending, late.Intent)!;
+                _ = await Assert.That(decision.Ready!.Value.Index).IsGreaterThan(prepared);
                 await scenario.FinishAsync(metadata, early, model, keys, token);
-                await VerifyActiveAsync(pair, sibling, early.Intent.Epoch, "before", token);
-                await CursorWire.VerifyFencedAsync(pair, late.Intent.Epoch, ProbeKeys(held), held.History, token);
+                await VerifyActiveAsync(pair, sibling, early.Intent.Parent.Epoch, "before", token);
+                await CursorWire.VerifyFencedAsync(pair, late.Intent.Parent.Epoch, ProbeKeys(held), held.History, token);
 
-                var stationary = pending.Slots!.Find(keys[2].Slot);
-                _ = await Assert.That(stationary.GroupId).IsEqualTo(late.Intent.Target);
+                var stationary = keys[2].Route;
+                _ = await Assert.That(stationary.Owner).IsEqualTo(late.Intent.Target);
                 var writes = await Task.WhenAll(
-                    WriteAsync(pair.Target, sibling, early.Intent.Epoch + 1, "sibling-ack", token),
+                    WriteAsync(pair.Target, sibling, early.Intent.Parent.Epoch + 1, "sibling-ack", token),
                     WriteAsync(pair.Target, keys[2], stationary.Epoch, "independent-ack", token));
                 await VerifyWritesAsync(pair.Target, writes, token);
-                var before = await VerifyPendingAsync(pair.Target, held.Slot, decision.Ready, writes, token);
+                var before = await VerifyPendingAsync(pair.Target, late.Intent, decision.Ready.Value, writes, token);
                 await scenario.EvidenceAsync(metadata, "neighbor-writes-before-publication", keys, model, token);
 
                 await scenario.PublishAsync(metadata, late, model, keys, token);
@@ -77,20 +77,20 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var successor = await scenario.ReplaceAsync(cluster.Hosts, cluster.Control, pair.Target, token);
                 var trace = $"delayed slot={held.Slot} sibling={sibling.Slot} target={groups.Target} prior={prepared} ready={decision.Ready} writes={before} published={published}";
                 await Console.Out.WriteLineAsync(trace.AsMemory(), token);
-                await VerifyRecoveredAsync(cluster.Hosts, successor, (held, late.Intent.Epoch + 1, revision), writes, (scenario, keys, model), "after-election", token);
+                await VerifyRecoveredAsync(cluster.Hosts, successor, (held, late.Intent.Parent.Epoch + 1, revision), writes, (scenario, keys, model), "after-election", token);
                 await cluster.Control.RestartWithoutGenesisAsync(token);
                 var restored = await FindLeaderAsync(cluster.Hosts, groups.Target, null, token, TimeSpan.FromSeconds(40));
-                await VerifyRecoveredAsync(cluster.Hosts, restored, (held, late.Intent.Epoch + 1, revision), writes, (scenario, keys, model), "after-restart", token);
+                await VerifyRecoveredAsync(cluster.Hosts, restored, (held, late.Intent.Parent.Epoch + 1, revision), writes, (scenario, keys, model), "after-restart", token);
             }
 
-            private static async Task<ulong> VerifyPendingAsync(Authority leader, int slot, HandoffLogPosition ready, Receipt[] writes, CancellationToken token)
+            private static async Task<ulong> VerifyPendingAsync(Authority leader, RangeTransferIdentity intent, HandoffLogPosition ready, Receipt[] writes, CancellationToken token)
             {
                 var committer = leader.Committer;
                 var applied = committer.Applier.AppliedIndex;
-                _ = await Assert.That(committer.Registry.TryGetLog(committer.GroupId, out var log)).IsTrue();
-                var stage = await log!.ReadTargetStageAsync(slot, applied, token);
-                _ = await Assert.That(stage?.Ready).IsEqualTo(ready);
-                _ = await Assert.That(stage!.IsTerminal).IsFalse();
+                var stage = committer.Applier.RangePrefix!.ForkReplay().Latest(intent.Attempt);
+                _ = await Assert.That(stage?.Identity).IsEqualTo(intent);
+                _ = await Assert.That(stage!.Step).IsEqualTo(RangeTransferStep.Seal);
+                _ = await Assert.That(stage.Position).IsEqualTo(ready);
                 foreach (var write in writes)
                 {
                     var index = write.Outcome.LogIndex;

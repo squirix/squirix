@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
+using Squirix.Server.Cluster.Replication;
 using Squirix.Server.Composition;
 using Squirix.Server.Core;
 using Squirix.Server.Node.Hosting;
@@ -25,8 +26,8 @@ namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
 public sealed partial class CatalogHandoffElectionHostingTests
 {
-    /// <summary>Stops one target leader at each boundary of two entries and three operation receipts.</summary>
-    /// <param name="prefix">Number of completed image items.</param>
+    /// <summary>Stops one target leader around receipt import, both key writes and applied-prefix publication.</summary>
+    /// <param name="prefix">Interruption point in the activation sequence.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Arguments(1)]
@@ -38,8 +39,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
     public Task TargetVoterStopsDuringApply(int prefix, CancellationToken token) =>
         FullRestart.RunInterruptedApplyAsync(3, prefix, token);
 
-    /// <summary>Stops one target leader at each boundary of two entries and three operation receipts.</summary>
-    /// <param name="prefix">Number of completed image items.</param>
+    /// <summary>Stops one target leader around receipt import, both key writes and applied-prefix publication.</summary>
+    /// <param name="prefix">Interruption point in the activation sequence.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Arguments(1)]
@@ -81,14 +82,19 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 Key = Key,
                 Entry = new CacheEntryWire { Value = new CacheValue { StringValue = DeclinedValue } },
             };
-            var paused = await PauseAsync(hosts, true, token, "second" + Tag, declined);
-            var claim = paused.Claim;
+            var claim = await DecideImageAsync(hosts, declined, token);
             var target = await FindLeaderAsync(hosts, claim.Target.ToString("N"), null, token);
             var group = target.Committer.GroupId;
             var stationary = await SeedControlAsync(hosts, claim, token);
             var receipts = await ReadReceiptsAsync(target, claim, declined.OperationId, token);
             var gate = new ItemGate(prefix);
-            target.Committer.Applier.TargetActivation!.ItemApplied = gate.ObserveAsync;
+            var participant = (RangeParticipant)target.Committer.Applier.RangeParticipant!;
+            // Receipts are imported as one immutable image. Exercise both sides of that change,
+            // each of the two physical writes and the final cut before publishing the applied prefix.
+            participant.BeforeImport = gate.ObserveAsync;
+            participant.AfterImport = gate.ObserveAsync;
+            participant.ItemApplied = gate.ObserveAsync;
+            participant.BeforeApplied = gate.ObserveAsync;
             start.SetResult();
             var position = await StopApplyingAsync(target, claim, gate, token);
             var live = Array.FindAll(hosts, host => host.App != target.App);
@@ -106,77 +112,113 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(successor.Term).IsGreaterThan(target.Term);
             var state = successor.App.Services.Require<CatalogHostState>();
             await (state, claim).WaitUntilAsync(
-                static pair => pair.state.Current is { Slots: { } slots } view && slots.Find(pair.claim.Slot).GroupId == pair.claim.Target &&
-                               CatalogTransferLedger.Find(view.Transfers, pair.claim.Slot) == null,
+                static pair => RangeHandoffProof.Find(pair.state.Current, pair.claim) is { Released: > 0, Aborted: false },
                 TimeSpan.FromSeconds(15),
                 TimeProvider.System,
                 token);
-            _ = await Assert.That(state.Current!.Slots!.Find(claim.Slot).Epoch).IsEqualTo(claim.Epoch + 1);
-            await VerifyReceiptsAsync(successor, receipts, position, token);
+            var published = RangeHandoffProof.Find(state.Current, claim)!;
+            _ = await Assert.That(published.Applied).IsEqualTo(position);
+            _ = await Assert.That(published.Change.Successors[0].Epoch).IsEqualTo(claim.Parent.Epoch + 1);
+            await VerifyReceiptsAsync(successor, claim, receipts, position, token);
             await VerifyValueAsync(successor.Address, Key, "catalog-ready", token);
-            await VerifyValueAsync(successor.Address, "second" + Tag, "second-confirmed", token);
+            await VerifyValueAsync(successor.Address, Second(claim), "second-confirmed", token);
             await control.RestartAsync(target.Address, token);
             var (restarted, _) = Array.Find(hosts, host => host.Address == target.Address);
             var catalog = restarted.Services.Require<CatalogHostState>();
-            await (catalog, state.Current.Revision).WaitUntilAsync(static pair => pair.catalog.Current?.Revision >= pair.Revision, token);
+            await (catalog, state.Current!.Revision).WaitUntilAsync(static pair => pair.catalog.Current?.Revision >= pair.Revision, token);
             await VerifyRestartedAsync(restarted, claim, position, token);
             var current = await FindLeaderAsync(hosts, group, null, token);
-            await VerifyReceiptsAsync(current, receipts, position, token);
-            await VerifyDeclineAsync(current, declined, token);
+            await VerifyReceiptsAsync(current, claim, receipts, position, token);
+            await VerifyDeclineAsync(current, claim, declined, token);
             await VerifyControlAsync(hosts, stationary, claim, token);
         }
 
-        private static async Task<(CatalogSlotMap Map, string Key)> SeedControlAsync(
-            (ServerApplication App, Uri Address)[] hosts, CatalogTransferClaim claim, CancellationToken token)
+        private static string Second(RangeTransferIdentity claim) => KeyInRange(claim.Parent, "second");
+
+        private static async Task<RangeTransferIdentity> DecideImageAsync(
+            (ServerApplication App, Uri Address)[] hosts, TryAddEntryAsyncRequest? declined, CancellationToken token)
         {
-            var view = hosts[0].App.Services.Require<CatalogHostState>().Current!;
-            var range = FindUnrelatedRange(view, claim.Source, claim.Target);
-            var key = KeyInRange(in range, "apply-control");
-            var leader = await FindLeaderAsync(hosts, range.GroupId.ToString("N"), null, token);
-            using var channel = CreateBinaryChannel(leader.Address);
-            await VerifyWriteAsync(new CacheWireClient(channel), key, token);
-            return (view.Slots!, key);
+            var catalog = hosts[0].App.Services.Require<CatalogHostState>();
+            await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
+            var initial = catalog.Current!;
+            if (!NativeRangeAuthority.TryResolve(initial, "default", Key, out var route))
+                throw new InvalidDataException("Missing initial source.");
+
+            var parent = route.Parent;
+            var target = Other(initial.Groups!, parent.Owner);
+            var source = await FindLeaderAsync(hosts, parent.Owner.ToString("N"), null, token);
+            await WaitForCatalogAsync(source, initial.Revision, token);
+            using var channel = CreateBinaryChannel(source.Address);
+            var client = new CacheWireClient(channel);
+            await VerifyWriteAsync(client, Key, token);
+            if (declined != null)
+            {
+                var second = CreateWrite(KeyInRange(in parent, "second"));
+                second.Entry = new CacheEntryWire { Value = new CacheValue { StringValue = "second-confirmed" } };
+                _ = await client.SetEntryAsync(second, cancellationToken: token);
+                // A preflight check can reject a duplicate without producing a committed receipt.
+                source = await FindLeaderAsync(hosts, parent.Owner.ToString("N"), null, token);
+                var entry = new NodeCacheEntry<StoredValue> { Value = StoredValue.FromText(DeclinedValue), Version = 1 };
+                _ = await Assert.That(await source.Committer.CommitTryAddAsync(declined.OperationId, declined.CacheName, declined.Key, entry, token)).IsFalse();
+            }
+
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            await WaitForCatalogAsync(metadata, initial.Revision, token);
+            var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
+            await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
+            var view = metadata.App.Services.Require<CatalogHostState>().Current!;
+            _ = await Assert.That(RangeHandoffProof.Find(view, id)).IsNotNull();
+            _ = await Assert.That(RangeHandoffProof.Find(view, id)!.Published).IsEqualTo(0UL);
+            await (hosts, view.Revision).WaitUntilAsync(static current => HasAppliedCatalog(current.hosts, current.Revision), token);
+            return id;
+        }
+
+        private static async Task<(ImmutableArray<RangeRoute> Map, string Key)> SeedControlAsync(
+            (ServerApplication App, Uri Address)[] hosts, RangeTransferIdentity claim, CancellationToken token)
+        {
+            var ranges = hosts[0].App.Services.Require<CatalogHostState>().Current!.Ranges!.Routes;
+            foreach (var range in ranges)
+            {
+                if (range.Owner == claim.Parent.Owner || range.Owner == claim.Target)
+                    continue;
+                var key = KeyInRange(in range, "apply-control");
+                var leader = await FindLeaderAsync(hosts, range.Owner.ToString("N"), null, token);
+                using var channel = CreateBinaryChannel(leader.Address);
+                await VerifyWriteAsync(new CacheWireClient(channel), key, token);
+                return (ranges, key);
+            }
+
+            throw new InvalidDataException("The test requires an independent control group.");
         }
 
         private static async Task VerifyControlAsync(
-            (ServerApplication App, Uri Address)[] hosts, (CatalogSlotMap Map, string Key) control, CatalogTransferClaim claim, CancellationToken token)
+            (ServerApplication App, Uri Address)[] hosts, (ImmutableArray<RangeRoute> Map, string Key) control, RangeTransferIdentity claim, CancellationToken token)
         {
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var map = metadata.App.Services.Require<CatalogHostState>().Current!.Slots!;
-            for (var slot = 0; slot < RedisHashSlot.Count; slot++)
-            {
-                var old = control.Map.Find(slot);
-                var current = map.Find(slot);
-                var expected = slot == claim.Slot ? (claim.Target, claim.Epoch + 1) : (old.GroupId, old.Epoch);
-                if ((current.GroupId, current.Epoch) != expected)
-                    throw new InvalidDataException($"Unexpected owner or epoch for slot {slot}.");
-            }
+            var state = metadata.App.Services.Require<CatalogHostState>().Current!;
+            var map = state.Ranges!.Routes;
+            var moved = RangeHandoffProof.Find(state, claim)!.Change.Successors[0];
+            _ = await Assert.That((moved.Owner, moved.Epoch, moved.Start, moved.End))
+                .IsEqualTo((claim.Target, claim.Parent.Epoch + 1, claim.Parent.Start, claim.Parent.End));
+            _ = await Assert.That(map.Length).IsEqualTo(control.Map.Length);
+            for (int index = 0; index < map.Length; index++)
+                _ = await Assert.That(map[index]).IsEqualTo(control.Map[index] == claim.Parent ? moved : control.Map[index]);
 
-            var group = control.Map.Find(RedisHashSlot.GetSlot(control.Key)).GroupId;
-            var leader = await FindLeaderAsync(hosts, group.ToString("N"), null, token);
+            if (!NativeRangeAuthority.TryResolve(state, "default", control.Key, out var route))
+                throw new InvalidDataException("Missing unaffected range.");
+            var leader = await FindLeaderAsync(hosts, route.Placement.StorageId, null, token);
             await VerifyValueAsync(leader.Address, control.Key, "catalog-ready", token);
         }
 
-        private static async Task<List<GroupIdempotencyRecord>> ReadReceiptsAsync(Authority target, CatalogTransferClaim claim, string declined, CancellationToken token)
+        private static async Task<GroupIdempotencyRecord[]> ReadReceiptsAsync(Authority target, RangeTransferIdentity claim, string declined, CancellationToken token)
         {
-            _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
-            var stage = await log!.ReadTargetStageAsync(claim.Slot, claim.Batch!.Decision!.Ready.Index, token);
-            var reader = new ReplicaHandoffImageReader(log, stage!);
-            var receipts = new List<GroupIdempotencyRecord>();
-            var count = 0;
-            while (await reader.ReadAsync(token) is { } item)
-            {
-                count++;
-                if (item.Outcome is { } outcome)
-                    receipts.Add(outcome);
-            }
-
-            _ = await Assert.That((count, receipts.Count)).IsEqualTo((5, 3));
-            _ = await Assert.That(receipts.Exists(record => string.Equals(record.OperationId, declined, StringComparison.Ordinal))).IsTrue();
-            return receipts;
+            var evidence = await ReadSealedAsync(target, claim, token);
+            _ = await Assert.That((evidence.Keys, evidence.Receipts.Length)).IsEqualTo((2, 3));
+            _ = await Assert.That(Array.Exists(evidence.Receipts, record => record.OperationId == declined)).IsTrue();
+            return evidence.Receipts;
         }
 
-        private static async Task<HandoffLogPosition> StopApplyingAsync(Authority target, CatalogTransferClaim claim, ItemGate gate, CancellationToken token)
+        private static async Task<HandoffLogPosition> StopApplyingAsync(Authority target, RangeTransferIdentity claim, ItemGate gate, CancellationToken token)
         {
             try
             {
@@ -184,12 +226,28 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var group = target.Committer.GroupId;
                 _ = await Assert.That(target.Committer.Registry.TryGetLog(group, out var log)).IsTrue();
                 var status = await log!.GetStatusAsync(token);
-                var stage = (await log.ReadTargetStageAsync(claim.Slot, status.CommitIndex, token))!;
-                _ = await Assert.That(stage.ActivationDecisionIndex).IsEqualTo(claim.Batch!.DecisionIndex);
-                var position = stage.LastPosition;
+                var view = target.App.Services.Require<CatalogHostState>().Current!;
+                var proof = RangeHandoffProof.Find(view, claim)!;
+                var entries = await log.GetCommittedEntriesAsync(proof.Ready!.Value.Index, int.CreateChecked(status.CommitIndex - proof.Ready.Value.Index), token);
+                RangeTransferRecord? activation = null;
+                foreach (var entry in entries)
+                {
+                    if (!ReplicaEntryPolicy.IsRangeTransfer(entry.Payload.Span))
+                        continue;
+                    var record = RangeTransferRecord.Decode(entry.Payload.Span);
+                    if (record.Identity == claim && record.Step == RangeTransferStep.Activate)
+                    {
+                        _ = await Assert.That(activation).IsNull();
+                        _ = await Assert.That(record.Position).IsEqualTo(new HandoffLogPosition(entry.LogIndex, entry.Term));
+                        activation = record;
+                    }
+                }
+
+                _ = await Assert.That(activation?.Decision).IsEqualTo(new HandoffLogPosition(proof.Decision, proof.DecisionTerm));
+                var position = activation!.Position;
                 _ = await Assert.That(status.LastAppliedIndex).IsLessThan(position.Index);
                 _ = await Assert.That(target.Committer.Applier.AppliedIndex).IsLessThan(position.Index);
-                var read = DynamicMinorityNativeProbe.VerifyAsync(target.Address, (group, claim.Epoch, target.Term), "default", [Key, "second" + Tag], token);
+                var read = Task.WhenAll(RefuseTargetAsync(target, claim, Key, token), RefuseTargetAsync(target, claim, Second(claim), token));
                 var snapshot = await log.CaptureSnapshotAsync(token);
                 if (snapshot.Outcome == GroupSnapshotCaptureOutcome.Captured)
                     _ = await Assert.That(snapshot.Snapshot.LastIncludedIndex).IsLessThan(position.Index);
@@ -225,36 +283,49 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 token);
         }
 
-        private static async Task VerifyRestartedAsync(ServerApplication app, CatalogTransferClaim claim, HandoffLogPosition position, CancellationToken token)
+        private static async Task VerifyRestartedAsync(ServerApplication app, RangeTransferIdentity claim, HandoffLogPosition position, CancellationToken token)
         {
             var group = claim.Target.ToString("N");
             var applier = app.Services.Require<ReplicaGroupAppliers>().For(group);
             await applier.WaitAppliedAsync(position.Index, token).WaitAsync(TimeSpan.FromSeconds(8), TimeProvider.System, token);
             var cache = app.Services.Require<ICacheRawReader<StoredValue>>();
-            foreach (var key in new[] { Key, "second" + Tag })
+            foreach (var key in new[] { Key, Second(claim) })
             {
                 var entry = cache.GetEntryRaw(new CacheKey("default", key), token);
                 _ = await Assert.That(entry?.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(claim.Target, position.Index));
             }
         }
 
-        private static async Task VerifyReceiptsAsync(Authority target, List<GroupIdempotencyRecord> receipts, HandoffLogPosition position, CancellationToken token)
+        private static async Task VerifyReceiptsAsync(
+            Authority target, RangeTransferIdentity claim, GroupIdempotencyRecord[] receipts, HandoffLogPosition position, CancellationToken token)
         {
             await target.Committer.ConfirmReadAsync(token);
-            _ = await Assert.That(target.Committer.Registry.TryGetLog(target.Committer.GroupId, out var log)).IsTrue();
+            var image = target.Committer.Applier.ServingRangePrefix!.Image;
             foreach (var expected in receipts)
             {
-                var lookup = log!.Idempotency.Lookup(expected.OperationScope, expected.OperationId, expected.OperationFingerprint.Span, out var found);
-                _ = await Assert.That(lookup).IsEqualTo(GroupIdempotencyLookup.Found);
-                _ = await Assert.That((found.LogIndex, found.Term)).IsEqualTo((position.Index, position.Term));
-                _ = await Assert.That(found.OutcomePayload.Span.SequenceEqual(expected.OutcomePayload.Span)).IsTrue();
+                int matches = 0;
+                foreach (var import in image.Imports)
+                {
+                    var found = image.Receipts[import.Receipt];
+                    if (expected.OperationId != found.OperationId || expected.OperationScope != found.OperationScope)
+                        continue;
+
+                    _ = await Assert.That((import.Activation, import.Attempt, import.Source)).IsEqualTo((position, claim.Attempt, claim.Parent.Owner));
+                    _ = await Assert.That((found.LogIndex, found.Term, found.Kind)).IsEqualTo((expected.LogIndex, expected.Term, expected.Kind));
+                    _ = await Assert.That(found.RoutingKey.Span.SequenceEqual(expected.RoutingKey.Span)).IsTrue();
+                    _ = await Assert.That(found.OperationFingerprint.Span.SequenceEqual(expected.OperationFingerprint.Span)).IsTrue();
+                    _ = await Assert.That(found.OutcomePayload.Span.SequenceEqual(expected.OutcomePayload.Span)).IsTrue();
+                    matches++;
+                }
+
+                _ = await Assert.That(matches).IsEqualTo(1);
             }
         }
 
-        private static async Task VerifyDeclineAsync(Authority current, TryAddEntryAsyncRequest declined, CancellationToken token)
+        private static async Task VerifyDeclineAsync(Authority current, RangeTransferIdentity claim, TryAddEntryAsyncRequest declined, CancellationToken token)
         {
             await VerifyValueAsync(current.Address, Key, "catalog-ready", token);
-            await VerifyValueAsync(current.Address, "second" + Tag, "second-confirmed", token);
+            await VerifyValueAsync(current.Address, Second(claim), "second-confirmed", token);
             using var channel = CreateBinaryChannel(current.Address);
             var client = new CacheWireClient(channel);
             var remove = new RemoveAsyncRequest { CacheName = "default", Key = Key, OperationId = RpcOperationIdentity.New() };

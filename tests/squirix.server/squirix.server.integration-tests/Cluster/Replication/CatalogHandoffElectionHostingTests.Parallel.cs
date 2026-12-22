@@ -11,6 +11,7 @@ using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
@@ -100,16 +101,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var voters = new CatalogNodeIdentity[replicas];
             for (var i = 0; i < replicas; i++)
                 voters[i] = Voter(peers[i], i + 1);
-            var manifest = new GenesisManifest(1, Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)])
-            {
-                DataMembers = [.. voters.AsSpan(GenesisManifest.MetadataVoters)],
-            };
+            var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)],
+                initialGroups: 4, dataMembers: [.. voters.AsSpan(GenesisManifest.MetadataVoters)]);
             var path = Path.Join(directory, "genesis.json");
             var hosts = new (ServerApplication App, Uri Address)[replicas];
             try
             {
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
                 var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, new ReplicaNetworkFaults(), true));
+                if (schedule == ParallelSchedule.Collection)
+                    control.Clock = Collection.InitialClock();
                 await control.StartAllAsync(token);
                 var scenario = new ParallelSlots(replicas, reverse, targetFirst, schedule);
                 if (scenario._evidence != null)
@@ -135,26 +136,58 @@ public sealed partial class CatalogHandoffElectionHostingTests
             }
         }
 
-        private static async Task<CursorHandoff.PendingBatch> BeginAsync(
-            Authority metadata, (int Slot, CatalogTransferRange Range) reservation, CatalogSlotRange owner, Guid target, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+        private sealed record ParallelBatch(CatalogCheckpoint View, RangeTransferIdentity Intent, Keys Key)
         {
-            var (slot, range) = reservation;
-            var cluster = metadata.App.Services.Require<CatalogHostState>().Current!.ClusterId;
-            var claimed = metadata.App.Services.Require<CatalogHostState>().Current!;
-            var claim = CatalogTransferLedger.Find(claimed.Transfers, slot);
-            if (claim == null)
-            {
-                claimed = await metadata.Committer.CommitCatalogAsync(Command(cluster, new CatalogTransferCommand(CatalogTransferAction.Claim, slot, 0, 0, owner.GroupId, target, owner.Epoch, Range: range)), token);
-                claim = CatalogTransferLedger.Find(claimed.Transfers, slot)!;
-                _ = await Assert.That(model.Reserve(range.Start, range.End, owner.GroupId, target, owner.Epoch, claim.ClaimIndex)).IsTrue();
-                _ = await Assert.That(model.Accepts(Project(claimed, keys))).IsTrue();
-            }
+            internal int Slot => Key.Slot;
 
-            var begun = await metadata.Committer.CommitCatalogAsync(Command(cluster, new CatalogTransferCommand(CatalogTransferAction.BeginBatch, slot, claim.ClaimIndex, 0)), token);
-            var batch = CatalogTransferLedger.Find(begun.Transfers, slot)!.Batch!;
-            _ = await Assert.That(model.Begin(slot, claim.ClaimIndex, 0, batch.AttemptIndex)).IsTrue();
-            _ = await Assert.That(model.Accepts(Project(begun, keys))).IsTrue();
-            return new CursorHandoff.PendingBatch(begun, new HandoffInterval(slot, owner.GroupId, target, owner.Epoch, claim.ClaimIndex, batch.AttemptIndex, null, null));
+            internal RangeDecision Proof => RangeHandoffProof.Find(View, Intent)!;
+
+            internal ulong ClaimIndex => Proof.Reservation;
+
+            internal ulong AttemptIndex => Proof.Reservation;
+        }
+
+        private static RangeChange Proposal(CatalogCheckpoint view, RangeRoute parent, Guid target) =>
+            new(Guid.NewGuid(), Guid.NewGuid(), RangeDecisionLedger.Configuration(view, parent.Owner),
+                RangeDecisionLedger.Configuration(view, target), [parent],
+                [parent with { Id = Guid.NewGuid(), Owner = target, Epoch = parent.Epoch + 1 }]);
+
+        private static CatalogLogCommand Reserve(CatalogCheckpoint view, RangeChange change) =>
+            new(CatalogLogCommand.RangeVersion, view.ClusterId, 0, 0, CatalogOperation.Range, null, null, null,
+                Range: new RangeCatalogCommand(RangeCatalogAction.Reserve, view.Revision, change));
+
+        private static async Task<ParallelBatch> BeginAsync(
+            Authority metadata, Keys key, Guid target, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+        {
+            var intent = await CursorHandoff.ReserveRangeAsync(metadata, key.Route, target, Guid.NewGuid(), null, null, token);
+            var pending = new ParallelBatch(metadata.App.Services.Require<CatalogHostState>().Current!, intent, key);
+            await BindBatchAsync(pending, model, keys);
+            return pending;
+        }
+
+        private static async Task BindBatchAsync(ParallelBatch pending, SlotRangeTrace model, Keys[] keys)
+        {
+            var parent = pending.Intent.Parent;
+            _ = await Assert.That(model.ReserveRange(pending.Slot, pending.Slot + 1, parent.Owner, pending.Intent.Target, parent.Epoch, pending.ClaimIndex)).IsTrue();
+            _ = await Assert.That(model.Begin(pending.Slot, pending.ClaimIndex, 0, pending.AttemptIndex)).IsTrue();
+            _ = await Assert.That(model.Accepts(Project(pending.View, keys))).IsTrue();
+        }
+
+        private static async Task FreezeBothAsync(Authority metadata, ParallelBatch held, ParallelBatch moving, SlotRangeTrace model, CancellationToken token)
+        {
+            var freezes = await Task.WhenAll(FreezeAsync(metadata, held, token), FreezeAsync(metadata, moving, token));
+            _ = await Assert.That(freezes[0].Position).IsNotEqualTo(freezes[1].Position);
+            _ = await Assert.That(model.Freeze(held.Slot, held.AttemptIndex)).IsTrue();
+            _ = await Assert.That(model.Freeze(moving.Slot, moving.AttemptIndex)).IsTrue();
+            await Console.Out.WriteLineAsync($"parallel-freezes heldAttempt={held.Intent.Attempt} heldFreeze={freezes[0].Position} movingAttempt={moving.Intent.Attempt} movingFreeze={freezes[1].Position}".AsMemory(), token);
+        }
+
+        private static async Task<RangeTransferRecord> FreezeAsync(Authority metadata, ParallelBatch pending, CancellationToken token)
+        {
+            var frozen = await AdvanceAsync(metadata, pending, CursorHandoff.CursorCut.Frozen, token);
+            _ = await Assert.That(frozen!.Position.IsValid()).IsTrue();
+            _ = await Assert.That(frozen.Identity).IsEqualTo(pending.Intent);
+            return frozen;
         }
 
         private static async Task VerifyFinalAsync((ServerApplication App, Uri Address)[] hosts, (string Source, string Target) groups, Keys[] keys, ulong epoch, CancellationToken token)
@@ -162,14 +195,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await VerifyActiveAsync(pair, keys[0], epoch, "target-ack", token);
             await VerifyActiveAsync(pair, keys[1], epoch, "target-ack", token);
-            await CursorWire.ReadAsync(pair.Source, epoch, Values(keys[2], "control-ack"), keys[2].History, token);
+            await CursorWire.ReadAsync(pair.Source, keys[2].Route.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
         }
 
         private static async Task VerifyActiveAsync((Authority Source, Authority Target) pair, Keys key, ulong epoch, string phase, CancellationToken token)
         {
             var mirror = pair.Target.App.Services.Require<CatalogHostState>();
             await (mirror, key.Slot, Epoch: epoch + 1, Target: Guid.ParseExact(pair.Target.Committer.GroupId, "N")).WaitUntilAsync(
-                static state => state.mirror.Current?.Slots?.Find(state.Slot) is { } owner && owner.GroupId == state.Target && owner.Epoch == state.Epoch,
+                static state => state.mirror.Current?.Ranges?.Routes[state.Slot] is { } owner && owner.Owner == state.Target && owner.Epoch == state.Epoch,
                 TimeSpan.FromSeconds(25),
                 TimeProvider.System,
                 token);
@@ -177,7 +210,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await CreateRace.WaitForViewsAsync(pair, revision, token);
             await CursorWire.ReadAsync(pair.Target, epoch + 1, Values(key, phase), key.History, token);
             await CursorWire.VerifyRefusedAsync(pair.Source, epoch, ProbeKeys(key), false, key.History, token);
-            await CreateRace.VerifyAsync(pair, ("parallel-active-" + Guid.NewGuid().ToString("N"), epoch, epoch + 1), (null, true), key.Native[6..], key.History, token);
+            await CreateRace.VerifyAsync(pair, ("parallel-active-" + Guid.NewGuid().ToString("N"), epoch, epoch + 1), (null, true), key.Generate("add-" + Guid.NewGuid().ToString("N")), key.History, token);
+        }
+
+        private static RangeDecision? Active(CatalogCheckpoint view, RangeRoute parent)
+        {
+            foreach (var record in view.Ranges!.Metadata.Decisions)
+            {
+                if (record.Released == 0 && record.Change.IsTransfer && record.Change.Parents[0] == parent)
+                    return record;
+            }
+
+            return null;
         }
 
         private static SlotRangeObservation[] Project(CatalogCheckpoint view, Keys[] keys)
@@ -185,10 +229,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var result = new SlotRangeObservation[keys.Length];
             for (var i = 0; i < keys.Length; i++)
             {
-                var slot = keys[i].Slot;
-                var owner = view.Slots!.Find(slot);
-                var claim = CatalogTransferLedger.Find(view.Transfers, slot);
-                result[i] = new SlotRangeObservation(slot, owner.GroupId, owner.Epoch, claim?.ClaimIndex ?? 0, claim?.CursorIndex ?? 0, claim?.Batch?.AttemptIndex ?? 0, claim?.Batch?.Decision != null);
+                var key = keys[i];
+                var owner = view.Ranges!.Routes[key.Slot];
+                if (owner.Start != key.Route.Start || owner.End != key.Route.End)
+                    throw new InvalidOperationException("A transfer changed the observed range boundaries.");
+                var claim = Active(view, key.Route);
+                result[i] = new SlotRangeObservation(key.Slot, owner.Owner, owner.Epoch, claim?.Reservation ?? 0, 0, claim?.Reservation ?? 0, claim is { Decision: > 0, Aborted: false });
             }
 
             return result;
@@ -201,32 +247,30 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(model.Accepts(invalid)).IsFalse();
         }
 
+        private static async Task<CatalogCheckpoint> PrepareAsync((ServerApplication App, Uri Address)[] hosts, CancellationToken token)
+        {
+            var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+            var state = metadata.App.Services.Require<CatalogHostState>();
+            await state.WaitUntilAsync(static value => value.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(40), TimeProvider.System, token);
+            var routes = state.Current!.Ranges!.Routes;
+            // Founders own distinct ranges. Establish two adjacent parents on the same source via real transfers.
+            for (var i = 0; i < 2; i++)
+                _ = await MoveRangeAsync(metadata.App, metadata.Address, metadata.Committer, routes[i], routes[2].Owner, token);
+
+            var current = state.Current!;
+            var prepared = current.Ranges!.Routes;
+            _ = await Assert.That(prepared[0].Owner).IsEqualTo(prepared[1].Owner);
+            _ = await Assert.That(prepared[0].Epoch).IsEqualTo(prepared[1].Epoch);
+            _ = await Assert.That(prepared[0].End).IsEqualTo((UInt128)prepared[1].Start);
+            _ = await Assert.That(prepared[2]).IsEqualTo(routes[2]);
+            return current;
+        }
+
         private static Keys[] Select(CatalogCheckpoint view, bool targetControl = false)
         {
-            var candidates = new Keys?[16_384];
-            for (var i = 0; i < 200_000; i++)
-            {
-                var tag = $"{{parallel-slot-{i}}}";
-                var slot = RedisHashSlot.GetSlot(tag);
-                candidates[slot] ??= new Keys(slot, "native" + tag, "resp" + tag, "missing" + tag);
-            }
-
-            for (var slot = 0; slot < candidates.Length - 2; slot++)
-            {
-                if (candidates[slot] is not { } first || candidates[slot + 1] is not { } second)
-                    continue;
-                var source = view.Slots!.Find(slot).GroupId;
-                if (source != view.Slots.Find(slot + 1).GroupId)
-                    continue;
-                var controlOwner = targetControl ? Other(view.Groups!, source) : source;
-                for (var control = slot + 2; control < candidates.Length; control++)
-                {
-                    if (candidates[control] is { } stationary && view.Slots.Find(control).GroupId == controlOwner)
-                        return [first, second, stationary];
-                }
-            }
-
-            throw new InvalidOperationException("Could not select adjacent moving slots and a stationary control.");
+            var routes = view.Ranges!.Routes;
+            var control = targetControl ? 3 : 2;
+            return [Keys.For(0, routes[0]), Keys.For(1, routes[1]), Keys.For(control, routes[control])];
         }
 
         private static (string Native, string NativeValue, string Resp, string RespValue) Values(Keys keys, string phase) =>
@@ -236,52 +280,51 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         private async Task RunAsync((ServerApplication App, Uri Address)[] hosts, CursorHosts control, bool reverse, ParallelSchedule schedule, CancellationToken token)
         {
-            var state = hosts[0].App.Services.Require<CatalogHostState>();
-            await state.WaitUntilAsync(static value => value.Current?.Slots != null, TimeSpan.FromSeconds(40), TimeProvider.System, token);
-            var initial = state.Current!;
+            var initial = await PrepareAsync(hosts, token);
             var keys = Select(initial, schedule == ParallelSchedule.DelayedPublish);
             var heldKey = keys[reverse ? 1 : 0];
             var movingKey = keys[reverse ? 0 : 1];
 
-            var owner = initial.Slots!.Find(heldKey.Slot);
-            var target = Other(initial.Groups!, owner.GroupId);
-            var groups = (Source: owner.GroupId.ToString("N"), Target: target.ToString("N"));
+            var owner = heldKey.Route;
+            var target = initial.Ranges!.Routes[3].Owner;
+            var groups = (Source: owner.Owner.ToString("N"), Target: target.ToString("N"));
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await CreateRace.WaitForViewsAsync(pair, initial.Revision, token);
             var model = Keys.Bind(this, initial, keys);
+            if (schedule == ParallelSchedule.Collection)
+                await Collection.SeedPriorAsync(pair.Source, movingKey, token);
             foreach (var key in keys)
             {
-                var region = initial.Slots.Find(key.Slot);
-                await CursorWire.WriteAsync(region.GroupId == target ? pair.Target : pair.Source, region.Epoch, Values(key, "before"), key.History, token);
+                var region = key.Route;
+                await CursorWire.WriteAsync(region.Owner == target ? pair.Target : pair.Source, region.Epoch, Values(key, "before"), key.History, token);
             }
 
             var compare = schedule == ParallelSchedule.CompareRetry
-                ? await CompareRetry.LoseReplyAsync(pair.Source.Address, "cas" + movingKey.Native[6..], token)
+                ? await CompareRetry.LoseReplyAsync(pair.Source.Address, movingKey.Generate("cas"), token)
                 : null;
             var creates = schedule == ParallelSchedule.Collection
-                ? await Collection.SeedAsync(pair.Source, movingKey.Native[6..], token)
+                ? await Collection.SeedAsync(pair.Source, movingKey, token)
                 : null;
             await CheckProjectionAsync(initial, keys, model);
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var range = new CatalogTransferRange(keys[0].Slot, keys[1].Slot + 1);
-            var first = await BeginAsync(metadata, (keys[0].Slot, range), owner, target, model, keys, token);
-            var second = await BeginAsync(metadata, (keys[1].Slot, range), owner, target, model, keys, token);
+            var first = await BeginAsync(metadata, keys[0], target, model, keys, token);
+            var second = await BeginAsync(metadata, keys[1], target, model, keys, token);
             var held = reverse ? second : first;
             var moving = reverse ? first : second;
 
-            await CursorWire.FreezeBothAsync(metadata, held, moving, model, token);
+            await FreezeBothAsync(metadata, held, moving, model, token);
             await CreateRace.WaitForViewsAsync(pair, second.View.Revision, token);
             await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), heldKey.History, token);
             await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(movingKey), movingKey.History, token);
-            await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), heldKey.Native[6..], heldKey.History, token);
-            await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), movingKey.Native[6..], movingKey.History, token);
+            await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), heldKey.Generate("add-" + Guid.NewGuid().ToString("N")), heldKey.History, token);
+            await CreateRace.VerifyAsync(pair, ("parallel-frozen", owner.Epoch, owner.Epoch), (null, null), movingKey.Generate("add-" + Guid.NewGuid().ToString("N")), movingKey.History, token);
             await EvidenceAsync(metadata, "both-frozen", keys, model, token);
 
             await (schedule switch
             {
                 ParallelSchedule.Collection => Collection.RunAsync((hosts, control), metadata, (held, moving), keys, model, (this, creates!), token),
                 ParallelSchedule.CompareRetry => CompareRetry.RunAsync((hosts, control), metadata, (held, moving), keys, model, (this, compare!), token),
-                ParallelSchedule.Worker => new WorkerRecovery(this, first.Intent.Slot).RunAsync((hosts, control), metadata, first, second, keys, model, token),
+                ParallelSchedule.Worker => new WorkerRecovery(this, first.Intent.Attempt).RunAsync((hosts, control), metadata, first, second, keys, model, token),
                 ParallelSchedule.Proofs => new MixedProofs(this).RunAsync((hosts, control), metadata, first, second, keys, model, token),
                 ParallelSchedule.DelayedPublish => DelayedPublish.RunAsync((hosts, control), metadata, (held, moving), keys, model, this, token),
                 ParallelSchedule.Slots => ContinueAsync((hosts, control), metadata, held, moving, keys, model, token),
@@ -290,21 +333,21 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private async Task ContinueAsync(
-            ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, CursorHandoff.PendingBatch held, CursorHandoff.PendingBatch moving, Keys[] keys, SlotRangeTrace model, CancellationToken token)
+            ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, ParallelBatch held, ParallelBatch moving, Keys[] keys, SlotRangeTrace model, CancellationToken token)
         {
             var (hosts, control) = cluster;
-            var owner = held.View.Slots!.Find(held.Intent.Slot);
+            var owner = held.Intent.Parent;
             var target = held.Intent.Target;
-            var groups = (Source: owner.GroupId.ToString("N"), Target: target.ToString("N"));
-            var heldKey = keys[0].Slot == held.Intent.Slot ? keys[0] : keys[1];
-            var movingKey = keys[0].Slot == moving.Intent.Slot ? keys[0] : keys[1];
+            var groups = (Source: owner.Owner.ToString("N"), Target: target.ToString("N"));
+            var heldKey = keys[0].Slot == held.Slot ? keys[0] : keys[1];
+            var movingKey = keys[0].Slot == moving.Slot ? keys[0] : keys[1];
             var stationary = keys[2];
             await FinishAsync(metadata, moving, model, keys, token);
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             await VerifyActiveAsync(pair, movingKey, owner.Epoch, "before", token);
             await CursorWire.WriteAsync(pair.Target, owner.Epoch + 1, Values(movingKey, "target-ack"), movingKey.History, token);
             await CursorWire.ReadAsync(pair.Target, owner.Epoch + 1, Values(movingKey, "target-ack"), movingKey.History, token);
-            await CursorWire.WriteAsync(pair.Source, owner.Epoch, Values(stationary, "control-ack"), stationary.History, token);
+            await CursorWire.WriteAsync(pair.Source, stationary.Route.Epoch, Values(stationary, "control-ack"), stationary.History, token);
             await CursorWire.VerifyFencedAsync(pair, owner.Epoch, ProbeKeys(heldKey), heldKey.History, token);
             await EvidenceAsync(metadata, "second-complete-first-held", keys, model, token);
 
@@ -317,9 +360,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
             // A stale duplicate reservation cannot replace the recovered attempt.
             var before = metadata.App.Services.Require<CatalogHostState>().Current!;
-            var conflict = new CatalogTransferCommand(CatalogTransferAction.Claim, heldKey.Slot, 0, 0, owner.GroupId, target, owner.Epoch);
-            var refused = await metadata.Committer.CommitCatalogAsync(Command(before.ClusterId, conflict), token);
-            _ = await Assert.That(CatalogTransferLedger.Find(refused.Transfers, heldKey.Slot)).IsEqualTo(CatalogTransferLedger.Find(before.Transfers, heldKey.Slot));
+            var conflict = Proposal(before, heldKey.Route, target);
+            var refused = await metadata.Committer.CommitCatalogAsync(Reserve(before, conflict), token);
+            _ = await Assert.That(Active(refused, heldKey.Route)).IsEqualTo(Active(before, heldKey.Route));
+            _ = await Assert.That(RangeHandoffProof.Find(refused, RangeHandoffProof.Identity(before.ClusterId, conflict))).IsNull();
             _ = await Assert.That(model.Accepts(Project(refused, keys))).IsTrue();
 
             await FinishAsync(metadata, held, model, keys, token);
@@ -335,13 +379,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private async Task<Authority> ReplaceDataLeaderAsync(
-            ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, (string Source, string Target) groups, CursorHandoff.PendingBatch held, Keys[] keys, SlotRangeTrace model, bool replaceTarget, CancellationToken token)
+            ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, (string Source, string Target) groups, ParallelBatch held, Keys[] keys, SlotRangeTrace model, bool replaceTarget, CancellationToken token)
         {
             var (hosts, control) = cluster;
-            var heldIndex = keys[0].Slot == held.Intent.Slot ? 0 : 1;
+            var heldIndex = keys[0].Slot == held.Slot ? 0 : 1;
             var heldKey = keys[heldIndex];
             var movingKey = keys[1 - heldIndex];
-            var epoch = held.View.Slots!.Find(held.Intent.Slot).Epoch;
+            var epoch = held.Intent.Parent.Epoch;
             var pair = await CreateRace.FindAsync(hosts, groups, null, token);
             _ = await ReplaceAsync(hosts, control, replaceTarget ? pair.Target : pair.Source, token);
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
@@ -349,9 +393,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await CreateRace.WaitForViewsAsync(pair, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, token);
             await CursorWire.VerifyFencedAsync(pair, epoch, ProbeKeys(heldKey), heldKey.History, token);
             var phase = replaceTarget ? "target-successor-held" : "source-successor-held";
-            await CreateRace.VerifyAsync(pair, (phase, epoch, epoch), (null, null), heldKey.Native[6..], heldKey.History, token);
+            await CreateRace.VerifyAsync(pair, (phase, epoch, epoch), (null, null), heldKey.Generate("add-" + Guid.NewGuid().ToString("N")), heldKey.History, token);
             await VerifyActiveAsync(pair, movingKey, epoch, "target-ack", token);
-            await CursorWire.ReadAsync(pair.Source, epoch, Values(keys[2], "control-ack"), keys[2].History, token);
+            await CursorWire.ReadAsync(pair.Source, keys[2].Route.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
             await EvidenceAsync(metadata, phase, keys, model, token);
             return metadata;
         }
@@ -369,51 +413,70 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await EvidenceAsync(metadata, "verified-cold-restart", keys, model, token);
         }
 
-        private async Task FinishAsync(Authority metadata, CursorHandoff.PendingBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+        private async Task FinishAsync(Authority metadata, ParallelBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
         {
             await DecideAsync(metadata, pending, model, keys, token);
             await PublishAsync(metadata, pending, model, keys, token);
         }
 
-        private async Task DecideAsync(Authority metadata, CursorHandoff.PendingBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+        private static async Task<RangeTransferRecord?> AdvanceAsync(Authority metadata, ParallelBatch pending, CursorHandoff.CursorCut cut, CancellationToken token)
         {
+            var services = metadata.App.Services;
+            var catalog = services.Require<CatalogHostState>();
+            var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
+            var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), catalog.LocalNodeId, peers);
             var intent = pending.Intent;
-            var catalog = metadata.App.Services.Require<CatalogHostState>();
-            var peers = ConnectParticipants(metadata.App.Services);
-            await (catalog, peers, metadata, intent).WaitUntilValueAsync(
-                static async (stage, stopping) =>
+            RangeTransferRecord? receipt = null;
+            await catalog.WaitUntilValueAsync(
+                async (host, stopping) =>
                 {
-                    var view = stage.catalog.Current!;
-                    var claim = CatalogTransferLedger.Find(view.Transfers, stage.intent.Slot)!;
-                    if (claim.Batch!.Decision != null)
+                    var view = host.Current!;
+                    var proof = RangeHandoffProof.Find(view, intent);
+                    if (proof == null || proof.Aborted || proof.Reservation != pending.ClaimIndex)
+                        throw new InvalidOperationException("The reserved attempt was lost or replaced.");
+                    if (cut == CursorHandoff.CursorCut.Released && proof.Released != 0)
                         return true;
-                    _ = await new CatalogHandoffBatch(view.ClusterId, stage.metadata.Committer, view.Groups!, claim, claim.Batch, stage.peers).AdvanceAsync(stopping);
+                    if (cut == CursorHandoff.CursorCut.Decided && proof.Decision != 0)
+                        return true;
+
+                    try
+                    {
+                        if (cut is CursorHandoff.CursorCut.Frozen or CursorHandoff.CursorCut.Sealed)
+                        {
+                            var frozen = cut == CursorHandoff.CursorCut.Frozen;
+                            receipt = await peers.ReadAsync(frozen ? intent.Parent.Owner : intent.Target, intent, stopping);
+                            if (receipt?.Step == (frozen ? RangeTransferStep.Freeze : RangeTransferStep.Seal))
+                                return true;
+                        }
+
+                        // Advance exactly one attempt. A held sibling must not progress by accident.
+                        var work = new RangeBatchScheduler.Work(intent, RangeBatchScheduler.Classify(proof.Decision, intent.After != null));
+                        _ = await driver.AdvanceAsync(view, [work], stopping);
+                    }
+                    catch (Exception error) when (CatalogHandoffWorker.Retryable(error))
+                    {
+                        // Reconcile from quorum reads after an ambiguous reply.
+                    }
+
                     return false;
                 },
                 TimeSpan.FromSeconds(60),
                 token);
-            _ = await Assert.That(model.Decide(intent.Slot, intent.ClaimIndex, intent.AttemptIndex)).IsTrue();
+            return receipt;
+        }
+
+        private async Task DecideAsync(Authority metadata, ParallelBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+        {
+            _ = await AdvanceAsync(metadata, pending, CursorHandoff.CursorCut.Decided, token);
+            _ = await Assert.That(model.Decide(pending.Slot, pending.ClaimIndex, pending.AttemptIndex)).IsTrue();
             await EvidenceAsync(metadata, "decision", keys, model, token);
         }
 
-        private async Task PublishAsync(Authority metadata, CursorHandoff.PendingBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+        private async Task PublishAsync(Authority metadata, ParallelBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
         {
-            var intent = pending.Intent;
+            _ = await AdvanceAsync(metadata, pending, CursorHandoff.CursorCut.Released, token);
             var catalog = metadata.App.Services.Require<CatalogHostState>();
-            var peers = ConnectParticipants(metadata.App.Services);
-            await (catalog, peers, metadata, intent).WaitUntilValueAsync(
-                static async (stage, stopping) =>
-                {
-                    var view = stage.catalog.Current!;
-                    var claim = CatalogTransferLedger.Find(view.Transfers, stage.intent.Slot);
-                    if (claim == null)
-                        return true;
-                    _ = await new CatalogHandoffBatch(view.ClusterId, stage.metadata.Committer, view.Groups!, claim, claim.Batch!, stage.peers).AdvanceAsync(stopping);
-                    return false;
-                },
-                TimeSpan.FromSeconds(60),
-                token);
-            _ = await Assert.That(model.Publish(intent.Slot, intent.ClaimIndex, intent.AttemptIndex, catalog.Current!.Revision, true)).IsTrue();
+            _ = await Assert.That(model.Publish(pending.Slot, pending.ClaimIndex, pending.AttemptIndex, catalog.Current!.Revision, true)).IsTrue();
             await EvidenceAsync(metadata, "published", keys, model, token);
         }
 
@@ -456,14 +519,22 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     writer.WriteNumber("cursor", slot.Cursor);
                     writer.WriteNumber("attempt", slot.Attempt);
                     writer.WriteBoolean("decided", slot.Decided);
-                    var claim = CatalogTransferLedger.Find(view.Transfers, slot.Slot);
+                    var key = Array.Find(keys, key => key.Slot == slot.Slot)!;
+                    var route = view.Ranges!.Routes[slot.Slot];
+                    writer.WriteString("rangeId", route.Id);
+                    writer.WriteNumber("start", route.Start);
+                    writer.WriteString("end", route.End.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    var claim = Active(view, key.Route);
                     if (claim != null)
-                        writer.WriteString("target", claim.Target);
-                    if (claim?.Batch?.Decision is { } proof)
                     {
-                        writer.WriteString("freeze", proof.Freeze.ToString());
+                        writer.WriteString("target", claim.Change.Successors[0].Owner);
+                        writer.WriteString("attemptId", claim.Change.Attempt);
+                    }
+                    if (claim is { Decision: > 0 } proof)
+                    {
+                        writer.WriteString("freeze", proof.Barrier.ToString());
                         writer.WriteString("ready", proof.Ready.ToString());
-                        writer.WriteString("digest", proof.ManifestDigest);
+                        writer.WriteString("digest", proof.Digest);
                     }
 
                     writer.WriteEndObject();
@@ -508,14 +579,29 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private Task AppendAsync(byte[] encoded, CancellationToken token) =>
             _evidence == null ? Task.CompletedTask : File.AppendAllTextAsync(_evidence, Encoding.UTF8.GetString(encoded) + "\n", token);
 
-        private sealed record Keys(int Slot, string Native, string Resp, string Missing)
+        private sealed record Keys(int Slot, string Native, string Resp, string Missing, RangeRoute Route)
         {
+            internal static Keys For(int slot, RangeRoute route) =>
+                new(slot, KeyInRange(route, "native"), KeyInRange(route, "resp"), KeyInRange(route, "missing"), route);
+
+            internal string Generate(string purpose) => KeyInRange(Route, purpose);
+
             internal ClientHistory? History { get; private set; }
 
             internal static SlotRangeTrace Bind(ParallelSlots scenario, CatalogCheckpoint view, Keys[] keys)
             {
                 var model = new SlotRangeTrace(Project(view, keys));
-                var history = new ClientHistory(model);
+                var history = new ClientHistory(model, name =>
+                {
+                    var hash = RangePartitioner.Hash(name);
+                    foreach (var key in keys)
+                    {
+                        if (hash >= key.Route.Start && hash < key.Route.End)
+                            return key.Slot;
+                    }
+
+                    throw new InvalidOperationException("Observed a key outside the selected ranges.");
+                });
                 scenario._history = history;
                 foreach (var key in keys)
                     key.History = history;

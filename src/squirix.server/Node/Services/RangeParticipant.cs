@@ -44,6 +44,14 @@ internal sealed partial class RangeParticipant : IRangeParticipant
     internal bool MapPublished => _catalog() is { Ranges.Revision: > 0 } state &&
         state.ClusterId == _cluster && !RangeGroupLifecycle.IsRetired(state, _group);
 
+    internal Func<CancellationToken, ValueTask>? BeforeImport { get; set; }
+
+    internal Func<CancellationToken, ValueTask>? AfterImport { get; set; }
+
+    internal Func<CancellationToken, ValueTask>? BeforeApplied { get; set; }
+
+    internal Func<CancellationToken, ValueTask>? ItemApplied { get; set; }
+
     internal RangeTelemetry? Telemetry { get; init; }
 
     internal RangeHostWork Work { get; init; } = new();
@@ -505,10 +513,14 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             await using var stream = await RangeParticipantStage.OpenAsync(_log!, record, token).ConfigureAwait(false);
             var manifest = new RangeTransferManifest(record.Identity, record.Freeze, stream.Length, record.Sequence, record.Digest);
             var result = await RangeTransferPayload.ReadMetadataAsync(manifest, record, stream, token).ConfigureAwait(false);
+            if (!restoring && BeforeImport is { } before)
+                await before(token).ConfigureAwait(false);
             image = RangePayloadEffects.Import(image, record, result, replay);
+            if (!restoring && AfterImport is { } after)
+                await after(token).ConfigureAwait(false);
             if (!restoring)
                 _ = await _payload.ActivateAsync(manifest, record, stream, IsCurrent, token,
-                    replayThrough == 0 ? null : (_log!, replayThrough)).ConfigureAwait(false);
+                    replayThrough == 0 ? null : (_log!, replayThrough), ItemApplied).ConfigureAwait(false);
         }
         else if (record.Step == RangeTransferStep.Retire)
         {
@@ -528,6 +540,8 @@ internal sealed partial class RangeParticipant : IRangeParticipant
 
         var next = current.AfterTransfer(image, replay);
         Volatile.Write(ref _current, next);
+        if (!restoring && record.Step == RangeTransferStep.Activate && BeforeApplied is { } installed)
+            await installed(token).ConfigureAwait(false);
         return next;
 
         bool IsCurrent(RangeTransferRecord candidate) =>

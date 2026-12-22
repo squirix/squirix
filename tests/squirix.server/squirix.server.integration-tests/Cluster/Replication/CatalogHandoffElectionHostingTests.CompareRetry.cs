@@ -38,18 +38,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
             internal static async Task RunAsync(
                 ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster,
                 Authority metadata,
-                (CursorHandoff.PendingBatch Held, CursorHandoff.PendingBatch Moving) batches,
+                (ParallelBatch Held, ParallelBatch Moving) batches,
                 Keys[] keys,
                 SlotRangeTrace model,
                 (ParallelSlots Scenario, UpdateAsyncRequest Request) retry,
                 CancellationToken token)
             {
                 var moving = batches.Moving;
-                var owner = moving.View.Slots!.Find(moving.Intent.Slot);
-                var groups = (Source: owner.GroupId.ToString("N"), Target: moving.Intent.Target.ToString("N"));
+                var owner = moving.Intent.Parent;
+                var groups = (Source: owner.Owner.ToString("N"), Target: moving.Intent.Target.ToString("N"));
                 await retry.Scenario.FinishAsync(metadata, moving, model, keys, token);
                 var pair = await CreateRace.FindAsync(cluster.Hosts, groups, null, token);
-                var key = keys[0].Slot == moving.Intent.Slot ? keys[0] : keys[1];
+                var key = moving.Key;
                 await VerifyActiveAsync(pair, key, owner.Epoch, "before", token);
                 var successor = await retry.Scenario.ReplaceAsync(cluster.Hosts, cluster.Control, pair.Target, token);
                 await VerifyRetryAsync(successor.Address, retry.Request, token);

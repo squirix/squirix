@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using Squirix.ProtocolModel;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server.IntegrationTests.Cluster.Replication;
 
@@ -15,16 +14,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private readonly Lock _sync = new();
         private readonly List<Observation> _completed = [];
         private readonly SlotRangeTrace _model;
+        private readonly Func<string, int> _resolve;
         private long _sequence;
 
-        internal ClientHistory(SlotRangeTrace model)
+        internal ClientHistory(SlotRangeTrace model, Func<string, int> resolve)
         {
             _model = model;
+            _resolve = resolve;
         }
 
         internal Call Begin(Authority endpoint, ulong epoch, string protocol, string command, string key)
         {
-            var slot = RedisHashSlot.GetSlot(key);
+            var slot = _resolve(key);
             var group = Guid.ParseExact(endpoint.Committer.GroupId, "N");
             var operation = new SlotClientOperation(slot, group, epoch, _model.Current(slot).Attempt, string.Equals(command, "ADD", StringComparison.Ordinal) ? "default" : CursorWire.Cache, key, command, string.Empty, null);
             var address = string.Equals(protocol, "RESP", StringComparison.Ordinal) ? CursorWire.RespEndpoint(endpoint.App) : endpoint.Address;

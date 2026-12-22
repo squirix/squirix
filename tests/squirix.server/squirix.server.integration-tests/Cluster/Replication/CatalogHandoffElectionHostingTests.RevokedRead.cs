@@ -35,14 +35,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
         {
             internal static async Task RunAsync(ParallelSlots scenario, (ServerApplication App, Uri Address)[] hosts, CursorHosts control, CancellationToken token)
             {
-                var state = hosts[0].App.Services.Require<CatalogHostState>();
-                await state.WaitUntilAsync(static value => value.Current?.Slots != null, TimeSpan.FromSeconds(20), TimeProvider.System, token);
-                var initial = state.Current!;
+                var initial = await PrepareAsync(hosts, token);
                 var keys = Select(initial);
                 var key = keys[0];
-                var owner = initial.Slots!.Find(key.Slot);
-                var target = Other(initial.Groups!, owner.GroupId);
-                var groups = (Source: owner.GroupId.ToString("N"), Target: target.ToString("N"));
+                var owner = key.Route;
+                var target = initial.Ranges!.Routes[3].Owner;
+                var groups = (Source: owner.Owner.ToString("N"), Target: target.ToString("N"));
                 var pair = await CreateRace.FindAsync(hosts, groups, null, token);
                 await CreateRace.WaitForViewsAsync(pair, initial.Revision, token);
                 var model = Keys.Bind(scenario, initial, keys);
@@ -57,8 +55,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
                 await scenario.EvidenceAsync(metadata, "quorum-confirmed", keys, model, token);
 
-                var range = new CatalogTransferRange(key.Slot, key.Slot + 1);
-                var pending = await BeginAsync(metadata, (key.Slot, range), owner, target, model, keys, token);
+                var pending = await BeginAsync(metadata, key, target, model, keys, token);
                 await scenario.FinishAsync(metadata, pending, model, keys, token);
                 await VerifyActiveAsync(pair, key, owner.Epoch, "before", token);
                 var after = (key.Native, "overwritten", key.Missing, "created");
@@ -110,8 +107,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var limit = TimeSpan.FromSeconds(3);
                 var rejected = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending.Hit.GetEntryAsync(token).AsTask(), limit, TimeProvider.System, token);
                 var absent = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending.Miss.GetValueWithDeadlineAsync(token).AsTask(), limit, TimeProvider.System, token);
-                _ = await Assert.That((rejected.StatusCode, rejected.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
-                _ = await Assert.That((absent.StatusCode, absent.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.SlotTransferInProgressDetail));
+                _ = await Assert.That((rejected.StatusCode, rejected.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
+                _ = await Assert.That((absent.StatusCode, absent.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
                 pending.HitCall.Complete("refused");
                 pending.MissCall.Complete("refused");
             }

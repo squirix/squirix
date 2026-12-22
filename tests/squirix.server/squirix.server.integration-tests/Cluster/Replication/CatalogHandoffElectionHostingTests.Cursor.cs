@@ -172,7 +172,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         private readonly ((ServerApplication App, Uri Address)[] Hosts, CatalogNodeIdentity[] Voters, ReplicaNetworkFaults? Faults, bool UseResp) _settings;
 
         private Action<TestServiceCollection> _schedule = ManualWorker.Suppress<CatalogHandoffWorker>;
-        private int? _diagnosticSlot;
+        private int? _concurrency;
 
         internal CursorHosts(
             (ClusterIdentity Identity, ClusterNode[] Nodes, ServerPeer[] Peers) network,
@@ -186,9 +186,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         internal TimeProvider? Clock { get; set; }
 
-        internal void EnableWorker(int slot, Action<TestServiceCollection> configure)
+        internal void EnableWorker(Action<TestServiceCollection> configure, int concurrency = 2)
         {
-            _diagnosticSlot = slot;
+            _concurrency = concurrency;
             _schedule = configure;
         }
 
@@ -225,7 +225,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 recovering ? null : _paths.Manifest,
                 disk,
                 token,
-                configuration: (resp, null, Clock, _settings.Faults?.Bind(node.NodeId, _schedule) ?? _schedule, _diagnosticSlot));
+                configuration: (resp, null, Clock, _settings.Faults?.Bind(node.NodeId, _schedule) ?? _schedule, _concurrency));
             _settings.Hosts[slot] = (app, node.Uri);
         }
     }

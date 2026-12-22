@@ -259,7 +259,7 @@ internal sealed partial class RangeTransferPayload
     // isCurrent also verifies that a collocated source has persisted its freeze before any local change.
     internal async Task<RangeTransferPayloadResult> ActivateAsync(
         RangeTransferManifest manifest, RangeTransferRecord activation, Stream verified, Func<RangeTransferRecord, bool> isCurrent, CancellationToken token,
-        (IFollowerLog Log, ulong Through)? replay = null)
+        (IFollowerLog Log, ulong Through)? replay = null, Func<CancellationToken, ValueTask>? itemApplied = null)
     {
         RequireCurrent(activation, RangeTransferStep.Activate, isCurrent);
         var (payload, frozen, entriesEnd) = await ReadVerifiedAsync(manifest, activation, verified, token).ConfigureAwait(false);
@@ -293,6 +293,8 @@ internal sealed partial class RangeTransferPayload
 
             var entry = ResolveEntry(item, frozen, existing);
             await _mutations.SetEntryAsync(string.Empty, key, entry.MoveToReplica(in origin), null, (true, null), token).ConfigureAwait(false);
+            if (itemApplied != null)
+                await itemApplied(token).ConfigureAwait(false);
         }
 
         while (hasLocal)

@@ -34,6 +34,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             Frozen,
             Sealed,
             Decided,
+            Confirmed,
             Released,
         }
 
@@ -78,6 +79,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
                     try
                     {
+                        if (stop == CursorCut.Confirmed && proof.Published != 0 &&
+                            (await peers.ReadAsync(id.Target, id, stopping))?.Step == RangeTransferStep.Publish)
+                            return true;
+
                         if (stop is CursorCut.Frozen or CursorCut.Sealed)
                         {
                             var group = stop == CursorCut.Frozen ? id.Parent.Owner : id.Target;

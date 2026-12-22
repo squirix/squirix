@@ -492,6 +492,8 @@ internal sealed class ReplicaGroupApplier
         {
             if (RangeParticipant is not RangeParticipant participant || _pendingRangeBase == null)
                 throw new InvalidDataException("A range mutation needs a recovered participant.");
+            // A snapshot installation must drain replay that has already checked ownership.
+            using var effect = replayThrough == 0 ? default : await ReplayEffectGate.LockAsync(token).ConfigureAwait(false);
             next = await participant.ApplyMutationAsync(new FollowerLogEntry(index, term, payload), _local, outcomes, token, replayThrough).ConfigureAwait(false);
         }
         else if (RangeGrantRecord.HasMarker(payload.Span))
@@ -534,6 +536,8 @@ internal sealed class ReplicaGroupApplier
                 throw new InvalidDataException("A committed transfer does not follow the applied configuration.");
 
             replay.Append(payload.Span, position);
+            using var effect = record.Step is RangeTransferStep.Activate or RangeTransferStep.Retire
+                ? await ReplayEffectGate.LockAsync(token).ConfigureAwait(false) : default;
             next = await RangeParticipant.ApplyAsync(record, token, replayThrough).ConfigureAwait(false);
             if (next == null || !next.Matches(cluster, ReplicaGroup, configuration, position) ||
                 next.ForkReplay().Latest(record.Identity.Attempt) != replay.Latest(record.Identity.Attempt))

@@ -6,6 +6,8 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -32,45 +34,45 @@ public sealed partial class CatalogHandoffElectionHostingTests
             private readonly TaskCompletionSource<string> _resumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource _waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            private readonly int _held;
+            private readonly Guid _held;
             private string? _former;
             private bool _allowSibling;
 
-            internal WorkerRecovery(ParallelSlots scenario, int held)
+            internal WorkerRecovery(ParallelSlots scenario, Guid held)
             {
                 _scenario = scenario;
                 _held = held;
             }
 
             internal async Task RunAsync(
-                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, CursorHandoff.PendingBatch first, CursorHandoff.PendingBatch second, Keys[] keys, SlotRangeTrace model, CancellationToken token)
+                ((ServerApplication App, Uri Address)[] Hosts, CursorHosts Control) cluster, Authority metadata, ParallelBatch first, ParallelBatch second, Keys[] keys, SlotRangeTrace model, CancellationToken token)
             {
                 // Seed the two durable attempts. From restart onward only the hosted worker can advance either slot.
                 await _scenario.DecideAsync(metadata, first, model, keys, token);
                 var (hosts, control) = cluster;
                 foreach (var (app, _) in hosts)
                     await app.DisposeAsync();
-                control.EnableWorker(_held, Attach);
+                control.EnableWorker(Attach, 1);
                 await control.StartAllAsync(token);
                 metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 var intent = second.Intent;
-                var groups = (Source: intent.Source.ToString("N"), Target: intent.Target.ToString("N"));
+                var groups = (Source: intent.Parent.Owner.ToString("N"), Target: intent.Target.ToString("N"));
                 await _refused.Task.WaitAsync(TimeSpan.FromSeconds(15), metadata.Committer.Clock, token);
-                await (catalog, intent.Slot).WaitUntilAsync(
-                    static state => CatalogTransferLedger.Find(state.catalog.Current!.Transfers, state.Slot)?.Batch?.Decision != null,
+                await (catalog, intent).WaitUntilAsync(
+                    static state => RangeHandoffProof.Find(state.catalog.Current!, state.intent) is { Decision: > 0, Aborted: false },
                     TimeSpan.FromSeconds(10),
                     TimeProvider.System,
                     token);
-                _ = await Assert.That(model.Decide(intent.Slot, intent.ClaimIndex, intent.AttemptIndex)).IsTrue();
+                _ = await Assert.That(model.Decide(second.Slot, second.ClaimIndex, second.AttemptIndex)).IsTrue();
                 await _scenario.EvidenceAsync(metadata, "worker-both-decided", keys, model, token);
                 Volatile.Write(ref _allowSibling, true);
                 await PublishedAsync(metadata, second, model, keys, token);
                 var pair = await CreateRace.FindAsync(hosts, groups, null, token);
-                await VerifyActiveAsync(pair, keys[1], intent.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[1], "target-ack"), keys[1].History, token);
-                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[0]), keys[0].History, token);
-                await CursorWire.WriteAsync(pair.Source, intent.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
+                await VerifyActiveAsync(pair, keys[1], intent.Parent.Epoch, "before", token);
+                await CursorWire.WriteAsync(pair.Target, intent.Parent.Epoch + 1, Values(keys[1], "target-ack"), keys[1].History, token);
+                await CursorWire.VerifyFencedAsync(pair, intent.Parent.Epoch, ProbeKeys(keys[0]), keys[0].History, token);
+                await CursorWire.WriteAsync(pair.Source, keys[2].Route.Epoch, Values(keys[2], "control-ack"), keys[2].History, token);
                 Volatile.Write(ref _former, catalog.LocalNodeId);
                 await _waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), metadata.Committer.Clock, token);
                 metadata = await _scenario.ReplaceAsync(hosts, control, metadata, token);
@@ -78,26 +80,26 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 _ = await Assert.That(successor).IsEqualTo(metadata.App.Services.Require<CatalogHostState>().LocalNodeId);
                 await _scenario.EvidenceAsync(metadata, "worker-resumed", keys, model, token);
                 pair = await CreateRace.FindAsync(hosts, groups, null, token);
-                await CursorWire.VerifyFencedAsync(pair, intent.Epoch, ProbeKeys(keys[0]), keys[0].History, token);
-                await VerifyActiveAsync(pair, keys[1], intent.Epoch, "target-ack", token);
+                await CursorWire.VerifyFencedAsync(pair, intent.Parent.Epoch, ProbeKeys(keys[0]), keys[0].History, token);
+                await VerifyActiveAsync(pair, keys[1], intent.Parent.Epoch, "target-ack", token);
                 _release.SetResult();
                 await PublishedAsync(metadata, first, model, keys, token);
-                await VerifyActiveAsync(pair, keys[0], intent.Epoch, "before", token);
-                await CursorWire.WriteAsync(pair.Target, intent.Epoch + 1, Values(keys[0], "target-ack"), keys[0].History, token);
+                await VerifyActiveAsync(pair, keys[0], intent.Parent.Epoch, "before", token);
+                await CursorWire.WriteAsync(pair.Target, intent.Parent.Epoch + 1, Values(keys[0], "target-ack"), keys[0].History, token);
                 var revision = metadata.App.Services.Require<CatalogHostState>().Current!.Revision;
-                await _scenario.ColdRestartAsync(cluster, revision, groups, keys, model, intent.Epoch, token);
+                await _scenario.ColdRestartAsync(cluster, revision, groups, keys, model, intent.Parent.Epoch, token);
             }
 
-            private async Task PublishedAsync(Authority metadata, CursorHandoff.PendingBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
+            private async Task PublishedAsync(Authority metadata, ParallelBatch pending, SlotRangeTrace model, Keys[] keys, CancellationToken token)
             {
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 var intent = pending.Intent;
-                await (catalog, intent.Slot).WaitUntilAsync(
-                    static state => CatalogTransferLedger.Find(state.catalog.Current!.Transfers, state.Slot) == null,
+                await (catalog, intent).WaitUntilAsync(
+                    static state => RangeHandoffProof.Find(state.catalog.Current!, state.intent) is { Published: > 0, Released: > 0, Aborted: false },
                     TimeSpan.FromSeconds(15),
                     TimeProvider.System,
                     token);
-                _ = await Assert.That(model.Publish(intent.Slot, intent.ClaimIndex, intent.AttemptIndex, catalog.Current!.Revision, true)).IsTrue();
+                _ = await Assert.That(model.Publish(pending.Slot, pending.ClaimIndex, pending.AttemptIndex, catalog.Current!.Revision, true)).IsTrue();
                 await _scenario.EvidenceAsync(metadata, "worker-published", keys, model, token);
             }
 
@@ -113,21 +115,24 @@ public sealed partial class CatalogHandoffElectionHostingTests
                         if (factory(provider) is not IHandoffPeerHandler inner)
                             throw new InvalidOperationException("Missing handoff participant.");
 
-                        var local = provider.Require<CatalogHostState>().LocalNodeId;
-                        return new Barrier(this, inner, local);
+                        return new Barrier(this, inner);
                     },
                 };
             }
 
-            private sealed record Barrier(WorkerRecovery Gate, IHandoffPeerHandler Inner, string Local) : IHandoffPeerHandler
+            private sealed record Barrier(WorkerRecovery Gate, IHandoffPeerHandler Inner) : IHandoffPeerHandler, IRangeHandoffHandler
             {
-                public async Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken)
-                {
-                    if (request.Step != HandoffPeerStep.Activate)
-                        return await Inner.ExecuteAsync(peer, request, cancellationToken);
+                public Task<HandoffPeerReceipt?> ExecuteAsync(string peer, HandoffPeerRequest request, CancellationToken cancellationToken) =>
+                    Inner.ExecuteAsync(peer, request, cancellationToken);
 
-                    if (request.Intent.Slot != Gate._held)
-                        return Volatile.Read(ref Gate._allowSibling) ? await Inner.ExecuteAsync(peer, request, cancellationToken) : null;
+                public async Task<RangePeerFrame?> ExecuteRangeAsync(string peer, RangePeerFrame request, CancellationToken cancellationToken)
+                {
+                    var handler = (IRangeHandoffHandler)Inner;
+                    if (request.Action != RangePeerAction.Append || request.Record?.Step != RangeTransferStep.Activate)
+                        return await handler.ExecuteRangeAsync(peer, request, cancellationToken);
+
+                    if (request.Identity.Attempt != Gate._held)
+                        return Volatile.Read(ref Gate._allowSibling) ? await handler.ExecuteRangeAsync(peer, request, cancellationToken) : null;
 
                     var former = Volatile.Read(ref Gate._former);
                     if (former == null)
@@ -138,13 +143,13 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     {
                         _ = Gate._resumed.TrySetResult(peer);
                     }
-                    else if (string.Equals(Local, peer, StringComparison.Ordinal))
+                    else
                     {
                         _ = Gate._waiting.TrySetResult();
                         await Gate._release.Task.WaitAsync(cancellationToken);
                     }
 
-                    return Gate._release.Task.IsCompleted ? await Inner.ExecuteAsync(peer, request, cancellationToken) : null;
+                    return Gate._release.Task.IsCompleted ? await handler.ExecuteRangeAsync(peer, request, cancellationToken) : null;
                 }
             }
         }
