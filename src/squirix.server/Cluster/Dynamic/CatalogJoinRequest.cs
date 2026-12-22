@@ -42,7 +42,7 @@ internal sealed record CatalogJoinRequest(Guid ClusterId, Guid OperationId, int 
 
     internal bool Matches(Guid cluster, bool rangeFormat, int replicaCount) =>
         cluster != Guid.Empty && ClusterId == cluster && (rangeFormat
-            ? ProtocolVersion == RangeProtocol && replicaCount is 3 or 5 && ExpectedReplicaCount == replicaCount &&
+            ? ProtocolVersion == RangeProtocol && replicaCount is 3 or 4 or 5 && ExpectedReplicaCount == replicaCount &&
               string.Equals(Agreement, Convert.ToHexString(GetAgreement(cluster)), StringComparison.Ordinal)
             : ProtocolVersion == CatalogMembership.AdmissionVersion && Agreement == null && ExpectedReplicaCount == 0);
 }

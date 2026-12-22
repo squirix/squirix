@@ -117,7 +117,7 @@ internal sealed class RangeResponseTrace
 
     private static bool Valid(RangeResponseVoter[] voters)
     {
-        if (voters.Length is not (3 or 5))
+        if (voters.Length is not (3 or 4 or 5))
             return false;
 
         var nodes = new HashSet<Guid>();

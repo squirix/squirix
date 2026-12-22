@@ -23,7 +23,21 @@ public sealed class QuorumContactModelTests
     }
 
     [Test]
+    public async Task FourVoterAuthorityRequiresThreeDistinctVoters()
+    {
+        var half = QuorumContactState.Start(4).Advance()
+            .Receive(new QuorumProbeReply(1, 2, 2, QuorumProbeVerdict.Accepted))
+            .Receive(new QuorumProbeReply(1, 2, 2, QuorumProbeVerdict.Accepted));
+        _ = await Assert.That(half.HasWriteQuorum).IsFalse();
+        _ = await Assert.That(half.Advance().CheckQuorum().Role).IsEqualTo(NodeRole.Follower);
+        var majority = half.Receive(new QuorumProbeReply(2, 2, 2, QuorumProbeVerdict.Accepted));
+        _ = await Assert.That(majority.HasWriteQuorum).IsTrue();
+        _ = await Assert.That(majority.Advance().CheckQuorum().Role).IsEqualTo(NodeRole.Leader);
+    }
+
+    [Test]
     [Arguments(3)]
+    [Arguments(4)]
     [Arguments(5)]
     public async Task OldDurableTermDoesNotConfirmCurrentProbe(int rf)
     {

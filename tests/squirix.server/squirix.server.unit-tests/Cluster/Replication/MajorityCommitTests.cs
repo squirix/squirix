@@ -104,6 +104,19 @@ public sealed class MajorityCommitTests
         _ = await Assert.That(new ReplicaCommitQuorum(5).RequiredCopies).IsEqualTo(3);
     }
 
+    /// <summary>Two durable copies cannot advance an RF4 commit. A third distinct voter can.</summary>
+    [Test]
+    public async Task FourVotersRequireThreeDurableCopies()
+    {
+        var quorum = new ReplicaCommitQuorum(4);
+        quorum.Admit(0, 7UL);
+        quorum.Admit(1, 7UL);
+        quorum.Admit(1, 7UL);
+        _ = await Assert.That(quorum.FindCommitIndex(0UL, 7UL)).IsEqualTo(0UL);
+        quorum.Admit(2, 7UL);
+        _ = await Assert.That(quorum.FindCommitIndex(0UL, 7UL)).IsEqualTo(7UL);
+    }
+
     /// <summary>Required copies use floor-half plus one.</summary>
     [Test]
     public async Task RequiredCopiesUsesFloorHalfPlusOne()

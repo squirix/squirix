@@ -23,8 +23,9 @@ public sealed class RangeAdmissionTests
     public async Task RejectsUnsafeJoinPolicy()
     {
         CatalogHosting.RequireRangeJoinPolicy(Options(3));
+        CatalogHosting.RequireRangeJoinPolicy(Options(4));
         CatalogHosting.RequireRangeJoinPolicy(Options(5));
-        foreach (var invalid in new[] { Options(1), Options(4), Options(3, replication: false), Options(5, failover: false), Options(3, reads: false) })
+        foreach (var invalid in new[] { Options(1), Options(2), Options(6), Options(3, replication: false), Options(5, failover: false), Options(3, reads: false) })
             _ = await Assert.That(() => CatalogHosting.RequireRangeJoinPolicy(invalid)).Throws<InvalidOperationException>();
 
         static TopologyOptions Options(int count, bool replication = true, bool failover = true, bool reads = true) => new(Array.Empty<ServerPeer>())
@@ -34,6 +35,34 @@ public sealed class RangeAdmissionTests
             AutomaticFailoverEnabled = failover,
             QuorumReadsEnabled = reads,
         };
+    }
+
+    /// <summary>Four data voters retain a separate three-voter catalog and reject an incorrect joining width.</summary>
+    [Test]
+    public async Task FourVotersRequireMatchingAdmissionAndThreeSurvivors()
+    {
+        var seed = Manifest();
+        var fourth = Node("d", 4);
+        var budget = seed.PlacementBudget!;
+        var manifest = (seed with
+        {
+            DataMembers = [fourth],
+            PlacementBudget = budget with
+            {
+                ReplicaCount = 4,
+                MinimumDomains = 4,
+                MinimumSurvivors = 3,
+                Hosts = budget.Hosts.Add(Host(fourth)),
+            },
+        }).Canonicalize();
+        _ = await Assert.That(manifest.Voters.Length).IsEqualTo(3);
+        _ = await Assert.That(manifest.DataReplicaCount).IsEqualTo(4);
+        var plans = RangeGroupAdmission.Initial(manifest);
+        _ = await Assert.That(plans[0].Voters.Length).IsEqualTo(4);
+        var membership = CatalogMembership.Bootstrap(manifest, 1);
+        var request = CatalogJoinRequest.ForRange(manifest.ClusterId, Id(10), Node("e", 5), 4);
+        _ = await Assert.That(membership.ApplyAdmission(request with { ExpectedReplicaCount = 3 }, "e", 2).Admission).IsNull();
+        _ = await Assert.That(membership.ApplyAdmission(request, "e", 2).Admission).IsNotNull();
     }
 
     /// <summary>No preview, foreign, malformed or unauthenticated request can obtain a receipt.</summary>
@@ -127,11 +156,11 @@ public sealed class RangeAdmissionTests
         var hosts = new[] { Node("a", 1), Node("b", 2), Node("c", 3) };
         var budget = new RangePlacementBudget(1, 3, 256, 3, 2, [Host(hosts[0]), Host(hosts[1]), Host(hosts[2])]);
         return new GenesisManifest(2, Id(9), [.. hosts]) { InitialGroups = 1, PlacementBudget = budget }.Canonicalize();
-
-        static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
-            new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32,
-                new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
     }
+
+    private static RangePlacementBudgetHost Host(CatalogNodeIdentity node) =>
+        new(node.NodeId, node.Incarnation, node.NodeId, node.NodeId, true, 64, 32,
+            new(100, 100, 100, 100, 100), default, new(1, 1, 1, 1, 1));
 
     private static CatalogNodeIdentity Node(string node, int incarnation) => new(
         node,

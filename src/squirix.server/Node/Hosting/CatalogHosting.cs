@@ -103,8 +103,8 @@ internal static class CatalogHosting
 
     internal static void RequireRangeJoinPolicy(TopologyOptions cluster)
     {
-        if (cluster is not { ReplicationEnabled: true, AutomaticFailoverEnabled: true, QuorumReadsEnabled: true, ReplicaCount: 3 or 5 })
-            throw new InvalidOperationException("Joining requires RF3 or RF5 with replication, automatic failover and quorum reads.");
+        if (cluster is not { ReplicationEnabled: true, AutomaticFailoverEnabled: true, QuorumReadsEnabled: true, ReplicaCount: 3 or 4 or 5 })
+            throw new InvalidOperationException("Joining requires RF3, RF4 or RF5 with replication, automatic failover and quorum reads.");
     }
 
     internal static async Task<CatalogJoinReceipt> PrepareJoinAsync(TopologyOptions cluster, CompositionArgs args, CancellationToken token)

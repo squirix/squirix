@@ -39,9 +39,9 @@ internal readonly record struct QuorumContactState
     /// <param name="replicaCount">The configured RF.</param>
     /// <returns>The first tenure in the projection.</returns>
     /// <exception cref="ArgumentOutOfRangeException">The RF is outside the projection.</exception>
-    internal static QuorumContactState Start(int replicaCount) => replicaCount is 3 or 5
+    internal static QuorumContactState Start(int replicaCount) => replicaCount is 3 or 4 or 5
         ? new QuorumContactState { ReplicaCount = replicaCount, Term = 2, Role = NodeRole.Leader, Verified = LeaderBit }
-        : throw new ArgumentOutOfRangeException(nameof(replicaCount), "The contact projection supports RF=3 and RF=5.");
+        : throw new ArgumentOutOfRangeException(nameof(replicaCount), "The contact projection supports RF=3, RF=4 and RF=5.");
 
     /// <summary>Starts a new tenure after an election decided outside this projection.</summary>
     /// <returns>The new tenure, including grace and empty follower contact and verification.</returns>

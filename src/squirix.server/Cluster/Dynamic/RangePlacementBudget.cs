@@ -57,7 +57,7 @@ internal sealed record RangePlacementBudget(
 {
     internal void Validate()
     {
-        if (Version != 1 || ReplicaCount is not (3 or 5) || GroupLimit is < 1 or > 256 ||
+        if (Version != 1 || ReplicaCount is not (3 or 4 or 5) || GroupLimit is < 1 or > 256 ||
             MinimumDomains < 1 || MinimumDomains > ReplicaCount ||
             MinimumSurvivors <= ReplicaCount / 2 || MinimumSurvivors >= ReplicaCount || Hosts.IsDefaultOrEmpty)
             throw new InvalidDataException("Invalid range placement policy.");

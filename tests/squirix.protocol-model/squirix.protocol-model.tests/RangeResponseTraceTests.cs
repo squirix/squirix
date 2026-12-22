@@ -18,7 +18,7 @@ public sealed class RangeResponseTraceTests
     [Test]
     public async Task EveryJointSubsetMustWinBothMajorities()
     {
-        foreach (var size in new[] { 3, 5 })
+        foreach (var size in new[] { 3, 4, 5 })
         {
             var members = Members(size + 1);
             for (var mask = 0; mask < 1 << members.Length; mask++)
@@ -42,7 +42,7 @@ public sealed class RangeResponseTraceTests
                         newCount++;
                 }
 
-                var expected = oldCount >= (size + 1) / 2 && newCount >= (size + 1) / 2;
+                var expected = oldCount * 2 > size && newCount * 2 > size;
                 _ = await Assert.That(trace.Apply(Write, leader, votes.ToArray())).IsEqualTo(expected);
                 _ = await Assert.That(trace.Acknowledge(Write)).IsEqualTo(expected);
             }
