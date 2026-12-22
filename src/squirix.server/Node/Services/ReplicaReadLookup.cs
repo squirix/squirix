@@ -90,6 +90,13 @@ internal readonly struct ReplicaReadLookup
         if (_leader == null || !ReferenceEquals(_range, _leader.Applier.RangePrefix) || !_leader.HasRangeAuthority(_cacheName, _key, _direct) ||
             _pipeline == null || !ReferenceEquals(_pipeline, _leader.RunningPipeline) ||
             _leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != _pipeline.Term)
+        {
+            // A durable freeze denies the lookup even with a healthy quorum. Distinguish it
+            // only after the complete serving check has already rejected the read.
+            if (_range != null && ReferenceEquals(_range, _leader?.Applier.RangePrefix) && _range.HasSourceFence(_cacheName, _key))
+                throw ServerOpContract.SlotTransferInProgress();
+
             throw ServerOpContract.ReadQuorumUnconfirmed();
+        }
     }
 }

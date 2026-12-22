@@ -73,7 +73,7 @@ public sealed partial class CatalogSourceHandoffHostingTests
                 throw new InvalidOperationException("The expiration probe needs a stable range.");
             var owner = route.Parent;
             var liveKey = KeyInRange(in owner, "live");
-            var destination = Planning.OtherGroup(state.Groups!, owner.Owner);
+            var destination = OtherGroup(state.Groups!, owner.Owner);
             var nodes = (first.App.Services.Require<ReplicaGroupCommitters>(), second.App.Services.Require<ReplicaGroupCommitters>());
             var (metadata, metadataFirst) = await AuthorizedAsync(nodes, CatalogLogCommand.GroupId, token);
             var (source, sourceFirst) = await AuthorizedAsync(nodes, owner.Owner.ToString("N"), token);
@@ -87,8 +87,10 @@ public sealed partial class CatalogSourceHandoffHostingTests
             var client = new CacheWireClient(original);
             await VerifyWriteAsync(client, liveKey, token);
             var deadline = await HandoffExpiry.SeedAsync(fast.App, client, token);
-            var index = await HandoffExpiry.ExposeMissAsync((fast.App, slow.App), source, client, deadline, token);
             var leader = metadataFirst ? first : second;
+            await CatalogHandoffElectionHostingTests.AbortExpiryAsync(leader.App, leader.Uri, metadata, owner, destination, liveKey,
+                client, compare => HandoffExpiry.ProbeFrozenAsync(fast.App, client, compare, token), token);
+            var index = await HandoffExpiry.ExposeMissAsync((fast.App, slow.App), source, client, deadline, token);
             var revision = await MoveAsync((leader.App, leader.Uri, metadata), (source, target), fast.App, owner, destination, token);
             using var moved = CreateBinaryChannel(slow.Uri);
             await VerifyBeforeDeadlineAsync(slow.App, new CacheWireClient(moved), liveKey, deadline, token);

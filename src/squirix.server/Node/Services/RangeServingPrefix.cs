@@ -103,6 +103,20 @@ internal sealed class RangeServingPrefix
         return false;
     }
 
+    internal bool HasSourceFence(string cache, string key)
+    {
+        var hash = RangePartitioner.Hash(key);
+        foreach (var record in _replay.Participants)
+        {
+            var transfer = record.Identity;
+            if (record.Step == RangeTransferStep.Freeze && transfer.Parent.Owner == _image.Group &&
+                transfer.Start <= hash && hash < transfer.End && Inside(transfer, hash, cache, key))
+                return true;
+        }
+
+        return false;
+    }
+
     private bool Owns(string cache, string key, bool physical, ClusterDirectHint? direct)
     {
         var hash = RangePartitioner.Hash(key);
