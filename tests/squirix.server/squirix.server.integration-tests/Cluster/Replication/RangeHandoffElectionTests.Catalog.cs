@@ -95,6 +95,11 @@ public sealed partial class RangeHandoffElectionTests
         {
             _ = await Assert.That(RangeHandoffProgress.Next(state, id, freeze, seal, null)).IsEqualTo(Step.Activate);
             _ = await Assert.That(RangeHandoffProgress.Next(state, id, freeze, seal with { Digest = new string('a', 64) }, null)).IsEqualTo(Step.Wait);
+            _ = await Assert.That(RangeHandoffProgress.Next(state, id, null, seal, null)).IsEqualTo(Step.Activate);
+            _ = await Assert.That(RangeHandoffProgress.Next(state, id, null, seal with { Digest = new string('a', 64) }, null)).IsEqualTo(Step.Wait);
+            var activation = RangeHandoffProgress.ParticipantStep(state, id, null, seal) with { Position = new(seal.Position.Index + 1, seal.Position.Term) };
+            _ = await Assert.That(RangeHandoffProgress.Next(state, id, null, activation, null)).IsEqualTo(Step.Publish);
+            _ = await Assert.That(RangeHandoffProgress.CatalogStep(state, id, null, activation, null).Applied).IsEqualTo(activation.Position);
             await projection.VerifyAsync(12, false);
             return;
         }

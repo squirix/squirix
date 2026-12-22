@@ -93,8 +93,12 @@ internal sealed class RangeHandoffDriver
             if (RangeHandoffProof.Find(catalog, id) is not { Released: 0 } decision)
                 return false;
 
-            var source = await _peers.ReadAsync(id.Parent.Owner, id, token).ConfigureAwait(false);
             var target = await _peers.ReadAsync(id.Target, id, token).ConfigureAwait(false);
+            // The committed decision pins the source barrier and target seal. Only cleanup
+            // requires the source to become available again after a successful decision.
+            var source = decision.Decision != 0 && !decision.Aborted && target?.Step != RangeTransferStep.Publish
+                ? null
+                : await _peers.ReadAsync(id.Parent.Owner, id, token).ConfigureAwait(false);
             if (!ValidReply(source, id.Parent.Owner, id) || !ValidReply(target, id.Target, id))
                 return false;
 
@@ -137,7 +141,7 @@ internal sealed class RangeHandoffDriver
 
             if (step is Step.Commit or Step.Publish or Step.Release)
             {
-                var command = RangeHandoffProgress.CatalogStep(catalog, id, source!, target!, export);
+                var command = RangeHandoffProgress.CatalogStep(catalog, id, source, target!, export);
                 var updated = await _peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId,
                     0, 0, CatalogOperation.Range, null, null, null, Range: command), token).ConfigureAwait(false);
                 var actual = RangeHandoffProof.Find(updated, id);
@@ -243,7 +247,24 @@ internal sealed class RangeHandoffDriver
             !ReferenceEquals(pipeline, leader.RunningPipeline))
             throw ServerOpContract.SlotTransferInProgress();
 
-        return prefix.ForkReplay().Latest(id.Attempt);
+        var record = prefix.ForkReplay().Latest(id.Attempt);
+        if (record is { Step: RangeTransferStep.Activate })
+        {
+            // Publication uses this read as proof, including after a lost append reply or an election.
+            // The cache journal must cover activation before reporting its durable applied position.
+            if (record.Identity != id || group != id.Target || leader.HandoffDurability is not { } durability ||
+                !leader.Registry.TryGetLog(leader.GroupId, out var log) || leader.Applier.AppliedIndex < record.Position.Index)
+                throw ServerOpContract.SlotTransferInProgress();
+
+            await leader.Applier.FlushAsync(log, durability, token).ConfigureAwait(false);
+            if (!ReferenceEquals(pipeline, leader.RunningPipeline) ||
+                leader.Election?.ReadRoute() is not { HasAuthority: true } route || route.Term != pipeline.Term ||
+                pipeline.VotingConfiguration is not { IsJoint: false } current || current.Index != configuration ||
+                leader.Applier.RangePrefix?.ForkReplay().Latest(id.Attempt) != record)
+                throw ServerOpContract.SlotTransferInProgress();
+        }
+
+        return record;
     }
 
     private async Task<RangeTransferManifest> CopyAsync(RangeTransferRecord source, RangeTransferRecord? previous,
