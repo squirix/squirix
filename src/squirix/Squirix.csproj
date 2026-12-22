@@ -35,6 +35,7 @@
         <Compile Include="..\shared\Squirix\Transport\Wire\RangeBoundaryCodec.cs" Link="Transport\Wire\RangeBoundaryCodec.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\RangeTupleComparer.cs" Link="Transport\Wire\RangeTupleComparer.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\RangePartitioner.cs" Link="Transport\Wire\RangePartitioner.cs"/>
+        <Compile Include="..\shared\Squirix\Transport\Wire\WireUtf16.cs" Link="Transport\Wire\WireUtf16.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\XxHash3.cs" Link="Transport\Wire\XxHash3.cs"/>
         <Compile Include="..\shared\Squirix\Transport\Wire\PreviewSlotHash.cs" Link="Transport\Wire\PreviewSlotHash.cs"/>
         <Compile Include="..\shared\Squirix\Networking\Scurry\ClusterNativeRedirect.cs" Link="Networking\Scurry\ClusterNativeRedirect.cs"/>

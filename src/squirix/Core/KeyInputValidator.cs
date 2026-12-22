@@ -71,7 +71,7 @@ internal static class KeyInputValidator
             return false;
         }
 
-        if (!RedisHashSlot.IsWellFormedUtf16(key))
+        if (!WireUtf16.IsWellFormed(key))
         {
             error = CacheKeyValidationError.InvalidEncoding;
             return false;

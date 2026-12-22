@@ -43,7 +43,7 @@ internal sealed record CatalogNodeIdentity(string NodeId, Guid Incarnation, Uri 
 
     internal static bool IsValidNodeId(string? id)
     {
-        if (string.IsNullOrWhiteSpace(id) || id.Length > MaximumIdLength || !RedisHashSlot.IsWellFormedUtf16(id))
+        if (string.IsNullOrWhiteSpace(id) || id.Length > MaximumIdLength || !WireUtf16.IsWellFormed(id))
             return false;
 
         foreach (var character in id)

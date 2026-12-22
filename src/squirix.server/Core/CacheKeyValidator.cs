@@ -12,7 +12,7 @@ namespace Squirix.Server.Core;
 internal static class CacheKeyValidator
 {
     /// <summary>Maximum allowed length for a cache key in UTF-16 code units.</summary>
-    internal const int MaxLength = RedisHashSlot.MaxKeyLength;
+    internal const int MaxLength = RangePartitioner.MaxKeyLength;
 
     /// <summary>Maps U+0000 through U+001F and U+0080 through U+009F to zero. DEL is checked separately.</summary>
     private const ushort ControlRangeMask = 0xFF60;
@@ -66,7 +66,7 @@ internal static class CacheKeyValidator
             return false;
         }
 
-        if (!RedisHashSlot.IsWellFormedUtf16(key))
+        if (!WireUtf16.IsWellFormed(key))
         {
             error = ServerKeyValidationError.InvalidEncoding;
             return false;
