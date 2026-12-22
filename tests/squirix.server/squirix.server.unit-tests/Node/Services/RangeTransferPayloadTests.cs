@@ -20,7 +20,7 @@ using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
 namespace Squirix.Server.UnitTests.Node.Services;
 
 /// <summary>Range payloads carry absolute expiry, CAS identity, deletion outcomes and exact source retirement bounds.</summary>
-public sealed class RangeTransferPayloadTests
+public sealed partial class RangeTransferPayloadTests
 {
     /// <summary>Matching the key and generation is insufficient without matching bytes and absolute deadline.</summary>
     [Test]

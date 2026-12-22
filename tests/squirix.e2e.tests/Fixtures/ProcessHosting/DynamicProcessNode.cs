@@ -39,8 +39,6 @@ internal sealed class DynamicProcessNode : IDisposable
 
     internal bool AcceptExpansion { get; init; }
 
-    internal int? RebalanceDiagnosticSlot { get; init; }
-
     public void Dispose()
     {
         DynamicProcessTls.ReleaseNativePort(_native.Uri.Port);
@@ -189,8 +187,6 @@ internal sealed class DynamicProcessNode : IDisposable
             ["QuorumReadsEnabled"] = true,
             ["DataDirectory"] = Path.Join(directory, NodeId),
         };
-        if (RebalanceDiagnosticSlot is { } slot)
-            options[nameof(RebalanceDiagnosticSlot)] = slot;
 
         if (manifest != null)
             options["GenesisManifestPath"] = manifest;

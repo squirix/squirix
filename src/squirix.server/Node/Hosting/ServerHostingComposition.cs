@@ -613,7 +613,7 @@ internal static class ServerHostingComposition
             () => sp.Find<CatalogHostState>()?.Current,
             sp.Require<ReplicaGroupRegistry>().EntryPolicy.RangeCluster.HasValue
                 ? new RangeTransferPayload(sp.Require<NodeCache<SlotValue>>().Inventory, sp.Require<ICacheRawReader<StoredValue>>(),
-                    (IReplicaCacheMutations<StoredValue>)sp.Require<OwnerCache>().Value)
+                    (IReplicaCacheMutations<StoredValue>)sp.Require<OwnerCache>().Value, sp.Require<CatalogHandoffEvents>().Ranges)
                 : null,
             sp.Find<CatalogHandoffLoad>() is { } load
                 ? new RangeHostWork(() => load.ObserveHost(sp.Require<ReplicaGroupCommitters>()))

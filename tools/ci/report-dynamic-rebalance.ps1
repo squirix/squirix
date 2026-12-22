@@ -8,9 +8,15 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $run = Get-Content -Raw (Join-Path $Results 'rebalance.json') | ConvertFrom-Json -AsHashtable
 $batches = Get-Content -Raw (Join-Path $Results 'rebalance.batches.json') | ConvertFrom-Json -AsHashtable
+
+function Test-RangeIdentity($Value) {
+    return $Value -is [string] -and $Value -cmatch '^[0-9a-f]{32}$' -and $Value -cne [guid]::Empty.ToString('N')
+}
+
 if ($run.revision -cne $Revision -or $run.workload -cne $Workload -or $run.joinToCutoverMs -le 0 -or
-    $run.replicas -ne 3 -or $run.movingSlot -ne 0 -or $batches.movingSlot -ne $run.movingSlot) {
-    throw 'Invalid revision, workload, replication, slot or timing.'
+    $run.replicas -ne 3 -or !(Test-RangeIdentity $run.sourceGroup) -or !(Test-RangeIdentity $run.targetGroup) -or
+    $run.sourceGroup -ceq $run.targetGroup -or $batches.sourceGroup -cne $run.sourceGroup -or $batches.targetGroup -cne $run.targetGroup) {
+    throw 'Invalid revision, workload, replication, range owners or timing.'
 }
 
 function Format-Metric($Value) {
@@ -18,8 +24,17 @@ function Format-Metric($Value) {
     return ([double] $Value).ToString('0.###', [cultureinfo]::InvariantCulture)
 }
 
+$attempts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($batch in $batches.attempts) {
+    if (!(Test-RangeIdentity $batch.attempt) -or !$attempts.Add($batch.attempt) -or
+        !(Test-RangeIdentity $batch.sourceGroup) -or !(Test-RangeIdentity $batch.targetGroup) -or
+        $batch.sourceGroup -ceq $batch.targetGroup) {
+        throw 'Duplicate or invalid range handoff attempt.'
+    }
+}
 $completed = @($batches.attempts | Where-Object {
-    $_.slot -eq $run.movingSlot -and $_.activatedAt -gt $_.frozenAt -and $_.frozenAt -gt 0 -and $_.stallMs -gt 0
+    $_.sourceGroup -ceq $run.sourceGroup -and $_.targetGroup -ceq $run.targetGroup -and
+        $_.activatedAt -gt $_.frozenAt -and $_.frozenAt -gt 0 -and $_.stallMs -gt 0
 })
 $populated = @($completed | Where-Object { $_.bytes -gt 0 -and $_.keys -gt 0 })
 if ($populated.Count -eq 0) { throw 'No completed populated handoff.' }
@@ -28,7 +43,7 @@ $activated = ($completed.activatedAt | Measure-Object -Maximum).Maximum
 if ($begun -le 0 -or $activated -le $begun -or $batches.ticksPerSecond -le 0) { throw 'Missing handoff timestamps.' }
 $handoff = [ordered]@{
     completedBatches = $completed.Count
-    logicalImageBytes = ($populated.bytes | Measure-Object -Sum).Sum
+    logicalImageBytes = ($completed.bytes | Measure-Object -Sum).Sum
     firstBatchToActivationMs = ($activated - $begun) * 1000.0 / $batches.ticksPerSecond
     maxFenceMs = ($completed.stallMs | Measure-Object -Maximum).Maximum
 }

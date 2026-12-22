@@ -20,15 +20,13 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
-/// <summary>Measures client and handoff costs for a single populated slot across the phases of a single server revision.</summary>
+/// <summary>Measures client and handoff costs for a populated range across the phases of a single server revision.</summary>
 [NotInParallel]
 public sealed class DynamicRebalancePerformanceTests
 {
     private const int Replicas = 3;
-    private const int MovingSlot = 0;
     private const int ProbeKeys = 48;
     private const int Workers = 4;
-    private const string HashTag = "{process4193}";
     private static readonly TimeSpan SteadyWindow = TimeSpan.FromSeconds(3);
 
     private enum Outcome : byte
@@ -59,25 +57,27 @@ public sealed class DynamicRebalancePerformanceTests
         await using var initial = await first.StartBeforeReadyAsync(root, cluster, genesis, Replicas, token);
         await using var next = await second.StartBeforeReadyAsync(root, cluster, genesis, Replicas, token);
         await using var last = await third.StartBeforeReadyAsync(root, cluster, genesis, Replicas, token);
-        await MeasureAsync(run, (root, cluster), (first, candidate), [initial, next, last], token);
+        await MeasureAsync(run, (root, cluster), (nodes, candidate), [initial, next, last], token);
     }
 
-    private static DynamicProcessNode Node(string name) => new(name, observeHandoff: true) { RebalanceDiagnosticSlot = MovingSlot };
+    private static DynamicProcessNode Node(string name) => new(name, observeHandoff: true) { AcceptExpansion = true };
 
     private static async Task MeasureAsync(
         RunSettings run,
         (string Directory, Guid Cluster) deployment,
-        (DynamicProcessNode Seed, DynamicProcessNode Candidate) nodes,
+        (DynamicProcessNode[] Founders, DynamicProcessNode Candidate) nodes,
         ServerProcess[] originals,
         CancellationToken token)
     {
-        var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes.Seed.Uri, ProbeKey(0), 1, token);
+        var seed = nodes.Founders[0];
+        var (source, epoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(seed.Uri, ProbeKey(0), 1, token);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
-        options.Endpoints.Add(nodes.Seed.Uri);
+        options.Endpoints.Add(seed.Uri);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("rebalance-performance", token);
         var payload = new string('v', run.PayloadBytes);
-        await SeedAsync(cache, run.Workload, payload, token);
+        var keys = CreateLoadKeys(run.Workload);
+        await SeedAsync(cache, keys, payload, token);
 
         var prefix = Path.Join(run.Results, "rebalance");
         var memory = new JsonObject { ["beforeJoin"] = ReadMemory(originals) };
@@ -86,16 +86,17 @@ public sealed class DynamicRebalancePerformanceTests
         var load = new Task<List<Sample>>[Workers];
         var started = Stopwatch.GetTimestamp();
         for (var worker = 0; worker < Workers; worker++)
-            load[worker] = RunLoadAsync(cache, (run.Workload, worker, payload), complete.Task, token);
+            load[worker] = RunLoadAsync(cache, (keys[worker], payload), complete.Task, token);
 
         try
         {
             await Task.Delay(SteadyWindow, TimeProvider.System, token);
             var joinAt = Stopwatch.GetTimestamp();
-            await using var joined = await nodes.Candidate.JoinAsync(deployment.Directory, deployment.Cluster, nodes.Seed, Replicas, token);
+            await using var joined = await nodes.Candidate.JoinAsync(deployment.Directory, deployment.Cluster, seed, Replicas, token);
             ServerProcess[] members = [.. originals, joined];
             memory["joined"] = ReadMemory(members);
-            var (_, (target, finalEpoch, voters)) = await DynamicTopologyProbe.ObserveCutoverAsync(joined.Uri, nodes.Seed.Uri, ProbeKey(0), epoch + 1, token);
+            await DynamicWholeBalanceTests.RequestExpansionAsync(deployment.Directory, deployment.Cluster, nodes.Founders, nodes.Candidate, token);
+            var (_, (target, finalEpoch, voters)) = await DynamicTopologyProbe.ObserveCutoverAsync(joined.Uri, seed.Uri, ProbeKey(0), epoch + 2, token);
             var cutoverAt = Stopwatch.GetTimestamp();
             await Task.Delay(SteadyWindow, TimeProvider.System, token);
             var finished = Stopwatch.GetTimestamp();
@@ -103,8 +104,9 @@ public sealed class DynamicRebalancePerformanceTests
             var observations = await Task.WhenAll(load);
 
             _ = await Assert.That(target).IsNotEqualTo(source);
-            _ = await Assert.That(finalEpoch).IsEqualTo(epoch + 1);
+            _ = await Assert.That(finalEpoch).IsEqualTo(epoch + 2);
             _ = await Assert.That(voters.Length).IsEqualTo(Replicas);
+            _ = await Assert.That(Array.IndexOf(voters, nodes.Candidate.NodeId)).IsGreaterThanOrEqualTo(0);
             for (var i = 0; i < ProbeKeys; i++)
                 _ = await Assert.That((await cache.GetValueAsync(ProbeKey(i), token)).Value).IsEqualTo(payload);
 
@@ -113,8 +115,8 @@ public sealed class DynamicRebalancePerformanceTests
             foreach (var process in members)
                 await process.StopAsync(token);
 
-            await DynamicHandoffProgress.SaveAsync(prefix, members, MovingSlot, token);
-            await SaveReportAsync(run, prefix, observations, memory, (started, joinAt, cutoverAt, finished), token);
+            await DynamicHandoffProgress.SaveAsync(prefix, members, source, target, token);
+            await SaveReportAsync(run, prefix, observations, memory, (source, target), (started, joinAt, cutoverAt, finished), token);
         }
         finally
         {
@@ -123,24 +125,24 @@ public sealed class DynamicRebalancePerformanceTests
         }
     }
 
-    private static async Task SeedAsync(ICache<string> cache, string workload, string payload, CancellationToken token)
+    private static async Task SeedAsync(ICache<string> cache, string[][] keys, string payload, CancellationToken token)
     {
         for (var i = 0; i < ProbeKeys; i++)
             await cache.SetAsync(ProbeKey(i), payload, cancellationToken: token);
 
         for (var i = 0; i < Workers; i++)
             for (var sequence = 0; sequence < 16; sequence++)
-                await cache.SetAsync(LoadKey(workload, i, sequence), payload, cancellationToken: token);
+                await cache.SetAsync(keys[i][sequence], payload, cancellationToken: token);
     }
 
     private static async Task<List<Sample>> RunLoadAsync(
-        ICache<string> cache, (string Profile, int Worker, string Payload) workload, Task complete, CancellationToken token)
+        ICache<string> cache, (string[] Keys, string Payload) workload, Task complete, CancellationToken token)
     {
         var samples = new List<Sample>();
         var sequence = 0;
         while (!complete.IsCompleted)
         {
-            var key = LoadKey(workload.Profile, workload.Worker, sequence);
+            var key = workload.Keys[sequence & 15];
             var start = Stopwatch.GetTimestamp();
             var write = (sequence & 16) != 0;
             var outcome = Outcome.Success;
@@ -186,19 +188,30 @@ public sealed class DynamicRebalancePerformanceTests
         return $"{(write ? "write" : "read")} {error.StatusCode} {(routing ? error.Message : "other")}";
     }
 
-    private static string ProbeKey(int index) => string.Create(CultureInfo.InvariantCulture, $"{HashTag}sample-{index}");
+    private static string ProbeKey(int index) => RangeProcessKeys.Moving(string.Create(CultureInfo.InvariantCulture, $"sample-{index}"));
 
-    private static string LoadKey(string workload, int worker, int sequence)
+    private static string[][] CreateLoadKeys(string workload)
     {
-        var key = sequence & 15;
-        var tag = workload switch
+        // Keep the hash search out of timed phases. Braces are literal bytes, not a routing instruction.
+        var keys = new string[Workers][];
+        for (var worker = 0; worker < Workers; worker++)
         {
-            "hot" or "tagged" or "large" => HashTag,
-            "skewed" when key < 14 => HashTag,
-            _ => string.Empty,
-        };
-        var index = string.Equals(workload, "hot", StringComparison.Ordinal) ? 0 : key;
-        return string.Create(CultureInfo.InvariantCulture, $"{tag}load-{worker}-{index}");
+            keys[worker] = new string[16];
+            for (var i = 0; i < 16; i++)
+            {
+                var index = string.Equals(workload, "hot", StringComparison.Ordinal) ? 0 : i;
+                var key = string.Create(CultureInfo.InvariantCulture, $"load-{worker}-{index}");
+                keys[worker][i] = workload switch
+                {
+                    "tagged" => RangeProcessKeys.Moving("{process4193}" + key),
+                    "hot" or "large" => RangeProcessKeys.Moving(key),
+                    "skewed" => i < 14 ? RangeProcessKeys.Moving(key) : RangeProcessKeys.Retained(key),
+                    _ => key,
+                };
+            }
+        }
+
+        return keys;
     }
 
     private static JsonArray ReadMemory(ServerProcess[] nodes)
@@ -230,13 +243,16 @@ public sealed class DynamicRebalancePerformanceTests
     }
 
     private static async Task SaveReportAsync(
-        RunSettings run, string prefix, List<Sample>[] observations, JsonObject memory, (long Started, long Join, long Cutover, long Finished) time, CancellationToken token)
+        RunSettings run, string prefix, List<Sample>[] observations, JsonObject memory, (string Source, string Target) groups,
+        (long Started, long Join, long Cutover, long Finished) time, CancellationToken token)
     {
         var batches = JsonNode.Parse(await File.ReadAllTextAsync(prefix + ".batches.json", token))!.AsObject();
         var fence = new List<(long From, long To)>();
         foreach (var attempt in batches["attempts"]!.AsArray())
         {
-            if ((int?)attempt!["slot"] == MovingSlot && (long?)attempt["frozenAt"] is { } start &&
+            if (string.Equals((string?)attempt!["sourceGroup"], groups.Source, StringComparison.Ordinal) &&
+                string.Equals((string?)attempt["targetGroup"], groups.Target, StringComparison.Ordinal) &&
+                (double?)attempt["stallMs"] > 0 && (long?)attempt["frozenAt"] is { } start &&
                 (long?)attempt["activatedAt"] is { } end && end > start)
                 fence.Add((start, end));
         }
@@ -249,7 +265,8 @@ public sealed class DynamicRebalancePerformanceTests
             ["runtime"] = Environment.Version.ToString(),
             ["replicas"] = Replicas,
             ["workers"] = Workers,
-            ["movingSlot"] = MovingSlot,
+            ["sourceGroup"] = groups.Source,
+            ["targetGroup"] = groups.Target,
             ["probeKeys"] = ProbeKeys,
             ["payloadBytes"] = run.PayloadBytes,
             ["serverMemory"] = memory,

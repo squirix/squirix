@@ -17,12 +17,14 @@ internal sealed class RangeHandoffDriver
     private readonly RangeBatchScheduler _scheduler;
     private readonly string _localNode;
     private readonly Peers _peers;
+    private readonly RangeHandoffEvents? _events;
 
-    internal RangeHandoffDriver(RangeBatchScheduler scheduler, string localNode, Peers peers)
+    internal RangeHandoffDriver(RangeBatchScheduler scheduler, string localNode, Peers peers, RangeHandoffEvents? events = null)
     {
         _scheduler = scheduler;
         _localNode = localNode;
         _peers = peers;
+        _events = events;
     }
 
     // Only authenticated leaders may implement these calls. Null denotes a proven absent attempt, never an unavailable peer.
@@ -110,6 +112,7 @@ internal sealed class RangeHandoffDriver
                 }
                 var seal = new RangeTransferRecord(id, default, RangeTransferStep.Seal, source!.Position, export.Count, export.Digest);
                 await AppendAsync(seal, token).ConfigureAwait(false);
+                _events?.Observe(id, "target-ready");
                 return true;
             }
 
@@ -138,16 +141,33 @@ internal sealed class RangeHandoffDriver
                 var updated = await _peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId,
                     0, 0, CatalogOperation.Range, null, null, null, Range: command), token).ConfigureAwait(false);
                 var actual = RangeHandoffProof.Find(updated, id);
-                return actual != null && actual.Reservation == decision.Reservation && step switch
+                var confirmed = actual != null && actual.Reservation == decision.Reservation && step switch
                 {
                     Step.Commit => actual.Decision > 0 && !actual.Aborted && actual.Barrier == command.Barrier &&
                         actual.Ready == command.Ready && actual.Digest == command.Digest,
                     Step.Publish => actual.Decision == command.Decision && actual.Published > 0 && actual.Applied == command.Applied,
                     _ => actual.Decision == command.Decision && actual.Released > 0 && actual.Cleanup == command.Cleanup,
                 };
+                if (confirmed)
+                {
+                    _events?.Observe(id, step switch
+                    {
+                        Step.Commit => "decision",
+                        Step.Publish => "activated",
+                        _ => "source-released",
+                    });
+                }
+
+                return confirmed;
             }
 
             await AppendAsync(RangeHandoffProgress.ParticipantStep(catalog, id, source, target), token, step == Step.Freeze && lease.AllowPrecopy).ConfigureAwait(false);
+            if (step == Step.Freeze)
+                _events?.Observe(id, "frozen");
+            else if (step == Step.Activate)
+                _events?.Observe(id, "target-applied");
+            else if (step == Step.Retire)
+                _events?.Observe(id, "source-retired");
             return true;
         }
     }
@@ -176,8 +196,11 @@ internal sealed class RangeHandoffDriver
         var command = new RangeCatalogCommand(RangeCatalogAction.Reserve, catalog.Revision, change);
         var updated = await _peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId,
             0, 0, CatalogOperation.Range, null, null, null, Range: command), token).ConfigureAwait(false);
-        return RangeHandoffProof.Find(updated, id with { Through = page.Through }) is { Released: 0 } reservation &&
+        var reserved = RangeHandoffProof.Find(updated, id with { Through = page.Through }) is { Released: 0 } reservation &&
             reservation.Change.SameAs(change);
+        if (reserved)
+            _events?.Observe(id, "begun");
+        return reserved;
     }
 
     private async Task<bool> AbortExportAsync(CatalogCheckpoint catalog, RangeDecision decision, RangeTransferIdentity id, CancellationToken token)
@@ -185,7 +208,10 @@ internal sealed class RangeHandoffDriver
         var abort = new RangeCatalogCommand(RangeCatalogAction.Abort, catalog.Revision, decision.Change);
         var updated = await _peers.DecideAsync(new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId,
             0, 0, CatalogOperation.Range, null, null, null, Range: abort), token).ConfigureAwait(false);
-        return RangeHandoffProof.Find(updated, id) is { Aborted: true } actual && actual.Reservation == decision.Reservation;
+        var aborted = RangeHandoffProof.Find(updated, id) is { Aborted: true } actual && actual.Reservation == decision.Reservation;
+        if (aborted)
+            _events?.Observe(id, "aborted");
+        return aborted;
     }
 
     private static bool ValidReply(RangeTransferRecord? record, Guid group, RangeTransferIdentity id)

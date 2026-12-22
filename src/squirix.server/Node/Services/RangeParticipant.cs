@@ -242,7 +242,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
                 var record = RangeTransferRecord.Decode(entry.PayloadSpan);
                 if (record.Position != position)
                     throw new InvalidDataException("Range recovery position mismatch.");
-                _ = await ApplyCoreAsync(record, true, token).ConfigureAwait(false);
+                _ = await ApplyCoreAsync(record, true, 0, token).ConfigureAwait(false);
             }
             else
             {
@@ -280,10 +280,10 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         return ValueTask.FromResult(_current);
     }
 
-    public async ValueTask<RangeServingPrefix> ApplyAsync(RangeTransferRecord record, CancellationToken token)
+    public async ValueTask<RangeServingPrefix> ApplyAsync(RangeTransferRecord record, CancellationToken token, ulong replayThrough = 0)
     {
         Volatile.Write(ref _applying, true);
-        var next = await ApplyCoreAsync(record, false, token).ConfigureAwait(false);
+        var next = await ApplyCoreAsync(record, false, replayThrough, token).ConfigureAwait(false);
         Volatile.Write(ref _applying, false);
         return next;
     }
@@ -391,7 +391,7 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         Volatile.Write(ref _current, new RangeServingPrefix(image, replay));
     }
 
-    private async ValueTask<RangeServingPrefix> ApplyCoreAsync(RangeTransferRecord record, bool restoring, CancellationToken token)
+    private async ValueTask<RangeServingPrefix> ApplyCoreAsync(RangeTransferRecord record, bool restoring, ulong replayThrough, CancellationToken token)
     {
         long started = Telemetry == null || restoring ? 0 : Stopwatch.GetTimestamp();
         var current = _current ?? throw new ReplicaUnseededException("The participant has not recovered its voting prefix.");
@@ -436,7 +436,8 @@ internal sealed partial class RangeParticipant : IRangeParticipant
             var result = await RangeTransferPayload.ReadMetadataAsync(manifest, record, stream, token).ConfigureAwait(false);
             image = RangePayloadEffects.Import(image, record, result, replay);
             if (!restoring)
-                _ = await _payload.ActivateAsync(manifest, record, stream, IsCurrent, token).ConfigureAwait(false);
+                _ = await _payload.ActivateAsync(manifest, record, stream, IsCurrent, token,
+                    replayThrough == 0 ? null : (_log!, replayThrough)).ConfigureAwait(false);
         }
         else if (record.Step == RangeTransferStep.Retire)
         {

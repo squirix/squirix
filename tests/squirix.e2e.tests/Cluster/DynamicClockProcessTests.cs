@@ -19,12 +19,12 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests.Cluster;
 
-/// <summary>Exercises a wall-clock step on the process that owns an activated slot.</summary>
+/// <summary>Exercises a wall-clock step on the process that owns an activated range.</summary>
 public sealed class DynamicClockProcessTests
 {
-    private const string Key = "process4193";
-    private const string ControlKey = "control{process4193}";
-    private const string ClockKey = "clock{process4193}";
+    private static readonly string Key = RangeProcessKeys.Moving("clock-expiry");
+    private static readonly string ControlKey = RangeProcessKeys.Moving("clock-control");
+    private static readonly string ClockKey = RangeProcessKeys.Moving("clock-reference");
     private const int StepSeconds = 240;
 
     /// <summary>Margin against the host clock while only the candidate uses libfaketime.</summary>
@@ -54,7 +54,9 @@ public sealed class DynamicClockProcessTests
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
 
-        var (target, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, initialEpoch + 1, token);
+        await DynamicWholeBalanceTests.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
+        var (target, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, initialEpoch + 2, token);
+        _ = await Assert.That(epoch).IsEqualTo(initialEpoch + 2);
         _ = await Assert.That(target).IsNotEqualTo(source);
         var membership = new HashSet<string>(voters, StringComparer.Ordinal);
         _ = await Assert.That((membership.Count, voters.Length)).IsEqualTo((nodes.Length, nodes.Length));

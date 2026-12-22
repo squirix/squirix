@@ -33,7 +33,7 @@ public sealed class DynamicProcessTests
         /// <summary>Loses the observed client seed and serving data leader.</summary>
         SeedAndLeaderLoss = 1,
 
-        /// <summary>Loses the target leader after a moved-slot write.</summary>
+        /// <summary>Loses the target leader after a write to a transferred range.</summary>
         JoinAndTargetLoss = 2,
 
         /// <summary>Removes the majority of catalog voters.</summary>
@@ -51,7 +51,7 @@ public sealed class DynamicProcessTests
         /// <summary>Checks Redis routing and recovery after handoff.</summary>
         RespHandoff = 7,
 
-        /// <summary>Moves a slot whose data exceeds one wire message.</summary>
+        /// <summary>Moves a range whose data exceeds one wire message.</summary>
         LargeTransfer = 8,
 
         /// <summary>Replaces a metadata voter and restarts the new majority without seeds.</summary>
@@ -75,10 +75,10 @@ public sealed class DynamicProcessTests
         /// <summary>Restarts the original voters at two durable genesis checkpoints.</summary>
         GenesisPublication = 15,
 
-        /// <summary>Rehearses the documented single-slot deployment and failover.</summary>
+        /// <summary>Rehearses the documented range deployment and failover.</summary>
         Documentation = 16,
 
-        /// <summary>Balances every slot after preloading every slot with confirmed data.</summary>
+        /// <summary>Balances the full hash space after preloading confirmed data.</summary>
         PopulatedWholeBalance = 17,
 
         OperatorExpansion = 18,
@@ -116,14 +116,17 @@ public sealed class DynamicProcessTests
     [Timeout(140_000)]
     public Task DataQuorumLossKeepsCatalogAdmission(CancellationToken token) => RunAsync(5, Scenario.DataQuorumLoss, token);
 
-    /// <summary>Checks independent client histories during real handoff and abrupt target-leader exit.</summary>
-    /// <param name="replicaCount">The number of data members per group.</param>
+    /// <summary>Checks RF3 client histories during range handoff and abrupt target-leader exit.</summary>
     /// <param name="token">The test cancellation token.</param>
     [Test]
-    [Arguments(3)]
-    [Arguments(5)]
     [Timeout(210_000)]
-    public Task RegisterHandoffKeepsLegalHistory(int replicaCount, CancellationToken token) => RunAsync(replicaCount, Scenario.RegisterHandoff, token);
+    public Task RegisterHandoffKeepsLegalHistoryRf3(CancellationToken token) => RunAsync(3, Scenario.RegisterHandoff, token);
+
+    /// <summary>Checks RF5 client histories during range handoff and abrupt target-leader exit.</summary>
+    /// <param name="token">The test cancellation token.</param>
+    [Test]
+    [Timeout(210_000)]
+    public Task RegisterHandoffKeepsLegalHistoryRf5(CancellationToken token) => RunAsync(5, Scenario.RegisterHandoff, token);
 
     /// <summary>Checks RF3 RESP reads and writes across range publication and leader loss.</summary>
     [Test]
@@ -147,16 +150,13 @@ public sealed class DynamicProcessTests
         var nodes = new DynamicProcessNode[replicaCount];
         try
         {
-            int? diagnosticSlot = scenario is Scenario.RegisterHandoff
-                ? DynamicRegisterHandoff.MovingSlot
-                : null;
             for (var index = 0; index < nodes.Length; index++)
             {
                 var node = new DynamicProcessNode(
                     string.Create(CultureInfo.InvariantCulture, $"n{index + 1}"), observeHandoff: scenario == Scenario.RegisterHandoff)
                 {
-                    AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion or Scenario.ActiveDiskLoss or Scenario.RespHandoff or Scenario.Documentation or Scenario.LargeTransfer or Scenario.JoinAndTargetLoss,
-                    RebalanceDiagnosticSlot = diagnosticSlot,
+                    AcceptExpansion = index < 3 && scenario is Scenario.WholeBalance or Scenario.PopulatedWholeBalance or Scenario.OperatorExpansion or Scenario.ActiveDiskLoss or Scenario.RespHandoff or Scenario.Documentation or Scenario.LargeTransfer or Scenario.JoinAndTargetLoss or Scenario.RegisterHandoff or
+                        Scenario.ExpiryClockFault or Scenario.AdmittedPeerPartition or Scenario.AdmittedProxyPartition,
                 };
                 nodes[index] = node;
                 relays?.Attach(node, token);

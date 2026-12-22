@@ -137,7 +137,7 @@ jobs:
                       'ClientRecoversAfterSeedAndLeaderExit(3)', 'ClientRecoversAfterSeedAndLeaderExit(4)', 'ClientRecoversAfterSeedAndLeaderExit(5)',
                       'CandidateRestoresMovedRangeRf3', 'CandidateRestoresMovedRangeRf5', 'CatalogQuorumLossFencesAdmission',
                       'DataQuorumLossKeepsCatalogAdmission', 'ReplacedMetadataVoterKeepsAdmission',
-                      'RegisterHandoffKeepsLegalHistory(3)', 'RegisterHandoffKeepsLegalHistory(5)',
+                      'RegisterHandoffKeepsLegalHistoryRf3', 'RegisterHandoffKeepsLegalHistoryRf5',
                       'RespClientRecoversAfterRangeMoveRf3', 'RespClientRecoversAfterRangeMoveRf5'
                     )
                   }

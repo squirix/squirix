@@ -13,7 +13,7 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Checks a contested atomic deletion through live Native clients and seedless recovery.</summary>
 internal sealed class AtomicRemoveHandoff
 {
-    private const string Outside = "{outside-atomic}retained";
+    private static readonly string Outside = RangeProcessKeys.Retained("outside-atomic");
     private readonly ICache<long> _cache;
     private readonly string[] _keys;
 
@@ -27,7 +27,8 @@ internal sealed class AtomicRemoveHandoff
     {
         var first = await writer.GetCacheAsync<long>("atomic-remove-handoff", token);
         var second = await reader.GetCacheAsync<long>("atomic-remove-handoff", token);
-        string[] keys = [moving + "-a", moving + "-b"];
+        // A suffix changes the full-key hash. Select the second key inside the same transferred child.
+        string[] keys = [moving, RangeProcessKeys.Moving(moving + "-atomic")];
         await first.SetAsync(keys[0], 1, cancellationToken: token);
         await first.SetAsync(keys[1], 2, cancellationToken: token);
         await first.SetAsync(Outside, 3, cancellationToken: token);

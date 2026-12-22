@@ -10,7 +10,7 @@ using TUnit.Assertions.Extensions;
 
 namespace Squirix.E2ETests.Cluster;
 
-/// <summary>Tracks a logical version in each of two namespaces through the same physical slot transfer.</summary>
+/// <summary>Tracks independent versions and expiry deadlines for the same key in two namespaces across a range transfer.</summary>
 internal sealed class VersionedHandoff
 {
     private readonly string _key;

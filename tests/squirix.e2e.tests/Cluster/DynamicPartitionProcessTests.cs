@@ -19,8 +19,8 @@ namespace Squirix.E2ETests.Cluster;
 public sealed class DynamicPartitionProcessTests
 {
     private const string Cache = "admitted-peer-partition";
-    private const string Key = "process4193";
-    private const string Absent = "absent{process4193}";
+    private static readonly string Key = RangeProcessKeys.Moving("partition");
+    private static readonly string Absent = RangeProcessKeys.Moving("partition-absent");
     private const string MajorityNative = "confirmed-majority";
     private const string MajorityResp = "confirmed-majority-resp";
     private const string RotationNative = "confirmed-rotated-majority";
@@ -63,7 +63,9 @@ public sealed class DynamicPartitionProcessTests
         relays?.Attach(candidate, token);
         await File.WriteAllBytesAsync(Path.Join(deployment.Directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         await using var joined = await candidate.JoinAsync(deployment.Directory, deployment.Cluster, nodes[^1], nodes.Length, token);
-        var (group, moved, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Key, epoch + 1, token);
+        await DynamicWholeBalanceTests.RequestExpansionAsync(deployment.Directory, deployment.Cluster, nodes, candidate, token);
+        var (group, moved, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(seed, Key, epoch + 2, token);
+        _ = await Assert.That(moved).IsEqualTo(epoch + 2);
         _ = await Assert.That(group).IsNotEqualTo(source);
         _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
         var former = await DynamicTopologyProbe.FindLeaderAsync(seed, Key, moved, null, token);

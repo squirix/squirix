@@ -17,7 +17,10 @@ internal sealed class CatalogHandoffEvents
     internal CatalogHandoffEvents(IServerLogger logger)
     {
         _logger = logger;
+        Ranges = new RangeHandoffEvents(logger);
     }
+
+    internal RangeHandoffEvents Ranges { get; }
 
     internal void Observe(HandoffInterval interval, string phase, int keys = 0, long bytes = 0)
     {

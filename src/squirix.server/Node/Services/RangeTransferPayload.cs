@@ -29,13 +29,16 @@ internal sealed partial class RangeTransferPayload
     private readonly NodeCache<SlotValue>.InventoryTraversal _inventory;
     private readonly ICacheRawReader<StoredValue> _raw;
     private readonly IReplicaCacheMutations<StoredValue> _mutations;
+    private readonly RangeHandoffEvents? _events;
 
     internal RangeTransferPayload(
-        NodeCache<SlotValue>.InventoryTraversal inventory, ICacheRawReader<StoredValue> raw, IReplicaCacheMutations<StoredValue> mutations)
+        NodeCache<SlotValue>.InventoryTraversal inventory, ICacheRawReader<StoredValue> raw, IReplicaCacheMutations<StoredValue> mutations,
+        RangeHandoffEvents? events = null)
     {
         _inventory = inventory;
         _raw = raw;
         _mutations = mutations;
+        _events = events;
     }
 
     internal ReplicaEntryOrigin? CurrentOrigin(CacheKey key) => _raw.GetEntryRaw(key, CancellationToken.None)?.ReplicaOrigin;
@@ -93,6 +96,7 @@ internal sealed partial class RangeTransferPayload
         {
             if (remaining.Count != 0 || !ReferenceEquals(pin, current()))
                 throw new InvalidDataException("A fresh absence proof requires the same frozen generation.");
+            _events?.Observe(freeze.Identity, "image");
             return 0;
         }
 
@@ -127,6 +131,7 @@ internal sealed partial class RangeTransferPayload
         if (retry == null)
             throw new RangeExportLimitException();
         await WriteFrameAsync(destination, retry, maximumBytes, token).ConfigureAwait(false);
+        int exportedKeys = 0;
         await foreach (var key in _inventory.EnumerateRangeKeysAsync(interval.Start, interval.End, true, token).ConfigureAwait(false))
         {
             if (!bounds.Contains(RangeKeyInventory.Position.For(key)))
@@ -151,6 +156,7 @@ internal sealed partial class RangeTransferPayload
             if (encoded.Length > maximumBytes - destination.Position)
                 throw new RangeExportLimitException();
             await destination.WriteAsync(encoded, token).ConfigureAwait(false);
+            exportedKeys++;
         }
 
         if (remaining.Count != 0)
@@ -161,6 +167,7 @@ internal sealed partial class RangeTransferPayload
         await WriteFrameAsync(destination, proof, maximumBytes, token).ConfigureAwait(false);
         if (!ReferenceEquals(pin, current()))
             throw new InvalidDataException("Range export was invalidated before completion.");
+        _events?.Observe(interval, "image", exportedKeys, destination.Position);
         return destination.Position;
     }
 
@@ -251,7 +258,8 @@ internal sealed partial class RangeTransferPayload
 
     // isCurrent also verifies that a collocated source has persisted its freeze before any local change.
     internal async Task<RangeTransferPayloadResult> ActivateAsync(
-        RangeTransferManifest manifest, RangeTransferRecord activation, Stream verified, Func<RangeTransferRecord, bool> isCurrent, CancellationToken token)
+        RangeTransferManifest manifest, RangeTransferRecord activation, Stream verified, Func<RangeTransferRecord, bool> isCurrent, CancellationToken token,
+        (IFollowerLog Log, ulong Through)? replay = null)
     {
         RequireCurrent(activation, RangeTransferStep.Activate, isCurrent);
         var (payload, frozen, entriesEnd) = await ReadVerifiedAsync(manifest, activation, verified, token).ConfigureAwait(false);
@@ -277,7 +285,11 @@ internal sealed partial class RangeTransferPayload
             var existing = _raw.GetEntryRaw(key, token);
             if (existing != null && !IsSource(existing.ReplicaOrigin, frozen) &&
                 (existing.ReplicaOrigin.Group != interval.Target || existing.ReplicaOrigin.Index > origin.Index))
-                throw new InvalidDataException("A newer generation already occupies the target key.");
+            {
+                if (await IsLaterWriteAsync(key, existing.ReplicaOrigin).ConfigureAwait(false))
+                    continue;
+                throw new InvalidDataException($"Conflicting target entry at {existing.ReplicaOrigin.Group:N}/{existing.ReplicaOrigin.Index} during activation {interval.Target:N}/{origin.Index}.");
+            }
 
             var entry = ResolveEntry(item, frozen, existing);
             await _mutations.SetEntryAsync(string.Empty, key, entry.MoveToReplica(in origin), null, (true, null), token).ConfigureAwait(false);
@@ -287,6 +299,26 @@ internal sealed partial class RangeTransferPayload
             await AdvanceAsync(true).ConfigureAwait(false);
         RequireCurrent(activation, RangeTransferStep.Activate, isCurrent);
         return payload;
+
+        // The cache journal may have persisted a later committed write before the group's
+        // applied checkpoint advanced. Keep it only with exact WAL evidence. Ordered replay
+        // still validates every intervening command and reapplies the authoritative value.
+        async ValueTask<bool> IsLaterWriteAsync(CacheKey key, ReplicaEntryOrigin origin)
+        {
+            if (replay is not { } prefix || origin.Index > prefix.Through || origin.Group != interval.Target || origin.Index <= activation.Position.Index ||
+                prefix.Log.GroupId != interval.Target.ToString("N"))
+                return false;
+
+            var entries = await prefix.Log.GetCommittedEntriesAsync(origin.Index - 1, 1, token).ConfigureAwait(false);
+            if (entries.Count != 1 || entries[0].LogIndex != origin.Index || !RangeMutationCodec.HasMarker(entries[0].PayloadSpan))
+                return false;
+
+            var entry = entries[0];
+            var mutation = RangeMutationCodec.Read(entry.Payload, new(entry.LogIndex, entry.Term), out var authority);
+            return authority.Cluster == interval.Cluster && authority.Route.Owner == interval.Target &&
+                mutation.CacheName == key.Namespace && WireReader.Utf8.GetString(mutation.KeyPayload.Span) == key.Key &&
+                ReplicaCacheApplier.ResolveEffect(in mutation) == ReplicaEffectKind.Upsert;
+        }
 
         async Task AdvanceAsync(bool remove)
         {
@@ -302,7 +334,11 @@ internal sealed partial class RangeTransferPayload
                 return;
             var through = existing.ReplicaOrigin;
             if (!IsSource(through, frozen) && (!through.IsKnown || through.Group != interval.Target || through.Index >= activation.Position.Index))
+            {
+                if (await IsLaterWriteAsync(cacheKey, through).ConfigureAwait(false))
+                    return;
                 throw new InvalidDataException("A newer generation blocks range tombstone application.");
+            }
 
             _ = await _mutations.RemoveAsync(string.Empty, cacheKey, true, token, null, through).ConfigureAwait(false);
         }

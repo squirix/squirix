@@ -76,7 +76,7 @@ public sealed class RangeParticipantWalTests
 
         public bool Authorizes(RangeTransferRecord record) => false;
 
-        public ValueTask<RangeServingPrefix> ApplyAsync(RangeTransferRecord record, CancellationToken token)
+        public ValueTask<RangeServingPrefix> ApplyAsync(RangeTransferRecord record, CancellationToken token, ulong replayThrough = 0)
         {
             var image = Image(record.Position, ++Calls == 1 ? [] : [record.Encode()]);
             return ValueTask.FromResult(RangeServingPrefix.Recover(Cluster, Source.ToString("N"), 1, record.Position, image.Pack()));

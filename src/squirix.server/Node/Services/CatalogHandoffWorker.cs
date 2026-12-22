@@ -77,7 +77,7 @@ internal sealed class CatalogHandoffWorker : NodeWorkerBase
                     }
                     else if (_rangePeers != null)
                     {
-                        var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, _rangePeers);
+                        var worker = new RangeHandoffWorker(_clock, _catalog.LocalNodeId, _concurrency, _rangePeers, _events.Ranges);
                         await worker.RunAsync(
                             () => ReferenceEquals(metadata.Tenure, tenure) && tenure.Authorized ? metadata.Applier.Catalog?.Current : null,
                             () => CatalogHandoffLoad.ObserveGroup(metadata) | _load.ObserveProcess(),

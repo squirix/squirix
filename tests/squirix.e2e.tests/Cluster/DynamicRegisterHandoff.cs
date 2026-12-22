@@ -16,12 +16,12 @@ using TUnit.Assertions.Extensions;
 
 namespace Squirix.E2ETests.Cluster;
 
-/// <summary>Records independent SDK calls while one slot moves and its target leader exits.</summary>
+/// <summary>Records independent SDK calls while one range moves and its target leader exits.</summary>
 internal static class DynamicRegisterHandoff
 {
-    internal const int MovingSlot = 0;
-    private const string Moving = "{process4193}register";
-    private const string Stationary = "{dynamic-join-stationary}register";
+    private static readonly string Moving = RangeProcessKeys.Moving("register");
+    private static readonly string Deleted = RangeProcessKeys.Moving("register-deleted");
+    private static readonly string Stationary = RangeProcessKeys.Retained("register-stationary");
 
     internal static async Task RunAsync(
         string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] processes, CancellationToken token)
@@ -42,30 +42,29 @@ internal static class DynamicRegisterHandoff
         {
             await WaitForProgressAsync(workload.History, 0, token);
             var knownHealthy = Stopwatch.GetTimestamp();
-            using var candidate = new DynamicProcessNode("history-candidate", observeHandoff: true)
-            {
-                RebalanceDiagnosticSlot = nodes[0].RebalanceDiagnosticSlot,
-            };
+            using var candidate = new DynamicProcessNode("history-candidate", observeHandoff: true);
             await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
             var (initialGroup, initialEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Moving, 1, token);
             var (stationaryGroup, stationaryEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(nodes[0].Uri, Stationary, 1, token);
             var joinAt = Stopwatch.GetTimestamp();
             await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], processes.Length, token);
+            await DynamicWholeBalanceTests.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
             var (surviving, targetGroup, targetEpoch, timing) = await ReplayTargetExitAsync(
                 (joined, processes), (initialGroup, initialEpoch), prefix, workload.History, versioned, token);
             await VerifyAfterExitAsync((writer, reader), scan, prefix, token);
-            var (currentGroup, currentEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(surviving, Stationary, stationaryEpoch, token);
-            _ = await Assert.That((currentGroup, currentEpoch)).IsEqualTo((stationaryGroup, stationaryEpoch));
+            var (currentGroup, currentEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(surviving, Stationary, stationaryEpoch + 1, token);
+            _ = await Assert.That((currentGroup, currentEpoch)).IsEqualTo((stationaryGroup, stationaryEpoch + 1));
             _ = await Assert.That(workload.History.HasAcknowledgedWriteSince(Stationary, knownHealthy)).IsTrue();
             await WaitForProgressAsync(workload.History, Stopwatch.GetTimestamp(), token);
             _ = done.TrySetResult();
             await running;
             await RegisterHistoryFile.SaveAsync(prefix + ".before-restart.history.json", workload.History, token);
             await DynamicHandoffTiming.SaveAsync(
-                prefix, workload.History, (workloadStarted, joinAt, timing.Cutover, timing.Fault, timing.Recovered), (Moving, Stationary), token);
+                prefix, workload.History, (workloadStarted, joinAt, timing.Cutover, timing.Fault, timing.Exited, timing.Recovered), (Moving, Stationary), token);
             await VerifyRestartAsync(
                 (directory, clusterId, [.. nodes, candidate], [.. processes, joined]),
-                (Moving: (targetGroup, targetEpoch), Stationary: (stationaryGroup, stationaryEpoch)),
+                initialGroup,
+                (Moving: (targetGroup, targetEpoch), Stationary: (stationaryGroup, stationaryEpoch + 1)),
                 (Writer: writeCache, Reader: readCache, workload.History),
                 (versioned, atomic),
                 prefix,
@@ -95,13 +94,13 @@ internal static class DynamicRegisterHandoff
         var writeStart = Stopwatch.GetTimestamp();
         await mutations.SetAsync(Moving, 12, cancellationToken: token);
         var writeAck = Stopwatch.GetTimestamp();
-        _ = await Assert.That(await mutations.RemoveAsync(Moving + "-deleted", token)).IsTrue();
+        _ = await Assert.That(await mutations.RemoveAsync(Deleted, token)).IsTrue();
         var deleteAck = Stopwatch.GetTimestamp();
         var readStart = Stopwatch.GetTimestamp();
         await VerifyFreshBatchAsync(batch, true, token);
         var trace = new JsonObject
         {
-            ["slot"] = MovingSlot,
+            ["movingKey"] = Moving,
             ["cache"] = "handoff-reads",
             ["writeStart"] = writeStart,
             ["writeAck"] = writeAck,
@@ -109,7 +108,7 @@ internal static class DynamicRegisterHandoff
             ["getManyStart"] = readStart,
             ["verifiedAt"] = Stopwatch.GetTimestamp(),
             ["timestampFrequency"] = Stopwatch.Frequency,
-            ["keys"] = new JsonArray(Moving, Moving + "-deleted", Moving),
+            ["keys"] = new JsonArray(Moving, Deleted, Moving),
             ["verifiedValues"] = new JsonArray(12, null, 12),
         };
         await File.WriteAllTextAsync(prefix + ".get-many.json", trace.ToJsonString(), token);
@@ -118,7 +117,7 @@ internal static class DynamicRegisterHandoff
 
     private static async Task VerifyFreshBatchAsync(ICache<long> reader, bool changed, CancellationToken token)
     {
-        var results = await reader.GetManyAsync([Moving, Moving + "-deleted", Moving], token);
+        var results = await reader.GetManyAsync([Moving, Deleted, Moving], token);
         _ = await Assert.That(results.Count).IsEqualTo(3);
         foreach (var item in results)
             _ = await Assert.That(item.Succeeded).IsTrue();
@@ -142,12 +141,12 @@ internal static class DynamicRegisterHandoff
         var batch = await reader.GetCacheAsync<long>("handoff-reads", token);
         var mutations = await writer.GetCacheAsync<long>("handoff-reads", token);
         await mutations.SetAsync(Moving, 10, cancellationToken: token);
-        await mutations.SetAsync(Moving + "-deleted", 11, cancellationToken: token);
+        await mutations.SetAsync(Deleted, 11, cancellationToken: token);
         await VerifyFreshBatchAsync(batch, false, token);
         return (writeCache, readCache, versioned, scan, atomic);
     }
 
-    private static async Task<(Uri Endpoint, string Group, ulong Epoch, (long Cutover, long Fault, long Recovered) Timing)> ReplayTargetExitAsync(
+    private static async Task<(Uri Endpoint, string Group, ulong Epoch, (long Cutover, long Fault, long Exited, long Recovered) Timing)> ReplayTargetExitAsync(
         (ServerProcess Joined, ServerProcess[] Originals) cluster,
         (string GroupId, ulong Epoch) initial,
         string prefix,
@@ -155,8 +154,9 @@ internal static class DynamicRegisterHandoff
         VersionedHandoff versioned,
         CancellationToken token)
     {
-        var (observer, (targetGroup, targetEpoch, voters)) = await ObserveCutoverAsync(cluster, initial.Epoch + 1, prefix, token);
+        var (observer, (targetGroup, targetEpoch, voters)) = await ObserveCutoverAsync(cluster, initial.Epoch + 2, prefix, token);
         var cutoverAt = Stopwatch.GetTimestamp();
+        _ = await Assert.That(targetEpoch).IsEqualTo(initial.Epoch + 2);
         _ = await Assert.That(targetGroup).IsNotEqualTo(initial.GroupId);
         _ = await Assert.That(voters.Length).IsEqualTo(cluster.Originals.Length);
         _ = await Assert.That(Array.IndexOf(voters, "history-candidate")).IsGreaterThanOrEqualTo(0);
@@ -166,6 +166,7 @@ internal static class DynamicRegisterHandoff
         var failed = victim == cluster.Joined.Uri ? cluster.Joined : DynamicProcessTests.FindProcess(cluster.Originals, victim);
         var faultAt = Stopwatch.GetTimestamp();
         await failed.StopAsync(token);
+        var exitedAt = Stopwatch.GetTimestamp();
         var survivor = FindSurvivor(cluster.Originals, victim);
         var (promoted, promotedTerm) = await DynamicTopologyProbe.FindLeaderAsync(survivor.Uri, Moving, targetEpoch, victim, token);
         _ = await Assert.That(promotedTerm).IsGreaterThan(victimTerm);
@@ -192,6 +193,7 @@ internal static class DynamicRegisterHandoff
             ["joinedWasVictim"] = victim == cluster.Joined.Uri,
             ["cutoverAt"] = cutoverAt,
             ["faultAt"] = faultAt,
+            ["exitedAt"] = exitedAt,
             ["victim"] = victim.AbsoluteUri,
             ["victimTerm"] = victimTerm,
             ["recoveredAt"] = recoveredAt,
@@ -199,7 +201,7 @@ internal static class DynamicRegisterHandoff
             ["promotedTerm"] = promotedTerm,
         };
         await File.WriteAllTextAsync(prefix + ".fault.json", events.ToJsonString(), token);
-        return (survivor.Uri, targetGroup, targetEpoch, (cutoverAt, faultAt, recoveredAt));
+        return (survivor.Uri, targetGroup, targetEpoch, (cutoverAt, faultAt, exitedAt, recoveredAt));
     }
 
     private static async Task<(Uri Observer, (string GroupId, ulong Epoch, string[] Voters) Ownership)> ObserveCutoverAsync(
@@ -239,6 +241,7 @@ internal static class DynamicRegisterHandoff
 
     private static async Task VerifyRestartAsync(
         (string Directory, Guid ClusterId, DynamicProcessNode[] Nodes, ServerProcess[] Processes) cluster,
+        string sourceGroup,
         ((string Group, ulong Epoch) Moving, (string Group, ulong Epoch) Stationary) placements,
         (ICache<long> Writer, ICache<long> Reader, RegisterHistory History) registers,
         (VersionedHandoff Versioned, AtomicRemoveHandoff Atomic) checks,
@@ -252,7 +255,7 @@ internal static class DynamicRegisterHandoff
 
         await Task.WhenAll(stops);
         var stoppedAt = Stopwatch.GetTimestamp();
-        await DynamicHandoffProgress.SaveAsync(prefix, cluster.Processes, MovingSlot, token);
+        await DynamicHandoffProgress.SaveAsync(prefix, cluster.Processes, sourceGroup, placements.Moving.Group, token);
         var startingAt = Stopwatch.GetTimestamp();
         var starting = new Task<ServerProcess>[cluster.Nodes.Length];
         for (var i = 0; i < starting.Length; i++)
@@ -283,6 +286,32 @@ internal static class DynamicRegisterHandoff
                 ["stationaryEpoch"] = placements.Stationary.Epoch,
             };
             await File.WriteAllTextAsync(prefix + ".restart.json", report.ToJsonString(), token);
+        }
+        catch (TimeoutException failure)
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            foreach (var start in starting)
+            {
+                if (!start.IsCompletedSuccessfully)
+                    continue;
+
+                var process = await start;
+                try
+                {
+                    var view = await DynamicTopologyProbe.Diagnostics.ReadObservationAsync(process.Uri, Moving, budget.Token);
+                    await Console.Out.WriteLineAsync($"{process.Uri} {view}".AsMemory(), budget.Token);
+                    await process.StopAsync(budget.Token);
+                    var output = await process.ReadOutputTailAsync().WaitAsync(budget.Token);
+                    await File.WriteAllTextAsync($"{prefix}.restart-{process.Uri.Port}.log", output, budget.Token);
+                    await Console.Out.WriteLineAsync(output.AsMemory(), budget.Token);
+                }
+                catch (Exception error)
+                {
+                    failure.Data[process.Uri] = error;
+                }
+            }
+
+            throw;
         }
         finally
         {

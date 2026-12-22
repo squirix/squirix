@@ -20,13 +20,13 @@ internal sealed class RangeHandoffWorker
     private int _grantCursor;
     private int _retirementCursor;
 
-    internal RangeHandoffWorker(TimeProvider clock, string localNode, int concurrency, RangeHandoffDriver.Peers peers)
+    internal RangeHandoffWorker(TimeProvider clock, string localNode, int concurrency, RangeHandoffDriver.Peers peers, RangeHandoffEvents? events = null)
     {
         _peers = peers;
         _clock = clock;
         _maximum = concurrency >= 4 ? 4 : concurrency >= 2 ? 2 : 1;
         _scheduler = new RangeBatchScheduler(clock, _maximum);
-        _driver = new RangeHandoffDriver(_scheduler, localNode, peers);
+        _driver = new RangeHandoffDriver(_scheduler, localNode, peers, events);
     }
 
     internal static IReadOnlyList<RangeBatchScheduler.Work> Pending(CatalogCheckpoint catalog)

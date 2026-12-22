@@ -17,7 +17,7 @@ internal static class DynamicHandoffTiming
     internal static async Task SaveAsync(
         string prefix,
         RegisterHistory history,
-        (long Start, long Join, long Cutover, long Fault, long Recovered) timing,
+        (long Start, long Join, long Cutover, long Fault, long Exited, long Recovered) timing,
         (string Moving, string Stationary) keys,
         CancellationToken token)
     {
@@ -31,13 +31,14 @@ internal static class DynamicHandoffTiming
             ["joinAt"] = timing.Join,
             ["cutoverAt"] = timing.Cutover,
             ["faultAt"] = timing.Fault,
+            ["exitedAt"] = timing.Exited,
             ["authorityObservedAt"] = timing.Recovered,
             ["authorityObservedMs"] = Stopwatch.GetElapsedTime(timing.Fault, timing.Recovered).TotalMilliseconds,
             ["beforeJoin"] = await ReportAsync(artifacts, keys, (timing.Start, timing.Join)),
             ["duringJoin"] = await ReportAsync(artifacts, keys, (timing.Join, timing.Cutover)),
             ["afterCutover"] = await ReportAsync(artifacts, keys, (timing.Cutover, timing.Fault)),
             ["afterRecovery"] = await ReportAsync(artifacts, keys, (timing.Recovered, after)),
-            ["firstSuccessfulReadMs"] = FirstRecoveredRead(reads, keys.Moving, timing.Fault),
+            ["firstSuccessfulReadMs"] = FirstRecoveredRead(reads, keys.Moving, timing.Fault, timing.Exited),
         };
         await File.WriteAllTextAsync(prefix + ".timing.json", result.ToJsonString(), token);
     }
@@ -97,12 +98,12 @@ internal static class DynamicHandoffTiming
     private static double? Percentile(List<double> sorted, int percentile) =>
         sorted.Count == 0 ? null : sorted[(((sorted.Count * percentile) + 99) / 100) - 1];
 
-    private static double FirstRecoveredRead(RegisterRead[] reads, string key, long fault)
+    private static double FirstRecoveredRead(RegisterRead[] reads, string key, long fault, long exited)
     {
         var first = long.MaxValue;
         foreach (var read in reads)
         {
-            if (read.Start >= fault && read.Observed > 0 && string.Equals(read.Key, key, StringComparison.Ordinal))
+            if (read.Start >= exited && read.Observed > 0 && string.Equals(read.Key, key, StringComparison.Ordinal))
                 first = Math.Min(first, read.End);
         }
 

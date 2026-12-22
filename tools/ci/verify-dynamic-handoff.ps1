@@ -16,6 +16,65 @@ function Read-Evidence([string]$Path) {
     Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
 }
 
+function Test-HandoffIdentity($Value) {
+    return $Value -is [string] -and $Value -cmatch '^[0-9a-f]{32}$' -and $Value -cne [guid]::Empty.ToString('N')
+}
+
+function Assert-HandoffTimeline($Batches, $Fault, $Timing, [int]$Replicas) {
+    if ($Batches.ticksPerSecond -le 0 -or $Batches.ticksPerSecond -ne $Timing.frequency -or
+        $Batches.sourceGroup -cne $Fault.sourceGroup -or $Batches.targetGroup -cne $Fault.targetGroup -or
+        $Timing.cutoverAt -ne $Fault.cutoverAt -or $Timing.faultAt -ne $Fault.faultAt -or
+        $Timing.authorityObservedAt -ne $Fault.recoveredAt -or $Timing.joinAt -ge $Timing.cutoverAt -or
+        $Timing.cutoverAt -ge $Timing.faultAt -or $Timing.exitedAt -ne $Fault.exitedAt -or
+        $Timing.faultAt -gt $Timing.exitedAt -or $Timing.exitedAt -ge $Timing.authorityObservedAt -or
+        $Timing.firstSuccessfulReadMs + 0.000101 -lt (($Timing.exitedAt - $Timing.faultAt) * 1000.0 / $Timing.frequency)) {
+        throw "RF$Replicas handoff timing and election reports disagree."
+    }
+
+    $attempts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $completed = [Collections.Generic.List[double]]::new()
+    $populated = $false
+    $slowest = $null
+    foreach ($batch in $Batches.attempts) {
+        if (!(Test-HandoffIdentity $batch.attempt) -or !$attempts.Add($batch.attempt) -or
+            !(Test-HandoffIdentity $batch.sourceGroup) -or !(Test-HandoffIdentity $batch.targetGroup) -or
+            $batch.sourceGroup -ceq $batch.targetGroup) {
+            throw "RF$Replicas invalid or duplicate handoff identity."
+        }
+
+        # Keep aborted and partial observations without counting them as successful fences.
+        $phase = $batch.boundaries
+        $complete = $null -eq $batch.abortedAt -and $phase.begun -gt 0 -and $batch.frozenAt -ge $phase.begun -and
+            $batch.sealedAt -ge $batch.frozenAt -and $phase['target-ready'] -ge $batch.sealedAt -and
+            $phase.decision -ge $phase['target-ready'] -and $phase['target-applied'] -ge $phase.decision -and
+            $batch.activatedAt -ge $phase['target-applied'] -and $batch.activatedAt -gt $batch.frozenAt
+        if ($complete -ne ($null -ne $batch.stallMs)) {
+            throw "RF$Replicas stall measurement disagrees with attempt $($batch.attempt)."
+        }
+        if (!$complete) { continue }
+        $expected = ($batch.activatedAt - $batch.frozenAt) * 1000.0 / $Batches.ticksPerSecond
+        # Stopwatch.GetElapsedTime rounds down to TimeSpan ticks (100 ns).
+        if ($batch.stallMs -le 0 -or [math]::Abs($batch.stallMs - $expected) -gt 0.000101) {
+            throw "RF$Replicas invalid stall duration for attempt $($batch.attempt)."
+        }
+        if ($batch.sourceGroup -cne $Fault.sourceGroup -or $batch.targetGroup -cne $Fault.targetGroup) { continue }
+        if ($phase.begun -lt $Timing.joinAt -or $batch.activatedAt -gt $Timing.faultAt) {
+            throw "RF$Replicas selected batch lies outside the handoff interval."
+        }
+        $completed.Add($batch.stallMs)
+        if ($null -eq $slowest -or $batch.stallMs -gt $slowest.stallMs) { $slowest = $batch }
+        if ($batch.keys -gt 0 -and $batch.bytes -gt 0) { $populated = $true }
+    }
+    $completed.Sort()
+    if (!$populated -or $completed.Count -ne $Batches.completedSamples -or
+        $Batches.p99StallMs -ne $completed[[int][math]::Ceiling($completed.Count * 0.99) - 1] -or
+        $Batches.slowestStallMs -ne $completed[-1] -or $Batches.slowestBatch.attempt -cne $slowest.attempt -or
+        $Batches.slowestBatch.sourceGroup -cne $Fault.sourceGroup -or $Batches.slowestBatch.targetGroup -cne $Fault.targetGroup -or
+        $Batches.slowestBatch.stallMs -ne $slowest.stallMs) {
+        throw "RF$Replicas has no complete populated handoff or inconsistent selected range statistics."
+    }
+}
+
 function Assert-ClockEvidence([string]$Path, [int]$Replicas) {
     $clock = Read-Evidence $Path
     if ($clock.voters -isnot [array] -or $clock.voters.Count -ne $Replicas -or
@@ -23,7 +82,7 @@ function Assert-ClockEvidence([string]$Path, [int]$Replicas) {
         @($clock.voters | Sort-Object -Unique -CaseSensitive).Count -ne $Replicas -or $clock.voters -cnotcontains 'clock-candidate') {
         throw "RF$Replicas is missing a distinct clock-fault voter set including the stepped candidate."
     }
-    if ($clock.replicas -ne $Replicas -or [string]::IsNullOrWhiteSpace($clock.group) -or $clock.epoch -lt 2 -or
+    if ($clock.replicas -ne $Replicas -or !(Test-HandoffIdentity $clock.group) -or $clock.epoch -ne 3 -or
         [string]::IsNullOrWhiteSpace($clock.victim) -or [string]::IsNullOrWhiteSpace($clock.replacement) -or
         $clock.victim -eq $clock.replacement -or $clock.victimTerm -lt 2 -or $clock.replacementTerm -le $clock.victimTerm) {
         throw "RF$Replicas has incomplete clock-fault election evidence."
@@ -66,13 +125,9 @@ $cases = foreach ($replicas in 3, 5) {
     $restart = Read-Evidence (Join-Path $Results "$prefix.restart.json")
     $resp = Read-Evidence (Join-Path $Results "$replicas-replicas-resp-handoff.json")
 
-    $moving = @($batches.attempts | Where-Object {
-        $_.slot -eq $batches.movingSlot -and $_.keys -gt 0 -and $_.bytes -gt 0 -and $_.stallMs -gt 0
-    })
-    if ($moving.Count -eq 0 -or $batches.completedSamples -le 0 -or $batches.p99StallMs -le 0) {
-        throw "RF$replicas has no completed populated handoff sample for the diagnostic slot."
-    }
-    if (@($fault.voters | Sort-Object -Unique).Count -ne $replicas -or $fault.targetEpoch -le $fault.sourceEpoch -or
+    Assert-HandoffTimeline $batches $fault $timing $replicas
+    if ($fault.voters.Count -ne $replicas -or @($fault.voters | Sort-Object -Unique -CaseSensitive).Count -ne $replicas -or
+        $fault.voters -cnotcontains 'history-candidate' -or $fault.sourceEpoch -ne 1 -or $fault.targetEpoch -ne ($fault.sourceEpoch + 2) -or
         $fault.targetGroup -eq $fault.sourceGroup -or $fault.promoted -eq $fault.victim -or $fault.promotedTerm -le $fault.victimTerm -or
         $timing.authorityObservedMs -le 0 -or $timing.firstSuccessfulReadMs -le 0) {
         throw "RF$replicas has incomplete Native cutover or election evidence."
@@ -118,7 +173,8 @@ $cases = foreach ($replicas in 3, 5) {
 
     [ordered]@{
         replicas = $replicas
-        slot = $batches.movingSlot
+        sourceGroup = $batches.sourceGroup
+        targetGroup = $batches.targetGroup
         nativeTiming = "$prefix.timing.json"
         nativeFault = "$prefix.fault.json"
         nativeRestart = "$prefix.restart.json"

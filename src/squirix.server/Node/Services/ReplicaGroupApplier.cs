@@ -147,7 +147,7 @@ internal sealed class ReplicaGroupApplier
     /// <exception cref="InvalidDataException">The payload does not decode or the record is inconsistent.</exception>
     /// <remarks>The order and consistency checks run before anything is applied, so an entry out of order or inconsistent never reaches memory.</remarks>
     internal ValueTask ApplyAsync(ulong logIndex, ReadOnlyMemory<byte> canonicalPayload, CancellationToken cancellationToken, IFollowerLog? groupLog = null, ulong term = 0) =>
-        ApplyCoreAsync(logIndex, term, canonicalPayload, null, groupLog, false, cancellationToken);
+        ApplyCoreAsync(logIndex, term, canonicalPayload, null, groupLog, 0, cancellationToken);
 
     /// <summary>Rebuilds the uncommitted leader tail, logging and counting an inconsistent record before it refuses the tail.</summary>
     /// <param name="tail">The leader tail read from the owned log.</param>
@@ -322,7 +322,7 @@ internal sealed class ReplicaGroupApplier
     /// <param name="canonicalPayload">The canonical record bytes of the entry.</param>
     /// <param name="outcomes">The group idempotency state the outcome of the entry is recorded in, or <see langword="null" /> to record none.</param>
     /// <param name="groupLog">The local WAL retaining the staged image for a dynamic target.</param>
-    /// <param name="recovering">Whether an existing committed prefix is replaying into local memory.</param>
+    /// <param name="replayThrough">Committed replay boundary, or zero for a live apply.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>An asynchronous operation.</returns>
     /// <exception cref="InvalidOperationException">The entry is not the one after the applied index.</exception>
@@ -333,8 +333,9 @@ internal sealed class ReplicaGroupApplier
     /// that the outcomes of the group log are rebuilt, which never reverts, so recording the outcome cannot fail after the effect ran.
     /// </remarks>
     private async ValueTask ApplyCoreAsync(
-        ulong logIndex, ulong term, ReadOnlyMemory<byte> canonicalPayload, GroupIdempotencyState? outcomes, IFollowerLog? groupLog, bool recovering, CancellationToken cancellationToken)
+        ulong logIndex, ulong term, ReadOnlyMemory<byte> canonicalPayload, GroupIdempotencyState? outcomes, IFollowerLog? groupLog, ulong replayThrough, CancellationToken cancellationToken)
     {
+        bool recovering = replayThrough != 0;
         var next = AppliedIndex + 1;
         if (logIndex != next)
             throw new InvalidOperationException($"Replica log entry {logIndex} cannot be applied: the next entry to apply is {next}.");
@@ -357,7 +358,7 @@ internal sealed class ReplicaGroupApplier
             {
                 if (RangeRetryRecord.HasMarker(canonicalPayload.Span))
                     outcomes ??= groupLog?.Idempotency;
-                await ApplyRangeAsync(cluster, logIndex, term, canonicalPayload, outcomes, cancellationToken).ConfigureAwait(false);
+                await ApplyRangeAsync(cluster, logIndex, term, canonicalPayload, outcomes, replayThrough, cancellationToken).ConfigureAwait(false);
                 _advanced.Notify(logIndex);
                 return;
             }
@@ -481,7 +482,7 @@ internal sealed class ReplicaGroupApplier
             : ThrowHelper.Throw<bool>(new ReplicaUnseededException("Replica replay is waiting for the retirement fence of a key owned by another group."));
     }
 
-    private async ValueTask ApplyRangeAsync(Guid cluster, ulong index, ulong term, ReadOnlyMemory<byte> payload, GroupIdempotencyState? outcomes, CancellationToken token)
+    private async ValueTask ApplyRangeAsync(Guid cluster, ulong index, ulong term, ReadOnlyMemory<byte> payload, GroupIdempotencyState? outcomes, ulong replayThrough, CancellationToken token)
     {
         var position = new HandoffLogPosition(index, term);
         _pendingRangeBase ??= RangePrefix;
@@ -533,7 +534,7 @@ internal sealed class ReplicaGroupApplier
                 throw new InvalidDataException("A committed transfer does not follow the applied configuration.");
 
             replay.Append(payload.Span, position);
-            next = await RangeParticipant.ApplyAsync(record, token).ConfigureAwait(false);
+            next = await RangeParticipant.ApplyAsync(record, token, replayThrough).ConfigureAwait(false);
             if (next == null || !next.Matches(cluster, ReplicaGroup, configuration, position) ||
                 next.ForkReplay().Latest(record.Identity.Attempt) != replay.Latest(record.Identity.Attempt))
                 throw new InvalidDataException("The applied range prefix does not include the committed transition.");
@@ -617,7 +618,7 @@ internal sealed class ReplicaGroupApplier
                 if (entry.LogIndex > commitIndex)
                     break;
 
-                await ApplyCoreAsync(entry.LogIndex, entry.Term, entry.Payload, outcomes, log, true, CancellationToken.None).ConfigureAwait(false);
+                await ApplyCoreAsync(entry.LogIndex, entry.Term, entry.Payload, outcomes, log, commitIndex, CancellationToken.None).ConfigureAwait(false);
 
                 // A previous leader may have appended this control and lost authority before applying it.
                 // Only successful replay of that exact entry can discharge its outstanding pin.

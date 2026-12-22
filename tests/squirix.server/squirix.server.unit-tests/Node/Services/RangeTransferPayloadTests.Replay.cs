@@ -1,0 +1,140 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Squirix.Server.Acorin;
+using Squirix.Server.Acorin.Primitives;
+using Squirix.Server.Cluster.Replication;
+using Squirix.Server.Core;
+using Squirix.Server.Node.Services;
+using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
+using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
+using Squirix.Server.UnitTests.Support;
+using Squirix.Transport.Wire;
+using TUnit.Assertions;
+using TUnit.Assertions.Extensions;
+using TUnit.Core;
+using static Squirix.Server.UnitTests.Node.Services.ReplicaOwnerTestKit;
+
+namespace Squirix.Server.UnitTests.Node.Services;
+
+public sealed partial class RangeTransferPayloadTests
+{
+    /// <summary>Replay must prove a newer physical write before skipping either an image item or a tombstone.</summary>
+    /// <param name="present">Whether the frozen image contains the key.</param>
+    /// <param name="proof">The relationship between the recovered cache and the target log.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(true, "committed")]
+    [Arguments(false, "committed")]
+    [Arguments(true, "foreign-origin")]
+    [Arguments(false, "foreign-origin")]
+    [Arguments(true, "uncommitted")]
+    [Arguments(false, "uncommitted")]
+    [Arguments(true, "beyond-replay")]
+    [Arguments(false, "beyond-replay")]
+    [Arguments(true, "wrong-key")]
+    [Arguments(false, "wrong-key")]
+    [Arguments(true, "wrong-index")]
+    [Arguments(false, "wrong-index")]
+    [Arguments(true, "foreign-owner")]
+    [Arguments(false, "foreign-owner")]
+    public async Task ReplayRequiresExactCommittedWrite(bool present, string proof, CancellationToken token)
+    {
+        using var root = new TempDirectory("range-activation-replay");
+        await using var journal = await StallableJournal.CreateAsync(root, false, token);
+        var harness = new FusedWriteHarness(root, journal);
+        var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
+        var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, harness.Cache);
+        var source = Guid.NewGuid();
+        var target = Guid.NewGuid();
+        var route = new RangeRoute(Guid.NewGuid(), 0, RangeBoundaryCodec.EndOfSpace, source, 1);
+        var interval = new RangeTransferIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), route, 0, route.End, target, 1, 1, null, null);
+        var position = new HandoffLogPosition(7, 2);
+        var freeze = new RangeTransferRecord(interval, position, RangeTransferStep.Freeze, position, 0, ReplicaTargetStageDigest.Empty);
+        var grant = new RangeGrantState("cache", 1, 10, 5, 5, present ? 1 : 0, []);
+        var image = new RangeGroupImage(interval.Cluster, source, 1, position, [route], [new(0, route.End, 4)], [], [freeze.Encode()])
+        {
+            Quota = new(10, 5),
+            Grants = [present ? grant with { Keys = grant.Keys.Add("key") } : grant],
+        };
+        image = RangeOccupiedCharges.Source(image, freeze);
+        var status = new FollowerLogStatus(source.ToString("N"), default, 1, 2, "a", 7, 2, 7, 7,
+            FollowerLogReadiness.Ready, GroupMemberState.Complete)
+        {
+            VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
+        };
+        var pin = new RangeBatchPin(image, status, position, true, false);
+        var key = new CacheKey("cache", "key");
+        if (present)
+            await PutAsync(new NodeCacheEntry<StoredValue>(StoredValue.FromText("old"), 11).WithReplicaOrigin(new(source, 5)));
+
+        using var stream = new MemoryStream();
+        var length = await payload.ExportAsync(freeze, () => pin, stream, token);
+        stream.Position = 0;
+        var manifest = await RangeTransferChunks.SendAsync(freeze, stream, length, static (_, _, _, _) => ValueTask.CompletedTask, token);
+        _ = await Assert.That(manifest.Count).IsEqualTo(1);
+        var bytes = stream.ToArray();
+        var chunk = new RangeTransferRecord(interval, new(1, 2), RangeTransferStep.Chunk, position, 0,
+            ReplicaTargetStageDigest.Hash(bytes), bytes);
+        var seal = new RangeTransferRecord(interval, new(2, 2), RangeTransferStep.Seal, position, manifest.Count, manifest.Digest, Seal: new(2, 2));
+        var activation = seal with { Position = new(3, 2), Step = RangeTransferStep.Activate, Decision = new(16, 3) };
+        var latest = new NodeCacheEntry<StoredValue>(StoredValue.FromText("latest"), 12);
+        var group = target.ToString("N");
+        var authority = new RangeMutationCodec(interval.Cluster, route with { Owner = proof == "foreign-owner" ? source : target, Epoch = 2 }, 1);
+        await using (var log = Open())
+        {
+            await log.OpenSeededAsync(token);
+            FollowerLogEntry[] entries =
+            [
+                new(1, 2, chunk.Encode()),
+                new(2, 2, seal.Encode()),
+                new(3, 2, activation.Encode()),
+                Write(4, proof == "wrong-key" ? "other" : key.Key),
+                Write(5, "another"),
+            ];
+            var request = new FollowerLogAppendRequest("n1", 2, 0, 0, 0, entries);
+            _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
+            _ = await Assert.That((await log.AdvanceCommitAsync(proof == "uncommitted" ? 3UL : 5UL, token)).Success).IsTrue();
+        }
+
+        var origin = new ReplicaEntryOrigin(proof == "foreign-origin" ? Guid.NewGuid() : target, proof == "wrong-index" ? 5UL : 4UL);
+        var physical = latest.WithReplicaOrigin(origin);
+        await PutAsync(physical);
+        await using var reopened = Open();
+        await reopened.OpenSeededAsync(token);
+        var through = proof == "beyond-replay" ? 3UL : 5UL;
+        var replay = payload.ActivateAsync(manifest, activation, stream, current => current == activation, token, (reopened, through));
+        if (proof == "committed")
+            _ = await replay;
+        else
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(replay, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+
+        var kept = harness.Physical.RawReader.GetEntryRaw(key, token)!;
+        _ = await Assert.That(kept.ReplicaOrigin).IsEqualTo(origin);
+        _ = await Assert.That(ReplicaCacheApplier.EncodeEntry(kept).AsSpan().SequenceEqual(ReplicaCacheApplier.EncodeEntry(physical))).IsTrue();
+
+        FollowerLog Open() => new(Path.Join(root, "target"), group, GroupComposition.Create(group), NullLogger<FollowerLog>.Instance, TimeProvider.System);
+
+        FollowerLogEntry Write(ulong index, string name)
+        {
+            var time = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+            var operation = Guid.CreateVersion7(time).ToString("N");
+            var record = new ReplicaLogRecord(index, 2, operation, "cache", ReplicaOperationFingerprints.Set(operation, "cache", name, latest),
+                GroupRecordKinds.UserMutation, "cache", Encoding.UTF8.GetBytes(name), ReplicaMutationKinds.Set, ReplicaCacheApplier.EncodeEntry(latest),
+                ReplicaOutcomeCodec.Applied, 0, time.UtcTicks, 0);
+            return new FollowerLogEntry(index, 2, authority.Encode(record));
+        }
+
+        async Task PutAsync(NodeCacheEntry<StoredValue> entry)
+        {
+            inventory.Set(new SlotKey(key.Namespace, key.Key), new SlotEntry<SlotValue>(SlotValue.FromText("index")), token);
+            await harness.Cache.SetEntryAsync(NewOperationId(), key, entry, null, (true, null), token);
+        }
+    }
+}
