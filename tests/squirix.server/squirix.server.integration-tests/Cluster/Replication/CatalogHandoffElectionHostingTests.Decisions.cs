@@ -176,7 +176,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         internal static async Task<RangeTransferRecord> SealAsync(Authority metadata, (Authority Source, Authority Target) pair,
-            RangeTransferIdentity id, CancellationToken token)
+            RangeTransferIdentity id, CancellationToken token, Action<RangeTransferRecord>? capture = null)
         {
             await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Sealed, token);
             var frozen = await RangeHandoffDriver.ReadLocalAsync(pair.Source.Committer, id.Parent.Owner, id, token);
@@ -187,7 +187,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(seal.Sequence).IsEqualTo(1);
             await using var stream = await Peers(metadata).ExportAsync(frozen, token);
             var exported = await RangeTransferChunks.SendAsync(frozen, stream, stream.Length,
-                static (_, _, _, _) => ValueTask.CompletedTask, token);
+                (sequence, bytes, digest, _) =>
+                {
+                    capture?.Invoke(new RangeTransferRecord(id, default, RangeTransferStep.Chunk, frozen.Position,
+                        sequence, digest, bytes.ToArray()));
+                    return ValueTask.CompletedTask;
+                }, token);
             _ = await Assert.That((seal.Sequence, seal.Digest)).IsEqualTo((exported.Count, exported.Digest));
             return seal;
         }
