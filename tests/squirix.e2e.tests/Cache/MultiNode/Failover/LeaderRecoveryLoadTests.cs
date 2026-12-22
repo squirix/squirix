@@ -86,6 +86,38 @@ public sealed class LeaderRecoveryLoadTests
         _ = await Assert.That(audit.ClientEntries).IsEqualTo(keys[0].Length + 1);
         _ = await Assert.That(term).IsGreaterThan(formerTerm);
         _ = await Assert.That(leader).IsNotEqualTo(former);
+
+        // Keep independent readback outside the timed workload. Every even request wrote a unique key.
+        var reader = await cluster.GetCacheAsync<long>(CacheName, survivors[1], cancellationToken);
+        await VerifyConfirmedWritesAsync(reader, keys, cancellationToken);
+    }
+
+    private static async Task VerifyConfirmedWritesAsync(ICache<long> reader, string[][] keys, CancellationToken token)
+    {
+        var expected = new Dictionary<string, long>(StringComparer.Ordinal);
+        for (var index = 0; index < Batches * BatchSize; index += 2)
+            expected.Add(keys[index % 3][index / 6], index);
+
+        var verified = 0;
+        foreach (var group in keys)
+        {
+            foreach (var batch in System.Linq.Enumerable.Chunk(group, 100))
+            {
+                var results = await reader.GetManyAsync(batch, token);
+                _ = await Assert.That(results.Count).IsEqualTo(batch.Length);
+                for (var i = 0; i < batch.Length; i++)
+                {
+                    var key = batch[i];
+                    var item = results[i];
+                    _ = await Assert.That(item.Succeeded).IsTrue().Because($"Readback failed for {key}: {item.Error}");
+                    _ = await Assert.That(item.Result).IsEqualTo(new CacheValueResult<long>(true, expected[key])).Because($"Lost or stale write for {key}");
+                    verified++;
+                }
+            }
+        }
+
+        _ = await Assert.That(verified).IsEqualTo(Batches * BatchSize / 2);
+        await Console.Out.WriteLineAsync($"mixed-load readback groups={keys.Length} verified={verified}".AsMemory(), token);
     }
 
     private static void ReportLoad(
