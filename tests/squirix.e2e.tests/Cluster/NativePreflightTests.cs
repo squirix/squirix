@@ -74,7 +74,7 @@ public sealed class NativePreflightTests
 
         _ = await Assert.That(created).IsTrue();
         _ = await Assert.That(fault.Calls).IsEqualTo(refusals + 1);
-        _ = await Assert.That(fault.IsSingleOperationOn(leader, group, epoch, term)).IsTrue();
+        _ = await Assert.That(await fault.IsSingleOperationOnAsync((leader, before.Endpoint, term), (group, epoch), key, token)).IsTrue();
         _ = await Assert.That(await DynamicTopologyProbe.FindLeaderAsync(seed, key, 1, null, token)).IsEqualTo(before);
         _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("confirmed-once");
     }
