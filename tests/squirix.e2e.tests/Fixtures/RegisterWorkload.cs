@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Internal;
-using Squirix.Networking.Scurry;
 using Squirix.Transport;
 
 namespace Squirix.E2ETests.Fixtures;
@@ -212,22 +212,21 @@ internal static class RegisterCapture
         Validate(history, cache);
         var id = Guid.CreateVersion7().ToString("N");
         var (client, invoke, start) = history.Begin(cache);
+        var attempts = ImmutableArray.CreateBuilder<RegisterAttempt>();
+        var uncertain = false;
         var acked = false;
         var refused = false;
         try
         {
             if (cache is IIdentifiedCache<long> remote)
-                await remote.SetWithIdentityAsync(key, value, null, id, token);
+                await remote.SetWithIdentityAsync(key, value, null, id, Observe, token);
             else
                 await cache.SetAsync(key, value, cancellationToken: token);
             acked = true;
         }
-        catch (SquirixTransportException error) when (error.Status.IsRouteRefusal || error.Status.IsClockRefusal ||
-            error.StatusCode == CacheTransportStatusCode.ResourceExhausted ||
-            (error.StatusCode == CacheTransportStatusCode.Unavailable &&
-             (error.Status.Detail == ClusterNativeRedirect.Retry || error.Status.Detail == Frames.OwnerUnreachableDetail)))
+        catch (SquirixTransportException error) when (RegisterAttempt.Refusal(error))
         {
-            refused = true;
+            refused = !uncertain;
             throw;
         }
         finally
@@ -235,8 +234,16 @@ internal static class RegisterCapture
             var (completion, end) = history.End();
             history.RecordWrite(new RegisterWrite(key, value, start, end, acked)
             {
+                Attempts = attempts.ToImmutable(),
                 Stamp = new RegisterStamp(client, id, invoke, completion, refused),
             });
+        }
+
+        void Observe(SetAttempt attempt)
+        {
+            var item = RegisterAttempt.Capture(attempts.Count + 1, attempt);
+            attempts.Add(item);
+            uncertain |= item.Outcome == "info";
         }
     }
 

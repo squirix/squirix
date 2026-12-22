@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from uuid import UUID
 
 from replay import digest, new_report, run_checker
 from run_batch import collect, EXITS, FAULTS, SCENARIOS
@@ -13,6 +14,13 @@ SHA = "a" * 40
 def save(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(content), encoding="utf-8")
+    if path.name.endswith(".history.json"):
+        records = []
+        for key, value, start, end, _, (client, operation, _, _, _) in content["writes"]:
+            call = dict(Number=1, Cache=content["namespace"], Key=key, Operation=operation, Endpoint="localhost:1",
+                        Asking=False, Start=start, End=end, Outcome="ok", Error=None)
+            records.append(dict(Client=str(UUID(client)), Operation=operation, Key=key, Value=value, Count=1, Attempts=[call]))
+        save(path.with_name(path.name + ".attempts.json"), records)
 
 
 def register(keys, namespace):
@@ -130,6 +138,21 @@ class BatchTests(unittest.TestCase):
                 data = json.loads(path.read_bytes())
                 change(data)
                 save(path, data)
+                with self.assertRaises(ValueError):
+                    collect(root, 3, SHA, new_report())
+
+    def test_attempt_corruption_blocks_batch(self):
+        for change in (lambda rows: rows.pop(), lambda rows: rows[0]["Attempts"].clear(),
+                       lambda rows: rows[0].update(Value=100), lambda rows: rows[0]["Attempts"][0].update(Number=2),
+                       lambda rows: rows[0]["Attempts"][0].update(Operation="0" * 32),
+                       lambda rows: rows[0]["Attempts"][0].update(Outcome="info", Error="Unavailable")):
+            with TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, 3)
+                path = root / "run/control/0.history.json.attempts.json"
+                rows = json.loads(path.read_bytes())
+                change(rows)
+                save(path, rows)
                 with self.assertRaises(ValueError):
                     collect(root, 3, SHA, new_report())
 

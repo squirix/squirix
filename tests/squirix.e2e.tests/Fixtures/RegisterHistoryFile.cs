@@ -88,6 +88,28 @@ internal static class RegisterHistoryFile
         json.WriteEndArray();
         json.WriteEndObject();
         _ = await FlushAsync(json, buffer, handle, offset, cancellationToken).ConfigureAwait(false);
+        if (captured && Array.Exists(writes, static write => !write.Attempts.IsDefault))
+        {
+            await using var stream = File.Create(path + ".attempts.json");
+            await using var evidence = new Utf8JsonWriter(stream);
+            evidence.WriteStartArray();
+            foreach (var write in writes)
+            {
+                RegisterAttempt.Validate(history.Namespace!, write);
+                JsonSerializer.Serialize(evidence, new
+                {
+                    write.Stamp.Client,
+                    write.Stamp.Operation,
+                    write.Key,
+                    write.Value,
+                    Count = write.Attempts.Length,
+                    write.Attempts,
+                });
+            }
+
+            evidence.WriteEndArray();
+            await evidence.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     internal static async Task SaveAfterAsync(Task running, Exception? controllerFailure, (string Path, RegisterHistory History) artifact, bool complete = true)

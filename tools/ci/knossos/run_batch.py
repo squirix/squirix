@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from uuid import UUID
 
 from history import require, unique_fields
 from replay import digest, new_report, run_checker
@@ -54,12 +55,42 @@ def schedule(run, replicas, revision, scenario):
     return plan
 
 
+def attempts(path, history):
+    rows = parse(path.with_name(path.name + ".attempts.json").read_bytes())
+    require(isinstance(rows, list) and len(rows) == len(history["writes"]), "missing SET attempt records")
+    for write, record in zip(history["writes"], rows):
+        key, value, start, end, ack, (client, operation, _, _, result) = write
+        calls = record["Attempts"]
+        require((record["Client"], record["Operation"], record["Key"], record["Value"]) ==
+                (str(UUID(client)), operation, key, value),
+                "SET identity or payload changed")
+        require(isinstance(calls, list) and type(record["Count"]) is int and
+                record["Count"] == len(calls) and (not ack or calls), "missing SET attempts")
+        previous = start
+        for number, call in enumerate(calls, 1):
+            require(type(call["Number"]) is int and call["Number"] == number and
+                    (call["Cache"], call["Operation"], call["Key"]) == (history["namespace"], operation, key)
+                    and call["Endpoint"] and type(call["Asking"]) is bool, "invalid SET route or identity")
+            require(type(call["Start"]) is int and type(call["End"]) is int and
+                    previous <= call["Start"] <= call["End"] <= end, "invalid SET interval")
+            previous = call["End"]
+            outcome = call["Outcome"]
+            require(outcome in ("ok", "fail", "info", "unsent") and
+                    (outcome == "ok") == (ack and number == len(calls)) and
+                    (outcome == "ok") == (call["Error"] is None) and
+                    not (outcome == "info" and result == "fail"), "inconsistent SET outcome")
+    return rows
+
+
 def handoff(folder, replicas):
     prefix = folder / f"{replicas}-replicas-handoff"
     path = prefix.with_suffix(".history.json")
     raw = path.read_bytes()
     history = parse(raw)
-    before = parse(prefix.with_suffix(".before-restart.history.json").read_bytes())
+    before_path = prefix.with_suffix(".before-restart.history.json")
+    before = parse(before_path.read_bytes())
+    require(attempts(before_path, before) == attempts(path, history)[:len(before["writes"])],
+            "pre-restart SET attempts diverged")
     restart = parse(prefix.with_suffix(".restart.json").read_bytes())
     fault = parse(prefix.with_suffix(".fault.json").read_bytes())
     require(restart["startedNodes"] == replicas + 1 and restart["seedless"] is True and
@@ -119,6 +150,7 @@ def collect(root, replicas, revision, report):
         for index, path in enumerate(paths):
             raw = path.read_bytes()
             history = parse(raw)
+            attempts(path, history)
             keys = history["keys"]
             require(history["namespace"] == "process-chaos" and len(keys) == replicas and
                     all(key.startswith(f"step-{index}-{i}:") for i, key in enumerate(keys)),

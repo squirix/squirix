@@ -54,6 +54,8 @@ internal sealed class BinaryCacheClient : IAsyncDisposable
         }
     }
 
+    internal string Authority => _endpoint.Authority;
+
     internal static void ValidateEndpoint(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);

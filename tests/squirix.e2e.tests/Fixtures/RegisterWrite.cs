@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Squirix.Attributes;
 
 namespace Squirix.E2ETests.Fixtures;
@@ -14,5 +15,7 @@ namespace Squirix.E2ETests.Fixtures;
 [Immutable]
 internal readonly record struct RegisterWrite(string Key, long Value, long Start, long End, bool Acked)
 {
+    internal ImmutableArray<RegisterAttempt> Attempts { get; init; }
+
     internal RegisterStamp Stamp { get; init; }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Attributes;
@@ -135,16 +136,52 @@ internal sealed class RemoteCache<T> : IIdentifiedCache<T>
     }
 
     public Task SetAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default) =>
-        SetWithIdentityAsync(key, value, options, string.Empty, cancellationToken);
+        SetCoreAsync(key, value, options, string.Empty, cancellationToken);
 
     public string Namespace => _cacheName;
 
-    public async Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, CancellationToken cancellationToken)
+    public async Task SetWithIdentityAsync(
+        string key, T? value, CacheEntryOptions? options, string operationId, Action<SetAttempt> observe, CancellationToken cancellationToken)
+    {
+        var request = PrepareSet(key, value, options, operationId);
+        _ = await _rpc.ExecuteAsync(key, SendObservedAsync, (request, observe), cancellationToken).ConfigureAwait(false);
+
+        static async ValueTask<SetAsyncResponse> SendObservedAsync(
+            BinaryCacheClient client, (SetEntryAsyncRequest Request, Action<SetAttempt> Observe) state, BinaryCallOptions call)
+        {
+            var start = Stopwatch.GetTimestamp();
+            Exception? failure = null;
+            try
+            {
+                return await client.SetEntryAsync(state.Request, in call).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                failure = error;
+                throw;
+            }
+            finally
+            {
+                var end = Stopwatch.GetTimestamp();
+                var route = call.Direct;
+                state.Observe(new SetAttempt(state.Request.CacheName, state.Request.Key, state.Request.OperationId,
+                    client.Authority, route?.GroupId, route?.Term, route?.Epoch, route?.Asking ?? false, start, end, failure));
+            }
+        }
+    }
+
+    private SetEntryAsyncRequest PrepareSet(string key, T? value, CacheEntryOptions? options, string operationId)
     {
         KeyInputValidator.Validate(key, nameof(key));
         var request = _rpc.ToSetEntryAsyncRequest(key, value);
         request.OperationId = operationId;
         request.Entry = _rpc.WithExpiration(request.Entry, options);
+        return request;
+    }
+
+    private async Task SetCoreAsync(string key, T? value, CacheEntryOptions? options, string operationId, CancellationToken cancellationToken)
+    {
+        var request = PrepareSet(key, value, options, operationId);
 
         _ = await _rpc.ExecuteAsync(
             key,

@@ -135,10 +135,10 @@ public sealed class SquirixClient : ISquirixClient
 
         public string Namespace => _inner.Namespace;
 
-        public Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, CancellationToken cancellationToken)
+        public Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, Action<SetAttempt> observe, CancellationToken cancellationToken)
         {
             _throwIfDisposed();
-            return _inner.SetWithIdentityAsync(key, value, options, operationId, cancellationToken);
+            return _inner.SetWithIdentityAsync(key, value, options, operationId, observe, cancellationToken);
         }
 
         public Task AddAsync(string key, T? value, CacheEntryOptions? options = null, CancellationToken cancellationToken = default)

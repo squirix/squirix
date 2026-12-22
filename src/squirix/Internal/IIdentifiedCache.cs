@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -8,5 +9,10 @@ internal interface IIdentifiedCache<T> : ICache<T>
 {
     string Namespace { get; }
 
-    Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, CancellationToken cancellationToken);
+    Task SetWithIdentityAsync(string key, T? value, CacheEntryOptions? options, string operationId, Action<SetAttempt> observe, CancellationToken cancellationToken);
 }
+
+/// <summary>One invocation of the SDK write transport, including any pre-submission failure.</summary>
+internal readonly record struct SetAttempt(
+    string Cache, string Key, string Operation, string Endpoint, string? Group, ulong? Term, ulong? Epoch,
+    bool Asking, long Start, long End, Exception? Failure);
