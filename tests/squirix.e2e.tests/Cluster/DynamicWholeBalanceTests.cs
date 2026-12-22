@@ -90,7 +90,7 @@ public sealed class DynamicWholeBalanceTests
         _ = await Assert.That(assigned).IsEqualTo(1);
     }
 
-    private static async Task RequestExpansionAsync(
+    internal static async Task RequestExpansionAsync(
         string directory, Guid clusterId, DynamicProcessNode[] founders, DynamicProcessNode candidate, CancellationToken token)
     {
         var path = Path.Join(directory, candidate.NodeId, "range-data", "cluster-join-request");

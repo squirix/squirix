@@ -177,6 +177,23 @@ internal static class DynamicTopologyProbe
 
     internal sealed record InitialMap(string Cluster, ulong Revision, Interval[] Ownership)
     {
+        // Every founder keeps floor(2^64 / (N + 1)) hashes, plus at most one.
+        // Select a key in the last right child so all previous transfers have settled.
+        internal string ExpansionKey()
+        {
+            var parent = Ownership[^1];
+            var lower = parent.Start + (UInt128.One << 64) / (uint)(Ownership.Length + 1) + 1;
+            for (int i = 0; i < 65536; i++)
+            {
+                var candidate = string.Create(CultureInfo.InvariantCulture, $"expansion-{i}");
+                var hash = RangePartitioner.Hash(candidate);
+                if (hash >= lower && hash < parent.End)
+                    return candidate;
+            }
+
+            throw new InvalidOperationException("No key in the transferred child of the final founder.");
+        }
+
         internal string Companion(string key)
         {
             var hash = RangePartitioner.Hash(key);

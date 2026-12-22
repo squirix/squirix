@@ -19,8 +19,6 @@ namespace Squirix.E2ETests.Cluster;
 /// <summary>Verifies recovery when the admitted data leader loses its activated group's local storage.</summary>
 public sealed class DynamicDiskProcessTests
 {
-    private const string Key = "process4193";
-
     /// <summary>The joined leader's missing group is rebuilt from the surviving quorum without its old disk image.</summary>
     /// <param name="replicas">The number of data voters per group.</param>
     /// <param name="token">The test cancellation token.</param>
@@ -36,33 +34,37 @@ public sealed class DynamicDiskProcessTests
         string directory, Guid clusterId, DynamicProcessNode[] nodes, ServerProcess[] originals, CancellationToken token)
     {
         var inspection = nodes[0].Uri;
-        var (source, initialEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, 1, token);
+        var initial = await DynamicTopologyProbe.ReadInitialMapAsync(inspection, nodes.Length, token);
+        var key = initial.ExpansionKey();
+        var (source, initialEpoch, _) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, key, 1, token);
         using var candidate = new DynamicProcessNode("disk-candidate");
         await File.WriteAllBytesAsync(Path.Join(directory, candidate.NodeId + ".pfx"), SharedClusterCertificates.GetNodePfx(candidate.NodeId), token);
         var options = new SquirixClientOptions { ClusterRoutingEnabled = true };
         options.Endpoints.Add(inspection);
         await using var client = await SquirixClient.ConnectAsync(options, DynamicProcessTls.CreateClientOptions(), token);
         var cache = await client.GetCacheAsync<string>("dynamic-disk", token);
-        await cache.SetAsync(Key, "original", cancellationToken: token);
+        await cache.SetAsync(key, "original", cancellationToken: token);
 
         await using var joined = await candidate.JoinAsync(directory, clusterId, nodes[^1], nodes.Length, token);
-        var (target, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, Key, initialEpoch + 1, token);
+        await DynamicWholeBalanceTests.RequestExpansionAsync(directory, clusterId, nodes, candidate, token);
+        var (target, epoch, voters) = await DynamicTopologyProbe.ReadOwnershipAsync(inspection, key, initialEpoch + 2, token);
+        _ = await Assert.That(epoch).IsEqualTo(initialEpoch + 2);
         _ = await Assert.That(target).IsNotEqualTo(source);
         _ = await Assert.That(Array.IndexOf(voters, candidate.NodeId)).IsGreaterThanOrEqualTo(0);
-        var former = await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, null, token);
+        var former = await DynamicTopologyProbe.FindLeaderAsync(inspection, key, epoch, null, token);
         _ = await Assert.That(former.Endpoint).IsEqualTo(joined.Uri);
-        _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo("original");
-        await cache.SetAsync(Key, "confirmed-before-disk-loss", cancellationToken: token);
+        _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("original");
+        await cache.SetAsync(key, "confirmed-before-disk-loss", cancellationToken: token);
 
         await joined.StopAsync(token);
-        var activePath = Path.Join(directory, candidate.NodeId);
+        var activePath = Path.Join(directory, candidate.NodeId, "range-data");
         var lostBytes = await ParkGroupAsync(directory, activePath, target, token);
-        var replacement = await DynamicTopologyProbe.FindLeaderAsync(inspection, Key, epoch, former.Endpoint, token);
+        var replacement = await DynamicTopologyProbe.FindLeaderAsync(inspection, key, epoch, former.Endpoint, token);
         _ = await Assert.That(replacement.Term).IsGreaterThan(former.Term);
         var read = await Eventually.SucceedsAsync(
-            cache, static (current, stopping) => current.GetValueAsync(Key, stopping), TimeSpan.FromSeconds(20), [], token);
+            (cache, key), static (current, stopping) => current.cache.GetValueAsync(current.key, stopping), TimeSpan.FromSeconds(20), [], token);
         _ = await Assert.That(read.Value).IsEqualTo("confirmed-before-disk-loss");
-        await cache.SetAsync(Key, "confirmed-with-disk-away", cancellationToken: token);
+        await cache.SetAsync(key, "confirmed-with-disk-away", cancellationToken: token);
 
         await using var rebuilt = await candidate.StartAsync(directory, clusterId, null, nodes.Length, token);
         var leader = Array.Find(originals, node => node.Uri == replacement.Endpoint);
@@ -70,7 +72,7 @@ public sealed class DynamicDiskProcessTests
         await DynamicJoinedFollower.WaitForCurrentCopyAsync((leader!, target, candidate.NodeId), token);
         _ = await Assert.That(await DynamicProcessTests.HasLocalGroupAsync(rebuilt, target, token)).IsTrue();
         _ = await Assert.That(File.Exists(GroupLogFile.ActivePath(activePath, target))).IsTrue();
-        _ = await Assert.That((await cache.GetValueAsync(Key, token)).Value).IsEqualTo("confirmed-with-disk-away");
+        _ = await Assert.That((await cache.GetValueAsync(key, token)).Value).IsEqualTo("confirmed-with-disk-away");
         await SaveAsync(directory, (nodes.Length, target, epoch), (former, replacement), lostBytes, token);
     }
 
