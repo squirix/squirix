@@ -254,6 +254,7 @@ internal static class DynamicRegisterHandoff
             stops[i] = cluster.Processes[i].StopAsync(token);
 
         await Task.WhenAll(stops);
+        var recovery = checks.Atomic.BeginRecovery();
         var stoppedAt = Stopwatch.GetTimestamp();
         await DynamicHandoffProgress.SaveAsync(prefix, cluster.Processes, sourceGroup, placements.Moving.Group, token);
         var startingAt = Stopwatch.GetTimestamp();
@@ -270,6 +271,7 @@ internal static class DynamicRegisterHandoff
             await checks.Versioned.VerifyAfterRestartAsync(token);
             await checks.Versioned.VerifyBatchAfterMoveAsync(Stationary, token);
             await checks.Atomic.VerifyAbsentAsync(token);
+            await checks.Atomic.SaveWitnessAsync(prefix, recovery, token);
             var report = new JsonObject
             {
                 ["ticksPerSecond"] = Stopwatch.Frequency,

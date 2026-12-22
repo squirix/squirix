@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
@@ -14,6 +16,7 @@ namespace Squirix.E2ETests.Cluster;
 internal sealed class AtomicRemoveHandoff
 {
     private static readonly string Outside = RangeProcessKeys.Retained("outside-atomic");
+    private readonly AtomicRemoveHistory _history = new();
     private readonly ICache<long> _cache;
     private readonly string[] _keys;
 
@@ -33,36 +36,70 @@ internal sealed class AtomicRemoveHandoff
         await first.SetAsync(keys[1], 2, cancellationToken: token);
         await first.SetAsync(Outside, 3, cancellationToken: token);
 
+        var verified = new AtomicRemoveHandoff(first, keys);
+        var rejected = verified._history.Begin();
         var rejection = await NodeAsyncAssert.ThrowsAsync<SquirixTransportException, int>(
             new(first.RemoveManyAtomicAsync([keys[0], Outside], token)), TimeSpan.FromSeconds(10), TimeProvider.System, token);
         _ = await Assert.That(rejection.StatusCode).IsEqualTo(CacheTransportStatusCode.FailedPrecondition);
+        verified._history.End(rejected, AtomicRemoveHistory.Action.Rejected, 0);
         _ = await Assert.That((await first.GetValueAsync(keys[0], token)).Value).IsEqualTo(1L);
         _ = await Assert.That((await first.GetValueAsync(Outside, token)).Value).IsEqualTo(3L);
 
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var left = CompeteAsync(first, [keys[0], keys[1], keys[0]], start.Task, token);
-        var right = CompeteAsync(second, [keys[1], keys[0]], start.Task, token);
+        var left = verified.CompeteAsync(first, [keys[0], keys[1], keys[0]], start.Task, token);
+        var right = verified.CompeteAsync(second, [keys[1], keys[0]], start.Task, token);
+        var firstRead = verified.ObserveAsync(0, start.Task, token);
+        var secondRead = verified.ObserveAsync(1, start.Task, token);
         _ = start.TrySetResult();
-        var compete = await Task.WhenAll(left, right);
+        await Task.WhenAll(left, right, firstRead, secondRead);
+        int[] compete = [await left, await right];
         Array.Sort(compete);
         _ = await Assert.That((compete[0], compete[1])).IsEqualTo((0, 2));
 
-        var verified = new AtomicRemoveHandoff(first, keys);
         await verified.VerifyAbsentAsync(token);
         return verified;
     }
 
     internal async Task VerifyAbsentAsync(CancellationToken token)
     {
-        _ = await Assert.That(await ReadAsync(_keys[0], token)).IsEqualTo(default);
-        _ = await Assert.That(await ReadAsync(_keys[1], token)).IsEqualTo(default);
+        _ = await Assert.That(await ObserveAsync(0, Task.CompletedTask, token)).IsEqualTo(default);
+        _ = await Assert.That(await ObserveAsync(1, Task.CompletedTask, token)).IsEqualTo(default);
         _ = await Assert.That((await ReadAsync(Outside, token)).Value).IsEqualTo(3L);
     }
 
-    private static async Task<int> CompeteAsync(ICache<long> cache, string[] keys, Task start, CancellationToken token)
+    internal int BeginRecovery() => _history.Begin();
+
+    internal async Task SaveWitnessAsync(string prefix, int recovery, CancellationToken token)
+    {
+        var events = _history.Snapshot();
+        var order = AtomicRemoveHistory.Witness(events);
+        var report = new { keys = _keys, rejectedKeys = new[] { _keys[0], Outside }, recovery, events, order, accepted = order != null };
+        await File.WriteAllTextAsync(prefix + ".atomic.json", JsonSerializer.Serialize(report), token);
+        _ = await Assert.That(order).IsNotNull();
+    }
+
+    private async Task<CacheValueResult<long>> ObserveAsync(int index, Task start, CancellationToken token)
     {
         await start.WaitAsync(token);
-        return await cache.RemoveManyAtomicAsync(keys, token);
+        var invoked = _history.Begin();
+        var value = await ReadAsync(_keys[index], token);
+        var kind = index == 0 ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond;
+        _history.End(invoked, kind, value.Found ? checked((int)value.Value) : 0);
+        if (value.Found)
+        {
+            _ = await Assert.That(value.Value).IsEqualTo(index + 1L);
+        }
+
+        return value;
+    }
+
+    private async Task<int> CompeteAsync(ICache<long> cache, string[] keys, Task start, CancellationToken token)
+    {
+        await start.WaitAsync(token);
+        var invoked = _history.Begin();
+        var removed = await cache.RemoveManyAtomicAsync(keys, token);
+        _history.End(invoked, AtomicRemoveHistory.Action.Remove, removed);
+        return removed;
     }
 
     private Task<CacheValueResult<long>> ReadAsync(string key, CancellationToken token) =>
