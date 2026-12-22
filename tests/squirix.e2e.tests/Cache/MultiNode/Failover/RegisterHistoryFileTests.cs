@@ -59,6 +59,40 @@ public sealed class RegisterHistoryFileTests
         }
     }
 
+    /// <summary>Reject invalid observer evidence even if every value alone is consistent.</summary>
+    /// <param name="overlap">Overlap the writer's calls instead of regressing the clock.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task InvalidObserverEvidence(bool overlap, CancellationToken token)
+    {
+        var writer = Guid.NewGuid();
+        var history = new RegisterHistory { Namespace = "observer", Keys = ["key"] };
+        history.RecordWrite(new RegisterWrite("key", 1, 1, 3, true)
+        {
+            Stamp = new RegisterStamp(writer, Guid.CreateVersion7().ToString("N"), 1, overlap ? 3 : 2, false),
+        });
+        history.RecordWrite(new RegisterWrite("key", 2, 2, 4, true)
+        {
+            Stamp = new RegisterStamp(writer, Guid.CreateVersion7().ToString("N"), overlap ? 2 : 3, 4, false),
+        });
+        history.RecordRead(new RegisterRead("key", 5, 6, 2)
+        {
+            Stamp = new RegisterStamp(Guid.NewGuid(), Guid.NewGuid().ToString("N"), 5, 6, false),
+        });
+        var path = Path.GetTempFileName();
+        try
+        {
+            await RegisterHistoryFile.SaveAsync(path, history, token);
+            _ = await Assert.That(async () => await RegisterHistoryFile.CheckAsync(path, token)).Throws<InvalidDataException>();
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     /// <summary>Cleanup preserves a controller failure, while independent workload cancellation still propagates.</summary>
     /// <param name="alreadyFailed">Whether a controller error is already propagating.</param>
     /// <param name="saveFails">Whether the history path has an absent parent directory.</param>

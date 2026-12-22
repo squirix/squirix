@@ -195,7 +195,7 @@ internal static class RegisterHistoryFile
             throw new InvalidDataException("Incomplete register capture.");
 
         var operations = new HashSet<Guid>();
-        var events = new HashSet<long>();
+        var events = new (long Time, Guid Client, string Key, bool Start)[count];
         var observed = new HashSet<string>(StringComparer.Ordinal);
         var confirmed = new HashSet<string>(StringComparer.Ordinal);
         var mutations = new List<RegisterWrite>();
@@ -220,6 +220,16 @@ internal static class RegisterHistoryFile
             observations.Add(new RegisterRead(item[0].GetString()!, item[1].GetInt64(), item[2].GetInt64(), item[3].GetInt64()) { Stamp = stamp });
         }
 
+        var active = new HashSet<(Guid Client, string Key)>();
+        long previous = 0;
+        foreach (var item in events)
+        {
+            var process = (item.Client, item.Key);
+            if (item.Time < previous || !(item.Start ? active.Add(process) : active.Remove(process)))
+                throw new InvalidDataException("Inconsistent observer clock or overlapping register process.");
+            previous = item.Time;
+        }
+
         if (!confirmed.SetEquals(keys) || !observed.SetEquals(keys))
             throw new InvalidDataException("Every declared register needs a confirmed write and a successful read.");
         return RegisterHistory.CheckCaptured([.. mutations], [.. observations], token);
@@ -236,9 +246,12 @@ internal static class RegisterHistoryFile
                 !keys.Contains(item[0].GetString()!) || item[start].GetInt64() > item[start + 1].GetInt64() ||
                 !Guid.TryParseExact(stamp[0].GetString(), "N", out var client) || client == Guid.Empty ||
                 !Guid.TryParseExact(operation, "N", out var id) || id == Guid.Empty || !operations.Add(id) ||
-                invoke < 1 || complete <= invoke || complete > count || !events.Add(invoke) || !events.Add(complete) ||
+                invoke < 1 || complete <= invoke || complete > count || events[invoke - 1].Client != Guid.Empty || events[complete - 1].Client != Guid.Empty ||
                 (expected == null ? outcome is not ("fail" or "info") : outcome != expected))
                 throw new InvalidDataException("Invalid register call evidence.");
+            var key = item[0].GetString()!;
+            events[invoke - 1] = (item[start].GetInt64(), client, key, true);
+            events[complete - 1] = (item[start + 1].GetInt64(), client, key, false);
             return new RegisterStamp(client, operation!, invoke, complete, outcome == "fail");
         }
     }
