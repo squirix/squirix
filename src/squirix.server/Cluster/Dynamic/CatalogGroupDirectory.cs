@@ -108,6 +108,7 @@ internal sealed class CatalogGroupDirectory
             return null;
 
         var sorted = owners.Sort();
+        var (width, remainder) = Math.DivRem(RedisHashSlot.Count, sorted.Length);
         var ranges = ImmutableArray.CreateBuilder<CatalogSlotRange>(sorted.Length);
         var start = 0;
         for (var i = 0; i < sorted.Length; i++)
@@ -116,7 +117,7 @@ internal sealed class CatalogGroupDirectory
             if (!IsReady(owner, revision) || (i > 0 && owner == sorted[i - 1]))
                 return null;
 
-            var size = CatalogPlacement.RangeSize(i, sorted.Length);
+            var size = width + (i < remainder ? 1 : 0);
             ranges.Add(new CatalogSlotRange(start, start + size, owner, 1));
             start += size;
         }

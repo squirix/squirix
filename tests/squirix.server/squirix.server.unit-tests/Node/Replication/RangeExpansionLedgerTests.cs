@@ -15,7 +15,7 @@ using TUnit.Core;
 namespace Squirix.Server.UnitTests.Node.Replication;
 
 /// <summary>Exercises the operator plan through the replicated range reducer and the restart codec.</summary>
-public sealed class RangeExpansionLedgerTests
+public sealed partial class RangeExpansionLedgerTests
 {
     /// <summary>A failed export releases the source but cannot start an unlimited retry loop across elections.</summary>
     [Test]
