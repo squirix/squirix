@@ -53,6 +53,9 @@ internal sealed record RangeCatalogMetadata(
     [JsonRequired]
     public ImmutableArray<RangeGrantDecision> GrantDecisions { get; init; } = [];
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RangeExpansion? Expansion { get; init; }
+
     [JsonRequired]
     public RangePlacementQueue Placement { get; init; } = new();
 
@@ -60,6 +63,7 @@ internal sealed record RangeCatalogMetadata(
     {
         Budget?.Validate();
         Placement.Validate(checkpoint, Policy);
+        Expansion?.Validate(checkpoint);
         NamespaceQuota?.Validate();
         if (!Policy.ValidSettings || Policy.Revision == 0 || Policy.Revision > checkpoint.Revision ||
             Retired.IsDefault || Overlays.IsDefault || Capacity.IsDefault)

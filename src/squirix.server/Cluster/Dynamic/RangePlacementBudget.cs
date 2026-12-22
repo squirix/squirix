@@ -137,7 +137,10 @@ internal sealed record RangePlacementBudget(
 
     internal bool Allows(CatalogCheckpoint state, CatalogGroupPlan candidate)
     {
-        if (state.Membership is not { } membership || candidate.GroupId == Guid.AllBitsSet ||
+        // A committed expansion needs both staging copies and the coordinator spool
+        // again after each release. Do not spend that headroom between batches.
+        if (state.Ranges?.Metadata.Expansion is { Completed: 0 } ||
+            state.Membership is not { } membership || candidate.GroupId == Guid.AllBitsSet ||
             !candidate.IsValid(membership) || state.Groups?.FindPlacement(candidate.GroupId) != null)
             return false;
 
@@ -146,7 +149,7 @@ internal sealed record RangePlacementBudget(
 
     internal bool AllowsLearner(CatalogCheckpoint state, CatalogLearnerPlan learner)
     {
-        if (state.Membership is not { } membership ||
+        if (state.Ranges?.Metadata.Expansion is { Completed: 0 } || state.Membership is not { } membership ||
             state.Groups?.FindPlacement(learner.GroupId) is not { Proof: not null } placement ||
             !placement.CanAssign(learner, membership) ||
             RangeGroupLifecycle.IsDraining(state, learner.GroupId) ||

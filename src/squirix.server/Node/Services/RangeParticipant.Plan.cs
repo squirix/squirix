@@ -19,6 +19,11 @@ internal sealed partial class RangeParticipant
             !Ready(id.Parent.Owner, id.SourceConfiguration) || !Ready(id.Target, id.TargetConfiguration))
             return false;
 
+        if (ranges.Metadata.Expansion is { Completed: 0 } expansion &&
+            (expansion.Plan != id.Plan || expansion.ExportFailures(ranges.Metadata) >= 2 ||
+                ranges.Metadata.Policy.Execution is not { Split: true, Transfer: true }))
+            return false;
+
         var proposed = new RangeChange(id.Plan, id.Attempt, id.SourceConfiguration, id.TargetConfiguration,
             [id.Parent], [id.Parent with { Owner = id.Target }]) { After = id.After };
         if (!RangeBatchLedger.CanContinue(ranges.Metadata, proposed))

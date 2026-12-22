@@ -33,6 +33,17 @@ public sealed class SquirixServer : IAsyncDisposable
     /// <summary>Gets the bound RESP address, or <see langword="null" /> when the listener is disabled.</summary>
     public Uri? RespUri => _handle.RespUri;
 
+    /// <summary>Requests one equal-share expansion from the original map to a ready, empty data group.</summary>
+    /// <param name="snapshot">A quorum-confirmed snapshot. Local policy edits must be applied and read back separately.</param>
+    /// <param name="target">The group identity returned by <see cref="TryDeclareGroupAsync"/>.</param>
+    /// <param name="cancellationToken">Cancels the wait for acceptance. Retry with the same target after an uncertain result.</param>
+    /// <returns>True when the expansion was accepted, including a retry. Check the placement snapshot for completion.</returns>
+    public Task<bool> TryExpandAsync(SquirixPlacementPolicy snapshot, Guid target, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return _handle.Placement().ExpandAsync(snapshot, target, cancellationToken);
+    }
+
     /// <summary>Declares an empty data group through the current catalog leader. This does not move keys or grant serving authority.</summary>
     /// <param name="clusterId">The intended cluster identity.</param>
     /// <param name="operationId">A stable, nonempty identity. Retry an uncertain result with the same identity and plan.</param>

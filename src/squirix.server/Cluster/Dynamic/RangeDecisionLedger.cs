@@ -19,6 +19,9 @@ internal static class RangeDecisionLedger
         if (RangeGrantLedger.Uses(state.Ranges.Metadata, group))
             return true;
 
+        if (state.Ranges.Metadata.Expansion is { } expansion && expansion.Plan != exceptPlan && expansion.Pins(state, group))
+            return true;
+
         foreach (var overlay in state.Ranges.Metadata.Overlays)
         {
             if (overlay.Plan != exceptPlan && (overlay.Source == group || overlay.Target == group))
@@ -46,6 +49,11 @@ internal static class RangeDecisionLedger
         var metadata = ranges.Metadata;
         switch (command.Action)
         {
+            case RangeCatalogAction.Expand:
+                if (RangeExpansion.Begin(state, command.Group, index) is not { } expansion)
+                    return state;
+                metadata = metadata with { Expansion = expansion };
+                break;
             case RangeCatalogAction.Grant:
                 return RangeGrantLedger.Apply(state, command, new(index, term));
             case RangeCatalogAction.Initial:
@@ -242,7 +250,7 @@ internal static class RangeDecisionLedger
 
         if (command.Action == RangeCatalogAction.Reserve)
         {
-            if (!RangePlacementProgress.CanReserve(state, change) ||
+            if (metadata.Expansion?.CanReserve(state, change) == false || !RangePlacementProgress.CanReserve(state, change) ||
                 RangeGrantLedger.Uses(metadata, change.Parents[0].Owner) || RangeGrantLedger.Uses(metadata, change.Successors[0].Owner) ||
                 RangeGrantLedger.Find(metadata, change.Attempt) != null)
                 return state;
@@ -301,7 +309,13 @@ internal static class RangeDecisionLedger
             records = records.SetItem(found, updated);
         }
 
-        var next = state with { Revision = index, Ranges = ranges with { Metadata = metadata with { Decisions = records } } };
+        metadata = metadata with { Decisions = records };
+        if (command.Action == RangeCatalogAction.Release && metadata.Expansion is { Completed: 0 } expansion &&
+            change.Plan == expansion.Plan && change.IsTransfer && change.Through == null && !records[found].Aborted &&
+            RangeExpansionProgress.Resolve(state, expansion.Target, out _, out _) == RangeExpansionProgress.Step.Done)
+            metadata = metadata with { Expansion = expansion with { Completed = index } };
+
+        var next = state with { Revision = index, Ranges = ranges with { Metadata = metadata } };
         next.Validate();
         return next;
     }

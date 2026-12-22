@@ -141,7 +141,7 @@ internal sealed record RangePlacementIntentCommand(
         else
         {
             // The leader checks elapsed time before proposing. Replay checks only the committed generation.
-            if (queue.Pending != null || queue.CompletedAt != AfterCooldown || queue.Completed?.Id == Intent.Id ||
+            if (ranges.Metadata.Expansion is { Completed: 0 } || queue.Pending != null || queue.CompletedAt != AfterCooldown || queue.Completed?.Id == Intent.Id ||
                 !RangePlacementProgress.Unused(ranges.Metadata, Intent.Id) || !Intent.Eligible(state))
                 return state;
 

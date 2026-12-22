@@ -49,6 +49,9 @@ internal sealed class RangeHandoffWorker
         // Recreate attempts on demand. A lost CAS is reconciled from the committed catalog.
         if (catalog.Ranges.Metadata.Policy is { Paused: false, ObserveOnly: false })
         {
+            if (catalog.Ranges.Metadata.Expansion?.Transfer(catalog) is { } transfer && RangeParticipant.CanPlan(catalog, transfer))
+                work.Add(new(transfer, RangeBatchScheduler.Phase.Fresh));
+
             if (RangePlacementRangeDriver.Fresh(catalog) is { } first)
                 work.Add(new(first, RangeBatchScheduler.Phase.Fresh));
 
@@ -104,7 +107,11 @@ internal sealed class RangeHandoffWorker
                     retry |= !advanced;
                 }
 
-                _scheduler.Observe(progress, pressure() | (retry ? HandoffPressure.Quorum : HandoffPressure.None));
+                var load = pressure() | (retry ? HandoffPressure.Quorum : HandoffPressure.None);
+                _scheduler.Observe(progress, load);
+                if (active.Count == 0 && load == HandoffPressure.None &&
+                    catalog.Ranges?.Metadata.Expansion?.Split(catalog) is { } split)
+                    active.Add(TryAdvanceAsync(catalog, [], token, split: split));
                 var work = Pending(catalog);
                 var grant = !retry && preferGrant ? NextGrant(catalog, active.Count == 0) : null;
                 if (active.Count == 0 && grant != null)
@@ -243,10 +250,18 @@ internal sealed class RangeHandoffWorker
     }
 
     private async Task<bool> TryAdvanceAsync(CatalogCheckpoint catalog, IReadOnlyList<RangeBatchScheduler.Work> work,
-        CancellationToken token, RangeDecision? geometry = null, Guid? retirement = null, RangeGrantDecision? grant = null)
+        CancellationToken token, RangeDecision? geometry = null, Guid? retirement = null, RangeGrantDecision? grant = null, RangeCatalogCommand? split = null)
     {
         try
         {
+            if (split != null)
+            {
+                var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, catalog.ClusterId, 0, 0,
+                    CatalogOperation.Range, null, null, null, Range: split);
+                var result = await _peers.DecideAsync(command, token).ConfigureAwait(false);
+                return result.Revision > catalog.Revision;
+            }
+
             if (grant != null)
                 return await RangeGrantDriver.AdvanceAsync(catalog, grant, _peers, token).ConfigureAwait(false);
             if (retirement is { } group)

@@ -158,8 +158,10 @@ internal sealed class RangeHandoffDriver
         if (_peers.PlanAsync == null || !RangeParticipant.CanPlan(catalog, id) || _peers.CanReserve?.Invoke(catalog, id.Plan) == false)
             return false;
 
-        var page = await _peers.PlanAsync(id, lease.KeyBudget, lease.ByteBudget, token).ConfigureAwait(false);
-        if (page.More != (page.Through != null) || page.Count < 0 || page.Count > lease.KeyBudget ||
+        var metadata = catalog.Ranges!.Metadata;
+        int keys = metadata.Expansion?.ExportFailures(metadata) == 1 ? 1 : lease.KeyBudget;
+        var page = await _peers.PlanAsync(id, keys, lease.ByteBudget, token).ConfigureAwait(false);
+        if (page.More != (page.Through != null) || page.Count < 0 || page.Count > keys ||
             (page.More && page.Count == 0) || page.Bytes < 0 || (page.Count > 1 && page.Bytes > lease.ByteBudget))
             return false;
 

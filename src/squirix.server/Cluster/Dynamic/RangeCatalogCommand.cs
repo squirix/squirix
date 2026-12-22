@@ -19,6 +19,7 @@ internal enum RangeCatalogAction
     Policy,
     EnrollHost,
     Grant,
+    Expand,
 }
 
 internal sealed record RangeChange(
@@ -68,7 +69,7 @@ internal sealed record RangeCatalogCommand(
                 this == (empty with { Owners = Owners, Ids = Ids }),
             RangeCatalogAction.EnrollHost => Host is { EnrolledAt: 0 } && this == (empty with { Host = Host }),
             RangeCatalogAction.Policy => Policy != null && this == (empty with { Policy = Policy }),
-            RangeCatalogAction.Drain => Group != Guid.Empty && this == (empty with { Group = Group }),
+            RangeCatalogAction.Expand or RangeCatalogAction.Drain => Group != Guid.Empty && this == (empty with { Group = Group }),
             RangeCatalogAction.Retire => Retirement != null && this == (empty with { Retirement = Retirement }),
             _ => Change is { Parents.IsDefaultOrEmpty: false, Successors.IsDefaultOrEmpty: false } && IsTransition(empty with { Change = Change }),
         };

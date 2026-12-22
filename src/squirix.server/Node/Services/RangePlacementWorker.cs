@@ -76,9 +76,30 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return applied.ClusterId == state.ClusterId && SquirixPlacementHost.Confirmed(applied, update);
     }
 
+    internal async Task<bool> ExpandAsync(SquirixPlacementPolicy snapshot, Guid target, CancellationToken token)
+    {
+        if (target == Guid.Empty)
+            return false;
+
+        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
+        if (snapshot.ClusterId != state.ClusterId)
+            return false;
+        if (state.Ranges!.Metadata.Expansion is { } existing)
+            return existing.Target == target;
+        if (snapshot.CatalogRevision != state.Revision || snapshot.PolicyRevision != state.Ranges.Metadata.Policy.Revision ||
+            RangeExpansion.Begin(state, target, state.Revision + 1) == null)
+            return false;
+
+        var expansion = new RangeCatalogCommand(RangeCatalogAction.Expand, state.Revision, Group: target);
+        var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0,
+            CatalogOperation.Range, null, null, null, Range: expansion);
+        var applied = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
+        return applied.Ranges?.Metadata.Expansion?.Target == target;
+    }
+
     internal async Task<Guid?> DeclareGroupAsync(Guid cluster, Guid operation, string preferred, string[] voters, CancellationToken token)
     {
-        if (cluster == Guid.Empty || operation == Guid.Empty || voters.Length is not (3 or 5))
+        if (cluster == Guid.Empty || operation == Guid.Empty || voters.Length is < 3 or > 5)
             return null;
 
         CatalogGroupPlan plan;

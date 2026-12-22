@@ -13,7 +13,10 @@ public sealed class SquirixPlacementPolicy
         var metadata = state.Ranges!.Metadata;
         var policy = metadata.Policy;
         PolicyRevision = policy.Revision;
-        PendingOperation = metadata.Placement.Pending?.Id;
+        ExpansionTarget = metadata.Expansion?.Target;
+        ExpansionBlocked = metadata.Expansion?.ExportFailures(metadata) >= 2;
+        ExpansionCompleted = metadata.Expansion is { Completed: > 0 };
+        PendingOperation = metadata.Expansion is { Completed: 0 } active ? active.Plan : metadata.Placement.Pending?.Id;
         Observation = observation;
         ObserveOnly = policy.ObserveOnly;
         Paused = policy.Paused;
@@ -35,6 +38,15 @@ public sealed class SquirixPlacementPolicy
 
     /// <summary>Gets the effective policy revision before local edits.</summary>
     public ulong PolicyRevision { get; }
+
+    /// <summary>Gets the destination of the initial equal-share expansion, if accepted.</summary>
+    public Guid? ExpansionTarget { get; }
+
+    /// <summary>Gets whether repeated export failures stopped new batches. Correct the capacity issue before resuming with a policy edit.</summary>
+    public bool ExpansionBlocked { get; }
+
+    /// <summary>Gets whether the last transfer has published and released its source.</summary>
+    public bool ExpansionCompleted { get; }
 
     /// <summary>Gets the pending placement identifier, if any.</summary>
     public Guid? PendingOperation { get; }

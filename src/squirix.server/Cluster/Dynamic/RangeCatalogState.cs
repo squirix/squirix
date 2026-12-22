@@ -79,6 +79,7 @@ internal sealed record RangeCatalogState(ulong Revision, ImmutableArray<RangeRou
         }
 
         RangeCatalogBalances.ValidateSuccessor(Metadata.Capacity, next.Metadata.Capacity, previous);
+        RangeExpansion.ValidateSuccessor(Metadata.Expansion, next.Metadata.Expansion, previous);
         Metadata.Placement.ValidateSuccessor(next.Metadata.Placement, previous);
         foreach (var overlay in Metadata.Overlays)
         {

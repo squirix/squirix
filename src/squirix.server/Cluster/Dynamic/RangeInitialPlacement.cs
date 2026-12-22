@@ -25,7 +25,7 @@ internal static class RangeInitialPlacement
         return null;
     }
 
-    private static RangeRoute Route(Guid id, Guid owner, int ordinal, int count) =>
+    internal static RangeRoute Route(Guid id, Guid owner, int ordinal, int count) =>
         new(id, checked((ulong)(RangeBoundaryCodec.EndOfSpace * (uint)ordinal / (uint)count)),
             RangeBoundaryCodec.EndOfSpace * (uint)(ordinal + 1) / (uint)count, owner, 1);
 

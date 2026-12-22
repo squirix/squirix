@@ -32,25 +32,28 @@ internal sealed class RangeReservationLoad
     }
 
     internal bool Allows(CatalogCheckpoint state, ulong term, Guid plan) =>
-        ManualContinuation(state, plan) ||
+        ManualReservation(state, plan) ||
         Volatile.Read(ref _permit) is { } permit && permit.Cluster == state.ClusterId && permit.Revision == state.Revision &&
         permit.Term == term && permit.Plan == plan && RangePlacementFence.Fresh(_clock, permit.Oldest);
 
     internal RangePlacementFence? Fence(CatalogCheckpoint state, ReplicaLeaderTenure tenure, Guid plan)
     {
-        if (ManualContinuation(state, plan))
+        if (ManualReservation(state, plan))
             return null;
         if (Volatile.Read(ref _permit) is not { } permit || !Allows(state, tenure.Term, plan))
             throw new RangePlacementExpiredException();
         return new RangePlacementFence(tenure, state, _clock, permit.Oldest) { Reservations = this };
     }
 
-    // A published manual prefix has no advisory intent or cost estimate. Only its exact suffix
-    // may proceed, still subject to the batch ledger, capacity limits and local pressure.
-    private static bool ManualContinuation(CatalogCheckpoint state, Guid plan)
+    // A committed operator expansion or published manual prefix has no advisory cost estimate.
+    // The catalog reducer still validates the exact step, budget and continuation cursor.
+    private static bool ManualReservation(CatalogCheckpoint state, Guid plan)
     {
         if (state.Ranges is not { } ranges || ranges.Metadata.Placement.Pending?.Id == plan)
             return false;
+        if (ranges.Metadata.Expansion is { Completed: 0 } expansion && expansion.Plan == plan &&
+            !ranges.Metadata.Policy.Paused && !ranges.Metadata.Policy.ObserveOnly)
+            return true;
         foreach (var overlay in ranges.Metadata.Overlays)
         {
             if (overlay.Plan == plan)

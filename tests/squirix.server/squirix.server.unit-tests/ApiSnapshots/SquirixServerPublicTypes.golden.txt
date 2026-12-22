@@ -57,6 +57,7 @@ M:Squirix.Server.SquirixServer::StartAsync(System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::TryApplyPlacementAsync(Squirix.Server.SquirixPlacementPolicy,System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::TryDeclareGroupAsync(System.Guid,System.Guid,System.String,System.String[],System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::TryEnrollPlacementHostAsync(Squirix.Server.SquirixPlacementHost,System.Threading.CancellationToken)
+M:Squirix.Server.SquirixServer::TryExpandAsync(Squirix.Server.SquirixPlacementPolicy,System.Guid,System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServerBackpressureOptions::.ctor()
 M:Squirix.Server.SquirixServerJoinOptions::.ctor()
 M:Squirix.Server.SquirixServerJournalOptions::.ctor()
@@ -123,6 +124,9 @@ P:Squirix.Server.SquirixPlacementPolicy::CatalogRevision:System.UInt64.get
 P:Squirix.Server.SquirixPlacementPolicy::ClusterId:System.Guid.get
 P:Squirix.Server.SquirixPlacementPolicy::Concurrency:System.Int32.get
 P:Squirix.Server.SquirixPlacementPolicy::Concurrency:System.Int32.set
+P:Squirix.Server.SquirixPlacementPolicy::ExpansionBlocked:System.Boolean.get
+P:Squirix.Server.SquirixPlacementPolicy::ExpansionCompleted:System.Boolean.get
+P:Squirix.Server.SquirixPlacementPolicy::ExpansionTarget:System.Nullable<System.Guid>.get
 P:Squirix.Server.SquirixPlacementPolicy::High:System.Int32.get
 P:Squirix.Server.SquirixPlacementPolicy::High:System.Int32.set
 P:Squirix.Server.SquirixPlacementPolicy::Leader:System.Boolean.get
