@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 
-namespace Squirix.E2ETests.Cluster;
+namespace Squirix.Server.TestKit;
 
-/// <summary>Reference model for the two preloaded members of a contested removal, with no intervening inserts.</summary>
+/// <summary>Reference model for the two preloaded members of a contested removal, including replacement writes.</summary>
 internal sealed class AtomicRemoveHistory
 {
     private readonly List<Observation> _events = [];
@@ -15,6 +15,8 @@ internal sealed class AtomicRemoveHistory
         Remove,
         Unknown,
         Rejected,
+        RestoreFirst,
+        RestoreSecond,
         ReadFirst,
         ReadSecond,
     }
@@ -48,9 +50,9 @@ internal sealed class AtomicRemoveHistory
         // Only overlapping calls may be reordered. Each successful removal changes both members together.
         var order = new int[events.Length];
         var used = new bool[events.Length];
-        return Search(0, true) ? order : null;
+        return Search(0, 3) ? order : null;
 
-        bool Search(int depth, bool present)
+        bool Search(int depth, int members)
         {
             if (depth == events.Length)
             {
@@ -78,11 +80,13 @@ internal sealed class AtomicRemoveHistory
                 order[depth] = item.Start;
                 var legal = item.Kind switch
                 {
-                    Action.Remove => item.Result == (present ? 2 : 0) && Search(depth + 1, false),
-                    Action.Unknown => Search(depth + 1, present) || (present && Search(depth + 1, false)),
-                    Action.Rejected => Search(depth + 1, present),
-                    Action.ReadFirst => item.Result == (present ? 1 : 0) && Search(depth + 1, present),
-                    Action.ReadSecond => item.Result == (present ? 2 : 0) && Search(depth + 1, present),
+                    Action.Remove => item.Result == ((members & 1) + (members >> 1)) && Search(depth + 1, 0),
+                    Action.Unknown => Search(depth + 1, members) || (members != 0 && Search(depth + 1, 0)),
+                    Action.Rejected => Search(depth + 1, members),
+                    Action.RestoreFirst => Search(depth + 1, members | 1),
+                    Action.RestoreSecond => Search(depth + 1, members | 2),
+                    Action.ReadFirst => item.Result == (members & 1) && Search(depth + 1, members),
+                    Action.ReadSecond => item.Result == (members & 2) && Search(depth + 1, members),
                     _ => false,
                 };
                 used[i] = false;

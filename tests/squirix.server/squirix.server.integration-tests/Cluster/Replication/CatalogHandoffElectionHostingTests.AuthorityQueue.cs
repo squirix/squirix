@@ -60,7 +60,9 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await leader.CommitSetAsync(RpcOperationIdentity.New(), cache, keys.Prefix, Value("moving"), token);
             await leader.CommitSetAsync(RpcOperationIdentity.New(), cache, keys.NativeTail, Value("before"), token);
             var bound = HandoffBoundary.FromKey(cache, Encoding.UTF8.GetBytes(keys.Prefix));
-            var intent = await ReserveRangeAsync(metadata, parent, Other(view.Groups!, parent.Owner), Guid.NewGuid(), null, bound, token);
+            var history = new AtomicRemoveHistory();
+            var plan = Guid.NewGuid();
+            var intent = await ReserveRangeAsync(metadata, parent, Other(view.Groups!, parent.Owner), plan, null, bound, token);
             var pending = catalog.Current!;
             await WaitForCatalogAsync(source, pending.Revision, token);
             var reads = new ReplicatedCache(leader.Local, source.App.Services.Require<ReplicaGroupCommitters>(), true);
@@ -71,6 +73,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var request = RangeHandoffProgress.ParticipantStep(pending, intent, null, null);
             Task<RangeTransferRecord> freeze;
             Task revoke;
+            int queued;
             Task atomic;
             Task moving;
             Task stable;
@@ -80,6 +83,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 freeze = leader.CommitRangeTransferAsync(request, token, source.Term);
                 await leader.CatchUpGate.WaitUntilAsync(static gate => gate.HasWaiters, token);
                 revoke = demote ? RevokeAsync() : Task.CompletedTask;
+                queued = history.Begin();
                 atomic = DeleteBothAsync();
                 moving = leader.CommitSetAsync(RpcOperationIdentity.New(), cache, keys.Prefix, Value("wrong"), token);
                 stable = leader.CommitSetAsync(RpcOperationIdentity.New(), cache, keys.NativeTail, Value("after"), token);
@@ -91,6 +95,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That(fence.Position.Index).IsEqualTo(before + 1);
             await revoke;
             await RefusedAsync(atomic, token);
+            history.End(queued, AtomicRemoveHistory.Action.Rejected, 0);
             await RefusedAsync(moving, token);
             if (demote)
                 await RefusedAsync(stable, token);
@@ -132,10 +137,18 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var pair = await CreateRace.FindAsync(nodes, groups, null, token);
                 await CreateRace.WaitForViewsAsync(pair, revision, token);
                 await using var target = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(pair.Target.App), token);
+                var rejected = history.Begin();
                 _ = await Assert.That(await target.SendAsync(token, "DEL", keys.Prefix, keys.NativeTail)).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
+                history.End(rejected, AtomicRemoveHistory.Action.Rejected, 0);
                 await ReadTextAsync(pair.Target, keys.Prefix, intent.Attempt, "moving");
                 await ReadTextAsync(pair.Source, keys.NativeTail, Guid.Empty, "before");
                 await Console.Out.WriteLineAsync($"atomic-fence term={source.Term}->{successor.Term} attempt={intent.Attempt} revision={revision} effects=0".AsMemory(), token);
+
+                var tail = await ReserveRangeAsync(current, parent, intent.Target, plan, bound, null, token);
+                var reunited = await ResumeRangeAsync(nodes, null, tail, current.App.Services.Require<CatalogHostState>().Current!.Revision, keys.NativeTail, token);
+                await ReadTextAsync(reunited, keys.Prefix, Guid.Empty, "moving");
+                await ReadTextAsync(reunited, keys.NativeTail, Guid.Empty, "before");
+                await LoseAtomicReplyAsync(nodes, reunited, (keys.Prefix, keys.NativeTail), history, token);
             }
 
             async Task ReadTextAsync(Authority owner, string key, Guid attempt, string expected)
@@ -144,9 +157,12 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 var hint = Route(owner, key);
                 _ = await Assert.That(hint.Range!.Attempt).IsEqualTo(attempt);
                 var get = new GetValueAsyncRequest { CacheName = cache, Key = key };
+                var start = history.Begin();
                 var result = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
                 _ = await Assert.That(result.Found).IsTrue();
                 _ = await Assert.That(result.Value!.StringValue).IsEqualTo(expected);
+                var first = key == keys.Prefix;
+                history.End(start, first ? AtomicRemoveHistory.Action.ReadFirst : AtomicRemoveHistory.Action.ReadSecond, first ? 1 : 2);
             }
 
             async Task RevokeAsync()
