@@ -118,10 +118,6 @@ internal static class ReplicaGroupCommitterCommits
                 : null;
             _ = await committer.CommitWithPreAppendResyncAsync(coordinator, prepared).ConfigureAwait(false);
 
-            // A transfer participant may need this decision before the next periodic Raft heartbeat.
-            if (command.Operation == CatalogOperation.Transfer)
-                committer.RunningPipeline?.Heartbeat(true);
-
             return catalog.Current is { } published && published.Revision >= stamped.Index
                 ? published
                 : throw new InvalidOperationException("Committed catalog command did not reach the published revision.");

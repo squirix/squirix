@@ -15,9 +15,6 @@ internal enum CatalogOperation
     /// <summary>Records the initial data-group quorum proof.</summary>
     GroupReady = 4,
 
-    /// <summary>Publishes the complete initial serving map.</summary>
-    PublishSlots = 5,
-
     /// <summary>Authorizes a nonvoting learner to catch up to an existing group.</summary>
     AssignLearner = 6,
 
@@ -26,9 +23,6 @@ internal enum CatalogOperation
 
     /// <summary>Publishes the final committed voting record for a replacement.</summary>
     LearnerPromoted = 8,
-
-    /// <summary>Orders one conditional slot transfer transition.</summary>
-    Transfer = 9,
 
     /// <summary>Adds an operator-authorized learner to the metadata group.</summary>
     AssignMetadataLearner = 10,

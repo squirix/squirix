@@ -66,7 +66,10 @@ internal static class CatalogLogApply
                 CatalogOperation.Admit => ApplyAdmission(state, membership, command),
                 CatalogOperation.DeclareGroup => DeclareGroup(state, membership, command),
                 CatalogOperation.GroupReady => MarkReady(state, membership, command),
-                CatalogOperation.PublishSlots => PublishSlots(state, command),
+                // A correctly shaped proposal can precede a committed group proof. Consume its
+                // index without publishing a partial map or interrupting subsequent replay.
+                CatalogOperation.Range when command.Range is { Action: RangeCatalogAction.Initial } initial &&
+                    !InitialGroupsReady(state, initial) => state,
                 CatalogOperation.Range => RangeDecisionLedger.Apply(state, command.Range!, command.Index, command.Term),
                 CatalogOperation.PlacementIntent => command.Intent!.Apply(state, command.Index),
                 CatalogOperation.AssignLearner when state.Ranges?.Metadata.Placement.Pins(command.Learner!.GroupId) == true ||
@@ -78,10 +81,20 @@ internal static class CatalogLogApply
                 CatalogOperation.AssignLearner => state with { Groups = state.Groups?.AssignLearner(command.Learner, membership, command.Index) },
                 CatalogOperation.LearnerReady => state with { Groups = state.Groups?.RecordLearnerProof(command.LearnerProof!, membership, command.Index) },
                 CatalogOperation.LearnerPromoted => state with { Groups = state.Groups?.RecordLearnerPromotion(command.LearnerPromotion!, membership, command.Index) },
-                CatalogOperation.Transfer => CatalogTransferLedger.Apply(state, command.Transfer!, command.Index),
                 _ => throw new InvalidDataException("Catalog command kind is unsupported here."),
             }
             : throw new InvalidDataException("Catalog mutation precedes genesis.");
+
+    private static bool InitialGroupsReady(CatalogCheckpoint state, RangeCatalogCommand initial)
+    {
+        foreach (var owner in initial.Owners)
+        {
+            if (state.Groups?.HasProof(owner) != true)
+                return false;
+        }
+
+        return true;
+    }
 
     private static CatalogCheckpoint ApplyAdmission(CatalogCheckpoint state, CatalogMembership membership, CatalogLogCommand command)
     {
@@ -114,11 +127,6 @@ internal static class CatalogLogApply
 
     private static CatalogCheckpoint MarkReady(CatalogCheckpoint state, CatalogMembership membership, CatalogLogCommand command) =>
         state.Groups is { } groups ? state with { Groups = groups.MarkReady(command.Proof!, membership, command.Index) } : state;
-
-    private static CatalogCheckpoint PublishSlots(CatalogCheckpoint state, CatalogLogCommand command) =>
-        state.Slots == null && state.Groups is { } groups
-            ? state with { Slots = groups.CreateInitialMap(command.InitialOwners, command.Index) }
-            : state;
 
     private static CatalogCheckpoint ApplyVoting(CatalogCheckpoint? state, GenesisManifest genesis, in FollowerLogEntry entry)
     {

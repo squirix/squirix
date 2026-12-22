@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using Squirix.Server.Attributes;
-using Squirix.Transport.Wire;
 
 namespace Squirix.Server.Cluster.Dynamic;
 
@@ -100,29 +99,6 @@ internal sealed class CatalogGroupDirectory
 
         var finalized = placement with { Learner = learner with { Promotion = promotion, PromotionRevision = revision } };
         return new CatalogGroupDirectory(Placements.Replace(placement, finalized), membership, revision);
-    }
-
-    internal CatalogSlotMap? CreateInitialMap(ImmutableArray<Guid> owners, ulong revision)
-    {
-        if (owners.IsDefaultOrEmpty || owners.Length > RedisHashSlot.Count)
-            return null;
-
-        var sorted = owners.Sort();
-        var (width, remainder) = Math.DivRem(RedisHashSlot.Count, sorted.Length);
-        var ranges = ImmutableArray.CreateBuilder<CatalogSlotRange>(sorted.Length);
-        var start = 0;
-        for (var i = 0; i < sorted.Length; i++)
-        {
-            var owner = sorted[i];
-            if (!IsReady(owner, revision) || (i > 0 && owner == sorted[i - 1]))
-                return null;
-
-            var size = width + (i < remainder ? 1 : 0);
-            ranges.Add(new CatalogSlotRange(start, start + size, owner, 1));
-            start += size;
-        }
-
-        return new CatalogSlotMap(revision, ranges.MoveToImmutable());
     }
 
     internal void Validate(CatalogMembership membership, ulong revision)

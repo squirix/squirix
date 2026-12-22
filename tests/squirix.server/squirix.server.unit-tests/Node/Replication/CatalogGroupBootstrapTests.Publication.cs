@@ -16,7 +16,7 @@ namespace Squirix.Server.UnitTests.Node.Replication;
 public sealed partial class CatalogGroupBootstrapTests
 {
     /// <summary>Publication survives a restart and only its exact receipt can complete cleanup.</summary>
-    /// <param name="prefix">Whether this interval is a prefix rather than the complete slot.</param>
+    /// <param name="prefix">Whether this interval is a prefix rather than the complete range.</param>
     /// <param name="token">The test cancellation token.</param>
     [Test]
     [Arguments(false)]
@@ -24,108 +24,104 @@ public sealed partial class CatalogGroupBootstrapTests
     public async Task PublicationSurvivesUntilCleanup(bool prefix, CancellationToken token)
     {
         using var directory = new TempDirectory("catalog-pending-cleanup");
-        var genesis = await CreateGenesisAsync(directory, token);
-        var store = new CatalogCheckpointStore(directory);
-        var upper = prefix ? new HandoffBoundary("ff", "af") : null;
-        var applied = new HandoffLogPosition(34, 7);
-        var publish = new CatalogTransferCommand(CatalogTransferAction.PublishActivation, 0, 7, 8, Observation: applied);
+        var genesis = await new CatalogGenesisStore(directory).AuthorizeAsync("n1", Pair, token);
+        var store = new CatalogCheckpointStore(directory, rangeFormat: true);
+        var change = Move(70) with { Through = prefix ? Boundary() : null };
+        var publish = new RangeCatalogCommand(RangeCatalogAction.Publish, 11, change, Decision: 10, Applied: new(34, 7));
         CatalogCheckpoint published;
         await using (var log = Open(directory, CatalogLogCommand.GroupId))
         {
             await PrepareServingMapAsync(log, genesis, token);
-            await AppendTransferAsync(log, 7, new(CatalogTransferAction.Claim, 0, 0, 0, Group.GroupId, Target.GroupId, 1), token);
-            await AppendTransferAsync(log, 8, new(CatalogTransferAction.BeginBatch, 0, 7, 0, Upper: upper), token);
-            await AppendTransferAsync(log, 9, publish, token);
-            await AppendTransferAsync(log, 10, new(CatalogTransferAction.Decide, 0, 7, 8, Decision: Ready), token);
-            await AppendTransferAsync(log, 11, publish with { Observation = Ready.Ready }, token);
+            await AppendRangeAsync(log, 7, new(RangeCatalogAction.Reserve, 6, change), token);
+            await AppendRangeAsync(log, 8, new(RangeCatalogAction.Reserve, 7, Move(72)), token);
+            await AppendRangeAsync(log, 9, publish with { ExpectedRevision = 8 }, token);
+            await AppendRangeAsync(log, 10, new(RangeCatalogAction.Commit, 9, change, Barrier, Ready, Digest), token);
+            await AppendRangeAsync(log, 11, publish with { ExpectedRevision = 10, Applied = Ready }, token);
             _ = await log.AdvanceCommitAsync(11, token);
             var decided = (await store.ReplayCommittedAsync(log, genesis, token))!;
-            _ = await Assert.That(decided.Transfers[0].Batch).IsEqualTo(new CatalogTransferBatch(8, upper, Ready, 10));
-            await AppendTransferAsync(log, 12, publish, token);
+            await CheckDecisionAsync(decided, change, 7, 10, 0);
+            await AppendRangeAsync(log, 12, publish, token);
             _ = await log.AdvanceCommitAsync(12, token);
             published = (await store.ReplayCommittedAsync(log, genesis, token))!;
-            _ = await Assert.That(published.Transfers[0].Batch).IsEqualTo(new CatalogTransferBatch(8, upper, Ready, 10, applied, 12));
-            PublicationChecks.RejectPublicationRollback(published);
+            await CheckDecisionAsync(published, change, 7, 10, 12);
+            RejectPublicationRollback(decided, published, publish);
         }
 
-        var restarted = new CatalogCheckpointStore(directory);
+        var restarted = new CatalogCheckpointStore(directory, rangeFormat: true);
         var restored = (await restarted.ReadAsync(token))!;
-        _ = await Assert.That(restored.Transfers[0]).IsEqualTo(published.Transfers[0]);
+        await CheckDecisionAsync(restored, change, 7, 10, 12);
         await using var resumed = Open(directory, CatalogLogCommand.GroupId);
         await resumed.OpenAsync(token);
-        await PublicationChecks.AppendConflictsAsync(resumed, publish, token);
+        await AppendRangeAsync(resumed, 13, publish with { ExpectedRevision = 12 }, token);
+        await AppendRangeAsync(resumed, 14, publish with { ExpectedRevision = 13, Applied = new(35, 7) }, token);
+        await AppendRangeAsync(resumed, 15, new(RangeCatalogAction.Release, 14, change, Decision: 11, Cleanup: new(30, 4)), token);
+        await AppendRangeAsync(resumed, 16, new(RangeCatalogAction.Abort, 15, change), token);
+        await AppendRangeAsync(resumed, 17, new(RangeCatalogAction.Reserve, 16, Move(72)), token);
+        _ = await resumed.AdvanceCommitAsync(17, token);
         var blocked = (await restarted.ReplayCommittedAsync(resumed, genesis, token))!;
-        _ = await Assert.That(blocked.Transfers[0]).IsEqualTo(published.Transfers[0]);
-        _ = await Assert.That(blocked.Slots!.Find(0).GroupId).IsEqualTo(Group.GroupId);
-        await AppendTransferAsync(resumed, 18, publish with { Action = CatalogTransferAction.ObserveActivation }, token);
+        await CheckDecisionAsync(blocked, change, 7, 10, 12);
+        _ = await Assert.That(blocked.Ranges!.Routes[0]).IsEqualTo(prefix ? Parent : change.Successors[0]);
+        _ = await Assert.That(RangeDecisionLedger.Uses(blocked, Group.GroupId)).IsTrue();
+
+        await AppendRangeAsync(resumed, 18, new(RangeCatalogAction.Release, 17, change, Decision: 10, Cleanup: new(30, 4)), token);
         _ = await resumed.AdvanceCommitAsync(18, token);
         var cleaned = (await restarted.ReplayCommittedAsync(resumed, genesis, token))!;
-        await PublicationChecks.VerifyReleasedIntervalAsync(cleaned, upper);
+        await CheckDecisionAsync(cleaned, change, 7, 10, 12, 18);
+        _ = await Assert.That(cleaned.Ranges!.Routes[0]).IsEqualTo(prefix ? Parent : change.Successors[0]);
+        _ = await Assert.That(cleaned.Ranges.Metadata.Overlays.Length).IsEqualTo(prefix ? 1 : 0);
+        if (prefix)
+            _ = await Assert.That(cleaned.Ranges.Metadata.Overlays[0]).IsEqualTo(RangeBatchLedger.Overlay(cleaned.Ranges.Metadata.Decisions[0]));
+        var next = prefix
+            ? Move(72) with { After = change.Through }
+            : new RangeChange(Id(74), Id(75), 1, 1, change.Successors, [Parent with { Id = Id(76), Epoch = 3 }]);
+        await AppendRangeAsync(resumed, 19, new(RangeCatalogAction.Reserve, 18, next), token);
+        _ = await resumed.AdvanceCommitAsync(19, token);
+        var continued = (await restarted.ReplayCommittedAsync(resumed, genesis, token))!;
+        _ = await Assert.That(continued.Ranges!.Metadata.Decisions[1].Reservation).IsEqualTo(19UL);
+        _ = await Assert.That(continued.Ranges.Metadata.Decisions[1].Change.SameAs(next)).IsTrue();
     }
 
-    private static class PublicationChecks
+    private static async Task CheckDecisionAsync(CatalogCheckpoint checkpoint, RangeChange change, ulong reserved,
+        ulong committed, ulong published, ulong released = 0)
     {
-        internal static async Task AppendConflictsAsync(FollowerLog resumed, CatalogTransferCommand publish, CancellationToken token)
+        var records = checkpoint.Ranges!.Metadata.Decisions;
+        _ = await Assert.That(records.Length).IsEqualTo(1);
+        var actual = records[0];
+        _ = await Assert.That(actual.Change.SameAs(change)).IsTrue();
+        _ = await Assert.That(actual).IsEqualTo(new RangeDecision(actual.Change, reserved, Barrier, Ready, Digest, committed,
+            Applied: published == 0 ? null : new HandoffLogPosition(34, 7), Published: published,
+            Cleanup: released == 0 ? null : new HandoffLogPosition(30, 4), Released: released,
+            DecisionTerm: 1, PublicationTerm: published == 0 ? 0UL : 1UL));
+    }
+
+    private static void RejectPublicationRollback(CatalogCheckpoint decided, CatalogCheckpoint published, RangeCatalogCommand publish)
+    {
+        CatalogCheckpoint[] changed =
+        [
+            decided with { Revision = 13 },
+            RangeDecisionLedger.Apply(decided, publish with { Applied = new(35, 7) }, 12, 1) with { Revision = 13 },
+            RangeDecisionLedger.Apply(decided, publish, 13, 1),
+        ];
+        foreach (var forged in changed)
         {
-            await AppendTransferAsync(resumed, 13, publish, token);
-            await AppendTransferAsync(resumed, 14, publish with { Observation = new(35, 7) }, token);
-            await AppendTransferAsync(resumed, 15, new(CatalogTransferAction.ObserveActivation, 0, 7, 8, Observation: new(34, 8)), token);
-            await AppendTransferAsync(resumed, 16, new(CatalogTransferAction.AbortBatch, 0, 7, 8), token);
-            await AppendTransferAsync(resumed, 17, new(CatalogTransferAction.BeginBatch, 0, 7, 0), token);
-            _ = await resumed.AdvanceCommitAsync(17, token);
+            forged.Validate();
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws((published, forged), static state => state.published.ValidateSuccessor(state.forged));
         }
 
-        internal static void RejectPublicationRollback(CatalogCheckpoint published)
+        var ranges = published.Ranges!;
+        var record = ranges.Metadata.Decisions[0];
+        RangeDecision[] malformed =
+        [
+            record with { Applied = null },
+            record with { Applied = Ready },
+            record with { Decision = 0 },
+            record with { Published = record.Decision },
+            record with { Published = 13 },
+        ];
+        foreach (var next in malformed)
         {
-            var claim = published.Transfers[0];
-            var batch = claim.Batch!;
-            CatalogTransferBatch[] changed =
-            [
-                batch with { PublishedActivation = null, PublicationIndex = 0 },
-                batch with { PublishedActivation = new(35, 7) },
-                batch with { PublicationIndex = 13 },
-            ];
-            foreach (var next in changed)
-            {
-                var forged = published with { Revision = 13, Transfers = [claim with { Batch = next }] };
-                forged.Validate();
-                _ = NodeExceptionAssert.For<InvalidDataException>().Throws((published, forged), static state => state.published.ValidateSuccessor(state.forged));
-            }
-
-            CatalogTransferBatch[] malformed =
-            [
-                batch with { PublishedActivation = null },
-                batch with { PublishedActivation = Ready.Ready },
-                batch with { Decision = null },
-                batch with { PublicationIndex = batch.DecisionIndex },
-                batch with { PublicationIndex = 13 },
-            ];
-            foreach (var next in malformed)
-            {
-                var invalid = published with { Transfers = [claim with { Batch = next }] };
-                _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static state => state.Validate());
-            }
-        }
-
-        internal static async Task VerifyReleasedIntervalAsync(CatalogCheckpoint cleaned, HandoffBoundary? upper)
-        {
-            var owner = cleaned.Slots!.Find(0);
-            if (upper != null)
-            {
-                _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((Group.GroupId, 1UL));
-                var claim = cleaned.Transfers[0];
-                _ = await Assert.That(claim.Batch).IsNull();
-                _ = await Assert.That((claim.Cursor, claim.CursorIndex)).IsEqualTo((upper, 18UL));
-                var next = CatalogTransferLedger.Apply(cleaned, new(CatalogTransferAction.BeginBatch, 0, 7, 0, CursorIndex: 18), 19);
-                _ = await Assert.That(next.Transfers[0].Batch).IsEqualTo(new CatalogTransferBatch(19, null));
-            }
-            else
-            {
-                _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((Target.GroupId, 2UL));
-                _ = await Assert.That(cleaned.Transfers.IsEmpty).IsTrue();
-                var reverse = CatalogTransferLedger.Apply(cleaned, new(CatalogTransferAction.Claim, 0, 0, 0, Target.GroupId, Group.GroupId, 2), 19);
-                _ = await Assert.That(reverse.Transfers[0].ClaimIndex).IsEqualTo(19UL);
-            }
+            var invalid = published with { Ranges = ranges with { Metadata = ranges.Metadata with { Decisions = [next] } } };
+            _ = NodeExceptionAssert.For<InvalidDataException>().Throws(invalid, static state => state.Validate());
         }
     }
 }

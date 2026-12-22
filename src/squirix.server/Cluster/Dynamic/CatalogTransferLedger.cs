@@ -12,20 +12,6 @@ internal static class CatalogTransferLedger
     internal const int MaximumAttempts = 16;
     internal const int MaximumAttemptsPerGroup = 4;
 
-    internal static CatalogCheckpoint Apply(CatalogCheckpoint state, CatalogTransferCommand command, ulong revision)
-    {
-        if (!command.HasShape() || state.Slots is not { } slots || state.Groups is not { } groups)
-            return state;
-
-        var claim = Find(state.Transfers, command.Slot);
-        return command.Action switch
-        {
-            CatalogTransferAction.Claim => Claim(state, groups, slots, command, revision),
-            _ when claim?.ClaimIndex == command.ClaimIndex => Transition(state, slots, claim, command, revision),
-            _ => state,
-        };
-    }
-
     internal static bool Uses(ImmutableArray<CatalogTransferClaim> transfers, Guid group)
     {
         foreach (var transfer in transfers)
@@ -98,59 +84,6 @@ internal static class CatalogTransferLedger
         return null;
     }
 
-    internal static CatalogTransferClaim? First(ImmutableArray<CatalogTransferClaim> transfers)
-    {
-        CatalogTransferClaim? first = null;
-        foreach (var claim in transfers)
-        {
-            if (first == null || claim.ClaimIndex < first.ClaimIndex ||
-                (claim.ClaimIndex == first.ClaimIndex && claim.Slot < first.Slot))
-                first = claim;
-        }
-
-        return first;
-    }
-
-    internal static bool CanBegin(ImmutableArray<CatalogTransferClaim> transfers, CatalogTransferClaim claim)
-    {
-        var attempts = 0;
-        var shared = 0;
-        foreach (var current in transfers)
-        {
-            if (current.Batch == null)
-                continue;
-
-            attempts++;
-            if (UsesGroup(current, claim.Source) || UsesGroup(current, claim.Target))
-                shared++;
-        }
-
-        // A durable range already excludes any other range using either group.
-        return attempts < MaximumAttempts && shared < MaximumAttemptsPerGroup;
-    }
-
-    private static CatalogCheckpoint Claim(CatalogCheckpoint state, CatalogGroupDirectory groups, CatalogSlotMap slots, CatalogTransferCommand command, ulong revision)
-    {
-        if (!groups.HasProof(command.Source) || !groups.HasProof(command.Target) ||
-            HasVoterChange(groups, command.Source) || HasVoterChange(groups, command.Target) ||
-            Uses(state.Transfers, command.Source) || Uses(state.Transfers, command.Target))
-            return state;
-
-        var end = command.Range?.End ?? command.Slot + 1;
-        var claims = ImmutableArray.CreateBuilder<CatalogTransferClaim>(end - command.Slot);
-        for (var slot = command.Slot; slot < end; slot++)
-        {
-            var owner = slots.Find(slot);
-            if (owner.GroupId != command.Source || owner.Epoch != command.Epoch || Find(state.Transfers, slot) != null)
-                return state;
-
-            claims.Add(new CatalogTransferClaim(slot, command.Source, command.Target, command.Epoch, revision, Range: command.Range));
-        }
-
-        var ordered = state.Transfers.AddRange(claims.DrainToImmutable()).Sort(static (left, right) => left.Slot.CompareTo(right.Slot));
-        return state with { Transfers = ordered };
-    }
-
     private static bool ReserveGroup(Dictionary<Guid, CatalogTransferClaim> claims, Guid group, CatalogTransferClaim next)
     {
         if (claims.TryAdd(group, next))
@@ -170,47 +103,6 @@ internal static class CatalogTransferLedger
         active[group] = count;
         return count <= MaximumAttemptsPerGroup;
     }
-
-    private static bool UsesGroup(CatalogTransferClaim claim, Guid group) => claim.Source == group || claim.Target == group;
-
-    private static CatalogCheckpoint Transition(CatalogCheckpoint state, CatalogSlotMap slots, CatalogTransferClaim claim, CatalogTransferCommand command, ulong revision)
-    {
-        var batch = claim.Batch;
-        return command.Action switch
-        {
-            CatalogTransferAction.BeginBatch when batch == null && command.CursorIndex == claim.CursorIndex &&
-                command.Upper?.IsAfter(claim.Cursor) != false && CanBegin(state.Transfers, claim) =>
-                Replace(state, claim, claim with { Batch = new CatalogTransferBatch(revision, command.Upper) }),
-            CatalogTransferAction.Cancel when batch == null && claim.Cursor == null =>
-                state with { Transfers = state.Transfers.Remove(claim) },
-            _ when batch == null || batch.AttemptIndex != command.AttemptIndex => state,
-            CatalogTransferAction.Decide when batch.DecisionIndex == 0 =>
-                Replace(state, claim, claim with { Batch = batch with { Decision = command.Decision, DecisionIndex = revision } }),
-            CatalogTransferAction.AbortBatch when batch.DecisionIndex == 0 =>
-                Replace(state, claim, claim with { Batch = batch with { DecisionIndex = revision } }),
-            CatalogTransferAction.ObserveAbort when batch.IsAborted =>
-                Replace(state, claim, claim with { Batch = null }),
-            CatalogTransferAction.PublishActivation when batch.PublishedActivation == null && batch.Decision is { } chosen &&
-                command.Observation is { } applied && applied.Follows(chosen.Ready) && revision > batch.DecisionIndex =>
-                Replace(state, claim, claim with { Batch = batch with { PublishedActivation = applied, PublicationIndex = revision } }),
-            CatalogTransferAction.ObserveActivation when batch.Decision is { } decision && command.Observation is { } seen &&
-                seen.Follows(decision.Ready) && (batch.PublishedActivation == null || batch.PublishedActivation == seen) =>
-                Activate(state, slots, claim, batch, revision),
-            _ => state,
-        };
-    }
-
-    private static CatalogCheckpoint Replace(CatalogCheckpoint state, CatalogTransferClaim previous, CatalogTransferClaim next) =>
-        state with { Transfers = state.Transfers.Replace(previous, next) };
-
-    private static CatalogCheckpoint Activate(CatalogCheckpoint state, CatalogSlotMap slots, CatalogTransferClaim claim, CatalogTransferBatch batch, ulong revision) =>
-        batch.Upper is { } cursor
-            ? Replace(state, claim, claim with { Cursor = cursor, CursorIndex = revision, Batch = null })
-            : state with
-            {
-                Slots = slots.Move(claim.Slot, slots.Find(claim.Slot), claim.Target, revision),
-                Transfers = state.Transfers.Remove(claim),
-            };
 
     private static bool Advances(CatalogTransferClaim old, CatalogTransferClaim next, ulong previousRevision)
     {
