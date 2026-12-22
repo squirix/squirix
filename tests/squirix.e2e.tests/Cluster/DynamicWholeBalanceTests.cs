@@ -65,6 +65,14 @@ public sealed class DynamicWholeBalanceTests
         await RequestExpansionAsync(directory, clusterId, founders, candidate, token);
         var settled = await DynamicTopologyProbe.WaitForBalancedRangesAsync(joined.Uri, initial, TimeSpan.FromSeconds(30), token);
         await VerifyCandidateAsync(settled.Voters, founders, candidate);
+        var key = initial.ExpansionKey();
+        var owner = await DynamicTopologyProbe.ReadOwnershipAsync(joined.Uri, key, 3, token);
+        var leader = await DynamicTopologyProbe.FindLeaderAsync(joined.Uri, key, owner.Epoch, null, token);
+        await using var writer = await ConnectAsync(founders[0].Uri, token);
+        var cache = await writer.GetCacheAsync<string>("expansion", token);
+        await cache.SetAsync(key, "confirmed", cancellationToken: token);
+        var direct = await DynamicLeaderNativeProbe.ReadFromLeaderAsync(leader.Endpoint, (owner.GroupId, owner.Epoch), "expansion", key, token);
+        _ = await Assert.That(direct).IsEqualTo((leader.Term, true, "confirmed"));
         _ = await Assert.That(settled.RangeCount).IsEqualTo(founders.Length * 2);
         _ = await Assert.That(settled.HashesPerGroup).IsEqualTo((ulong)((UInt128.One << 64) / (uint)(founders.Length + 1)));
     }

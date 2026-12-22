@@ -14,23 +14,23 @@ internal static class DynamicLeaderNativeProbe
     {
         using var deadline = new TimedCancellation(TimeSpan.FromSeconds(25), TimeProvider.System, token);
         using var channel = new PublicBinaryChannel(endpoint);
+        var client = new CacheWireClient(channel);
         var read = new GetValueAsyncRequest { CacheName = cacheName, Key = key };
 
         while (true)
         {
-            var (leader, term) = await DynamicTopologyProbe.FindLeaderAsync(endpoint, key, placement.Epoch, null, deadline.Token).ConfigureAwait(false);
-            if (leader == endpoint)
+            if (await DynamicTopologyProbe.ReadLeaderHintAsync(client, endpoint, placement, key, deadline.Token).ConfigureAwait(false) is { } hint)
             {
                 var request = new ClusterDirectCall
                 {
                     Operation = BinaryOperation.GetValue,
-                    Hint = new ClusterDirectHint(placement.Group, placement.Epoch, term),
+                    Hint = hint,
                     PayloadMessage = read,
                 };
                 try
                 {
                     var value = await channel.ExchangeAsync(BinaryOperation.ClusterCall, request, GetValueAsyncResponse.Parser, null, deadline.Token).ConfigureAwait(false);
-                    return (term, value.Found, value.Value?.StringValue);
+                    return (hint.Term, value.Found, value.Value?.StringValue);
                 }
                 catch (ServerCallException error) when (
                     (error.StatusCode == FrameStatus.Unavailable && string.Equals(error.Message, ClusterNativeRedirect.RouteUnavailable, StringComparison.Ordinal)) ||

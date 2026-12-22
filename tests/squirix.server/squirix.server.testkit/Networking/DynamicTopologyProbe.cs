@@ -453,6 +453,33 @@ internal static class DynamicTopologyProbe
         return true;
     }
 
+    internal static async Task<ClusterDirectHint?> ReadLeaderHintAsync(
+        CacheWireClient client, Uri endpoint, (string Group, ulong Epoch) placement, string key, CancellationToken token)
+    {
+        var view = await ReadViewAsync(client, token).ConfigureAwait(false);
+        if (view == null || view.Overlays.Count != 0 || FindLeader(view, placement.Group) is not { } leader ||
+            leader.Endpoint != endpoint)
+            return null;
+
+        var hash = RangePartitioner.Hash(key);
+        foreach (var range in ReadCoverage(view))
+        {
+            if (hash < range.Start || hash >= range.End || range.Group != placement.Group || range.Epoch != placement.Epoch)
+                continue;
+            foreach (var group in view.Groups)
+            {
+                if (group.GroupId == range.Group && group.Configuration > 0)
+                    return new ClusterDirectHint(range.Group, range.Epoch, leader.Term)
+                    {
+                        Range = new NativeRangeStamp(Guid.ParseExact(view.ClusterId, "N"), Guid.ParseExact(range.Id, "N"),
+                            group.Configuration, Guid.Empty, hash),
+                    };
+            }
+        }
+
+        return null;
+    }
+
     private static (Uri Endpoint, ulong Term)? FindLeader(ClusterTopologyResponse view, string groupId)
     {
         foreach (var group in CollectionsMarshal.AsSpan(view.Groups))
