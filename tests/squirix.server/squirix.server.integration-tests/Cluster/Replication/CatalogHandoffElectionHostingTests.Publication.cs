@@ -6,6 +6,7 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
+using Squirix.Server.Core;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Node.Hosting;
@@ -130,15 +131,38 @@ public sealed partial class CatalogHandoffElectionHostingTests
         await WaitForCatalogAsync(restored, revision, token);
         var prefix = restored.Committer.Applier.RangePrefix!;
         _ = await Assert.That(prefix.ForkReplay().Latest(id.Attempt)!.Step).IsEqualTo(RangeTransferStep.Retire);
+        var former = restored.Committer;
+        if (!former.Registry.TryGetLog(group, out var log))
+            throw new InvalidOperationException("Missing restored source journal.");
+        var before = (await log.GetStatusAsync(token)).LastLogIndex;
         using var channel = CreateBinaryChannel(restored.Address);
         foreach (var (key, hint) in stamps)
         {
             _ = await Assert.That(prefix.Image.Owned.Any(range => range.Id == parent.Id)).IsFalse();
+            var address = new CacheKey(CursorWire.Cache, key);
+            if (key == hit)
+            {
+                await former.Local.WaitUntilValueAsync(async (cache, stopping) =>
+                    await cache.GetEntryAsync(address, stopping) != null, token);
+            }
+
+            var local = await former.Local.GetEntryAsync(address, token);
+            _ = await Assert.That(local != null).IsEqualTo(key == hit);
+            var lookup = new ReplicaReadLookup(former.Local, CursorWire.Cache, key, former);
+            await former.ConfirmReadAsync(token);
+            await CursorHandoff.RefusedAsync(lookup.GetEntryAsync(token).AsTask(), token);
+            await CursorHandoff.RefusedAsync(former.CommitSetAsync(RpcOperationIdentity.New(), CursorWire.Cache, key,
+                CursorHandoff.Value("invalid"), token), token);
+            var unchanged = await former.Local.GetEntryAsync(address, token);
+            _ = await Assert.That(unchanged?.ReplicaOrigin).IsEqualTo(local?.ReplicaOrigin);
+            if (key == hit)
+                _ = await Assert.That(System.Text.Encoding.UTF8.GetString(unchanged!.Value.Memory.Span)).IsEqualTo("before");
             var get = new GetValueAsyncRequest { CacheName = CursorWire.Cache, Key = key };
             await CursorWire.VerifyNativeRefusalAsync(channel, hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, null, token);
             await CursorWire.VerifyNativeRefusalAsync(channel, hint with { Term = restored.Term }, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, null, token);
         }
 
+        _ = await Assert.That((await log.GetStatusAsync(token)).LastLogIndex).IsEqualTo(before);
         _ = await Assert.That(NativeRangeAuthority.TryResolve(restored.App.Services.Require<CatalogHostState>().Current!, CursorWire.Cache, hit, out var current)).IsTrue();
         var back = await CursorHandoff.ReserveRangeAsync(await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token),
             current.Parent, parent.Owner, Guid.NewGuid(), null, null, token);
