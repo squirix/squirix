@@ -759,7 +759,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         }
     }
 
-    private sealed class LearnerProofGate
+    internal sealed class LearnerProofGate
     {
         private string? _group;
 

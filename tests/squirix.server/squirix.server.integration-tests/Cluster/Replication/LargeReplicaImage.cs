@@ -69,6 +69,16 @@ internal sealed record LargeReplicaImage(string Tag, DateTime Expiry, string Ope
         return new LargeReplicaImage(tag, expiry, remembered, outcomeStarted, outcomeAcknowledged) { Range = range };
     }
 
+    internal LargeReplicaImage Transferred(RangeRoute successor, ulong publication)
+    {
+        if (Range is not { } parent || successor.Start != parent.Start || successor.End != parent.End ||
+            successor.Owner == parent.Owner || successor.Epoch != parent.Epoch + 1 || Original == null || publication == 0)
+            throw new InvalidOperationException("A transferred image needs an exact successor and the original creation receipt.");
+
+        // A published target has its own WAL positions. The imported receipt retains the original position.
+        return this with { Range = successor, Through = publication };
+    }
+
     internal async Task<LargeReplicaImage> CaptureOutcomeAsync(ReplicaGroupApplier applier, ulong through, CancellationToken token)
     {
         var image = await AppliedImageAsync(applier, through, token);
