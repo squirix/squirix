@@ -6,6 +6,7 @@ using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -25,7 +26,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
         RestartDecided = 5,
     }
 
-    /// <summary>Both data leaders exit while the same slot has a published prefix and a decided, unpublished tail.</summary>
+    /// <summary>Both data leaders exit while the same range has a published prefix and a decided, unpublished tail.</summary>
     /// <param name="replicas">Voting replicas in each group.</param>
     /// <param name="targetFirst">Whether to stop the target leader first.</param>
     /// <param name="token">The test cancellation token.</param>
@@ -49,16 +50,15 @@ public sealed partial class CatalogHandoffElectionHostingTests
             ((ServerApplication App, Uri Address)[] Hosts, Func<Uri, CancellationToken, Task> Restart) cluster,
             (Authority Source, Authority Target) pair,
             Authority metadata,
-            PendingBatch tail,
+            CursorState state,
             bool targetFirst,
             CancellationToken token)
         {
-            var decided = metadata.App.Services.Require<CatalogHostState>().Current!;
-            var claim = decided.Transfers[0];
-            _ = await Assert.That(claim.Batch!.Decision).IsNotNull();
-            _ = await Assert.That(claim.Batch.AttemptIndex).IsEqualTo(tail.Intent.AttemptIndex);
+            var decided = State(metadata);
+            var proof = Proof(decided, state.Tail);
+            _ = await Assert.That(proof.Decision).IsGreaterThan(proof.Reservation);
+            _ = await Assert.That(proof.Published).IsEqualTo(0UL);
             _ = await Assert.That(pair.Source.Address).IsNotEqualTo(pair.Target.Address);
-            var groups = (pair.Source.Committer.GroupId, pair.Target.Committer.GroupId);
             foreach (var loseTarget in new[] { targetFirst, !targetFirst })
             {
                 var victim = loseTarget ? pair.Target : pair.Source;
@@ -70,24 +70,21 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await cluster.Restart(victim.Address, token);
                 metadata = await FindLeaderAsync(cluster.Hosts, CatalogLogCommand.GroupId, null, token);
                 await WaitForCatalogAsync(metadata, decided.Revision, token);
-                VerifyCursor(metadata, tail);
-                var current = metadata.App.Services.Require<CatalogHostState>().Current!;
-                _ = await Assert.That(current.Transfers[0]).IsEqualTo(claim);
-                _ = await Assert.That(current.Slots!.Find(claim.Slot)).IsEqualTo(decided.Slots!.Find(claim.Slot));
-                pair = await CreateRace.FindAsync(cluster.Hosts, groups, null, token);
+                await VerifyCursorAsync(decided, State(metadata), state);
+                pair = await CreateRace.FindAsync(cluster.Hosts, state.Groups, null, token);
                 if (loseTarget == targetFirst)
                     _ = await Assert.That((loseTarget ? pair.Source : pair.Target).Term).IsEqualTo(survivor.Term);
                 await CreateRace.WaitForViewsAsync(pair, decided.Revision, token);
-                await CursorWire.ReadPrefixAsync(pair.Target, claim.Epoch, Prefix, PrefixValue, true, token);
-                await CursorWire.VerifyFencedAsync(pair, claim.Epoch, [NativeTail, RespTail, Missing], null, token);
-                await Console.Out.WriteLineAsync($"cursor slot={claim.Slot} attempt={tail.Intent.AttemptIndex} cursor={claim.CursorIndex} targetExit={loseTarget} victim={victim.Address} oldTerm={victim.Term} successor={elected.Address} newTerm={elected.Term}".AsMemory(), token);
+                await ReadPrefixAsync(pair.Target, state.Keys.Prefix, state.Prefix.Attempt, token);
+                await VerifyFencedAsync(pair, state, token);
+                await Console.Out.WriteLineAsync($"cursor range={state.Tail.Parent.Id:N} attempt={state.Tail.Attempt:N} targetExit={loseTarget} victim={victim.Address} oldTerm={victim.Term} successor={elected.Address} newTerm={elected.Term}".AsMemory(), token);
             }
 
-            var settled = await ResumeWorkerAsync(metadata, claim.Slot, token);
-            await VerifySingleOwnerAsync(pair, settled, claim, token);
+            var settled = await ResumeWorkerAsync(metadata, state.Tail, token);
+            await VerifySingleOwnerAsync(pair, settled, state, token);
         }
 
-        private static async Task<CatalogCheckpoint> ResumeWorkerAsync(Authority metadata, int slot, CancellationToken token)
+        private static async Task<CatalogCheckpoint> ResumeWorkerAsync(Authority metadata, RangeTransferIdentity tail, CancellationToken token)
         {
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
@@ -103,8 +100,8 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await worker.StartAsync(token);
             try
             {
-                await (catalog, slot).WaitUntilAsync(
-                    static state => CatalogTransferLedger.Find(state.catalog.Current!.Transfers, state.slot) == null,
+                await (catalog, tail).WaitUntilAsync(
+                    static state => RangeHandoffProof.Find(state.catalog.Current, state.tail) is { Released: > 0, Aborted: false },
                     TimeSpan.FromSeconds(30),
                     TimeProvider.System,
                     token);
@@ -118,17 +115,20 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private static async Task VerifySingleOwnerAsync(
-            (Authority Source, Authority Target) pair, CatalogCheckpoint settled, CatalogTransferClaim claim, CancellationToken token)
+            (Authority Source, Authority Target) pair, CatalogCheckpoint settled, CursorState state, CancellationToken token)
         {
-            var owner = settled.Slots!.Find(claim.Slot);
-            _ = await Assert.That((owner.GroupId, owner.Epoch)).IsEqualTo((claim.Target, claim.Epoch + 1));
-            _ = await Assert.That(CatalogTransferLedger.Find(settled.Transfers, claim.Slot)).IsNull();
+            var route = settled.Ranges!.Routes[1];
+            var tail = state.Tail;
+            _ = await Assert.That((route.Owner, route.Epoch)).IsEqualTo((tail.Target, tail.Parent.Epoch + 1));
+            _ = await Assert.That(Proof(settled, tail).Change.Successors[0]).IsEqualTo(route);
+            _ = await Assert.That(settled.Ranges.Metadata.Overlays).IsEmpty();
+            _ = await Assert.That(RangeHandoffWorker.Pending(settled)).IsEmpty();
             await CreateRace.WaitForViewsAsync(pair, settled.Revision, token);
-            await CursorWire.ReadPrefixAsync(pair.Target, owner.Epoch, Prefix, PrefixValue, false, token);
-            await CursorWire.ReadAsync(pair.Target, owner.Epoch, (NativeTail, NativeBefore, RespTail, RespBefore), null, token);
-            await CursorWire.WriteAsync(pair.Target, owner.Epoch, (NativeTail, NativeAfter, RespTail, RespAfter), null, token);
-            await CursorWire.VerifyRefusedAsync(pair.Source, claim.Epoch, [Prefix, NativeTail, RespTail, Missing], false, null, token);
-            await CursorWire.ReadAsync(pair.Target, owner.Epoch, (NativeTail, NativeAfter, RespTail, RespAfter), null, token);
+            await ReadPrefixAsync(pair.Target, state.Keys.Prefix, Guid.Empty, token);
+            await ReadTailAsync(pair.Target, state.Keys, NativeBefore, RespBefore, token);
+            await WriteTailAsync(pair.Target, state.Keys, NativeAfter, RespAfter, token);
+            await RefuseNativeAsync(pair.Source, state, false, token);
+            await ReadTailAsync(pair.Target, state.Keys, NativeAfter, RespAfter, token);
         }
     }
 }

@@ -7,10 +7,10 @@ using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Cluster.Transport;
 using Squirix.Server.Composition;
-using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
+using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.Mtls;
 using Squirix.Transport.Wire;
@@ -35,16 +35,37 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
     private static partial class CursorHandoff
     {
-        private const string Prefix = "a{cursor-elections}";
-        private const string NativeTail = "x{cursor-elections}";
-        private const string RespTail = "y{cursor-elections}";
-        private const string Missing = "z{cursor-elections}";
         private const string PrefixValue = "durable-prefix";
         private const string NativeBefore = "native-before-freeze";
         private const string RespBefore = "resp-before-freeze";
         private const string NativeAfter = "native-after-move";
         private const string RespAfter = "resp-after-move";
-        private static readonly HandoffBoundary Boundary = HandoffBoundary.FromKey(CursorWire.Cache, "m{cursor-elections}"u8);
+
+        private sealed record CursorKeys(string Prefix, string NativeTail, string RespTail, string Missing)
+        {
+            internal static CursorKeys For(RangeRoute range)
+            {
+                var selected = new System.Collections.Generic.SortedDictionary<ulong, string>();
+                for (int i = 0; i < 65536 && selected.Count < 4; i++)
+                {
+                    var key = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"cursor-{i}");
+                    var hash = RangePartitioner.Hash(key);
+                    if (hash >= range.Start && hash < range.End)
+                        selected[hash] = key;
+                }
+
+                if (selected.Count != 4)
+                    throw new InvalidOperationException("Four distinct hashes are required in the source range.");
+                var keys = new string[4];
+                selected.Values.CopyTo(keys, 0);
+                return new CursorKeys(keys[0], keys[1], keys[2], keys[3]);
+            }
+        }
+
+        private sealed record CursorState(CursorKeys Keys, RangeTransferIdentity Prefix, RangeTransferIdentity Tail, RangeTransferRecord Freeze)
+        {
+            internal (string Source, string Target) Groups => (Tail.Parent.Owner.ToString("N"), Tail.Target.ToString("N"));
+        }
 
         internal static async Task RunAsync(
             (ServerApplication App, Uri Address)[] hosts,
@@ -54,128 +75,74 @@ public sealed partial class CatalogHandoffElectionHostingTests
             Guid? selectedTarget = null)
         {
             var initial = hosts[0].App.Services.Require<CatalogHostState>();
-            await initial.WaitUntilAsync(static state => state.Current?.Slots != null, TimeSpan.FromSeconds(35), TimeProvider.System, token);
+            await initial.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(35), TimeProvider.System, token);
             var view = initial.Current!;
-            var slot = RedisHashSlot.GetSlot(Prefix);
-            var region = view.Slots!.Find(slot);
-            var groups = (Source: region.GroupId.ToString("N"), Target: (selectedTarget ?? Other(view.Groups!, region.GroupId)).ToString("N"));
+            var parent = view.Ranges!.Routes[1];
+            var keys = CursorKeys.For(parent);
+            var target = selectedTarget ?? Other(view.Groups!, parent.Owner);
+            var groups = (Source: parent.Owner.ToString("N"), Target: target.ToString("N"));
             var pair = cursor == CursorSchedule.AfterPublication
                 ? await CreateRace.FindAsync(hosts, groups, null, token)
                 : await SeparateAsync(hosts, groups, control.Faults, token);
             await CreateRace.WaitForViewsAsync(pair, view.Revision, token);
             var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
-            var prefix = await FinishPrefixAsync(metadata, pair, (slot, region, Guid.ParseExact(groups.Target, "N")), token);
+            await WaitForCatalogAsync(metadata, view.Revision, token);
+            await PutNativeAsync(pair.Source, keys.Prefix, PrefixValue, token);
+            var boundary = HandoffBoundary.FromKey(CursorWire.Cache, System.Text.Encoding.UTF8.GetBytes(keys.Prefix));
+            var plan = Guid.NewGuid();
+            var prefix = await ReserveRangeAsync(metadata, parent, target, plan, null, boundary, token);
+            await AdvanceToAsync(metadata, prefix, CursorCut.Released, token);
+            var released = State(metadata);
+            var first = Proof(released, prefix);
+            _ = await Assert.That(first.Released).IsGreaterThan(first.Published);
+            _ = await Assert.That(first.Published).IsGreaterThan(first.Decision);
+            _ = await Assert.That(released.Ranges!.Routes[1]).IsEqualTo(parent);
+            await CreateRace.WaitForViewsAsync(pair, released.Revision, token);
+            await ReadPrefixAsync(pair.Target, keys.Prefix, prefix.Attempt, token);
 
-            var tail = await BeginAsync(metadata, prefix.Claim, null, token);
-            await CreateRace.WaitForViewsAsync(pair, tail.View.Revision, token);
-            await CursorWire.WriteAsync(pair.Source, region.Epoch, (NativeTail, NativeBefore, RespTail, RespBefore), null, token);
-            var barrier = await CursorWire.SendPeerAsync(metadata, tail, HandoffPeerStep.Freeze, token);
-            _ = await Assert.That(barrier.Position).IsNotNull();
-
+            var tail = await ReserveRangeAsync(metadata, parent, target, plan, boundary, null, token);
+            _ = await Assert.That(Proof(State(metadata), tail).Reservation).IsGreaterThan(first.Released);
+            await CreateRace.WaitForViewsAsync(pair, State(metadata).Revision, token);
+            await WriteTailAsync(pair.Source, keys, NativeBefore, RespBefore, token);
+            await AdvanceToAsync(metadata, tail, CursorCut.Frozen, token);
+            var freeze = await RangeHandoffDriver.ReadLocalAsync(pair.Source.Committer, parent.Owner, tail, token);
+            _ = await Assert.That(freeze!.Step).IsEqualTo(RangeTransferStep.Freeze);
+            var state = new CursorState(keys, prefix, tail, freeze);
+            await VerifyFencedAsync(pair, state, token);
             if (cursor != CursorSchedule.AfterPublication)
             {
                 if (cursor != CursorSchedule.RestartFrozen)
-                    await VerifyBoundariesAsync(metadata, pair, (prefix, tail, barrier.Position.GetValueOrDefault()), token);
+                    await DecideTailAsync(metadata, pair, state, token);
                 if (cursor is CursorSchedule.RestartFrozen or CursorSchedule.RestartDecided)
-                    await RestartCursorAsync((hosts, control.Nodes), metadata, pair, tail, token);
+                    await RestartCursorAsync((hosts, control.Nodes), metadata, pair, state, token);
                 else
-                    await ReplaceBeforePublicationAsync((hosts, control.Nodes.RestartAsync), pair, metadata, tail, cursor == CursorSchedule.TargetFirst, token);
+                    await ReplaceBeforePublicationAsync((hosts, control.Nodes.RestartAsync), pair, metadata, state, cursor == CursorSchedule.TargetFirst, token);
                 return;
             }
 
+            var before = State(metadata);
             await pair.Source.App.DisposeAsync();
             var electedSource = await FindLeaderAsync(hosts, groups.Source, pair.Source.App, token);
             _ = await Assert.That(electedSource.Term).IsGreaterThan(pair.Source.Term);
             var newMetadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, pair.Source.App, token);
-            await WaitForCatalogAsync(newMetadata, tail.View.Revision, token);
-            VerifyCursor(newMetadata, tail);
+            await WaitForCatalogAsync(newMetadata, before.Revision, token);
+            await VerifyCursorAsync(before, State(newMetadata), state);
             await control.Nodes.RestartAsync(pair.Source.Address, token);
-
             var separated = await SeparateAsync(hosts, groups, control.Faults, token);
-            await CreateRace.WaitForViewsAsync(separated, tail.View.Revision, token);
-            await VerifyBoundariesAsync(newMetadata, separated, (prefix, tail, barrier.Position.GetValueOrDefault()), token);
-            var settled = await CompleteBatchAsync(newMetadata, tail.Intent.AttemptIndex, token);
-            var active = settled.Slots!.Find(slot);
-            _ = await Assert.That((active.GroupId, active.Epoch)).IsEqualTo((tail.Intent.Target, region.Epoch + 1));
-            await VerifyTargetExitAsync(hosts, groups, (active.Epoch, region.Epoch, settled.Revision), token);
-        }
-
-        private static async Task<PrefixState> FinishPrefixAsync(
-            Authority metadata,
-            (Authority Source, Authority Target) pair,
-            (int Slot, CatalogSlotRange Owner, Guid Target) placement,
-            CancellationToken token)
-        {
-            await CursorWire.WriteNativeAsync(pair.Source, placement.Owner.Epoch, Prefix, PrefixValue, token);
-            var cluster = metadata.App.Services.Require<CatalogHostState>().Current!.ClusterId;
-            var claim = new CatalogTransferCommand(CatalogTransferAction.Claim, placement.Slot, 0, 0, placement.Owner.GroupId, placement.Target, placement.Owner.Epoch);
-            var started = await metadata.Committer.CommitCatalogAsync(Command(cluster, claim), token);
-            var prefix = await BeginAsync(metadata, started.Transfers[0], Boundary, token);
-            var decided = await AdvanceAsync(metadata, CatalogTransferAction.Decide, token);
-            var proof = decided.Transfers[0].Batch!;
-            var view = await CompleteBatchAsync(metadata, proof.AttemptIndex, token);
-            var claimAfterPrefix = view.Transfers[0];
-            _ = await Assert.That(claimAfterPrefix.ClaimIndex).IsEqualTo(prefix.Intent.ClaimIndex);
-            _ = await Assert.That(claimAfterPrefix.Cursor).IsEqualTo(Boundary);
-            _ = await Assert.That(claimAfterPrefix.CursorIndex).IsGreaterThan(proof.DecisionIndex);
-            _ = await Assert.That(view.Slots!.Find(placement.Slot)).IsEqualTo(placement.Owner);
-            await WaitForCatalogAsync(pair.Target, view.Revision, token);
-            await CursorWire.ReadPrefixAsync(pair.Target, placement.Owner.Epoch, Prefix, PrefixValue, true, token);
-            return new PrefixState(claimAfterPrefix, prefix, proof);
-        }
-
-        private static async Task<CatalogCheckpoint> CompleteBatchAsync(Authority metadata, ulong attempt, CancellationToken token)
-        {
-            var catalog = metadata.App.Services.Require<CatalogHostState>();
-            var peers = ConnectParticipants(metadata.App.Services);
-            await (catalog, metadata, peers, attempt).WaitUntilValueAsync(
-                static async (stage, stopping) =>
-                {
-                    var written = stage.catalog.Current!;
-                    if (written.Transfers.IsEmpty)
-                        return true;
-
-                    var held = written.Transfers[0];
-                    if (held.Batch is not { } batch || batch.AttemptIndex != stage.attempt)
-                        return true;
-
-                    try
-                    {
-                        _ = await new CatalogHandoffBatch(written.ClusterId, stage.metadata.Committer, written.Groups!, held, batch, stage.peers).AdvanceAsync(stopping);
-                    }
-                    catch (Exception error) when (IsPendingApply(error))
-                    {
-                        // Each participant transition is idempotent and can still be waiting for its local apply.
-                    }
-
-                    return false;
-                },
-                TimeSpan.FromSeconds(30),
-                token);
-            return catalog.Current!;
-        }
-
-        private static bool IsPendingApply(Exception error) =>
-            (error is ServerCallException { StatusCode: FrameStatus.ResourceExhausted } or SquirixException { Code: SquirixErrorCode.TooManyRequests }) &&
-            string.Equals(error.Message, "Server is overloaded (replica_apply_pending).", StringComparison.Ordinal);
-
-        private static async Task<PendingBatch> BeginAsync(
-            Authority metadata, CatalogTransferClaim claim, HandoffBoundary? upper, CancellationToken token)
-        {
-            var cluster = metadata.App.Services.Require<CatalogHostState>().Current!.ClusterId;
-            var next = new CatalogTransferCommand(CatalogTransferAction.BeginBatch, claim.Slot, claim.ClaimIndex, 0, Upper: upper, CursorIndex: claim.CursorIndex);
-            var pending = await metadata.Committer.CommitCatalogAsync(Command(cluster, next), token);
-            var chosen = pending.Transfers[0];
-            _ = await Assert.That(chosen.Batch!.AttemptIndex).IsGreaterThan(claim.CursorIndex);
-            return new PendingBatch(pending, new HandoffInterval(chosen.Slot, chosen.Source, chosen.Target, chosen.Epoch, chosen.ClaimIndex, chosen.Batch.AttemptIndex, chosen.Cursor, upper));
-        }
-
-        private static void VerifyCursor(Authority successor, PendingBatch pending)
-        {
-            var restored = successor.App.Services.Require<CatalogHostState>().Current!.Transfers[0];
-            if (restored.Cursor != pending.Intent.Lower || restored.CursorIndex != pending.View.Transfers[0].CursorIndex ||
-                restored.Batch?.AttemptIndex != pending.Intent.AttemptIndex)
-                throw new InvalidOperationException("The elected coordinator lost the durable cursor or resumed another attempt.");
+            await CreateRace.WaitForViewsAsync(separated, before.Revision, token);
+            await DecideTailAsync(newMetadata, separated, state, token);
+            var settled = await ResumeWorkerAsync(newMetadata, tail, token);
+            await VerifySingleOwnerAsync(separated, settled, state, token);
+            await separated.Target.App.DisposeAsync();
+            var successor = await FindLeaderAsync(hosts, groups.Target, separated.Target.App, token);
+            _ = await Assert.That(successor.Term).IsGreaterThan(separated.Target.Term);
+            await WaitForCatalogAsync(successor, settled.Revision, token);
+            await ReadTailAsync(successor, keys, NativeAfter, RespAfter, token);
+            await ReadPrefixAsync(successor, keys.Prefix, Guid.Empty, token);
+            var source = await FindLeaderAsync(hosts, groups.Source, separated.Target.App, token);
+            await RefuseNativeAsync(source, state, false, token);
+            var (other, _) = Array.Find(hosts, entry => entry.App != separated.Target.App && entry.App != successor.App);
+            await ReadForwardedAsync(source.App == successor.App ? other : source.App, keys, token);
         }
 
         private static async Task<(Authority Source, Authority Target)> SeparateAsync(
@@ -191,64 +158,6 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var target = await FindLeaderAsync(hosts, groups.Target, pair.Source.App, token);
             cut.Heal();
             return (pair.Source, target);
-        }
-
-        private static async Task VerifyBoundariesAsync(
-            Authority metadata,
-            (Authority Source, Authority Target) pair,
-            (PrefixState Prefix, PendingBatch Tail, HandoffLogPosition Freeze) transfer,
-            CancellationToken token)
-        {
-            var (prefix, tail, freeze) = transfer;
-            var exported = await CursorWire.SendPeerAsync(metadata, tail, HandoffPeerStep.Capture, token, freeze);
-            var bytes = await CursorWire.SendPeerAsync(metadata, tail, HandoffPeerStep.ReadChunk, token, source: exported);
-            _ = await Assert.That(exported.Chunks).IsEqualTo(1);
-            _ = await CursorWire.SendPeerAsync(metadata, tail, HandoffPeerStep.StageChunk, token, freeze, bytes: bytes.Bytes);
-            var sealedTarget = await CursorWire.SendPeerAsync(metadata, tail, HandoffPeerStep.SealTarget, token, source: exported);
-            _ = await Assert.That(sealedTarget.Ready).IsNotNull();
-            var view = metadata.App.Services.Require<CatalogHostState>();
-            _ = await Assert.That(view.Current!.Transfers[0].Batch!.DecisionIndex).IsEqualTo(0UL);
-            await CursorWire.VerifyFencedAsync(pair, tail.Intent.Epoch, [NativeTail, RespTail, Missing], null, token);
-            _ = await Assert.That(await CursorWire.ReplayActivationAsync(metadata, pair.Target, prefix, prefix.Proof.DecisionIndex, token)).IsNull();
-            await CursorWire.ReadPrefixAsync(pair.Target, tail.Intent.Epoch, Prefix, PrefixValue, true, token);
-
-            var proof = new CatalogTransferDecision(freeze, sealedTarget.Ready.GetValueOrDefault(), sealedTarget.Digest!);
-            var decide = new CatalogTransferCommand(CatalogTransferAction.Decide, tail.Intent.Slot, tail.Intent.ClaimIndex, tail.Intent.AttemptIndex, Decision: proof);
-
-            // A future revision hint cannot authorize the old prefix, even when the next decision arrives.
-            var targetView = pair.Target.App.Services.Require<CatalogHostState>();
-            var delayed = CursorWire.ReplayActivationAsync(metadata, pair.Target, prefix, view.Current.Revision + 1, token);
-            _ = await Assert.That(targetView.PublishedRevision.PendingTargets).IsEqualTo(1);
-            var chosen = await metadata.Committer.CommitCatalogAsync(Command(tail.View.ClusterId, decide), token);
-            _ = await Assert.That(await delayed).IsNull();
-            _ = await Assert.That(targetView.PublishedRevision.PendingTargets).IsEqualTo(0);
-            _ = await Assert.That(chosen.Transfers[0].Batch!.Decision).IsEqualTo(proof);
-            await CreateRace.WaitForViewsAsync(pair, chosen.Revision, token);
-            await CursorWire.VerifyFencedAsync(pair, tail.Intent.Epoch, [NativeTail, RespTail, Missing], null, token);
-            await CursorWire.ReadPrefixAsync(pair.Target, tail.Intent.Epoch, Prefix, PrefixValue, true, token);
-        }
-
-        private static async Task VerifyTargetExitAsync(
-            (ServerApplication App, Uri Address)[] hosts,
-            (string Source, string Target) groups,
-            (ulong New, ulong Old, ulong Revision) epoch,
-            CancellationToken token)
-        {
-            var current = await FindLeaderAsync(hosts, groups.Target, null, token);
-            await WaitForCatalogAsync(current, epoch.Revision, token);
-            await CursorWire.ReadAsync(current, epoch.New, (NativeTail, NativeBefore, RespTail, RespBefore), null, token);
-            await CursorWire.WriteAsync(current, epoch.New, (NativeTail, NativeAfter, RespTail, RespAfter), null, token);
-            await current.App.DisposeAsync();
-            var successor = await FindLeaderAsync(hosts, groups.Target, current.App, token);
-            _ = await Assert.That(successor.Term).IsGreaterThan(current.Term);
-            await WaitForCatalogAsync(successor, epoch.Revision, token);
-            await CursorWire.ReadAsync(successor, epoch.New, (NativeTail, NativeAfter, RespTail, RespAfter), null, token);
-            await CursorWire.ReadPrefixAsync(successor, epoch.New, Prefix, PrefixValue, false, token);
-
-            var (former, _) = Array.Find(hosts, entry => entry.App != current.App && entry.App != successor.App);
-            var source = await FindLeaderAsync(hosts, groups.Source, current.App, token);
-            await CursorWire.VerifyRefusedAsync(source, epoch.Old, [NativeTail, RespTail, Missing], false, null, token);
-            await CursorWire.VerifyRespRefusedAsync(source.App == successor.App ? former : source.App, [NativeTail, RespTail, Missing], false, default, token);
         }
 
         internal sealed record PendingBatch(CatalogCheckpoint View, HandoffInterval Intent);

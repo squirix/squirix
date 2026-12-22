@@ -124,10 +124,13 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
         var voters = new CatalogNodeIdentity[replicas];
         for (var i = 0; i < voters.Length; i++)
             voters[i] = Voter(peers[i], i + 1);
-        var manifest = new GenesisManifest(1, Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)])
-        {
-            DataMembers = [.. voters.AsSpan(GenesisManifest.MetadataVoters)],
-        };
+        var manifest = cursor != CursorSchedule.None
+            ? RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)], replicas,
+                [.. voters.AsSpan(GenesisManifest.MetadataVoters)])
+            : new GenesisManifest(1, Guid.NewGuid(), [.. voters.AsSpan(0, GenesisManifest.MetadataVoters)])
+            {
+                DataMembers = [.. voters.AsSpan(GenesisManifest.MetadataVoters)],
+            };
         var hosts = new (ServerApplication App, Uri Address)[replicas];
         var path = Path.Join(directory, "genesis.json");
         try
