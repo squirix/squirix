@@ -7,7 +7,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
-using Squirix.Server.Cluster;
+using Squirix.Server.Cluster.Dynamic;
+using Squirix.Transport.Wire;
 
 var output = Console.Out;
 var argv = Environment.GetCommandLineArgs()[1..];
@@ -15,28 +16,29 @@ if (argv.Length == 0 || (argv.Length == 1 && (string.Equals(argv[0], "--help", S
                                               string.Equals(argv[0], "-h", StringComparison.OrdinalIgnoreCase) ||
                                               string.Equals(argv[0], "-?", StringComparison.OrdinalIgnoreCase))))
 {
-    await output.WriteLineAsync("sqr-slot-distribution — sample key ownership distribution across balanced Redis slot ranges (offline simulation).".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("sqr-range-distribution — sample key ownership across initial catalog ranges offline.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     await output.WriteLineAsync(ReadOnlyMemory<char>.Empty, CancellationToken.None).ConfigureAwait(false);
     await output.WriteLineAsync("Usage:".AsMemory(), CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync("  dotnet run --file tools/sqr-slot-distribution.cs -- --nodes node-a,node-b,node-c [--sample-size 10000] [--cache default]".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("  dotnet run --file tools/sqr-range-distribution.cs -- --groups a,b,c [--sample-size 10000] [--cache default]".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync("Group labels in ordinal sort order represent founding Raft groups. The cache name labels the report only.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     await output.WriteLineAsync(ReadOnlyMemory<char>.Empty, CancellationToken.None).ConfigureAwait(false);
     await output.WriteLineAsync("Exit codes: 0 ok, 2 usage, 3 internal".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     return 0;
 }
 
-string? nodesCsv = null;
+string? groupsCsv = null;
 var cacheName = "default";
 var sampleSize = 10000;
 var argIndex = 0;
 while (argIndex < argv.Length)
 {
     var a = argv[argIndex];
-    if (string.Equals(a, "--nodes", StringComparison.OrdinalIgnoreCase))
+    if (string.Equals(a, "--groups", StringComparison.OrdinalIgnoreCase))
     {
         if (argIndex + 1 >= argv.Length)
-            return await UsageAsync("missing value for --nodes").ConfigureAwait(false);
+            return await UsageAsync("missing value for --groups").ConfigureAwait(false);
 
-        nodesCsv = argv[argIndex + 1];
+        groupsCsv = argv[argIndex + 1];
         argIndex += 2;
         continue;
     }
@@ -63,45 +65,51 @@ while (argIndex < argv.Length)
     return await UsageAsync($"unknown argument '{a}'").ConfigureAwait(false);
 }
 
-if (string.IsNullOrWhiteSpace(nodesCsv))
-    return await UsageAsync("--nodes is required").ConfigureAwait(false);
+if (string.IsNullOrWhiteSpace(groupsCsv))
+    return await UsageAsync("--groups is required").ConfigureAwait(false);
 
 try
 {
-    var splitNodes = nodesCsv.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-    var uniqueNodes = new HashSet<string>(StringComparer.Ordinal);
-    foreach (var node in splitNodes)
-        uniqueNodes.Add(node);
+    var groups = groupsCsv.Split(',', StringSplitOptions.TrimEntries);
+    if (groups.Length is < 1 or > 256)
+        return await UsageAsync("--groups requires 1 to 256 founding groups").ConfigureAwait(false);
 
-    var nodes = new string[uniqueNodes.Count];
-    var nodeIndex = 0;
-    foreach (var node in uniqueNodes)
-        nodes[nodeIndex++] = node;
+    Array.Sort(groups, StringComparer.Ordinal);
+    var cluster = Guid.NewGuid();
+    var ranges = new RangeRoute[groups.Length];
+    var distribution = new Dictionary<Guid, int>(groups.Length);
+    for (var ordinal = 0; ordinal < groups.Length; ordinal++)
+    {
+        if (groups[ordinal].Length == 0 || (ordinal > 0 && groups[ordinal] == groups[ordinal - 1]))
+            return await UsageAsync("--groups requires distinct, nonempty group labels").ConfigureAwait(false);
 
-    if (nodes.Length == 0)
-        return await UsageAsync("--nodes must contain at least one node id").ConfigureAwait(false);
+        var owner = RangeGroupAllocation.InitialGroupId(cluster, ordinal);
+        var range = RangeGroupAllocation.InitialRangeId(cluster, ordinal);
+        ranges[ordinal] = RangeInitialPlacement.Route(range, owner, ordinal, groups.Length);
+        distribution.Add(owner, 0);
+    }
 
-    var partition = new SlotPartition(nodes);
-    var distribution = new Dictionary<string, int>(StringComparer.Ordinal);
-    for (var n = 0; n < nodes.Length; n++)
-        distribution[nodes[n]] = 0;
+    if (!RangeRouteMap.TryCreate(cluster, 1, ranges, out var map))
+        throw new InvalidOperationException("The initial catalog ranges do not cover the hash space.");
 
     for (var i = 0; i < sampleSize; i++)
-        distribution[partition.GetOwner(cacheName, $"sample-key-{i.ToString(CultureInfo.InvariantCulture)}")]++;
-
-    await output.WriteLineAsync("OK: slot distribution computed".AsMemory(), CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync($"cache: {cacheName}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync($"slots: {Squirix.Transport.Wire.RedisHashSlot.Count.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
-    await output.WriteLineAsync($"sampleSize: {sampleSize.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
-    var sortedKeys = new List<string>(distribution.Keys);
-    sortedKeys.Sort(StringComparer.Ordinal);
-    for (var k = 0; k < sortedKeys.Count; k++)
     {
-        var key = sortedKeys[k];
-        var count = distribution[key];
+        var hash = RangePartitioner.Hash($"sample-key-{i.ToString(CultureInfo.InvariantCulture)}");
+        distribution[map.Lookup(hash).Owner]++;
+    }
+
+    await output.WriteLineAsync("OK: initial range distribution computed".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync($"cache: {cacheName}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync($"partitioner: {RangePartitioner.Version.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync($"ranges: {map.Count.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    await output.WriteLineAsync($"sampleSize: {sampleSize.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+    for (var k = 0; k < groups.Length; k++)
+    {
+        var key = groups[k];
+        var count = distribution[ranges[k].Owner];
         var share = Math.Round(1.0 * count / sampleSize, 6, MidpointRounding.ToEven);
-        await output.WriteLineAsync($"node.{key}.count: {count.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
-        await output.WriteLineAsync($"node.{key}.share: {share.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+        await output.WriteLineAsync($"group.{key}.count: {count.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
+        await output.WriteLineAsync($"group.{key}.share: {share.ToString(CultureInfo.InvariantCulture)}".AsMemory(), CancellationToken.None).ConfigureAwait(false);
     }
 
     return 0;
