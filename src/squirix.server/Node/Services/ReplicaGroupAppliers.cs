@@ -28,6 +28,7 @@ internal sealed class ReplicaGroupAppliers
 {
     private readonly ConcurrentDictionary<string, ReplicaGroupApplier> _appliers = new(StringComparer.Ordinal);
     private readonly ReplicaGroupRegistry _registry;
+    private readonly Func<CatalogCheckpoint?>? _catalog;
     private readonly Func<string, ReplicaGroupApplier> _create;
 
     /// <summary>Initializes a new instance of the <see cref="ReplicaGroupAppliers" /> class.</summary>
@@ -59,6 +60,7 @@ internal sealed class ReplicaGroupAppliers
         ArgumentNullException.ThrowIfNull(log);
         ArgumentNullException.ThrowIfNull(metrics);
         _registry = registry;
+        _catalog = catalog;
         RangeWork = rangeWork ?? new RangeHostWork();
         var cluster = registry.EntryPolicy.RangeCluster;
         var preview = registry.EntryPolicy.IsDynamic && !cluster.HasValue;
@@ -124,7 +126,16 @@ internal sealed class ReplicaGroupAppliers
     {
         var source = activation.Identity.Parent.Owner.ToString("N");
         if (!_registry.TryGetLog(source, out _))
+        {
+            // Registration can lag the catalog during restart. Only a current placement can prove the source is remote.
+            var group = activation.Identity.Parent.Owner;
+            if (_catalog?.Invoke() is not { } catalog || catalog.ClusterId != activation.Identity.Cluster ||
+                activation.Decision is not { } decision || catalog.Revision < decision.Index ||
+                (!RangeGroupLifecycle.IsRetired(catalog, group) && catalog.Groups?.FindPlacement(group)?.IsAssigned(NodeId) != false))
+                throw new ReplicaUnseededException("Waiting for the range source assignment and local journal.");
+
             return;
+        }
 
         var applier = For(source);
         var record = applier.RangePrefix?.ForkReplay().Latest(activation.Identity.Attempt);

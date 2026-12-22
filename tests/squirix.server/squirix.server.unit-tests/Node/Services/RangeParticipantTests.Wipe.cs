@@ -252,6 +252,7 @@ public sealed partial class RangeParticipantTests
             Step = RangeTransferStep.Publish, Position = new(4, 2), Publication = new(10, 3),
         };
 
+        private readonly CatalogGroupDirectory _groups = BarrierGroups();
         private CatalogCheckpoint _catalog = Catalog(new RangeDecision(Change, 6));
 
         private readonly NodeCache<SlotValue> _inventory;
@@ -272,7 +273,7 @@ public sealed partial class RangeParticipantTests
 
         public string GetOwner(string cacheName, string key) => Read().Ranges!.Routes[0].Owner.ToString("N");
 
-        internal CatalogCheckpoint Read() => Volatile.Read(ref _catalog);
+        internal CatalogCheckpoint Read() => Volatile.Read(ref _catalog) with { Groups = _groups };
 
         internal void Publish() => Volatile.Write(ref _catalog, Catalog(new RangeDecision(Change, 6, Fence, Seal.Position,
             Seal.Digest, 8, false, Activation.Position, 10, DecisionTerm: 3, PublicationTerm: 3)));

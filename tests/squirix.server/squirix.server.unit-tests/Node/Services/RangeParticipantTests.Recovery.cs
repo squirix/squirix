@@ -13,6 +13,8 @@ using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
+using Squirix.Server.TestKit.Logging;
+using Squirix.Server.TestKit.Replication;
 using Squirix.Server.UnitTests.Support;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -51,6 +53,12 @@ public sealed partial class RangeParticipantTests
         {
             await StageAsync(leader);
             await StageAsync(root);
+            await LosePayloadAsync(leader, seal, bytes, token);
+            var options = new FollowerLogOptions { LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System };
+            await using var damaged = new FollowerLog(leader, Target.StorageId, GroupComposition.Create(Target.StorageId),
+                NullLogger<FollowerLog>.Instance, options, Cluster);
+            _ = await NodeAsyncAssert.ThrowsAsync<InvalidDataException>(damaged.OpenAsync(token), TimeSpan.FromSeconds(3), TimeProvider.System, token);
+            _ = await Assert.That(damaged.Readiness).IsEqualTo(FollowerLogReadiness.Failed);
             decision = decision with { Barrier = Cut, Ready = seal.Position, Digest = seal.Digest, Decision = 8, DecisionTerm = 3 };
         }
 
@@ -94,10 +102,12 @@ public sealed partial class RangeParticipantTests
             var log = await OpenAsync(registry, Target, token);
             var participant = Create();
             _ = await participant.RestoreAsync(log, 3, token);
+            var status = await log.GetStatusAsync(token);
+            _ = await Assert.That((status.LastAppliedIndex, status.CommitIndex)).IsEqualTo((3UL, 4UL));
             var entry = await log.ReadEntriesAsync(4, 1, token);
             var replayed = await participant.ApplyAsync(RangeTransferRecord.Decode(entry.Entries[0].PayloadSpan), token);
             _ = await Assert.That(replayed.Covers(Cluster, 4, 1, 2, "cache", "first")).IsFalse();
-            _ = await Assert.That(replayed.Image.Receipts.Length).IsEqualTo(1);
+            await VerifyImportedOutcomeAsync(replayed.Image);
             _ = await Assert.That(replayed.Image.Imports[0].Activation).IsEqualTo(activate.Position);
             _ = await log.AdvanceAppliedAsync(4, token);
             decision = decision with { Applied = activate.Position, Published = 10, PublicationTerm = 3 };
@@ -109,6 +119,7 @@ public sealed partial class RangeParticipantTests
                 _ = await Assert.That(ready.Covers(Cluster, 5, 1, 2, "cache", name)).IsTrue();
                 var stored = harness.Physical.RawReader.GetEntryRaw(new CacheKey("cache", name), token)!;
                 _ = await Assert.That(stored.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(Target.GroupId, 4));
+                _ = await Assert.That(System.Text.Encoding.UTF8.GetString(stored.Value.Memory.Span)).IsEqualTo(name);
                 _ = await Assert.That(stored.Version).IsEqualTo(name == "first" ? 11L : 12L);
             }
 
@@ -128,7 +139,7 @@ public sealed partial class RangeParticipantTests
         decision = published;
         var restored = await Create().RestoreAsync(compacted, 5, token);
         _ = await Assert.That(restored!.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(publish);
-        _ = await Assert.That(restored.Image.Receipts.Length).IsEqualTo(1);
+        await VerifyImportedOutcomeAsync(restored.Image);
         _ = await Assert.That(restored.Image.Receipts[0].OperationId).IsEqualTo("00000000000a70008000000000000000");
         _ = await Assert.That(() => restored.ForkReplay().Append(activate.Encode(), activate.Position)).Throws<InvalidDataException>();
         var duplicate = activate with { Position = new(7, 3) };
@@ -258,6 +269,34 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(RangeTransferChunks.ValidateSuffix(replaced, anchor, fence)).IsNull();
         _ = await Assert.That(RangeTransferChunks.ValidateSuffix(complete with { CommitIndex = 4 }, anchor, fence)).IsNull();
         _ = await Assert.That(RangeTransferChunks.ValidateSuffix(complete, anchor with { Term = 2 }, fence)).IsNull();
+    }
+
+    private static async Task LosePayloadAsync(string directory, RangeTransferRecord seal, byte[] bytes, CancellationToken token)
+    {
+        var path = GroupLogFile.ActivePath(directory, Target.StorageId);
+        var wal = await File.ReadAllBytesAsync(path, token);
+        var offset = wal.AsSpan().IndexOf(bytes);
+        _ = await Assert.That(offset).IsGreaterThan(GroupLogSlots.HeaderSize);
+        var manifest = seal.Encode();
+        var position = wal.AsSpan().IndexOf(manifest);
+        _ = await Assert.That(position).IsGreaterThanOrEqualTo(offset + bytes.Length);
+        using (var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Write, FileShare.None, FileOptions.Asynchronous))
+            await RandomAccess.WriteAsync(handle, new byte[bytes.Length], offset, token);
+
+        var damaged = await File.ReadAllBytesAsync(path, token);
+        _ = await Assert.That(damaged.AsSpan().IndexOf(bytes)).IsEqualTo(-1);
+        _ = await Assert.That(damaged.AsSpan(offset + bytes.Length).SequenceEqual(wal.AsSpan(offset + bytes.Length))).IsTrue();
+    }
+
+    private static async Task VerifyImportedOutcomeAsync(RangeGroupImage image)
+    {
+        _ = await Assert.That(image.Receipts.Length).IsEqualTo(1);
+        _ = await Assert.That(image.Imports.Length).IsEqualTo(1);
+        _ = await Assert.That(image.Imports[0].Activation).IsEqualTo(new HandoffLogPosition(4, 2));
+        var receipt = image.Receipts[0];
+        _ = await Assert.That((receipt.LogIndex, receipt.Term, receipt.ResolvedUtc)).IsEqualTo((1UL, 1UL, DateTime.UnixEpoch));
+        _ = await Assert.That(receipt.RoutingKey.Span.SequenceEqual("gone"u8)).IsTrue();
+        _ = await Assert.That(receipt.OutcomePayload.Span.SequenceEqual("gone"u8)).IsTrue();
     }
 
     private static async Task<byte[]> ExportValuesAsync(CancellationToken token)
