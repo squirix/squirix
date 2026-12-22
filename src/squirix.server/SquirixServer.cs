@@ -33,6 +33,21 @@ public sealed class SquirixServer : IAsyncDisposable
     /// <summary>Gets the bound RESP address, or <see langword="null" /> when the listener is disabled.</summary>
     public Uri? RespUri => _handle.RespUri;
 
+    /// <summary>Declares an empty data group through the current catalog leader. This does not move keys or grant serving authority.</summary>
+    /// <param name="clusterId">The intended cluster identity.</param>
+    /// <param name="operationId">A stable, nonempty identity. Retry an uncertain result with the same identity and plan.</param>
+    /// <param name="preferredLeader">An initial voter preferred for the first election.</param>
+    /// <param name="voters">Distinct enrolled node identities matching the cluster replication factor.</param>
+    /// <param name="cancellationToken">Cancels the wait for confirmation.</param>
+    /// <returns>The committed group identity, or null for a conflicting, retired or inadmissible plan.</returns>
+    public Task<Guid?> TryDeclareGroupAsync(Guid clusterId, Guid operationId, string preferredLeader, string[] voters,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(preferredLeader);
+        ArgumentNullException.ThrowIfNull(voters);
+        return _handle.Placement().DeclareGroupAsync(clusterId, operationId, preferredLeader, voters, cancellationToken);
+    }
+
     /// <summary>Reads placement controls on the local catalog leader through a fresh quorum barrier.</summary>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>A detached policy for the host administrator to inspect or edit.</returns>

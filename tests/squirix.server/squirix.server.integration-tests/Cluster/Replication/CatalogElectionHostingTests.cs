@@ -594,8 +594,15 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         var plan = RangeGroupAllocation.CreateOnline(first.Genesis!.Manifest.ClusterId, Guid.NewGuid(), "n4", ["n1", "n2", "n4"]);
         var candidate = plan.GroupId;
         int expected = first.Current!.Groups!.Placements.Length + 1;
-        _ = await CommitPlacementAsync(hosts, state => new CatalogLogCommand(
-            CatalogLogCommand.RangeVersion, state.ClusterId, 0, 0, CatalogOperation.DeclareGroup, null, null, null, Plan: plan), cancellationToken);
+        var coordinator = hosts.First.Services.Require<ReplicaGroupCommitters>().FindAuthorized(CatalogLogCommand.GroupId) != null
+            ? hosts.First : hosts.Second;
+        var worker = System.Linq.Enumerable.Single(System.Linq.Enumerable.OfType<RangePlacementWorker>(coordinator.Services.All<INodeService>()));
+        var cluster = first.Genesis.Manifest.ClusterId;
+        var operation = plan.OperationId;
+        _ = await Assert.That(await worker.DeclareGroupAsync(cluster, operation, "n4", ["n4", "n1", "n2"], cancellationToken)).IsEqualTo((Guid?)candidate);
+        _ = await Assert.That(await worker.DeclareGroupAsync(cluster, operation, "n4", ["n1", "n2", "n4"], cancellationToken)).IsEqualTo((Guid?)candidate);
+        _ = await Assert.That(await worker.DeclareGroupAsync(cluster, operation, "n1", ["n1", "n2", "n4"], cancellationToken)).IsNull();
+        _ = await Assert.That(await worker.DeclareGroupAsync(Guid.NewGuid(), operation, "n4", ["n1", "n2", "n4"], cancellationToken)).IsNull();
         var firstGroups = hosts.First.Services.Require<ReplicaGroupRegistry>();
         var secondGroups = hosts.Second.Services.Require<ReplicaGroupRegistry>();
         var storageId = candidate.ToString("N");

@@ -55,6 +55,7 @@ M:Squirix.Server.SquirixServer::ReadPlacementHostAsync(System.String,System.Thre
 M:Squirix.Server.SquirixServer::StartAsync(Squirix.Server.SquirixServerOptions,System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::StartAsync(System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::TryApplyPlacementAsync(Squirix.Server.SquirixPlacementPolicy,System.Threading.CancellationToken)
+M:Squirix.Server.SquirixServer::TryDeclareGroupAsync(System.Guid,System.Guid,System.String,System.String[],System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServer::TryEnrollPlacementHostAsync(Squirix.Server.SquirixPlacementHost,System.Threading.CancellationToken)
 M:Squirix.Server.SquirixServerBackpressureOptions::.ctor()
 M:Squirix.Server.SquirixServerJoinOptions::.ctor()

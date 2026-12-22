@@ -76,6 +76,41 @@ internal sealed class RangePlacementWorker : NodeWorkerBase
         return applied.ClusterId == state.ClusterId && SquirixPlacementHost.Confirmed(applied, update);
     }
 
+    internal async Task<Guid?> DeclareGroupAsync(Guid cluster, Guid operation, string preferred, string[] voters, CancellationToken token)
+    {
+        if (cluster == Guid.Empty || operation == Guid.Empty || voters.Length is not (3 or 5))
+            return null;
+
+        CatalogGroupPlan plan;
+        try
+        {
+            plan = RangeGroupAllocation.CreateOnline(cluster, operation, preferred, [.. voters]);
+        }
+        catch (System.IO.InvalidDataException)
+        {
+            return null;
+        }
+
+        var (state, leader) = await ReadCatalogAsync(token).ConfigureAwait(false);
+        if (state.ClusterId != cluster)
+            return null;
+
+        if (state.Groups?.FindPlan(plan.GroupId) == null)
+        {
+            if (!RangeGroupAdmission.Allows(state, plan))
+                return null;
+
+            // The replicated declaration rechecks admission against the state at its log index.
+            var command = new CatalogLogCommand(CatalogLogCommand.RangeVersion, cluster, 0, 0,
+                CatalogOperation.DeclareGroup, null, null, null, Plan: plan);
+            state = await leader.CommitCatalogAsync(command, token).ConfigureAwait(false);
+        }
+
+        return state.Groups?.FindPlan(plan.GroupId)?.Matches(plan) == true && !RangeGroupLifecycle.IsDraining(state, plan.GroupId)
+            ? plan.GroupId
+            : null;
+    }
+
     private async Task<(CatalogCheckpoint State, ReplicaGroupCommitter Leader)> ReadCatalogAsync(CancellationToken token)
     {
         if (_committers.FindAuthorized(CatalogLogCommand.GroupId) is { Tenure: { Authorized: true } tenure } leader)
