@@ -364,6 +364,7 @@ jobs:
                       'LookupCannotCrossSourceRevocation(5)',
                       'OverlapSurvivesCatalogElection(3)',
                       'OverlapSurvivesCatalogElection(5)',
+                      'QueuedBatchSurvivesPartialMove(3)', 'QueuedBatchSurvivesPartialMove(5)',
                       'QueuedBatchRechecksEveryAuthority(False)',
                       'QueuedBatchRechecksEveryAuthority(True)',
                       'QueuedWriteCannotAcknowledgeReusedIndex',

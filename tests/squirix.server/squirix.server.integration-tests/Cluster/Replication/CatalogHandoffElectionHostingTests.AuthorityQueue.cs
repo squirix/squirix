@@ -14,6 +14,7 @@ using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
 using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
+using Squirix.Server.TestKit.Networking;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -31,9 +32,20 @@ public sealed partial class CatalogHandoffElectionHostingTests
     public Task QueuedBatchRechecksEveryAuthority(bool demote, CancellationToken token) =>
         RunHandoffAsync(default, token, probe: (hosts, _, stopping) => CursorHandoff.QueueBehindFreezeAsync(hosts, demote, stopping));
 
+    /// <summary>Move only the frozen member after the queued deletion loses its authority.</summary>
+    /// <param name="replicas">Voting replica count.</param>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Arguments(3)]
+    [Arguments(5)]
+    [Timeout(90_000)]
+    public Task QueuedBatchSurvivesPartialMove(int replicas, CancellationToken token) =>
+        RunHandoffAsync(default, token, replicas: replicas, probe: (hosts, control, stopping) =>
+            CursorHandoff.QueueBehindFreezeAsync(hosts, true, stopping, control));
+
     private static partial class CursorHandoff
     {
-        internal static async Task QueueBehindFreezeAsync((ServerApplication App, Uri Address)[] nodes, bool demote, CancellationToken token)
+        internal static async Task QueueBehindFreezeAsync((ServerApplication App, Uri Address)[] nodes, bool demote, CancellationToken token, CursorHosts? recovery = null)
         {
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var catalog = metadata.App.Services.Require<CatalogHostState>();
@@ -105,6 +117,37 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(held.GetEntryAsync(token).AsTask(),
                 TimeSpan.FromSeconds(3), TimeProvider.System, token);
             _ = await Assert.That((failure.StatusCode, failure.Message)).IsEqualTo((FrameStatus.Unavailable, ServerOpContract.ReadQuorumUnconfirmedDetail));
+
+            if (recovery != null)
+            {
+                await source.App.DisposeAsync();
+                var successor = await FindLeaderAsync(nodes, leader.GroupId, source.App, token, TimeSpan.FromSeconds(35));
+                _ = await Assert.That(successor.Term).IsGreaterThan(source.Term);
+                await recovery.RestartAsync(source.Address, token);
+                var current = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+                await WaitForCatalogAsync(current, pending.Revision, token);
+                await AdvanceToAsync(current, intent, CursorCut.Released, token);
+                var revision = current.App.Services.Require<CatalogHostState>().Current!.Revision;
+                var groups = (leader.GroupId, Other(view.Groups!, parent.Owner).ToString("N"));
+                var pair = await CreateRace.FindAsync(nodes, groups, null, token);
+                await CreateRace.WaitForViewsAsync(pair, revision, token);
+                await using var target = await RespSocketProbe.ConnectAsync(CursorWire.RespEndpoint(pair.Target.App), token);
+                _ = await Assert.That(await target.SendAsync(token, "DEL", keys.Prefix, keys.NativeTail)).StartsWith("-TRYAGAIN ", StringComparison.Ordinal);
+                await ReadTextAsync(pair.Target, keys.Prefix, intent.Attempt, "moving");
+                await ReadTextAsync(pair.Source, keys.NativeTail, Guid.Empty, "before");
+                await Console.Out.WriteLineAsync($"atomic-fence term={source.Term}->{successor.Term} attempt={intent.Attempt} revision={revision} effects=0".AsMemory(), token);
+            }
+
+            async Task ReadTextAsync(Authority owner, string key, Guid attempt, string expected)
+            {
+                using var channel = CreateBinaryChannel(owner.Address);
+                var hint = Route(owner, key);
+                _ = await Assert.That(hint.Range!.Attempt).IsEqualTo(attempt);
+                var get = new GetValueAsyncRequest { CacheName = cache, Key = key };
+                var result = await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.GetValue, get, GetValueAsyncResponse.Parser, token);
+                _ = await Assert.That(result.Found).IsTrue();
+                _ = await Assert.That(result.Value!.StringValue).IsEqualTo(expected);
+            }
 
             async Task RevokeAsync()
             {
