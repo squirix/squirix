@@ -198,18 +198,30 @@ public sealed partial class RangeParticipantTests
                 _ = await Assert.That(state.Retained.Count).IsEqualTo(record == chunk || record == seal ? 0 : 1);
                 if (record == seal)
                 {
+                    var invalid = activate with { Digest = ReplicaTargetStageDigest.Empty };
+                    _ = await Assert.That(() => state.ForkReplay().Append(invalid.Encode(), invalid.Position)).Throws<InvalidDataException>();
+                    _ = await Assert.That(state.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(seal);
                     var replayed = await Create().RestoreAsync(log, seal.Position.Index, token);
                     _ = await Assert.That(replayed!.Used).IsEqualTo(reserved);
                     _ = await Assert.That(replayed.Retained.Count).IsEqualTo(0);
                 }
 
                 if (record != publish)
+                {
                     _ = await Assert.That(participant.Capture(record.Position.Index).IsEmpty).IsTrue();
+                    _ = await Assert.That(participant.CaptureForTransfer(record.Position.Index).IsEmpty).IsTrue();
+                }
             }
 
             var terminal = RangeGroupImage.Unpack(participant.Capture(5).Span);
             _ = await Assert.That(terminal.SummarizedAttempts[0]).IsEqualTo(Identity.Attempt);
             _ = await Assert.That(terminal.History.Length).IsEqualTo(3);
+            var install = new RangeInstall(terminal, () => Catalog(decision), payload);
+            _ = await Assert.That(install.IsCurrent()).IsTrue();
+            var published = decision;
+            decision = decision with { Published = 0, PublicationTerm = 0 };
+            _ = await Assert.That(install.IsCurrent()).IsFalse();
+            decision = published;
             var unfinished = terminal with { History = terminal.History[..2] };
             _ = await Assert.That(() => unfinished.Pack()).Throws<InvalidDataException>();
             var removed = terminal with { SummarizedAttempts = [] };
@@ -228,6 +240,23 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(recovered.Image.Receipts[0].OperationId).IsEqualTo(receipt.OperationId);
         _ = await Assert.That(recovered.Covers(Cluster, 5, 1, 2, "cache", "gone")).IsTrue();
         _ = await Assert.That(barriers).IsEqualTo(1);
+        var latest = recovered.ForkReplay().Latest(Identity.Attempt);
+        _ = await Assert.That(latest).IsEqualTo(publish);
+        var duplicate = activate with { Position = new(6, 3) };
+        var abort = seal with { Step = RangeTransferStep.Abort, Position = new(6, 3), Decision = new(11, 3) };
+        _ = await Assert.That(() => recovered.ForkReplay().Append(duplicate.Encode(), duplicate.Position)).Throws<InvalidDataException>();
+        _ = await Assert.That(() => recovered.ForkReplay().Append(abort.Encode(), abort.Position)).Throws<InvalidDataException>();
+        var now = DateTimeOffset.UnixEpoch.AddDays(1);
+        var retry = new ReplicaStateCommitRequest<byte[]>(("cache", receipt.OperationId, "gone"), "identity"u8.ToArray(),
+            static value => value, static (_, _, _, _) => throw new InvalidOperationException("Retry executed twice."));
+        _ = await Assert.That(retry.LookupRange(recovered.Image, now, out var original)).IsEqualTo(GroupIdempotencyLookup.Found);
+        _ = await Assert.That(original.ResolvedUtc).IsEqualTo(receipt.ResolvedUtc);
+        _ = await Assert.That(original.OutcomePayload.Span.SequenceEqual(receipt.OutcomePayload.Span)).IsTrue();
+        _ = await Assert.That(original.RoutingKey.Span.SequenceEqual(receipt.RoutingKey.Span)).IsTrue();
+        var collect = new RangeRetryRecord(Cluster, Target.GroupId, 1, new(6, 3), now.UtcTicks);
+        var collected = RangeRetryCollection.Apply(recovered.Image, recovered.ForkReplay(), collect, null);
+        _ = await Assert.That(collected.Imports.Length).IsEqualTo(0);
+        _ = await Assert.That(retry.LookupRange(collected, now, out _)).IsEqualTo(GroupIdempotencyLookup.Unresolved);
         decision = decision with { Applied = new(4, 1) };
         _ = await Assert.That(async () => await Create().RestoreAsync(durable, 5, token)).Throws<InvalidDataException>();
 
@@ -306,6 +335,9 @@ public sealed partial class RangeParticipantTests
     {
         var index = record.Position.Index;
         var entry = new FollowerLogEntry(index, 2, record.Encode());
+        var policy = new ReplicaEntryPolicy(Cluster, true, 3);
+        _ = await Assert.That(policy.IsWellFormed(log.GroupId, entry)).IsTrue();
+        _ = await Assert.That(policy.IsWellFormed(log.GroupId == Target.StorageId ? Source.StorageId : Target.StorageId, entry)).IsFalse();
         var request = new FollowerLogAppendRequest("b", 2, index - 1, index == 2 ? 1UL : 2UL, index - 1, new[] { entry });
         _ = await Assert.That((await log.AppendAsync(request, token)).Success).IsTrue();
         _ = await log.AdvanceCommitAsync(index, token);
@@ -318,9 +350,9 @@ public sealed partial class RangeParticipantTests
         return registry.TryGetLog(plan.StorageId, out var log) ? log : throw new InvalidOperationException("Missing assigned group.");
     }
 
-    private static ReplicaGroupRegistry Registry(string root) =>
+    private static ReplicaGroupRegistry Registry(string root, int snapshotLimit = GroupSnapshotStore.DefaultMaxSnapshotBytes) =>
         new(root, [CatalogLogCommand.GroupId], 3, ReadOnlyMemory<byte>.Of(9), 1, NullLoggerFactory.Instance,
-            new FollowerLogOptions { LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
+            new FollowerLogOptions { MaxSnapshotBytes = snapshotLimit, LocalNodeId = "a", TimeProvider = TimeProvider.System, ShutdownTimeProvider = TimeProvider.System })
         {
             EntryPolicy = new ReplicaEntryPolicy(Cluster, true, 3),
             ExplicitMetadataGenesis = true,

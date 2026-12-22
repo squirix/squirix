@@ -413,46 +413,55 @@ internal sealed partial class RangeParticipant : IRangeParticipant
         async ValueTask<bool> RetainedAsync(string name)
         {
             var key = new CacheKey(record.CacheName, name);
-            if (_catalog() is { Ranges: { } ranges } catalog && catalog.ClusterId == _cluster)
-            {
-                foreach (var decision in ranges.Metadata.Decisions)
-                {
-                    if (!decision.Change.IsTransfer || decision.Aborted || decision.Published == 0 ||
-                        decision.Change.Parents[0].Owner != _group || decision.Barrier is not { } freeze || freeze.Index <= record.LogIndex)
-                        continue;
-
-                    var id = RangeHandoffProof.Identity(_cluster, decision.Change);
-                    if (!new RangeBatchFrontier.Bounds(id).Contains(RangeKeyInventory.Position.For(new(key.Namespace, key.Key))))
-                        continue;
-
-                    // A colocated target may already have acknowledged a write between publication
-                    // and source cleanup. Require both its physical generation and our committed fence.
-                    if (decision.Cleanup == null &&
-                        (decision.Applied is not { } applied || _payload.CurrentOrigin(key) is not { } target ||
-                         target.Group != id.Target || target.Index < applied.Index))
-                        continue;
-
-                    var required = decision.Cleanup ?? freeze;
-                    var step = decision.Cleanup == null ? RangeTransferStep.Freeze : RangeTransferStep.Retire;
-                    if (required.Index > through || _log == null)
-                        throw new ReplicaUnseededException("Range replay needs the committed source barrier.");
-
-                    var entries = await _log.GetCommittedEntriesAsync(required.Index - 1, 1, token).ConfigureAwait(false);
-                    if (entries.Count != 1 || entries[0].LogIndex != required.Index || entries[0].Term != required.Term)
-                        throw new ReplicaUnseededException("Source barrier is missing from the committed prefix.");
-
-                    var proof = RangeTransferRecord.Decode(entries[0].PayloadSpan);
-                    if (proof.Step != step || proof.Position != required || proof.Identity != id ||
-                        !RangeHandoffProof.Matches(decision, proof, false))
-                        throw new InvalidDataException("Source barrier contradicts the published range.");
-                    return false;
-                }
-            }
+            if (await WasTransferredAsync(key, record.LogIndex, through, token).ConfigureAwait(false))
+                return false;
 
             if (_payload.CurrentOrigin(key) is { } origin && origin.Group != _group)
                 throw new ReplicaUnseededException("Range replay cannot replace another group's entry.");
             return true;
         }
+    }
+
+    // An earlier activation and a user mutation must honor the same later handoff during WAL recovery.
+    private async ValueTask<bool> WasTransferredAsync(CacheKey key, ulong index, ulong through, CancellationToken token)
+    {
+        if (_catalog() is { Ranges: { } ranges } catalog && catalog.ClusterId == _cluster)
+        {
+            foreach (var decision in ranges.Metadata.Decisions)
+            {
+                if (!decision.Change.IsTransfer || decision.Aborted || decision.Published == 0 ||
+                    decision.Change.Parents[0].Owner != _group || decision.Barrier is not { } freeze || freeze.Index <= index)
+                    continue;
+
+                var id = RangeHandoffProof.Identity(_cluster, decision.Change);
+                if (!new RangeBatchFrontier.Bounds(id).Contains(RangeKeyInventory.Position.For(new(key.Namespace, key.Key))))
+                    continue;
+
+                // A colocated target may already have acknowledged a write between publication
+                // and source cleanup. Require both its physical generation and our committed fence.
+                if (decision.Cleanup == null &&
+                    (decision.Applied is not { } applied || _payload.CurrentOrigin(key) is not { } target ||
+                     target.Group != id.Target || target.Index < applied.Index))
+                    continue;
+
+                var required = decision.Cleanup ?? freeze;
+                var step = decision.Cleanup == null ? RangeTransferStep.Freeze : RangeTransferStep.Retire;
+                if (required.Index > through || _log == null)
+                    throw new ReplicaUnseededException("Range replay needs the committed source barrier.");
+
+                var entries = await _log.GetCommittedEntriesAsync(required.Index - 1, 1, token).ConfigureAwait(false);
+                if (entries.Count != 1 || entries[0].LogIndex != required.Index || entries[0].Term != required.Term)
+                    throw new ReplicaUnseededException("Source barrier is missing from the committed prefix.");
+
+                var proof = RangeTransferRecord.Decode(entries[0].PayloadSpan);
+                if (proof.Step != step || proof.Position != required || proof.Identity != id ||
+                    !RangeHandoffProof.Matches(decision, proof, false))
+                    throw new InvalidDataException("Source barrier contradicts the published range.");
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void Advance(HandoffLogPosition position, ReplicaVotingRecord? voting)
@@ -528,7 +537,8 @@ internal sealed partial class RangeParticipant : IRangeParticipant
                 await after(token).ConfigureAwait(false);
             if (!restoring)
                 _ = await _payload.ActivateAsync(manifest, record, stream, IsCurrent, token,
-                    replayThrough == 0 ? null : (_log!, replayThrough), ItemApplied).ConfigureAwait(false);
+                    replayThrough == 0 ? null : (_log!, replayThrough), ItemApplied,
+                    replayThrough == 0 ? null : WasTransferredAsync).ConfigureAwait(false);
         }
         else if (record.Step == RangeTransferStep.Retire)
         {

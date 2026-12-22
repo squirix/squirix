@@ -42,7 +42,10 @@ public sealed partial class RangeParticipantTests
         var inventory = new NodeCache<SlotValue>(harness.Clock, null, (null, true));
         var interrupted = new InterruptedInstall(harness.Cache, stopAfter);
         var payload = new RangeTransferPayload(inventory.Inventory, harness.Physical.RawReader, interrupted);
-        var bytes = await ExportValuesAsync(token);
+        var bytes = await ExportValuesAsync(token, includeTail: true);
+        var previous = Entry("prior").WithReplicaOrigin(new ReplicaEntryOrigin(Target.GroupId, 1));
+        inventory.Set(new SlotKey("cache", "first"), new SlotEntry<SlotValue>(SlotValue.FromText("first")), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", "first"), previous, null, (true, null), token);
         var chunk = new RangeTransferRecord(Identity, new(2, 2), RangeTransferStep.Chunk, Cut, 0, ReplicaTargetStageDigest.Hash(bytes), bytes);
         var seal = new RangeTransferRecord(Identity, new(3, 2), RangeTransferStep.Seal, Cut, 1,
             ReplicaTargetStageDigest.Extend(ReplicaTargetStageDigest.Empty, chunk.Digest), Seal: new(3, 2));
@@ -114,9 +117,10 @@ public sealed partial class RangeParticipantTests
             await AppendAsync(log, publish, token);
             var ready = await participant.ApplyAsync(publish, token);
             _ = await log.AdvanceAppliedAsync(5, token);
-            foreach (var name in new[] { "first", "second" })
+            foreach (var name in new[] { "first", "second", "tail" })
             {
                 _ = await Assert.That(ready.Covers(Cluster, 5, 1, 2, "cache", name)).IsTrue();
+                inventory.Set(new SlotKey("cache", name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
                 var stored = harness.Physical.RawReader.GetEntryRaw(new CacheKey("cache", name), token)!;
                 _ = await Assert.That(stored.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(Target.GroupId, 4));
                 _ = await Assert.That(System.Text.Encoding.UTF8.GetString(stored.Value.Memory.Span)).IsEqualTo(name);
@@ -146,6 +150,31 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(() => ReplicaGroupCommitterCommits.PreviewRangeProposal(restored, duplicate.Encode(), duplicate.Position))
             .Throws<ServerCallException>();
         _ = await Assert.That(harness.Physical.RawReader.GetEntryRaw(key, token)!.Version).IsEqualTo(13L);
+
+        var obsolete = new CacheKey("cache", "obsolete");
+        inventory.Set(new SlotKey("cache", obsolete.Key), new SlotEntry<SlotValue>(SlotValue.FromText("obsolete")), token);
+        await harness.Cache.SetEntryAsync(NewOperationId(), obsolete, previous, null, (true, null), token);
+        var prior = new RangeChange(Guid.NewGuid(), Guid.NewGuid(), 1, 1,
+            [Child with { Epoch = 1 }], [Parent with { Epoch = 2 }]);
+        var cleanup = new RangeTransferRecord(RangeHandoffProof.Identity(Cluster, prior), new(3, 2), RangeTransferStep.Retire,
+            Cut, 0, ReplicaTargetStageDigest.Empty, Seal: new(2, 2), Decision: new(4, 3), Publication: new(5, 3));
+        for (int pass = 0; pass < 2; pass++)
+        {
+            await payload.RetireAsync(cleanup, candidate => candidate == cleanup, token);
+            _ = await Assert.That(harness.Physical.GetEntry(obsolete, token)).IsNull();
+            _ = await Assert.That(restored.ForkReplay().Latest(Identity.Attempt)).IsEqualTo(publish);
+            await VerifyImportedOutcomeAsync(restored.Image);
+        }
+
+        await journal.ShutdownAsync();
+        var physical = await harness.RecoverAsync(token);
+        foreach (var name in new[] { "first", "second", "tail" })
+        {
+            var value = physical.GetEntry(new CacheKey("cache", name), token);
+            _ = await Assert.That(value?.ReplicaOrigin).IsEqualTo(new ReplicaEntryOrigin(Target.GroupId, name == "first" ? 6UL : 4UL));
+            _ = await Assert.That(System.Text.Encoding.UTF8.GetString(value!.Value.Memory.Span)).IsEqualTo(name == "first" ? "newer" : name);
+        }
+        _ = await Assert.That(physical.GetEntry(obsolete, token)).IsNull();
 
         RangeParticipant Create() => new(Cluster, Target.GroupId, () => Catalog(decision), payload, static (_, _) => Task.CompletedTask);
 
@@ -299,7 +328,7 @@ public sealed partial class RangeParticipantTests
         _ = await Assert.That(receipt.OutcomePayload.Span.SequenceEqual("gone"u8)).IsTrue();
     }
 
-    private static async Task<byte[]> ExportValuesAsync(CancellationToken token)
+    private static async Task<byte[]> ExportValuesAsync(CancellationToken token, int padding = 0, bool includeTail = false)
     {
         using var data = new TempDirectory("range-export-cache");
         await using var journal = await StallableJournal.CreateAsync(data, false, token);
@@ -315,9 +344,9 @@ public sealed partial class RangeParticipantTests
             VotingConfiguration = new ReplicaVotingRecord(1, 1, ["a", "b", "c"], new ReplicaVotingConfiguration(3, 7, 7)),
         };
         var pin = new RangeBatchPin(image, status, Cut, true, false);
-        foreach (var name in new[] { "first", "second" })
+        foreach (var name in includeTail ? new[] { "first", "second", "tail" } : new[] { "first", "second" })
         {
-            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(name), name == "first" ? 11 : 12, null)
+            var entry = new NodeCacheEntry<StoredValue>(StoredValue.FromText(name + new string('x', padding)), name == "first" ? 11 : 12, null)
                 .WithReplicaOrigin(new ReplicaEntryOrigin(Source.GroupId, 1));
             inventory.Set(new SlotKey("cache", name), new SlotEntry<SlotValue>(SlotValue.FromText(name)), token);
             await harness.Cache.SetEntryAsync(NewOperationId(), new CacheKey("cache", name), entry, null, (true, null), token);

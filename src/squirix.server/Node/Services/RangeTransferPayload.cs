@@ -259,7 +259,8 @@ internal sealed partial class RangeTransferPayload
     // isCurrent also verifies that a collocated source has persisted its freeze before any local change.
     internal async Task<RangeTransferPayloadResult> ActivateAsync(
         RangeTransferManifest manifest, RangeTransferRecord activation, Stream verified, Func<RangeTransferRecord, bool> isCurrent, CancellationToken token,
-        (IFollowerLog Log, ulong Through)? replay = null, Func<CancellationToken, ValueTask>? itemApplied = null)
+        (IFollowerLog Log, ulong Through)? replay = null, Func<CancellationToken, ValueTask>? itemApplied = null,
+        Func<CacheKey, ulong, ulong, CancellationToken, ValueTask<bool>>? wasTransferred = null)
     {
         RequireCurrent(activation, RangeTransferStep.Activate, isCurrent);
         var (payload, frozen, entriesEnd) = await ReadVerifiedAsync(manifest, activation, verified, token).ConfigureAwait(false);
@@ -281,6 +282,10 @@ internal sealed partial class RangeTransferPayload
                 await AdvanceAsync(false).ConfigureAwait(false);
 
             RequireCurrent(activation, RangeTransferStep.Activate, isCurrent);
+            if (replay is { } prefix && wasTransferred != null &&
+                await wasTransferred(key, activation.Position.Index, prefix.Through, token).ConfigureAwait(false))
+                continue;
+
             var origin = new ReplicaEntryOrigin(interval.Target, activation.Position.Index);
             var existing = _raw.GetEntryRaw(key, token);
             if (existing != null && !IsSource(existing.ReplicaOrigin, frozen) &&
@@ -334,6 +339,10 @@ internal sealed partial class RangeTransferPayload
             var existing = _raw.GetEntryRaw(cacheKey, token);
             if (existing == null)
                 return;
+            if (replay is { } applied && wasTransferred != null &&
+                await wasTransferred(cacheKey, activation.Position.Index, applied.Through, token).ConfigureAwait(false))
+                return;
+
             var through = existing.ReplicaOrigin;
             if (!IsSource(through, frozen) && (!through.IsKnown || through.Group != interval.Target || through.Index >= activation.Position.Index))
             {
