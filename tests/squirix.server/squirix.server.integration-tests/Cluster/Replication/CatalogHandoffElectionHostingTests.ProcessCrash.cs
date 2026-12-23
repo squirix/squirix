@@ -227,11 +227,11 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     var fields = line[Marker.Length..].Split('|');
                     var before = CatalogCheckpointStore.DecodeRange(Convert.FromBase64String(fields[2]));
                     var term = ulong.Parse(fields[0], CultureInfo.InvariantCulture);
-                    if (scenario is not (nameof(CrashWithoutSealingVolume) or nameof(CrashSealingVoterAlone) or nameof(CrashApplyingVoterAlone)))
+                    if (onReady == null && scenario != nameof(CrashWithoutSealingVolume))
                         return new Observation(before, term, fields[1]);
 
                     var seal = fields[1].Split(',');
-                    HandoffLogPosition? applied = scenario == nameof(CrashApplyingVoterAlone)
+                    HandoffLogPosition? applied = onArmed != null
                         ? new HandoffLogPosition(ulong.Parse(seal[2], CultureInfo.InvariantCulture), ulong.Parse(seal[3], CultureInfo.InvariantCulture))
                         : null;
                     return new Observation(before, term, string.Empty, new LostSeal(seal[0], Convert.FromBase64String(seal[1]), applied));
