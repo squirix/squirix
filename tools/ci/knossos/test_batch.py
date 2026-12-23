@@ -3,10 +3,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 
 from replay import digest, new_report, run_checker
-from run_batch import check_committed_order, check_contenders, collect, geometry, seeded_plan, EXITS, SCENARIOS
+from run_batch import check_committed_order, check_contenders, collect, geometry, geometry_revision, main, seeded_plan, EXITS, SCENARIOS
 
 SHA = "a" * 40
 
@@ -153,6 +154,45 @@ class BatchTests(unittest.TestCase):
                 save(path, run)
                 with self.assertRaises((KeyError, ValueError)):
                     collect(root, 5, SHA, new_report(), 1478)
+
+    def test_geometry_replay_requires_the_captured_revision_and_schedule(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "dynamic-histories"
+            root.mkdir()
+            marker = root.parent / "revision.json"
+            with self.assertRaises(FileNotFoundError):
+                geometry_revision(root, SHA, new_report())
+            for tested, schedule in [("b" * 40, "fixed-regression"), (SHA, "unrelated")]:
+                save(marker, dict(tested=tested, schedules=schedule))
+                with self.assertRaisesRegex(ValueError, "wrong geometry revision or schedule"):
+                    geometry_revision(root, SHA, new_report())
+            save(marker, dict(tested=SHA, schedules="fixed-regression"))
+            report = new_report()
+            geometry_revision(root, SHA, report)
+            self.assertEqual(SHA, report["revision"])
+            self.assertEqual(digest(marker.read_bytes()), report["revisionFileSha256"])
+
+    def test_offline_replay_preserves_archived_verdict(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "archive"
+            fixture(root, 5)
+            original = root / "knossos" / "report.json"
+            save(original, dict(verdict="BLOCKED"))
+            prior = original.read_bytes()
+            output = Path(temp) / "replay"
+            argv = ["run_batch.py", "--root", str(root), "--replicas", "5", "--revision", SHA,
+                    "--seed", "1478", "--classpath-file", str(root / "missing"), "--output", str(output)]
+            with patch("sys.argv", argv), patch("sys.stderr"):
+                self.assertEqual(1, main())
+                self.assertTrue((output / "cases.json").is_file())
+                self.assertEqual("BLOCKED", json.loads((output / "report.json").read_bytes())["verdict"])
+                with self.assertRaises(FileExistsError):
+                    main()
+                argv[-1] = str(root / "nested")
+                with self.assertRaises(SystemExit):
+                    main()
+            self.assertEqual(prior, original.read_bytes())
+            self.assertFalse((root / "nested").exists())
 
     def test_geometry_requires_both_boundaries_and_exact_effects(self):
         with TemporaryDirectory() as temp:

@@ -335,6 +335,15 @@ def collect(root, replicas, revision, report, expected_seed):
     return inputs
 
 
+def geometry_revision(root, revision, report):
+    # The hosting job archives TestResults/revision.json alongside dynamic-histories.
+    raw = (root.resolve().parent / "revision.json").read_bytes()
+    meta = parse(raw)
+    require(re.fullmatch("[0-9a-f]{40}", revision) and meta["tested"] == revision
+            and meta["schedules"] == "fixed-regression", "wrong geometry revision or schedule")
+    report.update(revision=revision, workload="geometry", revisionFileSha256=digest(raw))
+
+
 def geometry(root, replicas):
     prefix = root / f"geometry-rf{replicas}"
     path = prefix.with_suffix(".history.json")
@@ -392,15 +401,18 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--classpath-file", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--output", type=Path, help="Fresh replay directory outside the archived input")
     args = parser.parse_args()
-    args.output = args.root / "knossos"
+    if args.output is None:
+        args.output = args.root / "knossos"
+    elif args.output.resolve().is_relative_to(args.root.resolve()):
+        parser.error("choose a replay directory outside the archived input")
     args.output.mkdir(exist_ok=False)
     report = new_report()
     try:
         require(args.timeout > 0, "timeout must be positive")
         if args.geometry:
-            require(re.fullmatch("[0-9a-f]{40}", args.revision), "expected full revision SHA")
-            report.update(revision=args.revision, workload="geometry")
+            geometry_revision(args.root, args.revision, report)
             inputs = [geometry(args.root, rf) for rf in (3, 5)]
         else:
             inputs = collect(args.root, args.replicas, args.revision, report, args.seed)
