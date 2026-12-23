@@ -10,7 +10,6 @@ using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
-using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Replication;
 using Squirix.Server.Node.Services;
@@ -19,6 +18,7 @@ using Squirix.Server.Storage.Replication;
 using Squirix.Server.TestKit;
 using Squirix.Server.TestKit.IO;
 using Squirix.Server.TestKit.Mtls;
+using Squirix.Server.TestKit.Networking;
 using Squirix.Server.Utils;
 using Squirix.Transport.Wire;
 using TUnit.Assertions;
@@ -328,8 +328,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     {
                         return (await CursorWire.ExchangeAsync(channel, in hint, BinaryOperation.TryAddEntry, create, TryAddAsyncResponse.Parser, token)).Added;
                     }
-                    catch (ServerCallException failure) when (failure.Message != ServerOpContract.CommitOutcomeUnknownDetail &&
-                        failure.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+                    catch (ServerCallException failure) when (PublicBinaryChannel.IsExplicitRefusal(failure))
                     {
                         return null;
                     }

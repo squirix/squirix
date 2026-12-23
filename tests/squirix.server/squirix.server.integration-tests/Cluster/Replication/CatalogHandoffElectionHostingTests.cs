@@ -1060,8 +1060,7 @@ public sealed partial class CatalogHandoffElectionHostingTests : NodeIntegration
                 call?.Complete(response.Added ? "ack" : "exists", write.Value);
                 return response.Added;
             }
-            catch (ServerCallException error) when (error.Message != ServerOpContract.CommitOutcomeUnknownDetail &&
-                error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+            catch (ServerCallException error) when (PublicBinaryChannel.IsExplicitRefusal(error))
             {
                 call?.Complete("refused");
                 return null;

@@ -333,6 +333,7 @@ jobs:
                       'DelayedPublishKeepsNeighborWrites(5, True)',
                       'DeletedCreateSurvivesReceiptCollection(3)',
                       'DeletedCreateSurvivesReceiptCollection(5)',
+                      'DisconnectedClientCannotProveRefusal',
                       'DurableGenesisNeedsLiveMajority',
                       'ElectedSourceWaitsForAppliedFreeze',
                       'ExpirySurvivesElectionAndReplay',

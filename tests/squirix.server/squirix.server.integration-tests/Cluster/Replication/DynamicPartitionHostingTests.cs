@@ -26,6 +26,26 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
     private const string Cache = "native-partition";
     private const string Present = "partition-live-present";
 
+    /// <summary>A connection lost before a response cannot establish minority safety.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    public async Task DisconnectedClientCannotProveRefusal(CancellationToken token)
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var endpoint = (System.Net.IPEndPoint)listener.LocalEndpoint;
+        using var channel = new PublicBinaryChannel(new UriBuilder(Uri.UriSchemeHttps, "127.0.0.1", endpoint.Port).Uri);
+        var attempt = new CacheWireClient(channel).GetValueAsync(ReadRequest(Present), cancellationToken: token);
+        using (var connection = await listener.AcceptTcpClientAsync(token))
+            connection.Close();
+
+        var failure = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempt, TimeSpan.FromSeconds(5), TimeProvider.System, token);
+        _ = await Assert.That(failure.StatusCode).IsEqualTo(FrameStatus.Unavailable);
+        _ = await Assert.That(PublicBinaryChannel.IsExplicitRefusal(failure)).IsFalse();
+        var unknown = new ServerCallException(FrameStatus.Unavailable, ServerOpContract.CommitOutcomeUnknownDetail);
+        _ = await Assert.That(PublicBinaryChannel.IsExplicitRefusal(unknown)).IsFalse();
+    }
+
     /// <summary>Fences an isolated former leader and every voter without quorum while preserving observed values.</summary>
     /// <param name="replicas">The number of voters in the tested data group.</param>
     /// <param name="token">The test cancellation token.</param>
@@ -243,7 +263,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
     private static async Task ExpectNativeRefusalAsync(Task attempt, CancellationToken token)
     {
         var error = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(attempt, TimeSpan.FromSeconds(12), TimeProvider.System, token);
-        _ = await Assert.That(error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition).IsTrue().Because(error.Message);
+        _ = await Assert.That(PublicBinaryChannel.IsExplicitRefusal(error)).IsTrue().Because(error.Message);
     }
 
     private static void AssertRespRefusal(string? error)

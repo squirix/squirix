@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
+using Squirix.Server.Errors;
 using Squirix.Transport.Wire;
 
 namespace Squirix.Server.TestKit.Networking;
@@ -45,6 +46,12 @@ public sealed class PublicBinaryChannel : IDisposable
                 stream.Dispose();
         }
     }
+
+    // Transport failures share Unavailable with server refusals. Only a decoded response
+    // can establish that a reachable node explicitly refused the operation.
+    internal static bool IsExplicitRefusal(ServerCallException failure) =>
+        failure.InnerException == null && failure.Message != ServerOpContract.CommitOutcomeUnknownDetail &&
+        failure.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition;
 
     internal async Task<T> ExchangeAsync<T>(BinaryOperation operation, WireMessage message, WireParser<T> parser, DateTime? deadline, CancellationToken cancellationToken)
         where T : WireMessage
@@ -82,7 +89,7 @@ public sealed class PublicBinaryChannel : IDisposable
         }
         catch (Exception error) when (error is IOException or SocketException or AuthenticationException)
         {
-            throw new ServerCallException(FrameStatus.Unavailable, error.Message);
+            throw new ServerCallException(FrameStatus.Unavailable, error.Message, error);
         }
         finally
         {

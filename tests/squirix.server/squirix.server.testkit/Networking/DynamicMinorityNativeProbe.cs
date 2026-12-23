@@ -98,7 +98,7 @@ internal static class DynamicMinorityNativeProbe
         {
             await attempt.WaitAsync(TimeSpan.FromSeconds(12), TimeProvider.System, token);
         }
-        catch (ServerCallException failure) when (failure.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+        catch (ServerCallException failure) when (PublicBinaryChannel.IsExplicitRefusal(failure))
         {
             return;
         }

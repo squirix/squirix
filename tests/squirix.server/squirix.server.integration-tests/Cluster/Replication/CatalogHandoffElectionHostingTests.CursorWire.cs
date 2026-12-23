@@ -5,7 +5,6 @@ using System.Threading.Tasks;
 using Squirix.Networking.Scurry;
 using Squirix.Server.Cluster.Dynamic;
 using Squirix.Server.Composition;
-using Squirix.Server.Errors;
 using Squirix.Server.Node.Hosting;
 using Squirix.Server.Node.Services;
 using Squirix.Server.Runtime.Contracts;
@@ -160,8 +159,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             {
                 _ = await ExchangeAsync(channel, in hint, operation, request, parser, token);
             }
-            catch (ServerCallException error) when (error.Message != ServerOpContract.CommitOutcomeUnknownDetail &&
-                error.StatusCode is FrameStatus.Unavailable or FrameStatus.FailedPrecondition)
+            catch (ServerCallException error) when (PublicBinaryChannel.IsExplicitRefusal(error))
             {
                 call?.Complete("refused", error.StatusCode == FrameStatus.Unavailable ? nameof(FrameStatus.Unavailable) : nameof(FrameStatus.FailedPrecondition));
                 return;
