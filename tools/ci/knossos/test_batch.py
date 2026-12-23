@@ -6,7 +6,7 @@ import unittest
 from uuid import UUID
 
 from replay import digest, new_report, run_checker
-from run_batch import collect, EXITS, FAULTS, SCENARIOS
+from run_batch import check_contenders, collect, EXITS, FAULTS, SCENARIOS
 
 SHA = "a" * 40
 
@@ -50,7 +50,7 @@ def fixture(root, replicas):
                 if item["kind"] in EXITS or item["kind"] == "pause":
                     event.update(leader_before={"node": 1}, nodes=[1, 0, *nodes[2:]])
                 if phase == "fault-window":
-                    event["window"] = dict(active=4*replicas, closing=4*replicas+2)
+                    event["window"] = dict(active=4*replicas, closing=4*replicas+4)
                 events.append(event)
             keys = [f"step-{step}-{i}:{{key}}" for i in nodes]
             identity = index * 10 + step
@@ -58,17 +58,23 @@ def fixture(root, replicas):
             for key in keys:
                 add(history, key, identity, 1, write=True)
                 add(history, key, identity, 10)
-            add(history, keys[0], identity, 10)
+            add(history, keys[0], identity, 1, write=True, value=3)
+            add(history, keys[0], identity, 11, write=True, value=2)
+            first, second = history["writes"][-2:]
+            first[3] = first[-1][3] = second[3]
+            second[2] = second[-1][2] = first[2]+1
+            second[3] = second[-1][3] = first[2]+2
             save(root / folder / "control" / f"{step}.recovered", history["eventCount"])
+            add(history, keys[0], identity, 11, write=True, value=4)
             for key in keys:
-                add(history, key, identity, 1, write=True, value=2)
+                add(history, key, identity, 1, write=True, value=5 if key == keys[0] else 2)
             for i in nodes:
                 for key in keys:
-                    add(history, key, identity, i+2, value=2)
+                    add(history, key, identity, i+2, value=5 if key == keys[0] else 2)
             save(root / folder / "control" / f"{step}.history.json", history)
             for i, row in enumerate(history["writes"]):
-                groups[row[0]] = f"group-{i % replicas}"
-                effects.append(dict(Group=groups[row[0]], Index=2*step+row[1], Term=1, Operation=row[-1][1],
+                groups[row[0]] = f"group-{keys.index(row[0])}"
+                effects.append(dict(Group=groups[row[0]], Index=step*100+i+1, Term=1, Operation=row[-1][1],
                                     Key=row[0], Value=row[1], Receipt="0100000000"))
         save(root / folder / "control/register-groups.json", dict(groups=groups, probe=f"step-{len(plan)+1}-0:probe"))
         save(root / folder / "control/register-effects.json", effects)
@@ -102,6 +108,13 @@ def fixture(root, replicas):
 
 
 class BatchTests(unittest.TestCase):
+    def test_distinct_sequential_writers_do_not_prove_contention(self):
+        history = register(["key"], "process-chaos")
+        for value in range(1, 5):
+            add(history, "key", 1, 1 + value % 2, write=True, value=value)
+        with self.assertRaisesRegex(ValueError, "missing competing calls"):
+            check_contenders(history, "key", 4)
+
     def test_manifest_precedes_jvm_and_contains_every_raw_case_once(self):
         for replicas, total in [(3, 22), (5, 20)]:
             with self.subTest(replicas=replicas), TemporaryDirectory() as temp:
@@ -141,8 +154,10 @@ class BatchTests(unittest.TestCase):
             ("run/run.json", lambda r: r["events"][1].update(nodes=[1, 1, 2])),
             ("run/run.json", lambda r: r["events"][3]["window"].update(closing=12)),
             ("run/run.json", lambda r: r["events"][3]["window"].update(active=4, closing=8)),
-            ("run/run.json", lambda r: r["events"][3]["window"].update(closing=15)),
-            ("run/control/1.history.json", lambda r: r["writes"][3].__setitem__(4, False)),
+            ("run/run.json", lambda r: r["events"][3]["window"].update(closing=17)),
+            ("run/control/1.history.json", lambda r: r["writes"][5].__setitem__(4, False)),
+            ("run/control/1.history.json", lambda r: r["writes"][4][-1].__setitem__(0, f"{1:032x}")),
+            ("run/control/1.history.json", lambda r: r["writes"][4][-1].__setitem__(2, 16)),
             ("run/control/1.history.json", lambda r: r["reads"].pop()),
             ("dynamic-handoff/5-replicas-handoff.before-restart.history.json", lambda r: r["writes"][0].__setitem__(1, 42)),
             ("dynamic-handoff/3-replicas-handoff.history.json", lambda r: r["reads"].pop()),

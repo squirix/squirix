@@ -10,8 +10,8 @@ namespace Squirix.E2ETests.Fixtures;
 internal readonly record struct RegisterStamp(Guid Client, string Operation, long Invocation, long Completion, bool Refused);
 
 /// <summary>
-/// Records the calls on a set of single-writer registers and checks necessary conditions of linearizability on every read: one cache key
-/// per register, written by one writer with increasing positive integers.
+/// Records one register per key. Writers use disjoint sequences of increasing positive integers.
+/// Contested keys require a joint search because numeric order across clients does not imply commit order.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,7 +20,7 @@ internal readonly record struct RegisterStamp(Guid Client, string Operation, lon
 /// included (a forwarded request held by a partition can be appended late), or never. Zero stands for not found, the register before
 /// its first write. Real time orders two calls only when one ended strictly before the other started; equal timestamps overlap.
 /// </para>
-/// <para>Every successful read of a key must satisfy three rules, each a necessary condition in that model:</para>
+/// <para>Every successful read of a single-writer key must satisfy three rules, each a necessary condition in that model:</para>
 /// <list type="bullet">
 ///   <item>it sees zero or a value some write of the key wrote, and that write started no later than the read returned;</item>
 ///   <item>
@@ -116,6 +116,12 @@ internal sealed class RegisterHistory
         {
             var keyWrites = writesByKey.TryGetValue(key, out var w) ? w : [];
             var keyReads = readsByKey.TryGetValue(key, out var r) ? r : [];
+            if (keyWrites.Count > 1 && keyWrites.Exists(write => write.Stamp.Client != keyWrites[0].Stamp.Client))
+            {
+                CheckContested(key, keyWrites, keyReads, violations);
+                continue;
+            }
+
             if (!CheckWriter(key, keyWrites, violations))
                 continue;
             CheckBounds(key, keyWrites, keyReads, violations);
@@ -364,6 +370,44 @@ internal sealed class RegisterHistory
         }
 
         return true;
+    }
+
+    // Values are ordered only within a writer. The full search establishes their joint order.
+    private static void CheckContested(string key, List<RegisterWrite> writes, List<RegisterRead> reads, List<string> violations)
+    {
+        var clients = new Dictionary<Guid, List<RegisterWrite>>();
+        var starts = new Dictionary<long, long>();
+        foreach (var write in writes)
+        {
+            var client = write.Stamp.Client;
+            if (client == Guid.Empty || !starts.TryAdd(write.Value, write.Start))
+            {
+                violations.Add($"key {key}: missing writer identity or repeated register value");
+                return;
+            }
+
+            if (!clients.TryGetValue(client, out var sequence))
+            {
+                sequence = [];
+                clients.Add(client, sequence);
+            }
+
+            sequence.Add(write);
+        }
+
+        foreach (var sequence in clients.Values)
+        {
+            if (!CheckWriter(key, sequence, violations))
+                return;
+        }
+
+        foreach (var read in reads)
+        {
+            if (read.End < read.Start)
+                throw new ArgumentException("A read ends before it starts.", nameof(reads));
+            if (read.Observed != 0 && (!starts.TryGetValue(read.Observed, out var start) || start > read.End))
+                violations.Add(Describe(key, read, "without a corresponding invocation"));
+        }
     }
 
     private static string Describe(string key, in RegisterRead read, string what) =>

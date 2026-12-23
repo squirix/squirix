@@ -8,9 +8,30 @@ using TUnit.Core;
 
 namespace Squirix.E2ETests.Cache.MultiNode.Failover;
 
-/// <summary>Independent controls for the complete single-writer register checker.</summary>
+/// <summary>Independent controls for the complete register checker.</summary>
 public sealed class RegisterLinearizabilityTests
 {
+    /// <summary>Either concurrent write may win, but an overwritten value cannot reappear.</summary>
+    [Test]
+    public async Task ContestedCallsRequireOneJointOrder()
+    {
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        RegisterWrite a = new("k", 1, 1, 4, true) { Stamp = new(first, "a", 1, 4, false) };
+        RegisterWrite b = new("k", 2, 2, 3, true) { Stamp = new(second, "b", 2, 3, false) };
+        RegisterRead one = new("k", 5, 6, 1);
+        RegisterRead two = new("k", 7, 8, 2);
+        _ = await Assert.That(RegisterLinearizability.Check([a, b], [one])).IsEmpty();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b], [two])).IsEmpty();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b], [one, two])).HasSingleItem();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b with { Value = 1 }], [one])).HasSingleItem();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b with { Stamp = b.Stamp with { Client = first } }], [one])).HasSingleItem();
+        _ = await Assert.That(RegisterLinearizability.Check([a, b, new RegisterWrite("k", 3, 5, 6, true)
+        {
+            Stamp = new RegisterStamp(first, "c", 5, 6, false),
+        }], [two])).HasSingleItem();
+    }
+
     /// <summary>Invisible failed writes must not multiply the search when a read needs to precede an overlapping write.</summary>
     [Test]
     public async Task OmitsUnobservedAmbiguousWrites()

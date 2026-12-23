@@ -8,8 +8,8 @@ namespace Squirix.E2ETests.Fixtures;
 /// <summary>Searches for a legal sequential register history respecting real-time precedence, independently for each key.</summary>
 internal static class RegisterLinearizability
 {
-    /// <summary>Returns violations after the fast single-writer precheck and an exhaustive memoized search.</summary>
-    /// <param name="writes">Acknowledged and ambiguous writes with unique, increasing positive values per key.</param>
+    /// <summary>Returns violations after the per-writer precheck and an exhaustive memoized search.</summary>
+    /// <param name="writes">Acknowledged and ambiguous writes with unique positive values per key, increasing per writer.</param>
     /// <param name="reads">Successful reads; zero denotes the initial state.</param>
     /// <param name="cancellationToken">Cancels the search without reporting a verdict.</param>
     /// <returns>One or more violations, or an empty list only when a legal order exists for every key.</returns>

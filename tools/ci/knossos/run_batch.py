@@ -156,6 +156,27 @@ def handoff(folder, replicas):
     return path, raw
 
 
+def check_contenders(history, target, recovered):
+    writers = set()
+    acknowledged = set()
+    latest = {}
+    values = set()
+    overlap = False
+    rows = sorted((row for row in history["writes"] if row[0] == target), key=lambda row: row[-1][2])
+    for row in rows:
+        client, _, start, end, _ = row[-1]
+        writers.add(client)
+        require(len(writers) <= 2 and row[1] not in values, "unexpected writer or duplicate target value")
+        values.add(row[1])
+        require(latest.get(client, 0) < start, "one writer issued concurrent calls")
+        if any(stop > start for stop in latest.values()):
+            overlap = True
+        latest[client] = end
+        if row[4] and start > recovered:
+            acknowledged.add(client)
+    require(overlap and acknowledged == writers, "missing competing calls or recovery of both writers")
+
+
 def collect(root, replicas, revision, report):
     require(re.fullmatch("[0-9a-f]{40}", revision), "expected full revision SHA")
     report.update(revision=revision, replicas=replicas, schedules={})
@@ -202,6 +223,7 @@ def collect(root, replicas, revision, report):
                     f"{scenario}: no operation on target register during fault at step {index}")
             require({row[0] for row in history["writes"] if row[4] and row[-1][2] > recovered} == set(keys),
                     f"{scenario}: missing acknowledged writes after recovery at step {index}")
+            check_contenders(history, keys[0], recovered)
             # VerifyRestartAsync visits every endpoint and reads every key on a new cache handle.
             # A final workload read cannot stand in for a missing recovery read.
             tail = history["reads"][-replicas * replicas:]

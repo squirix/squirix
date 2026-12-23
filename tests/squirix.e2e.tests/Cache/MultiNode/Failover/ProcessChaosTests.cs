@@ -85,6 +85,8 @@ public sealed class ProcessChaosTests
         var ranges = await ReadRangesAsync(control, endpoints, cancellationToken);
         await using var writer = await ConnectAsync(endpoints, cancellationToken);
         await using var reader = await ConnectAsync(endpoints, cancellationToken);
+        await using var contender = await ConnectAsync(endpoints, cancellationToken);
+        var competingCache = await contender.GetCacheAsync<long>("process-chaos", cancellationToken);
         var writeCache = await writer.GetCacheAsync<long>("process-chaos", cancellationToken);
         var readCache = await reader.GetCacheAsync<long>("process-chaos", cancellationToken);
         var histories = new List<(RegisterHistory History, string[] Keys, string Path)>();
@@ -92,7 +94,7 @@ public sealed class ProcessChaosTests
         {
             var prefix = Path.Join(control, step.ToString(CultureInfo.InvariantCulture));
             var keys = ProcessRegisterKeys.KeysForStep(ranges, step);
-            var workload = RegisterWorkload.Capture(writeCache, readCache, keys);
+            var workload = RegisterWorkload.Capture(writeCache, readCache, keys, competingCache);
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             long recoveredAt;
             var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
