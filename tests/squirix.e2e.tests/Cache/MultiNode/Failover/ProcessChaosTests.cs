@@ -106,7 +106,7 @@ public sealed class ProcessChaosTests
                     await WaitForProgressAsync(workload.History, running, control, cancellationToken);
                     await File.WriteAllTextAsync(prefix + ".ready", "ready", cancellationToken);
                     var probeKey = step == probeStep ? ProcessRegisterKeys.KeysForStep(ranges, steps + 1)[0] : null;
-                    await WaitForFaultRecoveryAsync(prefix, writeCache, probeKey, cancellationToken);
+                    await WaitForFaultRecoveryAsync(prefix, workload.History, writeCache, probeKey, cancellationToken);
                     recoveredAt = Stopwatch.GetTimestamp();
                     await WaitForRecoveredWritesAsync(workload.History, keys, recoveredAt, running, control, cancellationToken);
                 }
@@ -314,8 +314,10 @@ public sealed class ProcessChaosTests
             await restartedCache.SetAsync(key, 1L, cancellationToken: cancellationToken);
     }
 
-    private static async Task WaitForFaultRecoveryAsync(string prefix, ICache<long> cache, string? probeKey, CancellationToken cancellationToken)
+    private static async Task WaitForFaultRecoveryAsync(string prefix, RegisterHistory history, ICache<long> cache, string? probeKey, CancellationToken cancellationToken)
     {
+        await WaitForFileAsync(prefix + ".active", cancellationToken);
+        var active = history.EventCount;
         if (probeKey != null)
         {
             await WaitForFileAsync(prefix + ".probe-start", cancellationToken);
@@ -326,7 +328,13 @@ public sealed class ProcessChaosTests
             await File.WriteAllTextAsync(prefix + ".probe-done", "done", cancellationToken);
         }
 
+        // The controller keeps the fault active until it sees the complete observation.
+        await WaitForFileAsync(prefix + ".closing", cancellationToken);
+        var closing = history.EventCount;
+        await File.WriteAllTextAsync(prefix + ".pending", JsonSerializer.Serialize(new { active, closing }), cancellationToken);
+        File.Move(prefix + ".pending", prefix + ".overlap");
         await WaitForFileAsync(prefix + ".done", cancellationToken);
+        await File.WriteAllTextAsync(prefix + ".recovered", history.EventCount.ToString(CultureInfo.InvariantCulture), cancellationToken);
     }
 
     private static async Task WaitForFileAsync(string path, CancellationToken cancellationToken)

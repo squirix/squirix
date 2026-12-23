@@ -31,7 +31,7 @@ def schedule(run, replicas, revision, scenario):
     require(len(plan) == len(required) and {item["kind"] for item in plan} == required,
             f"{scenario}: incomplete fault plan")
     events = run["events"]
-    phases = ("fault-start", "fault-active", "healed")
+    phases = ("fault-start", "fault-active", "fault-window", "healed")
     milestones = ("register-writers-stopped", "all-nodes-stopped", "register-effects-captured", "full-cluster-restart", "passed")
     observed = [e for e in events if e["event"] in phases + milestones + ("founders-ready",)]
     require([e["event"] for e in observed] == ["founders-ready"] + list(phases) * len(plan) + list(milestones)
@@ -43,13 +43,14 @@ def schedule(run, replicas, revision, scenario):
         require(all(type(n) is int for n in nodes) and sorted(nodes) == list(range(replicas)),
                 f"{scenario}: invalid node order at step {i}")
         # TargetLeaderAsync moves the observed leader to the front for these three faults.
-        for event in observed[1+3*i:4+3*i]:
+        start = 1 + len(phases) * i
+        for event in observed[start:start+len(phases)]:
             target = nodes
             if kind in EXITS or kind == "pause":
                 leader = event["leader_before"]["node"]
                 require(type(leader) is int and leader in nodes, "invalid leader before fault")
                 target = [leader] + [n for n in nodes if n != leader]
-            require(event["kind"] == kind and event["nodes"] == target == observed[1+3*i]["nodes"]
+            require(event["kind"] == kind and event["nodes"] == target == observed[start]["nodes"]
                     and all(type(n) is int for n in event["nodes"]),
                     f"{scenario}: observed fault differs from schedule at step {i}")
     return plan
@@ -177,6 +178,7 @@ def collect(root, replicas, revision, report):
         manifest = parse((control / "register-groups.json").read_bytes())
         groups = manifest["groups"]
         effects = parse((control / "register-effects.json").read_bytes())
+        windows = [event["window"] for event in run["events"] if event["event"] == "fault-window"]
         writes, records, declared = [], [], set()
         for index, path in enumerate(paths):
             raw = path.read_bytes()
@@ -188,6 +190,18 @@ def collect(root, replicas, revision, report):
             require(history["namespace"] == "process-chaos" and len(keys) == replicas and
                     all(key.startswith(f"step-{index}-{i}:") for i, key in enumerate(keys)),
                     f"{scenario}: unexpected register set at step {index}")
+            window = windows[index]
+            recovered = parse((control / f"{index}.recovered").read_bytes())
+            active, closing = window["active"], window["closing"]
+            require(all(type(n) is int for n in (active, closing, recovered))
+                    and 0 < active <= closing <= recovered < history["eventCount"],
+                    f"{scenario}: invalid fault window at step {index}")
+            # Ordinals count observed endpoints. A pending call may span the whole window.
+            require(any(row[0] == keys[0] and row[-1][2] <= closing and row[-1][3] > active
+                        for table in ("writes", "reads", "failedReadCalls") for row in history[table]),
+                    f"{scenario}: no operation on target register during fault at step {index}")
+            require({row[0] for row in history["writes"] if row[4] and row[-1][2] > recovered} == set(keys),
+                    f"{scenario}: missing acknowledged writes after recovery at step {index}")
             # VerifyRestartAsync visits every endpoint and reads every key on a new cache handle.
             # A final workload read cannot stand in for a missing recovery read.
             tail = history["reads"][-replicas * replicas:]

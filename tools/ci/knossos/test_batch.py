@@ -45,10 +45,12 @@ def fixture(root, replicas):
         events = [dict(event="founders-ready")]
         effects, groups = [], {}
         for step, item in enumerate(plan):
-            for phase in ("fault-start", "fault-active", "healed"):
+            for phase in ("fault-start", "fault-active", "fault-window", "healed"):
                 event = dict(item, event=phase)
                 if item["kind"] in EXITS or item["kind"] == "pause":
                     event.update(leader_before={"node": 1}, nodes=[1, 0, *nodes[2:]])
+                if phase == "fault-window":
+                    event["window"] = dict(active=4*replicas, closing=4*replicas+2)
                 events.append(event)
             keys = [f"step-{step}-{i}:{{key}}" for i in nodes]
             identity = index * 10 + step
@@ -56,13 +58,17 @@ def fixture(root, replicas):
             for key in keys:
                 add(history, key, identity, 1, write=True)
                 add(history, key, identity, 10)
+            add(history, keys[0], identity, 10)
+            save(root / folder / "control" / f"{step}.recovered", history["eventCount"])
+            for key in keys:
+                add(history, key, identity, 1, write=True, value=2)
             for i in nodes:
                 for key in keys:
-                    add(history, key, identity, i+2)
+                    add(history, key, identity, i+2, value=2)
             save(root / folder / "control" / f"{step}.history.json", history)
             for i, row in enumerate(history["writes"]):
-                groups[row[0]] = f"group-{i}"
-                effects.append(dict(Group=groups[row[0]], Index=step+1, Term=1, Operation=row[-1][1],
+                groups[row[0]] = f"group-{i % replicas}"
+                effects.append(dict(Group=groups[row[0]], Index=2*step+row[1], Term=1, Operation=row[-1][1],
                                     Key=row[0], Value=row[1], Receipt="0100000000"))
         save(root / folder / "control/register-groups.json", dict(groups=groups, probe=f"step-{len(plan)+1}-0:probe"))
         save(root / folder / "control/register-effects.json", effects)
@@ -133,6 +139,10 @@ class BatchTests(unittest.TestCase):
             ("run/run.json", lambda r: r["events"].pop(0)),
             ("run/run.json", lambda r: r["events"].pop(-3)),
             ("run/run.json", lambda r: r["events"][1].update(nodes=[1, 1, 2])),
+            ("run/run.json", lambda r: r["events"][3]["window"].update(closing=12)),
+            ("run/run.json", lambda r: r["events"][3]["window"].update(active=4, closing=8)),
+            ("run/run.json", lambda r: r["events"][3]["window"].update(closing=15)),
+            ("run/control/1.history.json", lambda r: r["writes"][3].__setitem__(4, False)),
             ("run/control/1.history.json", lambda r: r["reads"].pop()),
             ("dynamic-handoff/5-replicas-handoff.before-restart.history.json", lambda r: r["writes"][0].__setitem__(1, 42)),
             ("dynamic-handoff/3-replicas-handoff.history.json", lambda r: r["reads"].pop()),

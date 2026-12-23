@@ -114,6 +114,7 @@ internal sealed class ChaosCluster
             await this.faults.FaultAsync(kind, nodes).ConfigureAwait(false);
             await this.session.RecordAsync("fault-active", record).ConfigureAwait(false);
             var active = Stopwatch.GetTimestamp();
+            await this.session.SignalAsync($"{index}.active", "active").ConfigureAwait(false);
             if (this.session.DnsLoss)
                 await this.faults.RequireWithdrawnAsync(nodes[0]).ConfigureAwait(false);
 
@@ -147,6 +148,13 @@ internal sealed class ChaosCluster
             if (remaining > TimeSpan.Zero)
                 await this.session.SleepAsync(remaining).ConfigureAwait(false);
 
+            await this.session.SignalAsync($"{index}.closing", "closing").ConfigureAwait(false);
+            await this.WaitForControlAsync($"{index}.overlap").ConfigureAwait(false);
+            var path = Path.Join(this.session.ControlDirectory, $"{index}.overlap");
+            var observation = await File.ReadAllTextAsync(path, this.session.Cancellation).ConfigureAwait(false);
+            var witness = record.DeepClone().AsObject();
+            witness["window"] = JsonNode.Parse(observation);
+            await this.session.RecordAsync("fault-window", witness).ConfigureAwait(false);
             await this.faults.HealAsync(kind, nodes[0]).ConfigureAwait(false);
             await this.session.RecordAsync("healed", record).ConfigureAwait(false);
             await this.session.SleepAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
