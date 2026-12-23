@@ -175,9 +175,12 @@ public sealed class DynamicWholeBalanceTests
         DynamicProcessNode[] nodes = [.. cluster.Nodes, candidate];
         ServerProcess[] processes = [.. cluster.Processes, joined];
         var authority = await VerifyLiveAuthorityAsync(nodes, processes, initial, revision, token);
+        _ = await Assert.That(JsonNode.DeepEquals(authority["voters"], voters)).IsTrue();
+        _ = await Assert.That(authority["movedHashes"]!.GetValue<string>()).IsEqualTo(moved.ToString(CultureInfo.InvariantCulture));
+        _ = await Assert.That(authority["ownership"]!.AsArray().Count).IsEqualTo(ranges);
         await VerifyDataAsync(joined.Uri, keys, populated, token);
         var freshKeys = await VerifyFreshOperationsAsync(joined.Uri, replicas + 1, "before-restart", token);
-        var recovered = await VerifyColdRestartAsync((directory, clusterId, nodes, processes), initial, authority, keys, populated, token);
+        var recovered = await VerifyColdRestartAsync((directory, clusterId, nodes, processes), initial, authority, freshKeys, keys, populated, token);
         var summary = new JsonObject
         {
             ["replicas"] = replicas,
@@ -185,7 +188,7 @@ public sealed class DynamicWholeBalanceTests
             ["confirmedKeys"] = populated ? keys.Length : 0,
             ["groups"] = replicas + 1,
             ["voters"] = voters,
-            ["revision"] = revision,
+            ["revision"] = authority["revision"]!.GetValue<ulong>(),
             ["hashesPerGroup"] = smallest.ToString(CultureInfo.InvariantCulture),
             ["movedHashes"] = moved.ToString(CultureInfo.InvariantCulture),
             ["ranges"] = ranges,
@@ -293,6 +296,7 @@ public sealed class DynamicWholeBalanceTests
         (string Directory, Guid Cluster, DynamicProcessNode[] Nodes, ServerProcess[] Processes) cluster,
         DynamicTopologyProbe.InitialMap initial,
         JsonObject authority,
+        JsonObject deletedKeys,
         string[] keys,
         bool populated,
         CancellationToken token)
@@ -316,12 +320,13 @@ public sealed class DynamicWholeBalanceTests
             _ = await Assert.That(JsonNode.DeepEquals(restored["voters"], authority["voters"])).IsTrue();
             restoredAuthority = true;
             await VerifyDataAsync(cluster.Nodes[^1].Uri, keys, populated, token);
-            var freshKeys = await VerifyFreshOperationsAsync(cluster.Nodes[^1].Uri, starts.Length, "after-restart", token);
+            var freshKeys = await VerifyFreshOperationsAsync(cluster.Nodes[^1].Uri, starts.Length, "after-restart", token, deletedKeys);
             return new JsonObject
             {
                 ["seedless"] = true,
                 ["startedNodes"] = starts.Length,
                 ["readbackKeys"] = keys.Length,
+                ["verifiedDeletions"] = deletedKeys.Count,
                 ["authority"] = restored,
                 ["freshOperationsGroups"] = freshKeys.Count,
                 ["freshKeys"] = freshKeys,
@@ -358,7 +363,7 @@ public sealed class DynamicWholeBalanceTests
         }
     }
 
-    private static async Task<JsonObject> VerifyFreshOperationsAsync(Uri endpoint, int groups, string phase, CancellationToken token)
+    private static async Task<JsonObject> VerifyFreshOperationsAsync(Uri endpoint, int groups, string phase, CancellationToken token, JsonObject? deletedKeys = null)
     {
         var keys = await DynamicTopologyProbe.ReadGroupKeysAsync(endpoint, groups, token, prefix: phase + "-");
         var verified = new JsonObject();
@@ -366,6 +371,13 @@ public sealed class DynamicWholeBalanceTests
         var cache = await client.GetCacheAsync<string>("dynamic-balance", token);
         foreach (var (group, fresh) in keys)
         {
+            if (deletedKeys != null)
+            {
+                var deleted = deletedKeys[group]!.GetValue<string>();
+                _ = await Assert.That((await cache.GetValueAsync(deleted, token)).Found).IsFalse()
+                    .Because($"Key {deleted} in group {group} must remain deleted after cold recovery.");
+            }
+
             var owner = await DynamicTopologyProbe.ReadOwnershipAsync(endpoint, fresh, 0, token);
             _ = await Assert.That(owner.GroupId).IsEqualTo(group);
             await cache.SetAsync(fresh, "created", cancellationToken: token);

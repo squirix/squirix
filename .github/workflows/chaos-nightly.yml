@@ -658,13 +658,39 @@ jobs:
                     --minimum-expected-tests 1 --zero-tests-policy strict `
                     --results-directory TestResults --report-trx --report-trx-filename dynamic-whole-balance.trx
 
+            - name: Verify balance report
+              shell: pwsh
+              env:
+                  RF: ${{ matrix.replicas }}
+                  WORKLOAD: ${{ matrix.workload }}
+                  CASE_NAME: ${{ matrix.filter }}
+              run: |
+                  [xml]$trx = Get-Content -Raw TestResults/dynamic-whole-balance.trx
+                  $cases = @($trx.TestRun.Results.UnitTestResult)
+                  if ($cases.Count -ne 1 -or $cases[0].testName -cne $env:CASE_NAME -or $cases[0].outcome -cne 'Passed') {
+                      throw 'Expected exactly one successful balance case matching the matrix.'
+                  }
+                  $path = Join-Path $env:SQUIRIX_DYNAMIC_TEST_RESULTS "rf$env:RF-$env:WORKLOAD-whole-balance.json"
+                  $balance = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
+                  $groups = [int]$env:RF + 1
+                  $confirmed = if ($env:WORKLOAD -eq 'empty') { 0 } else { 16384 }
+                  if ($balance.replicas -ne [int]$env:RF -or $balance.workload -cne $env:WORKLOAD -or
+                      $balance.groups -ne $groups -or $balance.confirmedKeys -ne $confirmed -or
+                      $balance.revision -le 0 -or $balance.revision -ne $balance.authority.revision -or
+                      $balance.restart.authority.revision -lt $balance.revision -or
+                      $balance.restart.seedless -isnot [bool] -or !$balance.restart.seedless -or
+                      $balance.restart.startedNodes -ne $groups -or $balance.restart.readbackKeys -ne 16384 -or
+                      $balance.restart.verifiedDeletions -ne $groups -or $balance.restart.freshOperationsGroups -ne $groups) {
+                      throw "Incomplete expansion or cold recovery evidence in $path."
+                  }
+
             - name: Upload balance results
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
               with:
                   name: dynamic-cluster-balance-rf${{ matrix.replicas }}-${{ matrix.workload }}-attempt-${{ github.run_attempt }}
                   retention-days: 30
-                  if-no-files-found: warn
+                  if-no-files-found: error
                   path: TestResults/
 
     process-chaos:
