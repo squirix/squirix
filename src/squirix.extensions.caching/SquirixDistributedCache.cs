@@ -201,7 +201,7 @@ public sealed class SquirixDistributedCache : IDistributedCache, IDisposable, IA
         {
             if (endpoint is not { IsAbsoluteUri: true } || endpoint.Scheme is not ("https" or "tcp") || endpoint.Port < 1)
                 throw new ArgumentException("Squirix endpoints must be absolute TCP or HTTPS URIs with a port.", nameof(options));
-            if (options.ClientOptions.ClusterRoutingEnabled && endpoint.Scheme != Uri.UriSchemeHttps)
+            if (options.ClientOptions.ClusterRoutingEnabled && !string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal))
                 throw new ArgumentException("Native cluster discovery requires HTTPS endpoints.", nameof(options));
         }
 
