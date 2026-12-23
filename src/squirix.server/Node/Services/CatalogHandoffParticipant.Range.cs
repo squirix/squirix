@@ -63,6 +63,18 @@ internal sealed partial class CatalogHandoffParticipant
         var action = request.Action;
         if (request.Action == RangePeerAction.Append)
         {
+            // Reject mixed proofs before proposing an activation. An exact retry can refer
+            // only to the local activation, never to a position supplied by the caller.
+            if (request.Record is { Step: RangeTransferStep.Activate } activation)
+            {
+                if (record is not { Step: RangeTransferStep.Seal or RangeTransferStep.Activate })
+                    return null;
+
+                var proposal = record.Step == RangeTransferStep.Activate ? activation with { Position = record.Position } : activation;
+                if (!RangeHandoffProof.Matches(reservation, proposal, true))
+                    return null;
+            }
+
             // A staged chunk is replayable. Never delay the decision, activation or cleanup behind the data lane.
             var staging = request.Record!.Step == RangeTransferStep.Chunk ? leader.Applier.RangeParticipant as RangeParticipant : null;
             using var stage = staging?.Work.TryStage();
