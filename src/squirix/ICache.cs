@@ -154,11 +154,11 @@ public interface ICache<T>
     Task<IReadOnlyList<CacheBatchItemResult<CacheValueResult<T>>>> GetManyAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException("This cache does not support batches.");
 
-    /// <summary>Atomically removes keys in one Redis slot from a dynamic cluster.</summary>
+    /// <summary>Atomically removes keys in one stable routing interval from a dynamic cluster.</summary>
     /// <param name="keys">One through 32 keys. Duplicate keys are counted once.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The number of existing keys removed by the operation.</returns>
-    /// <remarks>A cross-slot request or a same-slot request spanning owners is rejected before any writes occur.</remarks>
+    /// <remarks>A request spanning routing intervals or owners is rejected before any writes occur.</remarks>
     /// <exception cref="CommitOutcomeUnknownException">The deletion might have committed without a confirmed reply.</exception>
     /// <exception cref="NotSupportedException">This cache implementation does not support atomic multi-key removals.</exception>
     Task<int> RemoveManyAtomicAsync(IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
@@ -170,7 +170,7 @@ public interface ICache<T>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Keys and an optional continuation.</returns>
     /// <remarks>
-    /// The scan uses a single committed routing revision and pauses while a slot transfer is active.
+    /// The scan uses a single committed routing revision and pauses while a range transfer is active.
     /// A stale continuation fails with <see cref="Transport.CacheTransportStatusCode.FailedPrecondition" />.
     /// Concurrent mutations can affect which keys are observed. A nonterminal page may be empty.
     /// </remarks>
