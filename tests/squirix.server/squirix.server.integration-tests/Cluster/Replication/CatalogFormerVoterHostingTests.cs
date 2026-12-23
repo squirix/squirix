@@ -54,8 +54,12 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
+            var starts = new Task<ServerApplication>[hosts.Length];
             for (var index = 0; index < hosts.Length; index++)
-                hosts[index] = (await StartAsync(index, null), nodes[index].Uri);
+                starts[index] = StartAsync(index, null);
+            var started = await VoterHost.StartVotersAsync(starts);
+            for (var index = 0; index < hosts.Length; index++)
+                hosts[index] = (started[index], nodes[index].Uri);
             await ExerciseAsync(hosts, (nodes[^2], applicant), peers, StartAsync, token);
         }
         finally
@@ -79,8 +83,16 @@ public sealed class CatalogFormerVoterHostingTests : NodeIntegrationTestBase
                 token,
                 settings == null ? null : (settings, genesis.ClusterId),
                 (null, null, null, ManualWorker.Suppress<CatalogHandoffWorker>, null));
-            _ = await Assert.That(app.Services.Require<CatalogHostState>().LocalNodeId).IsEqualTo(nodes[index].NodeId);
-            return app;
+            try
+            {
+                _ = await Assert.That(app.Services.Require<CatalogHostState>().LocalNodeId).IsEqualTo(nodes[index].NodeId);
+                return app;
+            }
+            catch
+            {
+                await app.DisposeAsync();
+                throw;
+            }
         }
     }
 

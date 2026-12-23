@@ -46,8 +46,11 @@ public sealed class CatalogLearnerHostingTests : NodeIntegrationTestBase
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(genesis, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var a = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token, configuration: (null, null, null, network.Bind("n1", install.Bind)));
-            await using var b = await CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token, configuration: (null, null, null, network.Bind("n2", install.Bind)));
+            var started = await CatalogElectionHostingTests.VoterHost.StartVotersAsync(
+                CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(volumes, "a"), token, configuration: (null, null, null, network.Bind("n1", install.Bind))),
+                CatalogElectionHostingTests.StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(volumes, "b"), token, configuration: (null, null, null, network.Bind("n2", install.Bind))));
+            await using var a = started[0];
+            await using var b = started[1];
             var originals = (First: a, Second: b);
             var endpoints = (First: nodes[0].Uri, Second: nodes[1].Uri);
             var catalog = a.Services.Require<CatalogHostState>();

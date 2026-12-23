@@ -91,7 +91,7 @@ public sealed class ScratchPressureTests
     }
 
     /// <summary>A cache overwrite proceeds after overlapping scratch compaction releases quota.</summary>
-    /// <exception cref="TimeoutException">Thrown when the candidate copy is not released.</exception>
+    /// <exception cref="TimeoutException">The compactor did not reach the copy barrier or was not released.</exception>
     [Test]
     public async Task OverwriteWaitsForQuotaReclamation()
     {
@@ -110,17 +110,18 @@ public sealed class ScratchPressureTests
         var before = store.AllocatedBackingBytes;
         _ = await Assert.That(before).IsGreaterThan(budget - (128L << 20));
         using var release = new ManualResetEventSlim();
-        var copying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var copying = new ManualResetEventSlim();
         var timeout = TimeSpan.FromSeconds(10);
         segment.BeforeScratchCandidateWrite = HoldCandidate;
-        var write = Task.Factory.StartNew(
-            () => cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("replacement")), CancellationToken.None),
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default);
+        var started = Environment.TickCount64;
+        var write = Task.Factory.StartNew(Overwrite, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        bool pending;
         try
         {
-            await copying.Task.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
+            // Both workers have dedicated threads. Do not queue the release behind unrelated pool work.
+            if (!copying.Wait(timeout, CancellationToken.None))
+                throw new TimeoutException("The scratch compactor did not reach the candidate write.");
+            pending = !write.IsCompleted;
         }
         finally
         {
@@ -128,13 +129,27 @@ public sealed class ScratchPressureTests
             await write.WaitAsync(timeout, TimeProvider.System, CancellationToken.None);
         }
 
+        _ = await Assert.That(pending).IsTrue();
         _ = await Assert.That(store.AllocatedBackingBytes).IsLessThan(before);
         _ = await Assert.That(cache.GetValue(key, CancellationToken.None).Value.Memory.Span.SequenceEqual("replacement"u8)).IsTrue();
         return;
 
+        void Overwrite()
+        {
+            try
+            {
+                cache.Set(key, new SlotEntry<SlotValue>(SlotValue.FromText("replacement")), CancellationToken.None);
+            }
+            catch (PressureException error)
+            {
+                Console.WriteLine($"Overwrite refused after {Environment.TickCount64 - started} ms: limit={error.BackingWriteLimit}, allocated={store.AllocatedBackingBytes}, published={store.BackingBytes}, released={release.IsSet}");
+                throw;
+            }
+        }
+
         void HoldCandidate()
         {
-            _ = copying.TrySetResult();
+            copying.Set();
             if (!release.Wait(timeout, CancellationToken.None))
                 throw new TimeoutException("The scratch compaction candidate was not released.");
         }

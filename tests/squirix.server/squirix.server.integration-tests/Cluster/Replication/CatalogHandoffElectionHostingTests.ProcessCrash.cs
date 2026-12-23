@@ -67,6 +67,15 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await RecoverAsync(directory, observed, token);
             }
 
+            internal static async Task VerifyElectionBeforeReserveAsync((ServerApplication App, Uri Address)[] hosts, ReplicaNetworkFaults network, CancellationToken token)
+            {
+                var (leader, _, id) = await DecideAsync(hosts, true, token, network);
+                await CursorHandoff.AdvanceToAsync(leader, id, CursorHandoff.CursorCut.Released, token);
+                var view = leader.App.Services.Require<CatalogHostState>().Current!;
+                _ = await Assert.That(Decision(view).Released).IsGreaterThan(0UL);
+                await VerifyValueAsync(leader.Address, Primary, "catalog-ready", token);
+            }
+
             private static async Task RunChildAsync(string root, string scenario, CancellationToken token)
             {
                 var nodes = new ClusterNode[Width];
@@ -118,7 +127,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                     : throw new InvalidDataException("Missing authoritative range.");
 
             private static async Task<(Authority Metadata, Authority Target, RangeTransferIdentity Id)> DecideAsync(
-                (ServerApplication App, Uri Address)[] hosts, bool second, CancellationToken token)
+                (ServerApplication App, Uri Address)[] hosts, bool second, CancellationToken token, ReplicaNetworkFaults? election = null)
             {
                 var metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token, TimeSpan.FromSeconds(35));
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
@@ -132,12 +141,58 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 if (second)
                     await PutAsync(pair.Source, KeyInRange(in parent, "second"), "second-confirmed", token);
 
-                var id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
+                if (election != null)
+                    await ElectSuccessorAsync(hosts, metadata, election, token);
+
+                // The data quorum and catalog quorum can elect independently while the writes are in flight.
+                metadata = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, null, token);
+                await WaitForCatalogAsync(metadata, initial.Revision, token);
+                catalog = metadata.App.Services.Require<CatalogHostState>();
+                var current = catalog.Current!;
+                _ = await Assert.That(Resolve(current, Primary).Parent).IsEqualTo(parent);
+                foreach (var group in new[] { parent.Owner, target })
+                {
+                    var configuration = RangeDecisionLedger.Configuration(initial, group);
+                    _ = await Assert.That(configuration).IsGreaterThan(0UL);
+                    _ = await Assert.That(RangeDecisionLedger.Configuration(current, group)).IsEqualTo(configuration);
+                }
+
+                RangeTransferIdentity id;
+                try
+                {
+                    id = await CursorHandoff.ReserveRangeAsync(metadata, parent, target, Guid.NewGuid(), null, null, token);
+                }
+                catch (ServerCallException error)
+                {
+                    var details = await CatalogElectionDiagnostics.DescribeAsync(hosts, CatalogLogCommand.GroupId, null, token);
+                    throw new InvalidOperationException(
+                        $"Reservation failed on {catalog.LocalNodeId}, selected term={metadata.Term}, initial revision={initial.Revision}. {details}", error);
+                }
+
                 await CursorHandoff.AdvanceToAsync(metadata, id, CursorHandoff.CursorCut.Decided, token);
                 var decided = catalog.Current!;
                 _ = await Assert.That(Decision(decided).Published).IsEqualTo(0UL);
                 await CreateRace.WaitForViewsAsync(pair, decided.Revision, token);
                 return (metadata, pair.Target, id);
+            }
+
+            private static async Task ElectSuccessorAsync(
+                (ServerApplication App, Uri Address)[] hosts, Authority incumbent, ReplicaNetworkFaults network, CancellationToken token)
+            {
+                var (successor, address) = Array.Find(hosts, host => host.App != incumbent.App);
+                var candidate = successor.Services.Require<CatalogHostState>().LocalNodeId;
+                network.AdmitOnlyCandidate(CatalogLogCommand.GroupId, candidate);
+                try
+                {
+                    incumbent.Committer.Election!.Voting.YieldLeadership(incumbent.Term);
+                    var elected = await FindLeaderAsync(hosts, CatalogLogCommand.GroupId, incumbent.App, token);
+                    _ = await Assert.That(elected.Address).IsEqualTo(address);
+                    _ = await Assert.That(elected.Term).IsGreaterThan(incumbent.Term);
+                }
+                finally
+                {
+                    network.RestoreCandidates();
+                }
             }
 
             private static async Task PutAsync(Authority endpoint, string key, string value, CancellationToken token)

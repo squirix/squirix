@@ -52,22 +52,19 @@ public sealed partial class CatalogHandoffElectionHostingTests
     {
         internal static partial class RangeRestart
         {
-            internal static async Task RunSingleAsync(int replicas, bool applying, string scenario, CancellationToken token)
-            {
-                if (Environment.GetEnvironmentVariable(ChildRoot) is { Length: > 0 } root)
-                {
-                    await RunSealerAsync(root, replicas, applying, token);
-                    return;
-                }
+            internal static Task RunSingleAsync(int replicas, bool applying, string scenario, CancellationToken token) =>
+                Environment.GetEnvironmentVariable(ChildRoot) is { Length: > 0 } root
+                    ? RunSealerAsync(root, replicas, applying, token)
+                    : RunSingleParentAsync(replicas, applying, scenario, token);
 
+            private static async Task RunSingleParentAsync(int replicas, bool applying, string scenario, CancellationToken token)
+            {
                 using var directory = new TempDirectory("single-sealer");
                 var nodes = Handoff.CreateNodes(replicas);
-
                 ClusterIdentity? identity = null;
                 var peers = ClusterIdentity.CreatePeers(nodes, ref identity);
                 using var owned = identity!;
                 var voters = Handoff.CreateVoters(peers, replicas);
-
                 var manifest = RangeHostingManifest.Create(Guid.NewGuid(), [.. voters.AsSpan(0, 3)], replicas, [.. voters.AsSpan(3)]);
                 var path = Path.Join(directory, "genesis.json");
                 await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
@@ -77,20 +74,23 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 await File.WriteAllTextAsync(Path.Join(directory, "ca.pem"), anchor.ExportCertificatePem(), token);
                 await File.WriteAllBytesAsync(Path.Join(directory, "voter.pfx"), SharedClusterCertificates.GetNodePfx(victim.NodeId), token);
                 var hosts = new (ServerApplication App, Uri Address)[replicas];
-                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, null, false));
+                var network = new ReplicaNetworkFaults();
+                var control = new CursorHosts((owned, nodes, peers), (path, directory), (hosts, voters, network, false));
                 var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 DelayWorkers(control, resume.Task, null);
+                var target = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
                 try
                 {
+                    // The child must win a real election before it can seal or apply the transfer.
+                    network.AdmitOnlyCandidate(target.ToString("N"), victim.NodeId);
                     var live = await StartSurvivorsAsync(hosts, control, victimIndex, token);
                     owned.ReleaseHeldInternalPort(victim.NodeId);
                     ListenPortPool.IntegrationTests.ReleasePort(victim.Uri.Port);
-                    var target = RangeGroupAllocation.InitialGroupId(manifest.ClusterId, victimIndex);
                     var observed = await KillAfterAckAsync(
                         directory,
                         scenario,
                         token,
-                        () => DecideSingleAsync(live, target, token),
+                        () => DecideSingleAsync(live, target, network, token),
                         applying ? resume.SetResult : null);
                     _ = await Assert.That(observed.Loss!.Voter).IsEqualTo(victim.NodeId);
                     _ = await Assert.That(Decision(observed.View).Change.Successors[0].Owner).IsEqualTo(target);
@@ -111,6 +111,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 }
                 finally
                 {
+                    network.RestoreCandidates();
                     await CloseAsync(hosts);
                 }
             }
@@ -132,8 +133,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
                 return live;
             }
 
-            private static async Task DecideSingleAsync((ServerApplication App, Uri Address)[] live, Guid target, CancellationToken token)
+            private static async Task DecideSingleAsync((ServerApplication App, Uri Address)[] live, Guid target, ReplicaNetworkFaults network, CancellationToken token)
             {
+                // The child signalled ready. All candidates are eligible before any writes or range reservation.
+                network.RestoreCandidates();
                 var metadata = await FindLeaderAsync(live, CatalogLogCommand.GroupId, null, token);
                 var catalog = metadata.App.Services.Require<CatalogHostState>();
                 await catalog.WaitUntilAsync(static state => state.Current?.Ranges is { Revision: > 0 }, token);

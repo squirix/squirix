@@ -51,9 +51,13 @@ public sealed class CatalogMetadataReplacementHostingTests : NodeIntegrationTest
         try
         {
             await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(manifest, CatalogGenesisJsonContext.Default.GenesisManifest), token);
-            await using var first = await StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, configuration: (null, replacement, null, null));
-            await using var second = await StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, replacement, null, null));
-            await using var third = await StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, replacement, null, null));
+            var started = await VoterHost.StartVotersAsync(
+                StartVoterAsync(owned, (nodes[0], peers), path, Path.Join(root, "a"), token, configuration: (null, replacement, null, null)),
+                StartVoterAsync(owned, (nodes[1], peers), path, Path.Join(root, "b"), token, configuration: (null, replacement, null, null)),
+                StartVoterAsync(owned, (nodes[2], peers), path, Path.Join(root, "c"), token, configuration: (null, replacement, null, null)));
+            await using var first = started[0];
+            await using var second = started[1];
+            await using var third = started[2];
             await first.Services.Require<CatalogHostState>().WaitUntilAsync(
                 static catalog => catalog.Current?.Ranges is { Revision: > 0 }, TimeSpan.FromSeconds(40), TimeProvider.System, token);
             var retired = third.Services.Require<ReplicaGroupRegistry>();

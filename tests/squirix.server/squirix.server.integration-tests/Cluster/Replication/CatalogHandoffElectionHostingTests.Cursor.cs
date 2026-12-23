@@ -195,14 +195,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _schedule = configure;
         }
 
-        internal Task StartAllAsync(CancellationToken token, bool recovering = false)
+        internal async Task StartAllAsync(CancellationToken token, bool recovering = false)
         {
+            using var timing = new StageTiming(recovering ? "recovery" : "startup");
+
             // Await every startup, including on failure, before the fixture disposes any hosts.
             var starts = new Task[_network.Nodes.Length];
             for (var index = 0; index < starts.Length; index++)
                 starts[index] = OpenNodeAsync(index, token, recovering);
 
-            return Task.WhenAll(starts);
+            await Task.WhenAll(starts);
         }
 
         internal Task RestartAsync(Uri endpoint, CancellationToken token) =>
@@ -210,14 +212,16 @@ public sealed partial class CatalogHandoffElectionHostingTests
 
         internal async Task<string[]> StopVotersAsync()
         {
+            using var timing = new StageTiming("stop-all");
             var volumes = new string[_settings.Hosts.Length];
             for (var index = 0; index < _settings.Hosts.Length; index++)
             {
-                await _settings.Hosts[index].App.DisposeAsync();
-                _settings.Hosts[index] = default;
+                if (_settings.Hosts[index].App == null)
+                    throw new InvalidOperationException("A full stop requires all voters to be running.");
                 volumes[index] = Path.Join(_paths.Directory, _network.Nodes[index].NodeId);
             }
 
+            await Handoff.StopHostsAsync(_settings.Hosts);
             return volumes;
         }
 

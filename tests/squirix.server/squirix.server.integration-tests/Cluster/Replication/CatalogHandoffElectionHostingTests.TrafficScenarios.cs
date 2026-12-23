@@ -33,7 +33,19 @@ public sealed partial class CatalogHandoffElectionHostingTests
             Handoff.RunHandoffAsync(default, token, replicas: replicas, probe: GeometryRound.VerifyGeometryAsync);
 
         internal static Task RoundTripAsync(CancellationToken token) =>
-            Handoff.RunHandoffAsync(default, token, probe: Traffic.VerifyAsync);
+            Handoff.RunHandoffAsync(default, token, probe: static (nodes, control, stopping) => Traffic.VerifyAsync(nodes, control, stopping));
+
+        internal static Task LaggingScanAsync(CancellationToken token)
+        {
+            var network = new ReplicaNetworkFaults();
+            return Handoff.RunHandoffAsync(default, token, network, probe: (nodes, control, stopping) => Traffic.VerifyAsync(nodes, control, stopping, network));
+        }
+
+        internal static Task ElectionBeforeReserveAsync(CancellationToken token)
+        {
+            var network = new ReplicaNetworkFaults();
+            return Handoff.RunHandoffAsync(default, token, network, probe: (nodes, _, stopping) => FullRestart.RangeRestart.VerifyElectionBeforeReserveAsync(nodes, network, stopping));
+        }
 
         internal static Task PlanAsync(int payloadKiB, int expected, CancellationToken token) =>
             Handoff.RunHandoffAsync(default, token, probe: (nodes, _, stopping) => Traffic.PlanAsync(nodes, payloadKiB, expected, stopping));

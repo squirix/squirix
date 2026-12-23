@@ -92,7 +92,7 @@ public sealed partial class CatalogHandoffElectionHostingTests
             _ = await Assert.That((tail.Count, tail.More, tail.Through == null)).IsEqualTo((keys.Length - expected, false, true));
         }
 
-        internal static async Task VerifyAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token)
+        internal static async Task VerifyAsync((ServerApplication App, Uri Address)[] nodes, CursorHosts control, CancellationToken token, ReplicaNetworkFaults? lag = null)
         {
             var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             var catalog = metadata.App.Services.Require<CatalogHostState>();
@@ -126,12 +126,51 @@ public sealed partial class CatalogHandoffElectionHostingTests
             var returned = await Handoff.ResumeRangeAsync(nodes, null, reverse, catalog.Current!.Revision, key, token);
             var revision = catalog.Current.Revision;
             await VerifyMovedAsync(returned, parent.Epoch + 2, revision, expected, remove, token);
+            await VerifyRestartAsync(nodes, control, (parent, revision), expected, remove, lag, token);
+        }
+
+        internal static async Task VerifyRestartAsync(
+            (ServerApplication App, Uri Address)[] nodes,
+            CursorHosts control,
+            (RangeRoute Parent, ulong Revision) before,
+            (string Key, string Second, string Absent, string Compare, DateTime Expiry, Guid Cluster) expected,
+            AtomicRemoveRequest remove,
+            ReplicaNetworkFaults? lag,
+            CancellationToken token)
+        {
+            var (parent, revision) = before;
+            var group = parent.Owner.ToString("N");
+            if (lag != null)
+            {
+                _ = lag.Connect("n1", "n2");
+                lag.AdmitOnlyCandidate(group, "n3");
+            }
+
             await control.RestartWithoutGenesisAsync(token);
-            metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
+            var metadata = await FindLeaderAsync(nodes, CatalogLogCommand.GroupId, null, token);
             await WaitForCatalogAsync(metadata, revision, token);
-            var restored = await FindLeaderAsync(nodes, parent.Owner.ToString("N"), null, token);
-            await WaitForCatalogAsync(restored, revision, token);
-            await VerifyMovedAsync(restored, parent.Epoch + 2, metadata.App.Services.Require<CatalogHostState>().Current!.Revision, expected, remove, token);
+            var scan = await ReadScanAtAsync(metadata.Address, expected.Cluster, token);
+            _ = await Assert.That(scan.Revision).IsGreaterThanOrEqualTo(revision);
+            var restored = await FindLeaderAsync(nodes, group, null, token);
+            if (lag != null)
+            {
+                try
+                {
+                    await WaitForCatalogAsync(restored, revision, token);
+                    var pending = ReadScanAtAsync(restored.Address, expected.Cluster, token, scan.Revision, group);
+                    var refusal = await NodeAsyncAssert.ThrowsAsync<ServerCallException>(pending, TimeSpan.FromSeconds(10), TimeProvider.System, token);
+                    _ = await Assert.That((refusal.StatusCode, refusal.Message)).IsEqualTo(
+                        (FrameStatus.Unavailable, ClusterScanContract.CatalogRevisionBehindDetail));
+                }
+                finally
+                {
+                    lag.RestoreCandidates();
+                    lag.Heal();
+                }
+            }
+
+            await WaitForCatalogAsync(restored, scan.Revision, token);
+            await VerifyMovedAsync(restored, parent.Epoch + 2, scan.Revision, expected, remove, token);
         }
 
         internal static async Task CreateAndUpdateAsync(CacheWireClient client, string key, CancellationToken token)
@@ -265,7 +304,20 @@ public sealed partial class CatalogHandoffElectionHostingTests
             await VerifyValueAsync(leader.Address, compare, "updated-" + compare, token);
             _ = await Assert.That(await ReadIsolatedExpiryAsync((leader.Address, leader.App), key, token)).IsEqualTo(expiry);
             using var channel = CreateBinaryChannel(leader.Address);
-            var page = await ReadScanAsync(channel, cluster, token, expectedRevision, leader.Committer.GroupId);
+            var catalog = leader.App.Services.Require<CatalogHostState>();
+            var localRevision = catalog.Current?.Revision;
+            ClusterScanResponse page;
+            try
+            {
+                page = await ReadScanAsync(channel, cluster, token, expectedRevision, leader.Committer.GroupId);
+            }
+            catch (ServerCallException)
+            {
+                var details = await CatalogElectionDiagnostics.DescribeAsync([(leader.App, leader.Address)], leader.Committer.GroupId, null, token);
+                Console.WriteLine($"Scan failed: expected revision={expectedRevision}, local before scan={localRevision}, selected term={leader.Term}. {details}");
+                throw;
+            }
+
             _ = await Assert.That(page.Revision).IsEqualTo(expectedRevision);
             _ = await Assert.That(page.Keys.Contains(key) && page.Keys.Contains(second)).IsTrue();
             _ = await Assert.That(page.Keys.Contains(absent)).IsFalse();
@@ -308,10 +360,10 @@ public sealed partial class CatalogHandoffElectionHostingTests
         }
 
         private static async Task<ClusterScanResponse> ReadScanAtAsync(
-            Uri endpoint, Guid cluster, CancellationToken token, ulong revision = 0)
+            Uri endpoint, Guid cluster, CancellationToken token, ulong revision = 0, string group = "")
         {
             using var channel = CreateBinaryChannel(endpoint);
-            return await ReadScanAsync(channel, cluster, token, revision);
+            return await ReadScanAsync(channel, cluster, token, revision, group);
         }
 
         private static Task<ClusterScanResponse> ReadScanAsync(

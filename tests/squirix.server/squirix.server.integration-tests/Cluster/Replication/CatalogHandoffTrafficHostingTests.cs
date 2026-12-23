@@ -88,6 +88,20 @@ public sealed class CatalogHandoffTrafficHostingTests : NodeIntegrationTestBase
     public Task RangeTrafficSurvivesRoundTrip(CancellationToken token) =>
         TrafficScenarios.RoundTripAsync(token);
 
+    /// <summary>Elect a different metadata leader between the confirmed writes and the reservation.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(120_000)]
+    public Task ReservationFollowsCatalogElection(CancellationToken token) =>
+        TrafficScenarios.ElectionBeforeReserveAsync(token);
+
+    /// <summary>Refuse a scan on a data leader behind the catalog fence, then verify the complete page after catch-up.</summary>
+    /// <param name="token">Test cancellation.</param>
+    [Test]
+    [Timeout(120_000)]
+    public Task RestoredScanRequiresCurrentCatalog(CancellationToken token) =>
+        TrafficScenarios.LaggingScanAsync(token);
+
     /// <summary>Use real encoded values and receipts to locate the first byte-limited frontier.</summary>
     /// <param name="payloadKiB">Encoded entry payload size before framing and receipts.</param>
     /// <param name="expected">Exact number of tuples in the first batch.</param>

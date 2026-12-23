@@ -67,13 +67,14 @@ public sealed partial class CatalogHandoffElectionHostingTests
             return id;
         }
 
-        internal static Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false)
+        internal static async Task AdvanceToAsync(Authority metadata, RangeTransferIdentity id, CursorCut stop, CancellationToken token, bool expectAbort = false)
         {
+            using var timing = new StageTiming($"transfer-{stop}");
             var services = metadata.App.Services;
             var catalog = services.Require<CatalogHostState>();
             var peers = ConnectParticipants(services).RangePeers(catalog, services.Require<ReplicaGroupCommitters>(), null);
             var driver = new RangeHandoffDriver(new RangeBatchScheduler(TimeProvider.System), catalog.LocalNodeId, peers);
-            return catalog.WaitUntilValueAsync(
+            await catalog.WaitUntilValueAsync(
                 async (host, stopping) =>
                 {
                     var state = host.Current!;

@@ -48,40 +48,40 @@ internal sealed class CatalogKeyScan : IClusterKeyScan
         if (!Guid.TryParseExact(request.GroupId, "N", out var group) || request.Limit is 0 or > ClusterScanContract.MaximumPageSize || request.Revision == 0)
             throw new ServerCallException(FrameStatus.InvalidArgument, "Invalid scan page.");
 
-        var current = RequireRevision(request);
+        var current = RequireRevision(_catalog.Current, request);
         if (current.Groups?.HasProof(group) != true || RangeGroupLifecycle.IsRetired(current, group))
             throw new ServerCallException(FrameStatus.InvalidArgument, "Unknown scan data group.");
 
         var leader = _committers.FindAuthorized(request.GroupId) ?? ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.NoLeaderAuthority());
         await leader.ConfirmReadAsync(cancellationToken).ConfigureAwait(false);
         var prefix = await ReadKeysAsync(request, cacheName, leader, cancellationToken).ConfigureAwait(false);
-        _ = RequireRevision(request);
+        _ = RequireRevision(_catalog.Current, request);
         return ReferenceEquals(_committers.FindAuthorized(request.GroupId), leader)
             ? prefix
             : ThrowHelper.Throw<ClusterScanResponse>(ServerOpContract.NoLeaderAuthority());
+    }
+
+    internal static CatalogCheckpoint RequireRevision(CatalogCheckpoint? current, ClusterScanRequest request)
+    {
+        return current switch
+        {
+            null => throw new ServerCallException(FrameStatus.Unavailable, ClusterScanContract.CatalogNotReadyDetail),
+            _ when !Guid.TryParseExact(request.ClusterId, "N", out var cluster) || cluster != current.ClusterId =>
+                throw new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail),
+            { Ranges: not { Revision: > 0 } } => throw new ServerCallException(FrameStatus.Unavailable, ClusterScanContract.CatalogNotReadyDetail),
+            _ when current.Revision < request.Revision => throw new ServerCallException(FrameStatus.Unavailable, ClusterScanContract.CatalogRevisionBehindDetail),
+            _ when request.Revision != 0 && request.Revision != current.Revision =>
+                throw new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail),
+            _ when NativeRangeAuthority.HasPendingChanges(current) => throw new ServerCallException(FrameStatus.Aborted, ClusterScanContract.TransferActiveDetail),
+            _ => current,
+        };
     }
 
     private async ValueTask<ClusterScanResponse> ReadRevisionAsync(ClusterScanRequest request, CancellationToken token)
     {
         var leader = _committers.FindAuthorized(CatalogLogCommand.GroupId) ?? ThrowHelper.Throw<ReplicaGroupCommitter>(ServerOpContract.NoLeaderAuthority());
         await leader.ConfirmReadAsync(token).ConfigureAwait(false);
-        return new ClusterScanResponse { Revision = RequireRevision(request).Revision };
-    }
-
-    private CatalogCheckpoint RequireRevision(ClusterScanRequest request)
-    {
-        var current = _catalog.Current ?? ThrowHelper.Throw<CatalogCheckpoint>(ServerOpContract.NoLeaderAuthority());
-        var revision = request.Revision;
-        var sameCluster = Guid.TryParseExact(request.ClusterId, "N", out var cluster) && cluster == current.ClusterId;
-        var unavailable = current.Revision < revision || current.Ranges is not { Revision: > 0 };
-        return (sameCluster, unavailable, revision == 0 || revision == current.Revision, !NativeRangeAuthority.HasPendingChanges(current)) switch
-        {
-            (false, _, _, _) => ThrowHelper.Throw<CatalogCheckpoint>(new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail)),
-            (true, true, _, _) => ThrowHelper.Throw<CatalogCheckpoint>(ServerOpContract.NoLeaderAuthority()),
-            (true, false, false, _) => ThrowHelper.Throw<CatalogCheckpoint>(new ServerCallException(FrameStatus.FailedPrecondition, ClusterScanContract.RevisionChangedDetail)),
-            (true, false, true, false) => ThrowHelper.Throw<CatalogCheckpoint>(new ServerCallException(FrameStatus.Aborted, ClusterScanContract.TransferActiveDetail)),
-            _ => current,
-        };
+        return new ClusterScanResponse { Revision = RequireRevision(_catalog.Current, request).Revision };
     }
 
     private async ValueTask<ClusterScanResponse> ReadKeysAsync(

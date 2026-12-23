@@ -118,7 +118,7 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
         {
             (CatalogAdmission Admission, RangeRoute Learner, RangeRoute Moved, LargeReplicaImage? Image) admitted;
             var gate = new LearnerProofGate();
-            var voters = await VoterHost.StartPairAsync(
+            var voters = await VoterHost.StartVotersAsync(
                 StartVoterAsync(ownedIdentity, (nodes[0], peers), path, firstDirectory, cancellationToken, configuration: (null, null, null, gate.Bind)),
                 StartVoterAsync(ownedIdentity, (nodes[1], peers), path, secondDirectory, cancellationToken, configuration: (null, null, null, gate.Bind)));
             await using (var first = voters[0])
@@ -374,19 +374,19 @@ public sealed class CatalogElectionHostingTests : NodeIntegrationTestBase
 
     internal static class VoterHost
     {
-        internal static async Task<ServerApplication[]> StartPairAsync(Task<ServerApplication> first, Task<ServerApplication> second)
+        internal static async Task<ServerApplication[]> StartVotersAsync(params Task<ServerApplication>[] starts)
         {
             try
             {
-                return await Task.WhenAll(first, second);
+                return await Task.WhenAll(starts);
             }
             catch
             {
-                // WhenAll settles both starts. Only a successful sibling still owns a live host.
-                if (first.IsCompletedSuccessfully)
-                    await (await first).DisposeAsync();
-                if (second.IsCompletedSuccessfully)
-                    await (await second).DisposeAsync();
+                // WhenAll settles every start before we release the successful siblings.
+                var stops = new Task[starts.Length];
+                for (var i = 0; i < starts.Length; i++)
+                    stops[i] = starts[i].IsCompletedSuccessfully ? (await starts[i]).DisposeAsync().AsTask() : Task.CompletedTask;
+                await Task.WhenAll(stops);
                 throw;
             }
         }
