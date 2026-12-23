@@ -71,12 +71,27 @@ internal static class DynamicMinorityNativeProbe
             await VerifyKeyAsync(channel, hint, cache, key, token).ConfigureAwait(false);
     }
 
+    internal static async Task<string[]> VerifyIsolatedAsync(
+        Uri endpoint, string? credential, string cache, string key, CancellationToken token)
+    {
+        // A single socket endpoint, no SDK rerouting and no stale hint to reject in lieu of checking authority.
+        using var channel = new PublicBinaryChannel(endpoint, credential);
+        var client = new CacheWireClient(channel);
+        var read = new GetValueAsyncRequest { CacheName = cache, Key = key };
+        var write = Write(cache, key, "forbidden-minority-write");
+        return
+        [
+            await VerifyRefusedAsync(client.GetValueAsync(read, cancellationToken: token), token).ConfigureAwait(false),
+            await VerifyRefusedAsync(client.SetEntryAsync(write, cancellationToken: token), token).ConfigureAwait(false),
+        ];
+    }
+
     private static async Task VerifyKeyAsync(PublicBinaryChannel channel, ClusterDirectHint hint, string cache, string key, CancellationToken token)
     {
         var read = new GetValueAsyncRequest { CacheName = cache, Key = key };
         var write = Write(cache, key, "forbidden-minority-write");
-        await VerifyRefusedAsync(SendAsync(channel, in hint, BinaryOperation.GetValue, read, GetValueAsyncResponse.Parser, token), token);
-        await VerifyRefusedAsync(SendAsync(channel, in hint, BinaryOperation.SetEntry, write, SetAsyncResponse.Parser, token), token);
+        _ = await VerifyRefusedAsync(SendAsync(channel, in hint, BinaryOperation.GetValue, read, GetValueAsyncResponse.Parser, token), token);
+        _ = await VerifyRefusedAsync(SendAsync(channel, in hint, BinaryOperation.SetEntry, write, SetAsyncResponse.Parser, token), token);
     }
 
     private static SetEntryAsyncRequest Write(string cache, string key, string value) => new()
@@ -92,7 +107,7 @@ internal static class DynamicMinorityNativeProbe
         where T : WireMessage =>
         channel.ExchangeAsync(BinaryOperation.ClusterCall, new ClusterDirectCall { Operation = operation, Hint = hint, PayloadMessage = request }, response, null, token);
 
-    private static async Task VerifyRefusedAsync(Task attempt, CancellationToken token)
+    private static async Task<string> VerifyRefusedAsync(Task attempt, CancellationToken token)
     {
         try
         {
@@ -100,9 +115,9 @@ internal static class DynamicMinorityNativeProbe
         }
         catch (ServerCallException failure) when (PublicBinaryChannel.IsExplicitRefusal(failure))
         {
-            return;
+            return failure.StatusCode.ToString();
         }
 
-        throw new InvalidOperationException("The stale native route served a request.");
+        throw new InvalidOperationException("A fenced native endpoint served a request.");
     }
 }

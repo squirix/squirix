@@ -114,6 +114,8 @@ internal sealed class ChaosCluster
             await this.faults.FaultAsync(kind, nodes).ConfigureAwait(false);
             await this.session.RecordAsync("fault-active", record).ConfigureAwait(false);
             var active = Stopwatch.GetTimestamp();
+            if (kind == "partition")
+                await this.session.SignalAsync($"{index}.partition", record["nodes"]!.ToJsonString()).ConfigureAwait(false);
             await this.session.SignalAsync($"{index}.active", "active").ConfigureAwait(false);
             if (this.session.DnsLoss)
                 await this.faults.RequireWithdrawnAsync(nodes[0]).ConfigureAwait(false);

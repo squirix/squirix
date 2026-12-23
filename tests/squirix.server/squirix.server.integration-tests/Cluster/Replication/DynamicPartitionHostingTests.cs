@@ -123,6 +123,7 @@ public sealed class DynamicPartitionHostingTests : NodeIntegrationTestBase
         await VerifyReadsAsync(elected, "before", token);
         await VerifyWritableAsync(elected, "majority", token);
         await VerifyUnavailableAsync(before.Native, before.Resp, before, token);
+        _ = await DynamicMinorityNativeProbe.VerifyIsolatedAsync(before.Native, null, Cache, Present, token);
 
         fabric.HealAll();
         var recovered = await VerifyRecoveredAsync(endpoints, (live, group, epoch), token);

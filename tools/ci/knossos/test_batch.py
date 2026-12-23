@@ -51,6 +51,13 @@ def fixture(root, replicas):
                     event.update(leader_before={"node": 1}, nodes=[1] + [n for n in item["nodes"] if n != 1])
                 if phase == "fault-window":
                     event["window"] = dict(active=4*replicas, closing=4*replicas+4)
+                    if item["kind"] == "partition":
+                        minority = item["nodes"][:replicas // 2]
+                        save(root / folder / "control/partition-recovery.json",
+                             dict(partitionKey=f"step-{step}-0:{{key}}", readback=[1] * replicas))
+                        event["window"]["partition"] = dict(Key=f"step-{step}-0:{{key}}", Majority=item["nodes"][-1],
+                            Minority=minority, Refusals=[["Unavailable", "FailedPrecondition"] for _ in minority],
+                            Written=1, Retained=1)
                 events.append(event)
             keys = [f"step-{step}-{i}:{{key}}" for i in nodes]
             identity = index * 10 + step
@@ -129,6 +136,23 @@ class BatchTests(unittest.TestCase):
             save(path, run)
             with self.assertRaisesRegex(ValueError, "does not match seed"):
                 collect(root, 5, SHA, new_report(), 1478)
+
+    def test_partition_requires_each_minority_refusal_and_majority_progress(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, 5)
+            path = root / "run/run.json"
+            raw = path.read_bytes()
+            for change in (lambda p: p.clear(), lambda p: p.update(Retained=0),
+                           lambda p: p["Refusals"].pop(), lambda p: p["Refusals"][1].pop(),
+                           lambda p: p["Minority"].reverse(), lambda p: p["Refusals"][0].__setitem__(0, "DeadlineExceeded")):
+                run = json.loads(raw)
+                window = next(event["window"] for event in run["events"]
+                              if event["event"] == "fault-window" and event["kind"] == "partition")
+                change(window["partition"])
+                save(path, run)
+                with self.assertRaises((KeyError, ValueError)):
+                    collect(root, 5, SHA, new_report(), 1478)
 
     def test_geometry_requires_both_boundaries_and_exact_effects(self):
         with TemporaryDirectory() as temp:
@@ -255,6 +279,8 @@ class BatchTests(unittest.TestCase):
             ("run/control/1.history.json", lambda r: r["writes"][4][-1].__setitem__(0, f"{1:032x}")),
             ("run/control/1.history.json", lambda r: r["writes"][4][-1].__setitem__(2, 16)),
             ("run/control/1.history.json", lambda r: r["reads"].pop()),
+            ("run/control/partition-recovery.json", lambda r: r["readback"].pop()),
+            ("run/control/partition-recovery.json", lambda r: r["readback"].__setitem__(1, 0)),
             ("dynamic-handoff/5-replicas-handoff.before-restart.history.json", lambda r: r["writes"][0].__setitem__(1, 42)),
             ("dynamic-handoff/3-replicas-handoff.history.json", lambda r: r["reads"].pop()),
             ("dynamic-handoff/3-replicas-handoff.restart.json", lambda r: r.update(startedAt=10)),

@@ -263,6 +263,25 @@ def collect(root, replicas, revision, report, expected_seed):
                     all(key.startswith(f"step-{index}-{i}:") for i, key in enumerate(keys)),
                     f"{scenario}: unexpected register set at step {index}")
             window = windows[index]
+            partition = window.get("partition")
+            if plan[index]["kind"] == "partition":
+                order = plan[index]["nodes"]
+                isolated = order[:replicas // 2]
+                require(isinstance(partition, dict) and partition["Key"] == keys[0]
+                        and type(partition["Majority"]) is int and partition["Majority"] == order[-1]
+                        and partition["Minority"] == isolated and all(type(n) is int for n in partition["Minority"])
+                        and all(type(partition[field]) is int and partition[field] == 1 for field in ("Written", "Retained")),
+                        "wrong partition probes or missing majority readback")
+                recovery = parse((control / "partition-recovery.json").read_bytes())
+                require(recovery["partitionKey"] == keys[0] and len(recovery["readback"]) == replicas
+                        and all(type(n) is int and n == 1 for n in recovery["readback"]),
+                        "missing majority value after cold restart")
+                refusals = partition["Refusals"]
+                require(len(refusals) == len(isolated) and all(isinstance(pair, list) and len(pair) == 2 and
+                        all(status in ("Unavailable", "FailedPrecondition") for status in pair) for pair in refusals),
+                        "missing explicit minority read or write refusal")
+            else:
+                require(partition is None, "unexpected partition evidence")
             recovered = parse((control / f"{index}.recovered").read_bytes())
             active, closing = window["active"], window["closing"]
             require(all(type(n) is int for n in (active, closing, recovered))

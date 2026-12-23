@@ -89,6 +89,7 @@ public sealed class ProcessChaosTests
         var competingCache = await contender.GetCacheAsync<long>("process-chaos", cancellationToken);
         var writeCache = await writer.GetCacheAsync<long>("process-chaos", cancellationToken);
         var readCache = await reader.GetCacheAsync<long>("process-chaos", cancellationToken);
+        string? partitionKey = null;
         var histories = new List<(RegisterHistory History, string[] Keys, string Path)>();
         for (var step = 0; step < steps; step++)
         {
@@ -108,7 +109,8 @@ public sealed class ProcessChaosTests
                     await WaitForProgressAsync(workload.History, running, control, cancellationToken);
                     await File.WriteAllTextAsync(prefix + ".ready", "ready", cancellationToken);
                     var probeKey = step == probeStep ? ProcessRegisterKeys.KeysForStep(ranges, steps + 1)[0] : null;
-                    await WaitForFaultRecoveryAsync(prefix, workload.History, writeCache, probeKey, cancellationToken);
+                    var isolated = await WaitForFaultRecoveryAsync(prefix, workload.History, writeCache, probeKey, endpoints, cancellationToken);
+                    partitionKey = isolated?.Key ?? partitionKey;
                     recoveredAt = Stopwatch.GetTimestamp();
                     await WaitForRecoveredWritesAsync(workload.History, keys, recoveredAt, running, control, cancellationToken);
                 }
@@ -136,7 +138,7 @@ public sealed class ProcessChaosTests
             _ = await Assert.That(workload.History.Check(cancellationToken)).IsEmpty().Because(prefix);
         }
 
-        await VerifyRestartAsync(control, endpoints, ranges, histories, cancellationToken);
+        await VerifyRestartAsync(control, endpoints, ranges, histories, partitionKey, cancellationToken);
     }
 
     /// <summary>Replays a saved artifact without starting any server.</summary>
@@ -275,6 +277,7 @@ public sealed class ProcessChaosTests
         string[] endpoints,
         DynamicTopologyProbe.Interval[] ranges,
         List<(RegisterHistory History, string[] Keys, string Path)> histories,
+        string? partitionKey,
         CancellationToken cancellationToken)
     {
         var groups = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -302,12 +305,27 @@ public sealed class ProcessChaosTests
             _ = await Assert.That(effect.Group).IsEqualTo(groups[effect.Key]);
 
         RegisterEffects.Verify([.. writes], effects);
+        var readback = new long[endpoints.Length];
         for (var index = 0; index < endpoints.Length; index++)
         {
             await using var recovered = await ConnectAsync([endpoints[index]], cancellationToken);
             var cache = await recovered.GetCacheAsync<long>("process-chaos", cancellationToken);
             foreach (var history in histories)
                 await VerifyHistoryAsync(cache, history, index == endpoints.Length - 1, cancellationToken);
+
+            if (partitionKey != null)
+            {
+                var isolated = await recovered.GetCacheAsync<long>("partition-probe", cancellationToken);
+                var result = await isolated.GetValueAsync(partitionKey, cancellationToken);
+                _ = await Assert.That((result.Found, result.Value)).IsEqualTo((true, 1L));
+                readback[index] = result.Value;
+            }
+        }
+
+        if (partitionKey != null)
+        {
+            var report = JsonSerializer.Serialize(new { partitionKey, readback });
+            await File.WriteAllTextAsync(Path.Join(control, "partition-recovery.json"), report, cancellationToken);
         }
 
         await using var restarted = await ConnectAsync(endpoints, cancellationToken);
@@ -316,7 +334,7 @@ public sealed class ProcessChaosTests
             await restartedCache.SetAsync(key, 1L, cancellationToken: cancellationToken);
     }
 
-    private static async Task WaitForFaultRecoveryAsync(string prefix, RegisterHistory history, ICache<long> cache, string? probeKey, CancellationToken cancellationToken)
+    private static async Task<PartitionEvidence?> WaitForFaultRecoveryAsync(string prefix, RegisterHistory history, ICache<long> cache, string? probeKey, string[] endpoints, CancellationToken cancellationToken)
     {
         await WaitForFileAsync(prefix + ".active", cancellationToken);
         var active = history.EventCount;
@@ -330,14 +348,50 @@ public sealed class ProcessChaosTests
             await File.WriteAllTextAsync(prefix + ".probe-done", "done", cancellationToken);
         }
 
+        var partition = File.Exists(prefix + ".partition")
+            ? await ProbePartitionAsync(prefix, endpoints, history.Keys[0], cancellationToken)
+            : null;
+
         // The controller keeps the fault active until it sees the complete observation.
         await WaitForFileAsync(prefix + ".closing", cancellationToken);
         var closing = history.EventCount;
-        await File.WriteAllTextAsync(prefix + ".pending", JsonSerializer.Serialize(new { active, closing }), cancellationToken);
+        await File.WriteAllTextAsync(prefix + ".pending", JsonSerializer.Serialize(new { active, closing, partition }), cancellationToken);
         File.Move(prefix + ".pending", prefix + ".overlap");
         await WaitForFileAsync(prefix + ".done", cancellationToken);
         await File.WriteAllTextAsync(prefix + ".recovered", history.EventCount.ToString(CultureInfo.InvariantCulture), cancellationToken);
+        return partition;
     }
+
+    private static async Task<PartitionEvidence> ProbePartitionAsync(
+        string prefix, string[] endpoints, string key, CancellationToken token)
+    {
+        var order = JsonSerializer.Deserialize<int[]>(await File.ReadAllTextAsync(prefix + ".partition", token));
+        if (order == null || order.Length != endpoints.Length || new HashSet<int>(order).Count != order.Length)
+            throw new InvalidDataException("Incomplete partition assignment.");
+
+        // Use the same range as the target register, in a separate cache with no concurrent writers.
+        const string cacheName = "partition-probe";
+        var majority = order[^1];
+        await using var voter = await ConnectAsync([endpoints[majority]], token);
+        var cache = await voter.GetCacheAsync<long>(cacheName, token);
+        var (read, _) = await FailoverSteps.RecoverAsync(cache, key, 1L, Stopwatch.GetTimestamp(), [], token);
+        _ = await Assert.That((read.Found, read.Value)).IsEqualTo((true, 1L));
+
+        var minority = order[..(order.Length / 2)];
+        var probes = new Task<string[]>[minority.Length];
+        for (var i = 0; i < minority.Length; i++)
+        {
+            probes[i] = DynamicMinorityNativeProbe.VerifyIsolatedAsync(
+                new Uri(endpoints[minority[i]]), Required("SQUIRIX_CHAOS_TOKEN"), cacheName, key, token);
+        }
+
+        var refusals = await Task.WhenAll(probes);
+        var retained = await cache.GetValueAsync(key, token);
+        _ = await Assert.That((retained.Found, retained.Value)).IsEqualTo((true, 1L));
+        return new PartitionEvidence(key, majority, minority, refusals, read.Value, retained.Value);
+    }
+
+    private sealed record PartitionEvidence(string Key, int Majority, int[] Minority, string[][] Refusals, long Written, long Retained);
 
     private static async Task WaitForFileAsync(string path, CancellationToken cancellationToken)
     {
