@@ -32,7 +32,7 @@ def schedule(run, replicas, revision, scenario):
             f"{scenario}: incomplete fault plan")
     events = run["events"]
     phases = ("fault-start", "fault-active", "healed")
-    milestones = ("register-writers-stopped", "all-nodes-stopped", "full-cluster-restart", "passed")
+    milestones = ("register-writers-stopped", "all-nodes-stopped", "register-effects-captured", "full-cluster-restart", "passed")
     observed = [e for e in events if e["event"] in phases + milestones + ("founders-ready",)]
     require([e["event"] for e in observed] == ["founders-ready"] + list(phases) * len(plan) + list(milestones)
             and events[-1]["event"] == "passed" and not any(e["event"] == "failed" for e in events),
@@ -82,7 +82,7 @@ def attempts(path, history):
     return rows
 
 
-def check_effects(history, records, effects):
+def check_effects(history, records, effects, groups=None):
     pending = {row[-1][1]: (row, record["Attempts"]) for row, record in zip(history["writes"], records)}
     require(len(pending) == len(history["writes"]), "duplicate register mutation identity")
     positions = set()
@@ -97,8 +97,13 @@ def check_effects(history, records, effects):
         # ReplicaOutcomeCodec.Applied contains the success flag and zero bytes of previous value.
         require(row[-1][4] != "fail" and (effect["Key"], effect["Value"]) == (row[0], row[1]) and
                 type(effect["Value"]) is int and effect["Receipt"] == "0100000000", "wrong committed SET or receipt")
-        require(any(call["Outcome"] in ("ok", "info") and call["Group"] == effect["Group"] and
-                    call["Term"] == effect["Term"] for call in calls), "no matching SET attempt on committed leader")
+        eligible = [call for call in calls if call["Outcome"] in ("ok", "info")]
+        if groups is None:
+            require(any(call["Group"] == effect["Group"] and call["Term"] == effect["Term"] for call in eligible),
+                    "no matching SET attempt on committed leader")
+        else:
+            # Forwarded calls have no direct leader hint. Verify the stable range's actual group instead.
+            require(eligible and groups[row[0]] == effect["Group"], "wrong process register owner")
     require(all(not row[4] for row, _ in pending.values()), "missing acknowledged SET")
 
 
@@ -169,10 +174,16 @@ def collect(root, replicas, revision, report):
         control = base / "control"
         paths = [control / f"{i}.history.json" for i in range(len(plan))]
         require(set(control.rglob("*.history.json")) == set(paths), f"{scenario}: missing or unexpected history")
+        manifest = parse((control / "register-groups.json").read_bytes())
+        groups = manifest["groups"]
+        effects = parse((control / "register-effects.json").read_bytes())
+        writes, records, declared = [], [], set()
         for index, path in enumerate(paths):
             raw = path.read_bytes()
             history = parse(raw)
-            attempts(path, history)
+            records.extend(attempts(path, history))
+            writes.extend(history["writes"])
+            declared.update(history["keys"])
             keys = history["keys"]
             require(history["namespace"] == "process-chaos" and len(keys) == replicas and
                     all(key.startswith(f"step-{index}-{i}:") for i, key in enumerate(keys)),
@@ -191,6 +202,13 @@ def collect(root, replicas, revision, report):
             require(len(readers) == replicas and prior and readers.isdisjoint(prior),
                     f"{scenario}: missing fresh post-restart readers at step {index}")
             inputs.append((f"{folder}-{path.name}", raw))
+        require(set(groups) == declared and len(set(groups.values())) == replicas and all(groups.values()),
+                "incomplete process group map")
+        if scenario == "leader-dns-loss":
+            probe = manifest["probe"]
+            require(probe.startswith(f"step-{len(plan)+1}-0:") and probe not in declared, "invalid DNS probe key")
+            effects = [effect for effect in effects if effect["Key"] != probe]
+        check_effects({"writes": writes}, records, effects, groups)
     if replicas == 3:
         folder = root / "dynamic-handoff"
         meta = parse((folder / "revision.json").read_bytes())

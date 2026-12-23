@@ -172,10 +172,56 @@ internal sealed class ChaosCluster
         }
 
         await this.session.RecordAsync("all-nodes-stopped").ConfigureAwait(false);
+        if (!this.session.DiskRecovery)
+            await this.ReadCommittedEffectsAsync().ConfigureAwait(false);
         _ = await this.session.DockerAsync(["start", .. this.session.Nodes]).ConfigureAwait(false);
         await this.session.RecordAsync("full-cluster-restart").ConfigureAwait(false);
         await this.AwaitReadyAsync().ConfigureAwait(false);
         await this.session.SignalAsync("cluster-restarted", "restarted").ConfigureAwait(false);
+    }
+
+    /// <summary>Capture replicated SET effects while all server processes are stopped.</summary>
+    internal async Task ReadCommittedEffectsAsync()
+    {
+        var audit = this.session.Name + "-audit";
+        var args = new List<string>
+        {
+            "run", "--name", audit, "--network", "none",
+            "--mount", $"type=bind,src={this.session.ControlDirectory},dst=/control",
+            "-e", "SQUIRIX_CHAOS_CONTROL=/control",
+            "-e", $"SQUIRIX_AUDIT_REPLICAS={this.session.Nodes.Length}",
+        };
+        for (var i = 0; i < this.session.Nodes.Length; i++)
+        {
+            string source;
+            if (this.session.LeaderExit)
+            {
+                const string format = """{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}""";
+                var volume = (await this.session.DockerAsync(["inspect", "-f", format, this.session.Nodes[i]]).ConfigureAwait(false)).Trim();
+                if (volume.Length != 64 || !System.Linq.Enumerable.All(volume, char.IsAsciiHexDigit))
+                    throw new IOException($"Missing anonymous data volume for {this.session.Nodes[i]}.");
+
+                source = $"type=volume,src={volume},volume-nocopy";
+            }
+            else
+            {
+                source = $"type=bind,src={Path.Join(this.session.NodeDirectory(i), "data")}";
+            }
+
+            args.AddRange(["--mount", $"{source},dst=/voter{i},readonly"]);
+        }
+
+        args.AddRange([
+            this.session.Options.Image, "dotnet", "/app/client/Squirix.E2ETests.dll",
+            "--treenode-filter", "/*/*/ProcessChaosTests/ReadStoppedVoters", "--minimum-expected-tests", "1",
+            "--zero-tests-policy", "strict", "--report-trx", "--results-directory", "/control/audit",
+        ]);
+        this.session.Created.Add(audit);
+        _ = await this.session.DockerAsync([.. args]).ConfigureAwait(false);
+        if (!File.Exists(Path.Join(this.session.ControlDirectory, "register-effects.json")))
+            throw new IOException("Stopped voters produced no committed register evidence.");
+
+        await this.session.RecordAsync("register-effects-captured").ConfigureAwait(false);
     }
 
     private async Task WaitForControlAsync(string signal)

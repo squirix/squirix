@@ -4,10 +4,12 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Squirix.Client;
 using Squirix.E2ETests.Fixtures;
+using Squirix.Server.TestKit.Hosting;
 using Squirix.Server.TestKit.Networking;
 using Squirix.Transport;
 using TUnit.Assertions;
@@ -142,6 +144,27 @@ public sealed class ProcessChaosTests
     public async Task SavedHistoryHasLegalOrder(CancellationToken cancellationToken) =>
         _ = await Assert.That(await RegisterHistoryFile.CheckAsync(Required("SQUIRIX_CHAOS_HISTORY"), cancellationToken)).IsEmpty();
 
+    /// <summary>Read the stopped voters mounted read-only during the all-down interval.</summary>
+    /// <param name="cancellationToken">Test cancellation.</param>
+    [Test]
+    [Explicit]
+    [Timeout(60_000)]
+    public async Task ReadStoppedVoters(CancellationToken cancellationToken)
+    {
+        var count = int.Parse(Required("SQUIRIX_AUDIT_REPLICAS"), CultureInfo.InvariantCulture);
+        if (count is not (3 or 5))
+            throw new InvalidDataException("Expected three or five stopped volumes.");
+
+        var volumes = new string[count];
+        for (var i = 0; i < count; i++)
+            volumes[i] = string.Create(CultureInfo.InvariantCulture, $"/voter{i}/cluster");
+
+        var effects = RegisterEffectAudit.Read(volumes, "process-chaos", cancellationToken);
+        _ = await Assert.That(effects.Count).IsGreaterThan(0);
+        var path = Path.Join(Required("SQUIRIX_CHAOS_CONTROL"), "register-effects.json");
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(effects), cancellationToken);
+    }
+
     private static async Task AssertConfirmedAsync(ICache<string> cache, Dictionary<string, string> confirmed, CancellationToken cancellationToken)
     {
         foreach (var (key, expected) in confirmed)
@@ -252,8 +275,31 @@ public sealed class ProcessChaosTests
         List<(RegisterHistory History, string[] Keys, string Path)> histories,
         CancellationToken cancellationToken)
     {
+        var groups = new Dictionary<string, string>(StringComparer.Ordinal);
+        var writes = new List<RegisterWrite>();
+        foreach (var entry in histories)
+        {
+            for (var i = 0; i < entry.Keys.Length; i++)
+                groups.Add(entry.Keys[i], ranges[i].Group);
+
+            writes.AddRange(entry.History.Snapshot().Writes);
+        }
+
+        var probe = ProcessRegisterKeys.KeysForStep(ranges, histories.Count + 1)[0];
+        var manifest = new { groups, probe };
+        await File.WriteAllTextAsync(Path.Join(control, "register-groups.json"), JsonSerializer.Serialize(manifest), cancellationToken);
         await File.WriteAllTextAsync(Path.Join(control, "register-writers-stopped"), "stopped", cancellationToken);
         await WaitForFileAsync(Path.Join(control, "cluster-restarted"), cancellationToken);
+        var raw = await File.ReadAllBytesAsync(Path.Join(control, "register-effects.json"), cancellationToken);
+        var effects = JsonSerializer.Deserialize<List<RegisterEffectAudit.Effect>>(raw) ?? throw new InvalidDataException("Missing effects.");
+        // The DNS progress probe uses its own key outside every recorded register.
+        if (Required("SQUIRIX_CHAOS_PROBE_STEP") != "-1")
+            effects.RemoveAll(item => item.Key == probe);
+
+        foreach (var effect in effects)
+            _ = await Assert.That(effect.Group).IsEqualTo(groups[effect.Key]);
+
+        RegisterEffects.Verify([.. writes], effects);
         for (var index = 0; index < endpoints.Length; index++)
         {
             await using var recovered = await ConnectAsync([endpoints[index]], cancellationToken);

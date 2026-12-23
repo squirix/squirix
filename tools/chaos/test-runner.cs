@@ -29,6 +29,8 @@ try
     CheckDynamicSettings();
     ParseEvidence();
     await InspectFaultsAsync(scratch.FullName).ConfigureAwait(false);
+    await CheckStoppedVotersAsync(scratch.FullName, "chaos", 3).ConfigureAwait(false);
+    await CheckStoppedVotersAsync(scratch.FullName, "leader-exit", 5).ConfigureAwait(false);
     await PreserveFailureAfterCleanupAsync(scratch.FullName).ConfigureAwait(false);
     await Console.Out.WriteLineAsync("Chaos runner controls passed.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
 }
@@ -180,6 +182,38 @@ static async Task InspectFaultsAsync(string output)
             _ => string.Empty,
         };
         return Task.FromResult((answer, string.Empty));
+    }
+}
+
+static async Task CheckStoppedVotersAsync(string scratch, string scenario, int replicas)
+{
+    var output = Path.Join(scratch, scenario);
+    var control = Directory.CreateDirectory(Path.Join(output, "control")).FullName;
+    var options = new ChaosOptions(replicas, "test", output, "synthetic", 1478, scenario, 15);
+    var cluster = new ChaosCluster(options, CommandAsync);
+    var mountsChecked = false;
+    _ = await MustFailAsync(cluster.ReadCommittedEffectsAsync, "no committed register evidence").ConfigureAwait(false);
+    Check(mountsChecked, "Expected all stopped data mounts.");
+
+    Task<(string Output, string Error)> CommandAsync(string[] args, string directory, TimeSpan timeout, bool check, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (args[1] == "inspect")
+            return Task.FromResult((new string('a', 64), string.Empty));
+
+        Check(args[1] == "run" && args[Array.IndexOf(args, "--network") + 1] == "none" &&
+            Array.IndexOf(args, "/*/*/ProcessChaosTests/ReadStoppedVoters") >= 0 &&
+            Array.IndexOf(args, $"type=bind,src={control},dst=/control") >= 0, "Expected offline audit.");
+        for (var i = 0; i < replicas; i++)
+        {
+            var source = scenario == "chaos"
+                ? $"type=bind,src={Path.Join(output, i.ToString(System.Globalization.CultureInfo.InvariantCulture), "data")}"
+                : $"type=volume,src={new string('a', 64)},volume-nocopy";
+            Check(Array.IndexOf(args, $"{source},dst=/voter{i},readonly") >= 0, "Missing read-only voter.");
+        }
+
+        mountsChecked = true;
+        return Task.FromResult((string.Empty, string.Empty));
     }
 }
 

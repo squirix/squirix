@@ -43,6 +43,7 @@ def fixture(root, replicas):
         nodes = list(range(replicas))
         plan = [dict(kind=kind, nodes=nodes) for kind in sorted(FAULTS if index == 1 else EXITS)]
         events = [dict(event="founders-ready")]
+        effects, groups = [], {}
         for step, item in enumerate(plan):
             for phase in ("fault-start", "fault-active", "healed"):
                 event = dict(item, event=phase)
@@ -59,7 +60,13 @@ def fixture(root, replicas):
                 for key in keys:
                     add(history, key, identity, i+2)
             save(root / folder / "control" / f"{step}.history.json", history)
-        events.extend(dict(event=name) for name in ("register-writers-stopped", "all-nodes-stopped", "full-cluster-restart", "passed"))
+            for i, row in enumerate(history["writes"]):
+                groups[row[0]] = f"group-{i}"
+                effects.append(dict(Group=groups[row[0]], Index=step+1, Term=1, Operation=row[-1][1],
+                                    Key=row[0], Value=row[1], Receipt="0100000000"))
+        save(root / folder / "control/register-groups.json", dict(groups=groups, probe=f"step-{len(plan)+1}-0:probe"))
+        save(root / folder / "control/register-effects.json", effects)
+        events.extend(dict(event=name) for name in ("register-writers-stopped", "all-nodes-stopped", "register-effects-captured", "full-cluster-restart", "passed"))
         save(root / folder / "run.json", dict(seed=1478, commit=SHA, replicas=replicas, manifest_version=2, initial_groups=replicas,
                                              scenario=scenario, schedule=plan, events=events))
     if replicas == 3:
@@ -144,6 +151,19 @@ class BatchTests(unittest.TestCase):
                 save(path, data)
                 with self.assertRaises(ValueError):
                     collect(root, 3, SHA, new_report())
+
+    def test_process_effects_require_one_commit_on_the_expected_group(self):
+        for change in (lambda rows: rows.pop(), lambda rows: rows.append(dict(rows[0], Index=100)),
+                       lambda rows: rows[0].update(Group="foreign"), lambda rows: rows[0].update(Receipt="")):
+            with TemporaryDirectory() as temp:
+                root = Path(temp)
+                fixture(root, 5)
+                path = root / "leader-exit/control/register-effects.json"
+                rows = json.loads(path.read_bytes())
+                change(rows)
+                save(path, rows)
+                with self.assertRaises(ValueError):
+                    collect(root, 5, SHA, new_report())
 
     def test_effect_corruption_blocks_batch(self):
         for change in (lambda rows: rows.pop(), lambda rows: rows.append(dict(rows[0], Index=100)),
