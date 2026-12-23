@@ -383,6 +383,8 @@ jobs:
                       'RestartWithPublishedCleanup',
                       'SealedAttemptSurvivesDataLeaderExit(False)',
                       'SealedAttemptSurvivesDataLeaderExit(True)',
+                      'SplitAndMergeFenceRegisters(3)',
+                      'SplitAndMergeFenceRegisters(5)',
                       'TargetVoterStopsDuringApply(1)',
                       'TargetVoterStopsDuringApply(2)',
                       'TargetVoterStopsDuringApply(3)',
