@@ -2,6 +2,7 @@
     <PropertyGroup>
         <RootNamespace>Squirix.E2ETests</RootNamespace>
         <AssemblyName>Squirix.E2ETests</AssemblyName>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     </PropertyGroup>
 
     <ItemGroup>

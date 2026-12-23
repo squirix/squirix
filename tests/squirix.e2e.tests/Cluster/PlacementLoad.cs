@@ -44,6 +44,7 @@ internal static class PlacementLoad
 
         async Task OfferAsync(int lane)
         {
+            using var timer = OperatingSystem.IsWindows() ? new PlacementTimer() : null;
             var origin = await start.Task;
             for (var i = lane; i < schedule.Count; i += schedule.Workers)
             {
@@ -53,7 +54,7 @@ internal static class PlacementLoad
                 var cutoff = next < schedule.Count
                     ? schedule.DueTicks(next, clock.TimestampFrequency)
                     : 150 * clock.TimestampFrequency;
-                var started = await WaitUntilAsync(clock, origin, due, token);
+                var started = await WaitUntilAsync(clock, timer, origin, due, token);
                 if (started >= cutoff)
                 {
                     samples[i] = new Sample(due, started, started, Outcome.Missed);
@@ -66,13 +67,16 @@ internal static class PlacementLoad
         }
     }
 
-    private static async ValueTask<long> WaitUntilAsync(TimeProvider clock, long origin, long due, CancellationToken token)
+    private static async ValueTask<long> WaitUntilAsync(TimeProvider clock, PlacementTimer? timer, long origin, long due, CancellationToken token)
     {
         var now = clock.GetTimestamp() - origin;
         while (now < due)
         {
             var remaining = clock.GetElapsedTime(now, due);
-            await Task.Delay(remaining < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : remaining, clock, token);
+            if (OperatingSystem.IsWindows() && timer != null)
+                await timer.DelayAsync(remaining, token);
+            else
+                await Task.Delay(remaining < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : remaining, clock, token);
             now = clock.GetTimestamp() - origin;
         }
 
